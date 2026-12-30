@@ -148,6 +148,8 @@ pub(crate) struct FakeLoader {
     dialect: Option<&'static dyn target::Warehouse>,
     /// The columns of each table, for a warehouse that renames them.
     columns: std::collections::HashMap<String, Vec<renamed::HeldColumn>>,
+    /// The address the fake answers at.
+    server: String,
 }
 
 impl renamed::RenameControl for FakeLoader {
@@ -207,6 +209,12 @@ impl FakeLoader {
     /// Hold `table` with `columns`, in a warehouse that renames them.
     pub(crate) fn with_columns(mut self, table: &str, columns: Vec<renamed::HeldColumn>) -> Self {
         self.columns.insert(table.into(), columns);
+        self
+    }
+
+    /// The same warehouse, answering at `server`.
+    pub(crate) fn at(mut self, server: &str) -> Self {
+        self.server = server.into();
         self
     }
 
@@ -326,6 +334,9 @@ impl TargetLoader for FakeLoader {
 
     fn fqtn(&self, table: &str) -> String {
         format!("db.{table}")
+    }
+    fn server(&self) -> String {
+        self.server.clone()
     }
 
     fn changes_has_prior_changes(&self, _table: &str) -> Result<bool> {
@@ -494,7 +505,7 @@ fn a_whole_pass_is_ranked_over_the_rows_its_log_holds() {
             outranks_held,
             renames: &Default::default(),
         };
-        run_load_buffer(append, "incremental").unwrap();
+        run_load_buffer(append.clone(), "incremental").unwrap();
         run_load_incremental(append, "id", false).unwrap();
         f.seen.over_held.borrow().clone()
     };
@@ -1111,6 +1122,9 @@ fn a_rename_that_loses_rows_is_reported() {
         fn fqtn(&self, t: &str) -> String {
             self.0.fqtn(t)
         }
+        fn server(&self) -> String {
+            self.0.server()
+        }
         fn changes_has_prior_changes(&self, t: &str) -> Result<bool> {
             self.0.changes_has_prior_changes(t)
         }
@@ -1278,7 +1292,7 @@ fn appends_over(
         .with_rows("t__changes", 7)
     };
     let (inc, cdc) = (fake(), fake());
-    let inc_out = load_incremental_as(&inc, ownership);
+    let inc_out = load_incremental_as(&inc, ownership.clone());
     let cdc_out = run_load_cdc(
         Append {
             loader: &cdc,
@@ -1287,7 +1301,7 @@ fn appends_over(
             uris: &uris(),
             pk: &["id".to_string()],
             expected_delta: Some(3),
-            ownership,
+            ownership: ownership.clone(),
             outranks_held: false,
             renames: &Default::default(),
         },
@@ -1310,11 +1324,11 @@ fn an_append_onto_a_name_the_ledger_has_no_record_of_is_refused_untouched() {
     for dialect in DIALECTS {
         for ownership in [Ownership::Foreign, Ownership::Unreadable] {
             for (label, at_table, at_log) in append_targets() {
-                for (driver, f, out) in appends_over(dialect, at_table, at_log, ownership) {
+                for (driver, f, out) in appends_over(dialect, at_table, at_log, ownership.clone()) {
                     let typed = out.as_ref().err().is_some_and(|e| e.is::<Refused>());
                     let writes = f.writes().borrow().clone();
                     if !(typed && writes.is_empty()) {
-                        wrote.push((dialect, ownership, driver, label, writes));
+                        wrote.push((dialect, ownership.clone(), driver, label, writes));
                     }
                 }
             }
@@ -1333,16 +1347,19 @@ fn an_append_onto_its_own_names_or_free_ones_is_unchanged() {
     for dialect in DIALECTS {
         for ownership in [Ownership::Own, Ownership::Unknown] {
             for (label, at_table, at_log) in append_targets() {
-                for (driver, f, out) in appends_over(dialect, at_table, at_log, ownership) {
+                for (driver, f, out) in appends_over(dialect, at_table, at_log, ownership.clone()) {
                     out.unwrap_or_else(|e| panic!("{driver} {label} {ownership:?}: {e:#}"));
                     assert_eq!(*f.writes().borrow(), landed, "{driver} {label}");
                 }
             }
         }
         for ownership in [Ownership::Foreign, Ownership::Unreadable] {
-            for (driver, f, out) in
-                appends_over(dialect, ObjectKind::Absent, ObjectKind::Absent, ownership)
-            {
+            for (driver, f, out) in appends_over(
+                dialect,
+                ObjectKind::Absent,
+                ObjectKind::Absent,
+                ownership.clone(),
+            ) {
                 out.unwrap_or_else(|e| panic!("{driver} free names {ownership:?}: {e:#}"));
                 assert_eq!(*f.writes().borrow(), landed, "{driver} free names");
             }
@@ -1457,7 +1474,7 @@ fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused(
     for ownership in [Ownership::Foreign, Ownership::Unreadable] {
         for name in ["t", "t__changes"] {
             let f = fake(name);
-            let err = buffer(&f, ownership).unwrap_err();
+            let err = buffer(&f, ownership.clone()).unwrap_err();
             assert!(err.is::<Refused>(), "{name} {ownership:?}: {err:#}");
             assert!(
                 format!("{err:#}").contains(&format!("`db.{name}`: it exists")),
@@ -1469,7 +1486,7 @@ fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused(
     for ownership in [Ownership::Own, Ownership::Unknown] {
         for name in ["t", "t__changes"] {
             let f = fake(name);
-            buffer(&f, ownership).unwrap();
+            buffer(&f, ownership.clone()).unwrap();
             assert_eq!(*f.writes().borrow(), ["append t"], "{name} {ownership:?}");
         }
     }

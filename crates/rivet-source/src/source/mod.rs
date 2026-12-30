@@ -386,7 +386,7 @@ pub trait KeySampler {
     fn read_incarnation(&self, relation: &str) -> Option<String>;
 }
 
-pub trait Source: Send {
+pub trait Source: Send + std::any::Any {
     /// What this source's engine knows about its column types, as the override table asks it.
     fn types(&self) -> &'static dyn crate::types::EngineTypes;
 

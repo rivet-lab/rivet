@@ -8,6 +8,7 @@ use crate::source::cdc::{
     CdcConfig, CdcSchemaResolver, PeekBound, RowImage, create_change_stream, partition_guard,
     undeclared_key_column,
 };
+use crate::source::engine_interface::KeptConnections;
 
 /// One table's destination wiring for a capture — see [`CdcCapture::outputs`].
 pub struct CaptureOutput<'a> {
@@ -56,6 +57,8 @@ pub struct CdcCapture<'a> {
     pub state: Option<&'a crate::state::StateStore>,
     /// Judges each table's resolved columns before any change is read; an error ends the run unacknowledged.
     pub schema_gate: Option<&'a SchemaGate<'a>>,
+    /// The connections the run keeps to the source: the stream reads over one and leaves it there.
+    pub kept: &'a dyn KeptConnections,
     /// What the run says of an open refused with the given error; as it is when `None`.
     pub refused_open: Option<&'a RefusedOpen<'a>>,
     /// Where schema resolution reads from.
@@ -70,11 +73,11 @@ impl CdcCapture<'_> {
         &self,
         engine: &dyn crate::source::engine_interface::EngineInterface,
     ) -> Result<Box<dyn crate::source::cdc::ChangeStream>> {
-        create_change_stream(engine, &self.cdc_cfg, PeekBound::Sized(self.rollover)).map_err(|e| {
-            match self.refused_open {
-                Some(say) => say(e),
-                None => e,
-            }
+        let peek = PeekBound::Sized(self.rollover);
+        let opened = create_change_stream(engine, &self.cdc_cfg, self.kept, peek);
+        opened.map_err(|e| match self.refused_open {
+            Some(say) => say(e),
+            None => e,
         })
     }
 }
@@ -265,6 +268,7 @@ pub fn run_capture(
         Ok(s) => s,
         Err(e) => return (Vec::new(), Err(e)),
     };
+    cap.kept.asked_all();
     crate::test_hook::maybe_panic_at("cdc_after_open");
     let cap_tables: Vec<String> = cap.outputs.iter().map(|o| o.table.clone()).collect();
     crate::test_hook::maybe_panic_at("cdc_before_resolve");
@@ -324,5 +328,11 @@ pub fn run_capture(
         reschema: Some(reschema),
         columns_settled: cap.cdc_cfg.drain.is_bounded(),
     };
-    sink::run_to_files(stream.as_mut(), sink_cfg)
+    let captured = sink::run_to_files(stream.as_mut(), sink_cfg);
+    if captured.1.is_ok()
+        && let Some(src) = stream.into_source()
+    {
+        cap.kept.give(src);
+    }
+    captured
 }

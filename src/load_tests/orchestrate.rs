@@ -24,14 +24,18 @@ mod load_ledger_tests {
         let cfg = dir.path().join("rivet.yaml");
         let state = open_state(cfg.to_str().unwrap(), "stateless").expect("a writable dir opens");
 
-        let lease = take_table_lease(Some(&state), "p.d.orders").unwrap();
-        assert!(lease.is_some(), "the first taker holds the table");
-        let Err(busy) = take_table_lease(Some(&state), "p.d.orders") else {
+        let lease = take_table_lease(Some(&state), &"p.d.orders".into()).unwrap();
+        assert!(lease.is_held(), "the first taker holds the table");
+        let Err(busy) = take_table_lease(Some(&state), &"p.d.orders".into()) else {
             panic!("a held table must refuse a second taker");
         };
         assert!(format!("{busy:#}").contains("p.d.orders"), "{busy:#}");
         drop(lease);
-        assert!(take_table_lease(None, "p.d.orders").unwrap().is_none());
+        assert!(
+            take_table_lease(None, &"p.d.orders".into())
+                .unwrap()
+                .is_held()
+        );
 
         let (state_ref, had) = hand_off_state(Some(state), None, 1);
         assert!(had && state_ref.is_some());
@@ -194,7 +198,7 @@ mod load_ledger_tests {
             state: Some(state),
             load_id,
             export_name: "orders",
-            target_fqtn: TARGET,
+            target: TARGET.into(),
             warehouse: "bigquery",
             mode: load::plan::LoadMode::Cdc,
         }
@@ -208,7 +212,7 @@ mod load_ledger_tests {
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].status, "success");
         assert_eq!(loads[0].rows_loaded, 5);
-        let loaded = s.loads().loaded_source_run_ids(TARGET).unwrap();
+        let loaded = s.loads().loaded_source_run_ids(&TARGET.into()).unwrap();
         assert!(
             loaded.contains("r1") && loaded.contains("r2"),
             "a successful load marks its runs so the next load skips them"
@@ -237,7 +241,7 @@ mod load_ledger_tests {
         assert_eq!(loads[0].rows_loaded, 0);
         assert!(
             s.loads()
-                .loaded_source_run_ids(TARGET)
+                .loaded_source_run_ids(&TARGET.into())
                 .unwrap()
                 .contains("r_empty"),
             "a 0-row successful load still marks its run — not re-processed forever"
@@ -253,7 +257,10 @@ mod load_ledger_tests {
         assert_eq!(loads[0].status, "success");
         assert_eq!(loads[0].rows_loaded, 0);
         assert!(
-            s.loads().loaded_source_run_ids(TARGET).unwrap().is_empty(),
+            s.loads()
+                .loaded_source_run_ids(&TARGET.into())
+                .unwrap()
+                .is_empty(),
             "an up-to-date no-op consumes no runs"
         );
     }
@@ -263,14 +270,14 @@ mod load_ledger_tests {
         for status in ["skip", "refused"] {
             let s = StateStore::open_in_memory().unwrap();
             ctx(&s, "L1").record_success(&["r1".into()], 5);
-            assert!(s.loads().has_landed_load(TARGET).unwrap());
+            assert!(s.loads().has_landed_load(&TARGET.into()).unwrap());
             if status == "skip" {
                 ctx(&s, "L1").record_skip();
             } else {
                 ctx(&s, "L1").record(&[], 0, "refused");
             }
             assert!(
-                s.loads().has_landed_load(TARGET).unwrap(),
+                s.loads().has_landed_load(&TARGET.into()).unwrap(),
                 "a same-id {status} re-run must not disown the table"
             );
         }
@@ -383,7 +390,7 @@ mod load_ledger_tests {
         assert!(
             state
                 .loads()
-                .loaded_source_run_ids("db.orders")
+                .loaded_source_run_ids(&"db.orders".into())
                 .unwrap()
                 .is_empty(),
             "an up-to-date no-op consumes no runs"
@@ -463,7 +470,10 @@ mod load_ledger_tests {
                 "cycle {cycle}: typed as a stop before the write: {err:#}"
             );
             assert!(
-                !state.loads().has_landed_load(&fqtn).unwrap(),
+                !state
+                    .loads()
+                    .has_landed_load(&fqtn.as_str().into())
+                    .unwrap(),
                 "cycle {cycle}: a refusal is never rivet's own attempt"
             );
         }
@@ -491,7 +501,7 @@ mod load_ledger_tests {
 
         let consumed = state
             .loads()
-            .loaded_source_run_ids("db.orders_idle")
+            .loaded_source_run_ids(&"db.orders_idle".into())
             .unwrap();
         assert!(
             consumed.contains("r-idle-1") && consumed.contains("r-idle-2"),
@@ -987,7 +997,7 @@ mod load_ledger_tests {
         );
         let loaded = state
             .loads()
-            .loaded_source_run_ids("db.grow_newer")
+            .loaded_source_run_ids(&"db.grow_newer".into())
             .unwrap();
         assert!(
             loaded.contains("r-old"),
@@ -1144,7 +1154,7 @@ mod load_ledger_tests {
                     .map(|e| (crate::error::classify_exit(e), crate::error::error_code(e))),
                 writes: writes.borrow().clone(),
                 ledger: statuses(state, target),
-                next: ownership_of(Some(state), target, "load"),
+                next: ownership_of(Some(state), &target.into(), "load"),
             }
         }
 
@@ -1284,7 +1294,7 @@ mod load_ledger_tests {
     /// What rivet 0.31 left for a table empty at its baseline.
     fn loaded_leg(state: &StateStore, target: &str, run: &str, mode: &str, rows: i64) {
         let mut earlier = ctx(state, "L0");
-        earlier.target_fqtn = target;
+        earlier.target = target.into();
         earlier.record_empty_runs(&[run.to_string()]);
         state
             .metrics()
@@ -1327,7 +1337,7 @@ mod load_ledger_tests {
         assert!(
             state
                 .loads()
-                .loaded_source_run_ids("db.empty_base")
+                .loaded_source_run_ids(&"db.empty_base".into())
                 .unwrap()
                 .contains("r-base")
         );
@@ -1482,7 +1492,7 @@ mod load_ledger_tests {
                 .store_load(&LoadRecord {
                     load_id: "C0".into(),
                     export_name: "orders".into(),
-                    target_table: target.into(),
+                    target: target.into(),
                     warehouse: "bigquery".into(),
                     mode: "compact".into(),
                     source_run_ids: Vec::new(),
@@ -1685,7 +1695,7 @@ mod load_ledger_tests {
             .unwrap();
         let load_id = format!("L-{run}");
         let mut earlier = ctx(state, &load_id);
-        earlier.target_fqtn = target;
+        earlier.target = target.into();
         earlier.export_name = &plan.table;
         earlier.record_success(&[run.to_string()], u64::try_from(rows).unwrap());
     }
@@ -1895,7 +1905,7 @@ mod load_ledger_tests {
     /// Make `target` rivet's own: an earlier load of it is on the ledger.
     fn loaded_before(state: &StateStore, target: &str) {
         let mut earlier = ctx(state, "L0");
-        earlier.target_fqtn = target;
+        earlier.target = target.into();
         earlier.record_success(&["r-0".to_string()], 1);
     }
 
@@ -1922,7 +1932,7 @@ mod load_ledger_tests {
                 let (table, specs, uris) = (&plan.table, &plan.specs, &inputs.uris);
                 let rows = match plan.mode {
                     LoadMode::Full => {
-                        load::run_load(loader, table, specs, uris, None, inputs.ownership)?
+                        load::run_load(loader, table, specs, uris, None, inputs.ownership.clone())?
                             .rows_loaded
                     }
                     LoadMode::Incremental => {
@@ -1934,7 +1944,7 @@ mod load_ledger_tests {
                                 uris,
                                 pk: &pk,
                                 expected_delta: None,
-                                ownership: inputs.ownership,
+                                ownership: inputs.ownership.clone(),
                                 outranks_held: false,
                                 renames: &Default::default(),
                             },
@@ -1955,7 +1965,7 @@ mod load_ledger_tests {
                                     .load
                                     .cleanup_source
                                     .then_some(inputs.integrity.file_rows),
-                                ownership: inputs.ownership,
+                                ownership: inputs.ownership.clone(),
                                 outranks_held: false,
                                 renames: &Default::default(),
                             },
@@ -2528,7 +2538,7 @@ mod load_ledger_tests {
                 err.as_ref().map(|e| format!("{e:#}")).unwrap_or_default(),
                 writes.borrow().clone(),
                 statuses(&state, target)[0].clone(),
-                ownership_of(Some(&state), target, "load"),
+                ownership_of(Some(&state), &target.into(), "load"),
             )
         };
         let buffered = crate::load_tests::fake_loader(1)
@@ -2567,7 +2577,7 @@ mod load_ledger_tests {
         plan.layout = load::plan::CdcLayout::BaseAndBuffer;
         stage_run(&dir, "r-base", "full");
         let mut earlier = ctx(&state, "L0");
-        earlier.target_fqtn = target;
+        earlier.target = target.into();
         earlier.record_success(&["r-0".to_string()], 1);
         let pk = ["id".to_string()];
         let mut seen = Vec::new();
@@ -2622,7 +2632,7 @@ mod load_ledger_tests {
         );
         let left = (
             statuses(&state, target),
-            ownership_of(Some(&state), target, "load"),
+            ownership_of(Some(&state), &target.into(), "load"),
         );
         let second = cycle(
             &dir,
@@ -2749,7 +2759,7 @@ mod load_ledger_tests {
             state: None,
             load_id: "L1",
             export_name: "orders",
-            target_fqtn: TARGET,
+            target: TARGET.into(),
             warehouse: "bigquery",
             mode: load::plan::LoadMode::Full,
             source_prefix: "gs://b/p/",
@@ -3039,8 +3049,55 @@ mod load_ledger_tests {
                     "{staged:?} [{lost}]: (refusal, writes, ownership) of the load that follows"
                 );
                 assert_eq!(left_in(&dir.path().join("p")), Vec::<String>::new());
-                let loaded = state.loads().loaded_source_run_ids("db.lost_row").unwrap();
+                let loaded = state
+                    .loads()
+                    .loaded_source_run_ids(&"db.lost_row".into())
+                    .unwrap();
                 assert_eq!(loaded.len(), runs.len(), "{staged:?}: {loaded:?}");
+            }
+        }
+    }
+
+    /// The staged runs reach each of two servers with one table name, and a third that holds such a table keeps it.
+    #[test]
+    fn a_second_server_gets_every_staged_run_and_a_third_keeps_its_own_table() {
+        for staged in STAGED {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (mut plan, _) = staged.plan(&dir, &state, "two_servers");
+            plan.load.cleanup_source = false;
+            let load = |id, fake| {
+                let done = staged.load(&dir, &state, &plan, id, fake);
+                (done.exit, done.refusal.unwrap_or_default(), done.writes)
+            };
+            let first = load("L1", fake_one().at("ch-a"));
+            assert_eq!(first.0, None, "{staged:?}: {}", first.1);
+            assert!(!first.2.is_empty(), "{staged:?}: fixture is inert");
+            let second = load("L2", fake_one().at("ch-b"));
+            assert_eq!(
+                second, first,
+                "{staged:?}: what the second server was given"
+            );
+            let held = || {
+                fake_one()
+                    .at("ch-c")
+                    .with_kind("two_servers", load::ObjectKind::Table)
+            };
+            for id in ["L3", "L4"] {
+                let (exit, said, writes) = load(id, held());
+                assert_eq!(
+                    exit,
+                    Some((5, Some("RIVET_LOAD_TARGET_NOT_RIVETS"))),
+                    "{staged:?} {id}: {said}"
+                );
+                assert_eq!(writes, Vec::<String>::new(), "{staged:?} {id}");
+                for part in [
+                    "on the server `ch-a`, `ch-b`",
+                    "not on `ch-c`",
+                    "--to ch-c`",
+                ] {
+                    assert!(said.contains(part), "{staged:?} {id}: {said}");
+                }
             }
         }
     }
@@ -3132,7 +3189,7 @@ mod load_ledger_tests {
                 assert_eq!(done.refusal.is_some(), append_fails, "{staged:?}");
                 let mut held: Vec<String> = state
                     .loads()
-                    .loaded_source_run_ids("db.two_legs")
+                    .loaded_source_run_ids(&"db.two_legs".into())
                     .unwrap()
                     .into_iter()
                     .collect();
@@ -3189,7 +3246,10 @@ mod load_ledger_tests {
             left_in(&dir.path().join("p")),
             ["manifest-r-late.json", "part-r-late.parquet"]
         );
-        let loaded = state.loads().loaded_source_run_ids("db.late_run").unwrap();
+        let loaded = state
+            .loads()
+            .loaded_source_run_ids(&"db.late_run".into())
+            .unwrap();
         assert_eq!(loaded, ["r-1".to_string()].into());
     }
 
@@ -3431,13 +3491,34 @@ mod live_only_decisions {
         assert_eq!(closing_status(&boom, &["run-a".to_string()]), "failed");
     }
 
+    /// While a table's loads name no server, a load on any server holds the lease of them all.
+    #[test]
+    fn loads_that_name_no_server_are_leased_to_one_server_at_a_time() {
+        let state = StateStore::open_in_memory().unwrap();
+        let table = "db.unnamed_lease";
+        let on = |server: &str| crate::state::TargetTable::new(server, table);
+        let busy = |server: &str| take_table_lease(Some(&state), &on(server)).is_err();
+        let held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        assert_eq!((busy("ch-a"), busy("ch-b")), (true, false));
+        drop(held);
+        ctx_for(&state, "L1", table).record_success(&["r1".into()], 1);
+        let held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        assert_eq!((busy("ch-a"), busy("ch-b")), (true, true));
+        drop(held);
+        let mut named = ctx_for(&state, "L2", table);
+        named.target = on("ch-a");
+        named.record_success(&["r1".into()], 1);
+        let _held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        assert!(!busy("ch-b"), "every row names its server now");
+    }
+
     /// A `LoadCtx` over an arbitrary target — the sibling helper in the other test module is pinned to one table, and the ownership question is per-table.
     fn ctx_for<'a>(state: &'a StateStore, load_id: &'a str, target: &'a str) -> LoadCtx<'a> {
         LoadCtx {
             state: Some(state),
             load_id,
             export_name: "orders",
-            target_fqtn: target,
+            target: target.into(),
             warehouse: "bigquery",
             mode: LoadMode::Cdc,
             source_prefix: "gs://b/exports/orders/",
@@ -3468,7 +3549,7 @@ mod live_only_decisions {
 
         ctx.record_writing().unwrap();
         assert!(
-            !state.loads().has_landed_load(target).unwrap(),
+            !state.loads().has_landed_load(&target.into()).unwrap(),
             "a load that never completed consumed no run and owns nothing"
         );
         assert_eq!(
@@ -3481,7 +3562,7 @@ mod live_only_decisions {
         let loads = state.loads().recent_loads(Some(target), 10).unwrap();
         assert_eq!(loads.len(), 1, "the marker was replaced");
         assert_eq!(loads[0].status, "success");
-        assert!(state.loads().has_landed_load(target).unwrap());
+        assert!(state.loads().has_landed_load(&target.into()).unwrap());
     }
 
     /// Neither a refused nor a failed first load makes a foreign table rivet's own; a success does.
@@ -3505,7 +3586,7 @@ mod live_only_decisions {
                 &store,
                 &plan,
                 Some(state),
-                target,
+                &target.into(),
                 false,
                 &crate::load::result::JobJournal::default(),
             )
@@ -3519,7 +3600,7 @@ mod live_only_decisions {
             state: Some(&state),
             load_id: "load-1",
             export_name: "orders",
-            target_fqtn: target,
+            target: target.into(),
             warehouse: "bigquery",
             mode: LoadMode::Full,
             source_prefix: prefix,
@@ -3563,7 +3644,7 @@ mod live_only_decisions {
             state: Some(&state),
             load_id: "load-marker",
             export_name: "orders",
-            target_fqtn: target,
+            target: target.into(),
             warehouse: "bigquery",
             mode: LoadMode::Cdc,
             source_prefix: "gs://b/exports/orders/",
@@ -3577,7 +3658,7 @@ mod live_only_decisions {
             "success",
         );
 
-        let loaded = state.loads().loaded_source_run_ids(target).unwrap();
+        let loaded = state.loads().loaded_source_run_ids(&target.into()).unwrap();
         assert!(
             loaded.contains("run-done"),
             "a terminal run must still be recorded, or every load re-reads it: {loaded:?}"
@@ -3748,8 +3829,8 @@ mod live_only_decisions {
         }
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.busy_{}", std::process::id());
-        let _held = take_table_lease(Some(&state), &key).unwrap();
-        let Err(busy) = take_table_lease(Some(&state), &key) else {
+        let _held = take_table_lease(Some(&state), &key.as_str().into()).unwrap();
+        let Err(busy) = take_table_lease(Some(&state), &key.as_str().into()) else {
             panic!("a held table refuses a second taker");
         };
         assert_eq!(code(busy), (Some("RIVET_LOAD_TABLE_BUSY"), 2));
@@ -3796,7 +3877,7 @@ mod live_only_decisions {
             &store,
             &plan,
             Some(&state),
-            "p.d.orders",
+            &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
         )
@@ -3848,7 +3929,7 @@ mod live_only_decisions {
                 &store,
                 &plan_at(mode, prefix),
                 Some(&state),
-                "p.d.orders",
+                &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
             )
@@ -3901,7 +3982,7 @@ mod live_only_decisions {
             state: Some(&state),
             load_id: "load-0",
             export_name: "orders",
-            target_fqtn: target,
+            target: target.into(),
             warehouse: "bigquery",
             mode: LoadMode::Cdc,
             source_prefix: prefix,
@@ -3916,7 +3997,7 @@ mod live_only_decisions {
             &store,
             &plan,
             Some(&state),
-            target,
+            &target.into(),
             false,
             &crate::load::result::JobJournal::default(),
         )
@@ -4012,7 +4093,7 @@ mod live_only_decisions {
                 &fs_store(&dir),
                 &plan,
                 None,
-                "p.d.orders",
+                &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
             )
@@ -4448,7 +4529,7 @@ mod live_only_decisions {
             &store,
             &plan,
             Some(&state),
-            "p.d.orders",
+            &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
         )
@@ -4473,7 +4554,7 @@ mod live_only_decisions {
             state: Some(&state),
             load_id: "load-1",
             export_name: "orders",
-            target_fqtn: "proj.ds.orders",
+            target: "proj.ds.orders".into(),
             warehouse: "bigquery",
             mode: LoadMode::Cdc,
             source_prefix: prefix,
@@ -4485,7 +4566,7 @@ mod live_only_decisions {
 
         let loaded = state
             .loads()
-            .loaded_source_run_ids("proj.ds.orders")
+            .loaded_source_run_ids(&"proj.ds.orders".into())
             .unwrap();
         assert!(
             loaded.contains("r-done"),

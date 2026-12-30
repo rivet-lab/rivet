@@ -77,7 +77,7 @@ pub mod without_oracle {
     };
     use crate::source::engine_interface::{
         CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes,
-        UnresolvedCapture,
+        SourceLink, UnresolvedCapture,
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
@@ -140,8 +140,7 @@ pub mod without_oracle {
 
         fn resolve_column_grants(
             &self,
-            _url: &str,
-            _tls: Option<&TlsConfig>,
+            _source: SourceLink<'_>,
             _tables: &[String],
             _declared: &HashMap<String, Vec<String>>,
             _capture_instance: Option<&str>,
@@ -155,8 +154,7 @@ pub mod without_oracle {
 
         fn refuse_unmet_cdc_prerequisites(
             &self,
-            _url: &str,
-            _tls: Option<&TlsConfig>,
+            _source: SourceLink<'_>,
             _tables: &[String],
             _drain: DrainMode,
             _capture_instance: Option<&str>,
@@ -193,7 +191,7 @@ pub mod without_oracle {
 
         fn open_change_stream(
             &self,
-            _url: &str,
+            _source: SourceLink<'_>,
             _cfg: &CdcConfig,
             _peek: PeekBound,
         ) -> Result<Box<dyn ChangeStream>> {
@@ -211,8 +209,7 @@ pub mod without_oracle {
 
         fn cdc_baseline_reads(
             &self,
-            _url: &str,
-            _tls: Option<&TlsConfig>,
+            _source: SourceLink<'_>,
             _export: &str,
             _tables: &[String],
             _capture_instance: Option<&str>,
@@ -298,7 +295,12 @@ mod without_oracle_tests {
         let export = &config.exports[0];
         let tables = vec!["t".to_string()];
         let baseline = OracleFeatureMissing
-            .cdc_baseline_reads(URL, None, "e", &tables, None)
+            .cdc_baseline_reads(
+                crate::source::engine_interface::SourceLink::alone(URL, None),
+                "e",
+                &tables,
+                None,
+            )
             .expect("baseline");
         assert!(baseline.is_empty(), "{baseline:?}");
         assert!(OracleFeatureMissing.cdc_slots().is_none());
@@ -360,13 +362,12 @@ mod without_oracle_tests {
     #[test]
     fn a_stored_position_of_an_oracle_source_names_the_missing_feature() {
         let at = crate::source::engine_interface::CdcAnchor {
-            url: URL,
+            source: crate::source::engine_interface::SourceLink::alone(URL, None),
             slot: "s",
             publication: None,
             tables: &[],
             capture_instance: None,
             checkpoint: None,
-            tls: None,
             prior: crate::source::cdc::PriorRun::default(),
             export_args: None,
         };
@@ -528,7 +529,12 @@ mod column_grants_dispatch_tests {
     fn refusal(engine: SourceType, url: &str) -> String {
         let tables = vec!["orders".to_string()];
         let err = crate::engines::of(engine)
-            .resolve_column_grants(url, None, &tables, &HashMap::new(), None)
+            .resolve_column_grants(
+                crate::source::engine_interface::SourceLink::alone(url, None),
+                &tables,
+                &HashMap::new(),
+                None,
+            )
             .expect_err("an unreachable source refuses");
         format!("{err:#}").to_lowercase()
     }
@@ -798,13 +804,12 @@ mod pipeline_answer_tests {
             assert_eq!(e.cdc_slots().is_some(), slots, "{engine:?}");
             if let Some(kept) = e.cdc_slots() {
                 let at = crate::source::engine_interface::CdcAnchor {
-                    url,
+                    source: crate::source::engine_interface::SourceLink::alone(url, None),
                     slot: "s",
                     publication: None,
                     tables: &tables,
                     capture_instance: None,
                     checkpoint: None,
-                    tls: None,
                     prior: Default::default(),
                     export_args: None,
                 };
@@ -852,18 +857,63 @@ mod pipeline_answer_tests {
                 "{engine:?}: {widened:?}"
             );
             let at = crate::source::engine_interface::CdcAnchor {
-                url: dead_url(engine),
+                source: crate::source::engine_interface::SourceLink::alone(dead_url(engine), None),
                 slot: "s",
                 publication: None,
                 tables: &tables,
                 capture_instance: None,
                 checkpoint: None,
-                tls: None,
                 prior: Default::default(),
                 export_args: None,
             };
-            let alters = e.logged_alters(&at, crate::sql::TableName::written("orders"));
+            let table = crate::sql::TableName::written("orders");
+            let alters = e.logged_alters(&at, table);
             assert!(alters.is_ok_and(|a| a.is_empty()), "{engine:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let saved = dir.path().join("o.ckpt");
+            std::fs::write(&saved, r#"{"file":"binlog.000001","pos":4}"#).unwrap();
+            let at = crate::source::engine_interface::CdcAnchor {
+                checkpoint: Some(&saved),
+                ..at
+            };
+            let reads_the_log = match engine {
+                SourceType::Mysql => true,
+                SourceType::Oracle => cfg!(feature = "oracle"),
+                SourceType::Postgres | SourceType::Mssql | SourceType::Mongo => false,
+            };
+            let alters = e.logged_alters(&at, table);
+            assert_eq!(alters.is_err(), reads_the_log, "{engine:?}");
+        }
+    }
+
+    /// The prerequisites and the anchor of a stream are asked of the server, so every engine fails on a dead one.
+    #[test]
+    fn each_engine_asks_its_server_before_a_stream_starts() {
+        let tables = vec!["orders".to_string()];
+        for engine in SourceType::ALL {
+            let e = crate::engines::of(engine);
+            let source = crate::source::engine_interface::SourceLink::alone(dead_url(engine), None);
+            let refused = e.refuse_unmet_cdc_prerequisites(
+                source,
+                &tables,
+                crate::source::cdc::DrainMode::from_until_current(true),
+                Some("dbo_orders"),
+                false,
+            );
+            assert!(refused.is_err(), "{engine:?}");
+            let dir = tempfile::tempdir().unwrap();
+            let checkpoint = dir.path().join("o.ckpt");
+            let anchored = e.ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
+                source,
+                slot: "s",
+                publication: None,
+                tables: &tables,
+                capture_instance: Some("dbo_orders"),
+                checkpoint: Some(&checkpoint),
+                prior: Default::default(),
+                export_args: None,
+            });
+            assert!(anchored.is_err(), "{engine:?}");
         }
     }
 
@@ -874,8 +924,18 @@ mod pipeline_answer_tests {
         for engine in SourceType::ALL {
             let e = crate::engines::of(engine);
             let url = dead_url(engine);
-            let plain = e.cdc_baseline_reads(url, None, "o", &tables, None);
-            let named = e.cdc_baseline_reads(url, None, "o", &tables, Some("dbo_orders"));
+            let plain = e.cdc_baseline_reads(
+                crate::source::engine_interface::SourceLink::alone(url, None),
+                "o",
+                &tables,
+                None,
+            );
+            let named = e.cdc_baseline_reads(
+                crate::source::engine_interface::SourceLink::alone(url, None),
+                "o",
+                &tables,
+                Some("dbo_orders"),
+            );
             let (plain_dials, named_dials) = match engine {
                 SourceType::Mysql => (true, true),
                 SourceType::Mssql => (false, true),

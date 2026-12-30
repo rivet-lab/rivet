@@ -124,6 +124,7 @@ leaf_table! {
     StateReset => "state reset", Role::StateWrite;
     StateAccept => "state accept", Role::StateWrite;
     StateMoveSlot => "state move-slot", Role::StateWrite;
+    StateMoveTarget => "state move-target", Role::StateWrite;
     StateFiles => "state files", Role::Report;
     StateResetChunks => "state reset-chunks", Role::StateWrite;
     StateChunks => "state chunks", Role::Report;
@@ -162,6 +163,7 @@ impl Commands {
                 StateAction::Reset { .. } => Leaf::StateReset,
                 StateAction::Accept { .. } => Leaf::StateAccept,
                 StateAction::MoveSlot { .. } => Leaf::StateMoveSlot,
+                StateAction::MoveTarget { .. } => Leaf::StateMoveTarget,
                 StateAction::Files { .. } => Leaf::StateFiles,
                 StateAction::ResetChunks { .. } => Leaf::StateResetChunks,
                 StateAction::Chunks { .. } => Leaf::StateChunks,

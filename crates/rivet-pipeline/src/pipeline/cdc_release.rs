@@ -4,7 +4,9 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::Position;
-use crate::source::engine_interface::{CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove};
+use crate::source::engine_interface::{
+    CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove, SourceLink,
+};
 use crate::state::{ProgressKey, RunScope, StateStore};
 
 use crate::pipeline::summary::RunSummary;
@@ -22,9 +24,9 @@ pub(super) trait SlotServer: SlotProbe {
 }
 
 /// The connection the run already holds, asked about the slot.
-struct HeldConnection<'a, 'b>(std::cell::RefCell<&'a mut (dyn Source + 'b)>);
+struct HeldConnection<'a>(std::cell::RefCell<&'a mut dyn Source>);
 
-impl SlotProbe for HeldConnection<'_, '_> {
+impl SlotProbe for HeldConnection<'_> {
     fn exists(&self, slot: &str) -> Result<bool> {
         self.0.borrow_mut().replication_slot_exists(slot)
     }
@@ -80,13 +82,12 @@ impl<'a> EngineSlots<'a> {
         tables: &[String],
     ) -> Result<SlotMove> {
         self.slots.move_to_new_plugin(&CdcAnchor {
-            url: self.url(),
+            source: SourceLink::alone(self.url(), self.tls),
             slot,
             publication,
             tables,
             capture_instance: None,
             checkpoint: None,
-            tls: self.tls,
             prior: Default::default(),
             export_args: None,
         })

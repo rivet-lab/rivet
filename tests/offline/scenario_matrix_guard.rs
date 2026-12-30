@@ -250,10 +250,7 @@ fn switches(matrix: Matrix) -> Vec<serde_json::Value> {
         return Vec::new();
     }
     let row = |s: Switch| {
-        let kind = format!(
-            "Switch::between(ModeClass::{:?}, ModeClass::{:?})",
-            s.from, s.to
-        );
+        let kind = format!("Switch::between(Class::{:?}, Class::{:?})", s.from, s.to);
         let engines = s.engines();
         transition_row(
             (&s.row_id(), &s.what()),

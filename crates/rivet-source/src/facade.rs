@@ -103,8 +103,9 @@ pub mod source {
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
-            CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, NoKeyTypes,
-            RecordedKeyTypes, ReplacedTable, SlotMove, UnresolvedCapture,
+            CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, KeptConnections,
+            NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove, SourceLink,
+            UnresolvedCapture,
         };
     }
     pub mod init {

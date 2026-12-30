@@ -20,6 +20,50 @@ use crate::types::UnreadTypes;
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
 
+/// The connections a run keeps to its one source, lent to whoever asks it something.
+pub trait KeptConnections: Sync {
+    /// A kept connection that still answers; the asker opens one of its own on `None`.
+    fn take(&self) -> Option<Box<dyn Source>>;
+
+    /// Keep `src`, which answered everything it was asked, for the next question of the run.
+    fn give(&self, src: Box<dyn Source>);
+
+    /// The asker reads now, maybe for hours, and asks nothing more: what no other export waits for is closed.
+    fn asked_all(&self);
+}
+
+/// What a question asked outside a run finds: no connection is kept.
+#[derive(Debug, Clone, Copy)]
+pub struct NothingKept;
+
+impl KeptConnections for NothingKept {
+    fn take(&self) -> Option<Box<dyn Source>> {
+        None
+    }
+
+    fn give(&self, src: Box<dyn Source>) {
+        drop(src);
+    }
+
+    fn asked_all(&self) {}
+}
+
+/// The source a question is asked of: its resolved address and the connections the run keeps to it.
+#[derive(Clone, Copy)]
+pub struct SourceLink<'a> {
+    pub url: &'a str,
+    pub tls: Option<&'a TlsConfig>,
+    pub kept: &'a dyn KeptConnections,
+}
+
+impl<'a> SourceLink<'a> {
+    /// The source at the resolved `url`, asked outside a run.
+    pub fn alone(url: &'a str, tls: Option<&'a TlsConfig>) -> Self {
+        let kept = &NothingKept;
+        Self { url, tls, kept }
+    }
+}
+
 /// The engine assembly the bin hands to shared code as a value (ADR-0044 rule 7).
 #[derive(Debug, Clone, Copy)]
 pub struct Engines {
@@ -69,8 +113,7 @@ pub trait EngineInterface: Sync {
     /// The account's readable columns of each table, read once from the engine that enforces `columns_from: grants`.
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         declared: &HashMap<String, Vec<String>>,
         capture_instance: Option<&str>,
@@ -82,8 +125,7 @@ pub trait EngineInterface: Sync {
     /// Refuse a source the capture open would refuse, before the anchor or any snapshot part is written.
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         drain: DrainMode,
         capture_instance: Option<&str>,
@@ -109,10 +151,10 @@ pub trait EngineInterface: Sync {
     /// What this engine's change stream does to a captured cell before it is built.
     fn cdc_cell_rules(&self) -> &'static CellRules;
 
-    /// This engine's change stream for `cfg` at the resolved `url`, after the shared open checks passed.
+    /// This engine's change stream for `cfg` read from `source`, after the shared open checks passed.
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>>;
@@ -128,8 +170,7 @@ pub trait EngineInterface: Sync {
     /// The relation each captured table's baseline snapshot reads, by table; a table the map leaves out reads its own name.
     fn cdc_baseline_reads(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         export: &str,
         tables: &[String],
         capture_instance: Option<&str>,
@@ -208,7 +249,7 @@ impl RecordedKeyTypes for NoKeyTypes {
 
 /// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
 pub struct CdcAnchor<'a> {
-    pub url: &'a str,
+    pub source: SourceLink<'a>,
     pub slot: &'a str,
     /// The PostgreSQL publication the slot is read through; `None` is the slot's name.
     pub publication: Option<&'a str>,
@@ -216,7 +257,6 @@ pub struct CdcAnchor<'a> {
     pub tables: &'a [String],
     pub capture_instance: Option<&'a str>,
     pub checkpoint: Option<&'a Path>,
-    pub tls: Option<&'a TlsConfig>,
     pub prior: PriorRun,
     /// See [`crate::source::cdc::CdcOpts::export_args`].
     pub export_args: Option<&'a str>,
@@ -337,8 +377,7 @@ impl EngineInterface for ReadsNothing {
 
     fn resolve_column_grants(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
         _declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
@@ -354,8 +393,7 @@ impl EngineInterface for ReadsNothing {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
         _drain: DrainMode,
         _capture_instance: Option<&str>,
@@ -398,7 +436,7 @@ impl EngineInterface for ReadsNothing {
 
     fn open_change_stream(
         &self,
-        _url: &str,
+        _source: SourceLink<'_>,
         _cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
@@ -418,8 +456,7 @@ impl EngineInterface for ReadsNothing {
 
     fn cdc_baseline_reads(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _export: &str,
         _tables: &[String],
         _capture_instance: Option<&str>,

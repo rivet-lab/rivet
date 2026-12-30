@@ -32,6 +32,13 @@ impl Account {
         })
     }
 
+    /// The identifier in the one spelling its host has.
+    pub(crate) fn name(&self) -> &str {
+        self.host
+            .strip_suffix(SNOWFLAKE_HOST_SUFFIX)
+            .unwrap_or(&self.host)
+    }
+
     pub fn endpoint(&self) -> String {
         format!("https://{}", self.host)
     }

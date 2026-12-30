@@ -100,6 +100,10 @@ const SUBCOMMAND_EXEMPT: &[(&str, &str)] = &[
         "reads or edits the state store; reads no source",
     ),
     (
+        "state move-target",
+        "reads or edits the state store; reads no source",
+    ),
+    (
         "state copy",
         "reads or edits the state store; reads no source",
     ),

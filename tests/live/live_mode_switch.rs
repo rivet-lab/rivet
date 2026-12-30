@@ -4,7 +4,7 @@ use crate::common::need::*;
 use crate::common::*;
 use rivet::config::SourceType;
 use rivet::error::codes;
-use rivet::pipeline::for_tests::{ModeClass, VerdictKind};
+use rivet::pipeline::for_tests::{ModeClass as Class, VerdictKind};
 use rivet_scenarios::transition::{Outcome, Resumed, Switch, classes, resumed};
 use std::ops::RangeInclusive;
 
@@ -38,12 +38,12 @@ impl Export {
     }
 
     /// Edit the config so that the export is of `class`.
-    fn become_class(&mut self, class: ModeClass) {
+    fn become_class(&mut self, class: Class) {
         let key = self.scn.pk();
         let by_key = format!("chunk_by_key: {key}");
         let paged = [by_key.as_str(), "chunk_size: 4"];
         let cursor = format!("cursor_column: {key}");
-        let stream = if class == ModeClass::Cdc {
+        let stream = if class == Class::Cdc {
             self.stream.clone()
         } else {
             Vec::new()
@@ -51,21 +51,21 @@ impl Export {
         let document = self.kind == SourceType::Mongo;
         self.scn.rig.take_cdc_lines();
         self.scn.rig.rebuilt(|rig| match class {
-            ModeClass::Snapshot => rig.without_mongo_options().restage("full", &[]),
-            ModeClass::UncheckpointedPaging => rig.restage("chunked", &paged),
-            ModeClass::CheckpointedPaging => {
+            Class::Snapshot => rig.without_mongo_options().restage("full", &[]),
+            Class::UncheckpointedPaging => rig.restage("chunked", &paged),
+            Class::CheckpointedPaging => {
                 rig.restage("chunked", &[paged[0], paged[1], "chunk_checkpoint: true"])
             }
-            ModeClass::Cursor if document => {
+            Class::Cursor if document => {
                 rig.mongo("page_size: 4, resume: true").restage("full", &[])
             }
-            ModeClass::Cursor => rig.restage("incremental", &[cursor.as_str()]),
-            ModeClass::Cdc => stream
+            Class::Cursor => rig.restage("incremental", &[cursor.as_str()]),
+            Class::Cdc => stream
                 .iter()
                 .fold(rig.without_mongo_options().restage("cdc", &[]), |r, l| {
                     r.cdc(l)
                 }),
-            ModeClass::SplitUnit => unreachable!("no config names a unit of a split plan"),
+            Class::SplitUnit => unreachable!("no config names a unit of a split plan"),
         });
     }
 
@@ -103,8 +103,8 @@ impl Export {
     }
 
     /// A finished run of `class` over the ids 1..=10, and for a stream a second one that delivers 11; the ids delivered.
-    fn finished(&mut self, class: ModeClass) -> Vec<i64> {
-        if class != ModeClass::Cdc {
+    fn finished(&mut self, class: Class) -> Vec<i64> {
+        if class != Class::Cdc {
             self.scn.rig.run_ok();
             return self.added();
         }
@@ -155,7 +155,7 @@ fn a_switch_of_mode_class(kind: SourceType, switch: Switch) {
             export.own_prefix();
             export.stream();
             let first = export.added();
-            if switch.to == ModeClass::Cdc {
+            if switch.to == Class::Cdc {
                 export.streams_on(14);
             } else {
                 assert_eq!(first, Vec::from_iter(1..=13), "over its own prefix");
@@ -165,14 +165,13 @@ fn a_switch_of_mode_class(kind: SourceType, switch: Switch) {
 }
 
 /// The kill that leaves a run of `class` in the middle of its delivery.
-fn mid_run(class: ModeClass) -> &'static str {
+fn mid_run(class: Class) -> &'static str {
     match class {
-        ModeClass::Cdc => "cdc_before_manifest",
-        ModeClass::CheckpointedPaging => "after_keyset_page:0",
-        ModeClass::Snapshot
-        | ModeClass::UncheckpointedPaging
-        | ModeClass::Cursor
-        | ModeClass::SplitUnit => "after_file_write",
+        Class::Cdc => "cdc_before_manifest",
+        Class::CheckpointedPaging => "after_keyset_page:0",
+        Class::Snapshot | Class::UncheckpointedPaging | Class::Cursor | Class::SplitUnit => {
+            "after_file_write"
+        }
     }
 }
 
@@ -186,14 +185,10 @@ fn edit_manifest(path: &std::path::Path, edit: impl FnOnce(&mut serde_json::Valu
 
 impl Export {
     /// Leave the prefix of an export of `class` in the state `verdict` names; the ids delivered on the way.
-    fn leave(&mut self, verdict: VerdictKind, class: ModeClass) -> Vec<i64> {
+    fn leave(&mut self, verdict: VerdictKind, class: Class) -> Vec<i64> {
         let dir = self.dest.path().to_path_buf();
         let manifest = dir.join("manifest.json");
-        let other = if class == ModeClass::Cdc {
-            "batch"
-        } else {
-            "cdc"
-        };
+        let other = if class == Class::Cdc { "batch" } else { "cdc" };
         let first = match verdict {
             VerdictKind::Absent | VerdictKind::Untracked => vec![],
             VerdictKind::Partial => self.killed(class),
@@ -228,8 +223,8 @@ impl Export {
     }
 
     /// A run of `class` killed in the middle of its delivery, a stream's over row 11; the ids it left.
-    fn killed(&mut self, class: ModeClass) -> Vec<i64> {
-        if class == ModeClass::Cdc {
+    fn killed(&mut self, class: Class) -> Vec<i64> {
+        if class == Class::Cdc {
             self.stream();
             self.added();
             self.insert(11..=11);
@@ -244,8 +239,8 @@ impl Export {
     }
 
     /// A stream that has read row 1..=11 once and finds a change of each; nothing for another class.
-    fn only_changes(&mut self, class: ModeClass) -> Vec<i64> {
-        if class == ModeClass::Cdc {
+    fn only_changes(&mut self, class: Class) -> Vec<i64> {
+        if class == Class::Cdc {
             self.finished(class);
             (1..=11).for_each(|id| self.scn.update(id));
         }
@@ -266,12 +261,12 @@ fn a_resume_over(kind: SourceType, verdict: VerdictKind) {
 }
 
 /// `run --resume` of one `class`: refused twice, or a delivery of exactly what [`resumed`] says.
-fn a_resume_of(kind: SourceType, verdict: VerdictKind, class: ModeClass) {
+fn a_resume_of(kind: SourceType, verdict: VerdictKind, class: Class) {
     let mut export = Export::new(kind);
     export.become_class(class);
     let first = export.leave(verdict, class);
-    export.insert(if class == ModeClass::Cdc { 12 } else { 11 }..=13);
-    let stream = class == ModeClass::Cdc;
+    export.insert(if class == Class::Cdc { 12 } else { 11 }..=13);
+    let stream = class == Class::Cdc;
     let want = resumed(kind, verdict, class);
     if let Resumed::Refused(code, exit) = want {
         return export.refuses_twice(&["run", "--resume"], Refused::by_code(code, exit));
@@ -318,7 +313,7 @@ fn switch_snapshot_to_checkpointed_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Snapshot, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::CheckpointedPaging),
     )
 }
 
@@ -328,7 +323,7 @@ fn switch_snapshot_to_checkpointed_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Snapshot, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::CheckpointedPaging),
     )
 }
 
@@ -338,7 +333,7 @@ fn switch_snapshot_to_checkpointed_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Snapshot, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::CheckpointedPaging),
     )
 }
 
@@ -349,7 +344,7 @@ fn switch_snapshot_to_checkpointed_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Snapshot, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::CheckpointedPaging),
     )
 }
 
@@ -359,7 +354,7 @@ fn switch_snapshot_to_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Snapshot, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::UncheckpointedPaging),
     )
 }
 
@@ -369,7 +364,7 @@ fn switch_snapshot_to_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Snapshot, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::UncheckpointedPaging),
     )
 }
 
@@ -379,7 +374,7 @@ fn switch_snapshot_to_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Snapshot, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::UncheckpointedPaging),
     )
 }
 
@@ -390,7 +385,7 @@ fn switch_snapshot_to_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Snapshot, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Snapshot, Class::UncheckpointedPaging),
     )
 }
 
@@ -400,7 +395,7 @@ fn switch_snapshot_to_cdc_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Snapshot, ModeClass::Cdc),
+        Switch::between(Class::Snapshot, Class::Cdc),
     )
 }
 
@@ -410,7 +405,7 @@ fn switch_snapshot_to_cdc_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Snapshot, ModeClass::Cdc),
+        Switch::between(Class::Snapshot, Class::Cdc),
     )
 }
 
@@ -420,7 +415,7 @@ fn switch_snapshot_to_cdc_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Snapshot, ModeClass::Cdc),
+        Switch::between(Class::Snapshot, Class::Cdc),
     )
 }
 
@@ -431,7 +426,7 @@ fn switch_snapshot_to_cdc_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Snapshot, ModeClass::Cdc),
+        Switch::between(Class::Snapshot, Class::Cdc),
     )
 }
 
@@ -441,7 +436,7 @@ fn switch_snapshot_to_cdc_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_switch_of_mode_class(
         SourceType::Mongo,
-        Switch::between(ModeClass::Snapshot, ModeClass::Cdc),
+        Switch::between(Class::Snapshot, Class::Cdc),
     )
 }
 
@@ -451,7 +446,7 @@ fn switch_checkpointed_paging_to_snapshot_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::CheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -461,7 +456,7 @@ fn switch_checkpointed_paging_to_snapshot_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::CheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -471,7 +466,7 @@ fn switch_checkpointed_paging_to_snapshot_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::CheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -482,7 +477,7 @@ fn switch_checkpointed_paging_to_snapshot_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::CheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -492,10 +487,7 @@ fn switch_checkpointed_paging_to_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(
-            ModeClass::CheckpointedPaging,
-            ModeClass::UncheckpointedPaging,
-        ),
+        Switch::between(Class::CheckpointedPaging, Class::UncheckpointedPaging),
     )
 }
 
@@ -505,10 +497,7 @@ fn switch_checkpointed_paging_to_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(
-            ModeClass::CheckpointedPaging,
-            ModeClass::UncheckpointedPaging,
-        ),
+        Switch::between(Class::CheckpointedPaging, Class::UncheckpointedPaging),
     )
 }
 
@@ -518,10 +507,7 @@ fn switch_checkpointed_paging_to_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(
-            ModeClass::CheckpointedPaging,
-            ModeClass::UncheckpointedPaging,
-        ),
+        Switch::between(Class::CheckpointedPaging, Class::UncheckpointedPaging),
     )
 }
 
@@ -532,10 +518,7 @@ fn switch_checkpointed_paging_to_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(
-            ModeClass::CheckpointedPaging,
-            ModeClass::UncheckpointedPaging,
-        ),
+        Switch::between(Class::CheckpointedPaging, Class::UncheckpointedPaging),
     )
 }
 
@@ -545,7 +528,7 @@ fn switch_checkpointed_paging_to_cdc_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::CheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -555,7 +538,7 @@ fn switch_checkpointed_paging_to_cdc_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::CheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -565,7 +548,7 @@ fn switch_checkpointed_paging_to_cdc_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::CheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -576,7 +559,7 @@ fn switch_checkpointed_paging_to_cdc_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::CheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::CheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -586,7 +569,7 @@ fn switch_paging_to_snapshot_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::UncheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -596,7 +579,7 @@ fn switch_paging_to_snapshot_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::UncheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -606,7 +589,7 @@ fn switch_paging_to_snapshot_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::UncheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -617,7 +600,7 @@ fn switch_paging_to_snapshot_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Snapshot),
+        Switch::between(Class::UncheckpointedPaging, Class::Snapshot),
     )
 }
 
@@ -627,10 +610,7 @@ fn switch_paging_to_checkpointed_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(
-            ModeClass::UncheckpointedPaging,
-            ModeClass::CheckpointedPaging,
-        ),
+        Switch::between(Class::UncheckpointedPaging, Class::CheckpointedPaging),
     )
 }
 
@@ -640,10 +620,7 @@ fn switch_paging_to_checkpointed_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(
-            ModeClass::UncheckpointedPaging,
-            ModeClass::CheckpointedPaging,
-        ),
+        Switch::between(Class::UncheckpointedPaging, Class::CheckpointedPaging),
     )
 }
 
@@ -653,10 +630,7 @@ fn switch_paging_to_checkpointed_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(
-            ModeClass::UncheckpointedPaging,
-            ModeClass::CheckpointedPaging,
-        ),
+        Switch::between(Class::UncheckpointedPaging, Class::CheckpointedPaging),
     )
 }
 
@@ -667,10 +641,7 @@ fn switch_paging_to_checkpointed_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(
-            ModeClass::UncheckpointedPaging,
-            ModeClass::CheckpointedPaging,
-        ),
+        Switch::between(Class::UncheckpointedPaging, Class::CheckpointedPaging),
     )
 }
 
@@ -680,7 +651,7 @@ fn switch_paging_to_cdc_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::UncheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -690,7 +661,7 @@ fn switch_paging_to_cdc_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::UncheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -700,7 +671,7 @@ fn switch_paging_to_cdc_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::UncheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -711,7 +682,7 @@ fn switch_paging_to_cdc_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::UncheckpointedPaging, ModeClass::Cdc),
+        Switch::between(Class::UncheckpointedPaging, Class::Cdc),
     )
 }
 
@@ -721,7 +692,7 @@ fn switch_cursor_to_snapshot_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cursor, ModeClass::Snapshot),
+        Switch::between(Class::Cursor, Class::Snapshot),
     )
 }
 
@@ -731,7 +702,7 @@ fn switch_cursor_to_snapshot_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cursor, ModeClass::Snapshot),
+        Switch::between(Class::Cursor, Class::Snapshot),
     )
 }
 
@@ -741,7 +712,7 @@ fn switch_cursor_to_snapshot_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cursor, ModeClass::Snapshot),
+        Switch::between(Class::Cursor, Class::Snapshot),
     )
 }
 
@@ -752,7 +723,7 @@ fn switch_cursor_to_snapshot_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cursor, ModeClass::Snapshot),
+        Switch::between(Class::Cursor, Class::Snapshot),
     )
 }
 
@@ -762,7 +733,7 @@ fn switch_cursor_to_snapshot_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_switch_of_mode_class(
         SourceType::Mongo,
-        Switch::between(ModeClass::Cursor, ModeClass::Snapshot),
+        Switch::between(Class::Cursor, Class::Snapshot),
     )
 }
 
@@ -772,7 +743,7 @@ fn switch_cursor_to_checkpointed_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cursor, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cursor, Class::CheckpointedPaging),
     )
 }
 
@@ -782,7 +753,7 @@ fn switch_cursor_to_checkpointed_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cursor, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cursor, Class::CheckpointedPaging),
     )
 }
 
@@ -792,7 +763,7 @@ fn switch_cursor_to_checkpointed_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cursor, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cursor, Class::CheckpointedPaging),
     )
 }
 
@@ -803,7 +774,7 @@ fn switch_cursor_to_checkpointed_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cursor, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cursor, Class::CheckpointedPaging),
     )
 }
 
@@ -813,7 +784,7 @@ fn switch_cursor_to_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cursor, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cursor, Class::UncheckpointedPaging),
     )
 }
 
@@ -823,7 +794,7 @@ fn switch_cursor_to_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cursor, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cursor, Class::UncheckpointedPaging),
     )
 }
 
@@ -833,7 +804,7 @@ fn switch_cursor_to_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cursor, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cursor, Class::UncheckpointedPaging),
     )
 }
 
@@ -844,7 +815,7 @@ fn switch_cursor_to_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cursor, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cursor, Class::UncheckpointedPaging),
     )
 }
 
@@ -854,7 +825,7 @@ fn switch_cursor_to_cdc_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cursor, ModeClass::Cdc),
+        Switch::between(Class::Cursor, Class::Cdc),
     )
 }
 
@@ -864,7 +835,7 @@ fn switch_cursor_to_cdc_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cursor, ModeClass::Cdc),
+        Switch::between(Class::Cursor, Class::Cdc),
     )
 }
 
@@ -874,7 +845,7 @@ fn switch_cursor_to_cdc_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cursor, ModeClass::Cdc),
+        Switch::between(Class::Cursor, Class::Cdc),
     )
 }
 
@@ -885,7 +856,7 @@ fn switch_cursor_to_cdc_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cursor, ModeClass::Cdc),
+        Switch::between(Class::Cursor, Class::Cdc),
     )
 }
 
@@ -895,7 +866,7 @@ fn switch_cursor_to_cdc_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_switch_of_mode_class(
         SourceType::Mongo,
-        Switch::between(ModeClass::Cursor, ModeClass::Cdc),
+        Switch::between(Class::Cursor, Class::Cdc),
     )
 }
 
@@ -905,7 +876,7 @@ fn switch_cdc_to_snapshot_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cdc, ModeClass::Snapshot),
+        Switch::between(Class::Cdc, Class::Snapshot),
     )
 }
 
@@ -915,7 +886,7 @@ fn switch_cdc_to_snapshot_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cdc, ModeClass::Snapshot),
+        Switch::between(Class::Cdc, Class::Snapshot),
     )
 }
 
@@ -925,7 +896,7 @@ fn switch_cdc_to_snapshot_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cdc, ModeClass::Snapshot),
+        Switch::between(Class::Cdc, Class::Snapshot),
     )
 }
 
@@ -936,7 +907,7 @@ fn switch_cdc_to_snapshot_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cdc, ModeClass::Snapshot),
+        Switch::between(Class::Cdc, Class::Snapshot),
     )
 }
 
@@ -946,7 +917,7 @@ fn switch_cdc_to_snapshot_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_switch_of_mode_class(
         SourceType::Mongo,
-        Switch::between(ModeClass::Cdc, ModeClass::Snapshot),
+        Switch::between(Class::Cdc, Class::Snapshot),
     )
 }
 
@@ -956,7 +927,7 @@ fn switch_cdc_to_checkpointed_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cdc, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cdc, Class::CheckpointedPaging),
     )
 }
 
@@ -966,7 +937,7 @@ fn switch_cdc_to_checkpointed_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cdc, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cdc, Class::CheckpointedPaging),
     )
 }
 
@@ -976,7 +947,7 @@ fn switch_cdc_to_checkpointed_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cdc, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cdc, Class::CheckpointedPaging),
     )
 }
 
@@ -987,7 +958,7 @@ fn switch_cdc_to_checkpointed_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cdc, ModeClass::CheckpointedPaging),
+        Switch::between(Class::Cdc, Class::CheckpointedPaging),
     )
 }
 
@@ -997,7 +968,7 @@ fn switch_cdc_to_paging_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cdc, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cdc, Class::UncheckpointedPaging),
     )
 }
 
@@ -1007,7 +978,7 @@ fn switch_cdc_to_paging_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cdc, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cdc, Class::UncheckpointedPaging),
     )
 }
 
@@ -1017,7 +988,7 @@ fn switch_cdc_to_paging_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cdc, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cdc, Class::UncheckpointedPaging),
     )
 }
 
@@ -1028,7 +999,7 @@ fn switch_cdc_to_paging_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cdc, ModeClass::UncheckpointedPaging),
+        Switch::between(Class::Cdc, Class::UncheckpointedPaging),
     )
 }
 
@@ -1038,7 +1009,7 @@ fn switch_cdc_to_cursor_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_switch_of_mode_class(
         SourceType::Postgres,
-        Switch::between(ModeClass::Cdc, ModeClass::Cursor),
+        Switch::between(Class::Cdc, Class::Cursor),
     )
 }
 
@@ -1048,7 +1019,7 @@ fn switch_cdc_to_cursor_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_switch_of_mode_class(
         SourceType::Mysql,
-        Switch::between(ModeClass::Cdc, ModeClass::Cursor),
+        Switch::between(Class::Cdc, Class::Cursor),
     )
 }
 
@@ -1058,7 +1029,7 @@ fn switch_cdc_to_cursor_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_switch_of_mode_class(
         SourceType::Mssql,
-        Switch::between(ModeClass::Cdc, ModeClass::Cursor),
+        Switch::between(Class::Cdc, Class::Cursor),
     )
 }
 
@@ -1069,7 +1040,7 @@ fn switch_cdc_to_cursor_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_switch_of_mode_class(
         SourceType::Oracle,
-        Switch::between(ModeClass::Cdc, ModeClass::Cursor),
+        Switch::between(Class::Cdc, Class::Cursor),
     )
 }
 
@@ -1079,7 +1050,7 @@ fn switch_cdc_to_cursor_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_switch_of_mode_class(
         SourceType::Mongo,
-        Switch::between(ModeClass::Cdc, ModeClass::Cursor),
+        Switch::between(Class::Cdc, Class::Cursor),
     )
 }
 

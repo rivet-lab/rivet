@@ -142,56 +142,46 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
     }
 }
 
+/// Three SQL Server streams that run in turn, their first run with baselines and the run after it, open two connections: the metadata one and the one that asks and reads.
 #[test]
-#[ignore = "live+exclusive: requires mssql-cdc with SQL Server Agent; counts server-wide logins"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sql_server_cdc_run_opens_at_most_two_source_connections() {
-    if not_exclusive() {
-        return;
-    }
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let logins = || {
-        mssql_cdc_query_i64(
-            "SELECT CAST(cntr_value AS INT) FROM sys.dm_os_performance_counters \
-             WHERE counter_name = 'Logins/sec'",
+    let held = ["turn_a", "turn_b", "turn_c"].map(|name| {
+        let table = unique_name(name);
+        let ci = format!("dbo_{table}");
+        mssql_cdc_exec(&format!(
+            "SELECT * INTO dbo.{table} FROM (VALUES (1, 10), (2, 20)) s(id, v)"
+        ));
+        enable_cdc(&table, &ci);
+        MssqlCdcTable { table, ci }
+    });
+    let (rig, forward) = held[1..]
+        .iter()
+        .fold(
+            Rig::mssql_cdc(&held[0].table, &held[0].ci).cdc_line("initial: snapshot"),
+            |rig, t| {
+                let instance = format!("capture_instance: {}", t.ci);
+                rig.also_cdc_export(&t.table, &t.table, &["initial: snapshot", &instance])
+            },
         )
-    };
-    let table = unique_name("rivet_cdc_conns");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-    let rig = Rig::mssql_cdc(&table, &ci).no_oracle(COUNTED);
+        .behind_a_forward();
     rig.run_ok();
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1, 10)"));
-    wait_for_capture(&ci, 1);
-    // Each probe logs in once itself: measure that, then subtract it.
-    let probe = {
-        let a = logins();
-        logins() - a
-    };
-    let before = logins();
-    let out = rig.run_and_read();
-    let first = logins() - before - probe;
-    let opened = first.min(fewest(|| {
-        let before = logins();
-        rig.run_ok();
-        logins() - before - probe
-    }));
-    assert_eq!(
-        out.iter().map(|b| b.num_rows()).sum::<usize>(),
-        1,
-        "fixture: the run captured the change"
-    );
-    assert!(
-        opened <= 2,
-        "a bounded CDC run opened {opened} SQL Server logins; it needs metadata + change table"
-    );
+    assert_eq!(forward.accepted(), 2, "the first run with its baselines");
+    for t in &held {
+        mssql_cdc_exec(&insert_into(&format!("dbo.{}", t.table), "id, v", "3, 30"));
+        wait_for_capture(&t.ci, 1);
+    }
+    rig.run_ok();
+    assert_eq!(forward.accepted(), 4, "the run after it");
+    for (t, dir) in held.iter().zip([
+        rig.out_dir(),
+        rig.out_dir_for(&held[1].table),
+        rig.out_dir_for(&held[2].table),
+    ]) {
+        assert_eq!(dir_parquet_ids(&dir.join("snapshot")), [1, 2]);
+        assert_eq!(cdc_id_ops(&dir), [(3, "insert".to_string())], "{}", t.table);
+    }
 }
 
 /// The keyset export `rivet init --mode chunked` writes: its planner probe must reuse the metadata connection.

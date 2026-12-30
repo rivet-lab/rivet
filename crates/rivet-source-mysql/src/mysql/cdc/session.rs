@@ -553,8 +553,7 @@ mod tests {
         ]);
         let refused = crate::mysql::MysqlEngine
             .refuse_unmet_cdc_prerequisites(
-                &denied,
-                None,
+                crate::source::engine_interface::SourceLink::alone(&denied, None),
                 &[],
                 DrainMode::BoundedAtOpen,
                 None,

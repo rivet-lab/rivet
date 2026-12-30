@@ -13,7 +13,8 @@ use crate::source::cdc::{
     resolve_checkpoint, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, UnresolvedCapture,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, SourceLink,
+    UnresolvedCapture,
 };
 use crate::source::mongo;
 use crate::source::mongo::cdc;
@@ -55,12 +56,12 @@ impl EngineInterface for MongoEngine {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         _declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
+        let SourceLink { url, tls, .. } = source;
         column_grants::resolve_for_tables(url, tls, tables).map(std::sync::Arc::new)
     }
 
@@ -70,13 +71,13 @@ impl EngineInterface for MongoEngine {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         _drain: DrainMode,
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
+        let SourceLink { url, tls, .. } = source;
         crate::source::mongo::cdc::refuse_an_unreadable_log(url, tls)?;
         if columns_from_grants {
             column_grants::resolve_for_tables(url, tls, tables).map(|_| ())
@@ -87,7 +88,7 @@ impl EngineInterface for MongoEngine {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt)
+            cdc::pin_checkpoint_at_current(anchor.source.url, anchor.source.tls, ckpt)
         })
     }
 
@@ -97,7 +98,7 @@ impl EngineInterface for MongoEngine {
             .map(|ckpt| resumes_from(SourceType::Mongo, ckpt, at.prior))
             .transpose()?
             .flatten();
-        cdc::refuse_absent_captures(at.url, at.tls, at.tables, resumed.as_ref())
+        cdc::refuse_absent_captures(at.source.url, at.source.tls, at.tables, resumed.as_ref())
     }
 
     fn logged_alters(
@@ -111,7 +112,7 @@ impl EngineInterface for MongoEngine {
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         let position = at.checkpoint.map(Position::load).transpose()?.flatten();
         position.map_or(Ok(()), |position| {
-            cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
+            cdc::refuse_a_removed_capture(at.source.url, at.source.tls, &position, at.tables)
         })
     }
 
@@ -121,10 +122,11 @@ impl EngineInterface for MongoEngine {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        let url = source.url;
         let opts = &cfg.opts;
         if let Some(p) = cfg.checkpoint.as_deref() {
             Position::load(std::path::Path::new(p))?;
@@ -164,8 +166,7 @@ impl EngineInterface for MongoEngine {
 
     fn cdc_baseline_reads(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _export: &str,
         _tables: &[String],
         _capture_instance: Option<&str>,

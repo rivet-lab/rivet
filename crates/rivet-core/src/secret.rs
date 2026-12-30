@@ -66,6 +66,11 @@ impl Secret {
         &self.0
     }
 
+    /// The `host[:port]` of a server address, without its scheme, login, path and query.
+    pub fn server(&self) -> &str {
+        crate::url_text::host_port_span(&self.0)
+    }
+
     /// Whether the secret holds no text.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
