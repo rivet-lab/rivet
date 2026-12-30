@@ -1,5 +1,6 @@
 //! What the catalog holds of a capture instance, read one table a statement: a statement that waits for one table while it locks another deadlocks with the capture job and with an `ALTER` of the table. Where the server itself reads both, in its CDC functions and in the check of an account without `db_owner`, the read it ends (1205) is run again.
 
+use futures_util::stream::TryStreamExt as _;
 use tiberius::Row;
 
 use crate::mssql::MssqlClient;
@@ -41,6 +42,28 @@ pub(super) fn all_rows(
 ) -> tiberius::Result<Vec<Vec<Row>>> {
     rt.block_on(read_again(
         async || client.simple_query(sql).await?.into_results().await,
+        tiberius::error::Error::code,
+    ))
+}
+
+/// Hand `each` the rows of the batch `sql` as they arrive, after a `None` that begins the answer, and once more when it begins anew.
+pub(super) fn each_row(
+    rt: &tokio::runtime::Runtime,
+    client: &mut MssqlClient,
+    sql: &str,
+    mut each: impl FnMut(Option<Row>),
+) -> tiberius::Result<()> {
+    rt.block_on(read_again(
+        async || {
+            each(None);
+            let mut answer = client.simple_query(sql).await?;
+            while let Some(item) = answer.try_next().await? {
+                if let tiberius::QueryItem::Row(row) = item {
+                    each(Some(row));
+                }
+            }
+            Ok(())
+        },
         tiberius::error::Error::code,
     ))
 }

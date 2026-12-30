@@ -174,7 +174,7 @@ fn a_row_group_ends_at_the_writer_memory(kind: SourceType) {
     );
 }
 
-/// A poll lets each driver row go as its change is made: one transaction of 30,000 rows of 4,000 bytes is delivered in under 280 MB.
+/// A poll lets each driver row go as its change is made and sends the changes past the first portion to disk: one transaction of 30,000 rows of 4,000 bytes is delivered in under 140 MB.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_a_poll_holds_no_row_it_converted() {
@@ -191,7 +191,7 @@ fn mssql_cdc_a_poll_holds_no_row_it_converted() {
     let run = state.metrics_row(&state.latest_run_id(s.rig.export_name()));
     assert_eq!(run.total_rows, i64::try_from(ROWS).ok());
     let peak = run.peak_rss_mb;
-    assert!(peak.is_some_and(|mb| mb < 280), "peak RSS {peak:?} MB");
+    assert!(peak.is_some_and(|mb| mb < 140), "peak RSS {peak:?} MB");
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
