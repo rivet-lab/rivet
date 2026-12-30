@@ -1,6 +1,6 @@
 //! Pure readers of a connection URL: whether it stays on the box and its `sslmode`.
 
-use crate::config::TlsConfig;
+use crate::config::{DestinationConfig, TlsConfig};
 use crate::error::Result;
 use crate::secret::Secret;
 use crate::url_text::host_port_span;
@@ -164,6 +164,52 @@ pub fn require_https_clickhouse_url(url: &Secret, allow_plaintext: bool) -> Resu
         "the loader password and every loaded row",
         "Use an `https://` URL (with `load.ca_file:` for a private CA), or set \
          `load.allow_plaintext: true` if this network path is already trusted.",
+    )
+}
+
+/// Refuse a cloud destination's `endpoint` on a remote host unless the config allows that host, and a remote `http://` one unless it allows plaintext too.
+pub(crate) fn require_allowed_endpoint(
+    endpoint: &str,
+    dest: &DestinationConfig,
+    subject: &str,
+) -> Result<()> {
+    let loopback =
+        request_host(endpoint).is_some_and(|host| crate::config::is_loopback_host(&host));
+    if loopback || dest.allow_anonymous {
+        return Ok(());
+    }
+    if !dest.allow_remote_endpoint {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            "{subject}: destination.endpoint '{endpoint}' points at a non-loopback host. \
+             A custom endpoint redirects every upload there — committing one is a \
+             data-exfiltration / cleartext-credential risk.\n  \
+             Hint: if this is your own object store, add `allow_remote_endpoint: true` beside \
+             `endpoint:` (an `http://` one also needs `allow_plaintext: true`); otherwise drop \
+             `endpoint:` to use the provider default."
+        );
+    }
+    let has_scheme = ["http://", "https://"].iter().any(|scheme| {
+        endpoint
+            .get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    if !has_scheme || request_host(endpoint).is_none() {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            "{subject}: destination.endpoint '{endpoint}' is not an `https://host[:port]` address.\n  \
+             Hint: write the scheme out, e.g. `endpoint: https://s3.corp.example.com`."
+        );
+    }
+    if dest.allow_plaintext {
+        return Ok(());
+    }
+    require_https_or_loopback(
+        endpoint,
+        &format!("{subject}: destination.endpoint"),
+        "every exported row and the requests signed with the destination's credential",
+        "Use an `https://` endpoint (with `destination.ca_file:` for a private CA), or set \
+         `destination.allow_plaintext: true` if this network path is already trusted.",
     )
 }
 

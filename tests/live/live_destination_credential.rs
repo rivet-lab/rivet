@@ -3,7 +3,7 @@
 //!     docker compose up -d postgres fake-gcs minio
 //!     cargo test --test live_suite destination_credential -- --ignored
 
-use crate::common::need::{FakeGcs, Minio, Postgres, needs};
+use crate::common::need::{Azurite, DuckDb, FakeGcs, Minio, Postgres, needs};
 use crate::common::*;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -299,4 +299,164 @@ fn an_s3_profile_alone_signs_with_the_profile() {
         20,
         "every seeded row is in the bucket the profile signed"
     );
+}
+
+const AZURE_CONTAINER: &str = "rivet-qa-destination-credential-az";
+const S3_HOST: &str = "s3.corp.example";
+const GCS_HOST: &str = "gcs.corp.example";
+const AZURE_HOST: &str = "devstoreaccount1.blob.corp.example";
+
+/// One export to a store that answers only as `https://<host>`, signed by a private CA.
+struct NamedStoreCase {
+    label: &'static str,
+    host: &'static str,
+    store: NamedStore,
+    dest: Box<dyn Fn(Rig) -> Rig>,
+    env: Vec<(&'static str, String)>,
+    pull: Box<dyn Fn(&std::path::Path) -> usize>,
+}
+
+impl NamedStoreCase {
+    /// `rivet run` of `table` with `settings` added to the destination, through the proxy that knows the name.
+    fn run(&self, table: &str, settings: &str) -> std::process::Output {
+        let mut env = self.store.env();
+        env.extend(self.env.iter().map(|(k, v)| (*k, v.as_str())));
+        (self.dest)(Rig::pg_batch(table))
+            .dest_settings(settings)
+            .run_args_env(&[], &env)
+    }
+}
+
+/// MinIO, fake-gcs and Azurite behind one DNS name each, with the credential each store signs by.
+fn named_stores(token_stand: &Stand, keys: &std::path::Path, export: &str) -> Vec<NamedStoreCase> {
+    let (minio, gcs, _azurite) = needs::<(Minio, FakeGcs, Azurite)>();
+    ensure_minio_bucket(S3_BUCKET);
+    ensure_gcs_bucket(GCS_BUCKET);
+    ensure_azure_container(AZURE_CONTAINER);
+    let ambient = keys.join("ambient.json");
+    let token_uri = format!("{}/named/token", token_stand.base());
+    std::fs::write(&ambient, key_json("named", &token_uri)).expect("write the ambient key");
+    let prefix = unique_name("dc_named");
+    let (s3_at, gcs_at, azure_at) = (prefix.clone(), prefix.clone(), prefix);
+    let files = format!("{s3_at}/{export}/");
+    let (s3_in, gcs_in, azure_in) = (files.clone(), files.clone(), files);
+    let (gcs_url, azure_url) = (gcs.url(), AZURITE_ENDPOINT);
+    vec![
+        NamedStoreCase {
+            label: "s3",
+            host: S3_HOST,
+            store: NamedStore::start(S3_HOST, &minio.url()),
+            dest: Box::new(move |r| r.dest_s3(S3_BUCKET, &s3_at, &format!("https://{S3_HOST}"))),
+            env: vec![
+                ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY.into()),
+                ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY.into()),
+            ],
+            pull: Box::new(move |into| minio_pull_prefix(S3_BUCKET, &s3_in, into)),
+        },
+        NamedStoreCase {
+            label: "gcs",
+            host: GCS_HOST,
+            store: NamedStore::start(GCS_HOST, &gcs_url),
+            dest: Box::new(move |r| r.dest_gcs_live(GCS_BUCKET, &gcs_at)),
+            env: vec![(
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                ambient.to_string_lossy().into_owned(),
+            )],
+            pull: Box::new(move |into| gcs_pull_prefix(&gcs_url, GCS_BUCKET, &gcs_in, None, into)),
+        },
+        NamedStoreCase {
+            label: "azure",
+            host: AZURE_HOST,
+            store: NamedStore::start(AZURE_HOST, azure_url),
+            dest: Box::new(move |r| {
+                r.dest_azure_at(AZURE_CONTAINER, &azure_at, &format!("https://{AZURE_HOST}"))
+            }),
+            env: vec![("RIVET_TEST_AZURITE_KEY", AZURITE_KEY.into())],
+            pull: Box::new(move |into| {
+                azure_pull_prefix(azure_url, AZURE_CONTAINER, &azure_in, into)
+            }),
+        },
+    ]
+}
+
+/// Every cloud store reached by a DNS name is refused before any request until the config allows the host, then trusts its private CA through `ca_file` and gets every row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_store_at_a_remote_name_is_written_only_where_the_config_allows_it() {
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let tokens = Stand::start();
+    let keys = tempfile::tempdir().expect("a temp dir");
+    let table = seed_pg_numeric_table(20);
+    for case in named_stores(&tokens, keys.path(), table.name()) {
+        let (label, host) = (case.label, case.host);
+        let at = if label == "gcs" {
+            format!("endpoint: \"https://{host}\", ")
+        } else {
+            String::new()
+        };
+        let refused = case.run(table.name(), &format!("{at}allow_remote_endpoint: false"));
+        let unsafe_endpoint = "RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE";
+        assert_refused(&refused, Refused::by_code(unsafe_endpoint, 1));
+        assert_eq!(case.store.asked(), Vec::<String>::new(), "{label}");
+
+        let allowed = format!("{at}allow_remote_endpoint: true");
+        let untrusted = case.run(table.name(), &allowed);
+        assert!(!untrusted.status.success(), "{label}: the private CA");
+        let pulled = tempfile::tempdir().expect("a temp dir");
+        assert_eq!((case.pull)(pulled.path()), 0, "{label}: nothing delivered");
+
+        let trusted = format!("{allowed}, ca_file: \"{}\"", case.store.ca_file().display());
+        let out = case.run(table.name(), &trusted);
+        assert!(out.status.success(), "{label}: {}", stderr_of(&out));
+        let tunnel = format!("CONNECT {host}:443 ");
+        assert!(
+            case.store.asked().iter().all(|a| a.starts_with(&tunnel)),
+            "{label}: {:?}",
+            case.store.asked()
+        );
+        let pulled = tempfile::tempdir().expect("a temp dir");
+        assert!((case.pull)(pulled.path()) > 0, "{label}: files delivered");
+    }
+}
+
+/// An S3 store at a remote `http://` name needs `allow_plaintext` beside `allow_remote_endpoint`, and is then written unencrypted.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_plain_http_store_at_a_remote_name_needs_its_own_opt_in() {
+    let (_pg, minio, _duckdb) = needs::<(Postgres, Minio, DuckDb)>();
+    ensure_minio_bucket(S3_BUCKET);
+    let store = NamedStore::start(S3_HOST, &minio.url());
+    let table = seed_pg_numeric_table(20);
+    let prefix = unique_name("dc_plain");
+    let mut env = store.env();
+    env.extend([
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+    ]);
+    let endpoint = format!("http://{S3_HOST}:9000");
+    let run = |settings: &str| {
+        Rig::pg_batch(table.name())
+            .dest_s3(S3_BUCKET, &prefix, &endpoint)
+            .dest_settings(settings)
+            .run_args_env(&[], &env)
+    };
+    let refused = run("allow_remote_endpoint: true");
+    assert_refused(
+        &refused,
+        Refused::by_code("RIVET_CONFIG_REMOTE_PLAINTEXT", 1),
+    );
+    assert_eq!(store.asked(), Vec::<String>::new());
+    let out = run("allow_remote_endpoint: true, allow_plaintext: true");
+    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert!(
+        store
+            .asked()
+            .iter()
+            .any(|a| a.contains(&format!("http://{S3_HOST}:9000/"))),
+        "{:?}",
+        store.asked()
+    );
+    let pulled = tempfile::tempdir().expect("a temp dir");
+    let files = format!("{prefix}/{}/", table.name());
+    assert!(minio_pull_prefix(S3_BUCKET, &files, pulled.path()) > 0);
 }

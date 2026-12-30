@@ -118,6 +118,8 @@ pub struct Rig {
     cloud_dest: Option<CloudDest>,
     /// Render the cloud prefix as `<prefix>/<export>` with no trailing slash (see `Rig::dest_prefix_unslashed`).
     dest_prefix_unslashed: bool,
+    /// Further keys of the cloud `destination:` block, as YAML flow entries (see [`Rig::dest_settings`]).
+    dest_settings: String,
     /// `destination: { type: stdout }` — for dispatch tests whose subject is
     /// the stdout destination itself. See [`Rig::dest_stdout`].
     dest_stdout: bool,
@@ -234,6 +236,7 @@ impl Rig {
             top_lines: Vec::new(),
             cloud_dest: None,
             dest_prefix_unslashed: false,
+            dest_settings: String::new(),
             materialized_copies: std::cell::RefCell::new(Vec::new()),
             past_renders: std::cell::RefCell::new(Vec::new()),
             dir: std::sync::Arc::new(tempfile::tempdir().expect("rig tempdir")),
@@ -501,6 +504,12 @@ impl Rig {
     pub fn dest_stdout(mut self) -> Self {
         self.dest_stdout = true;
         self.dest_precreate = false;
+        self
+    }
+
+    /// Add `settings` (YAML flow entries, `key: value, ...`) to the cloud `destination:` block.
+    pub fn dest_settings(mut self, settings: &str) -> Self {
+        self.dest_settings = format!(", {settings}");
         self
     }
 
