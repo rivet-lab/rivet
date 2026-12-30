@@ -248,7 +248,9 @@ impl IdentityVerdict {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::cdc::checkpoint_identity::{
+        IdentityVerdict, RECOVER, checkpoint_invalid, log_gap, truncated,
+    };
 
     /// The remedy text, pinned against a hand-written copy.
     #[test]
@@ -308,7 +310,9 @@ mod tests {
 
 #[cfg(test)]
 mod owner_tests {
-    use super::*;
+    use crate::source::cdc::checkpoint_identity::{
+        CheckpointOwner, canonical_place, claim_checkpoint, owner_of, owner_path,
+    };
 
     /// A config in `dir` whose export `export` reads `ckpt`.
     fn config(dir: &std::path::Path, file: &str, export: &str, ckpt: &str) -> std::path::PathBuf {

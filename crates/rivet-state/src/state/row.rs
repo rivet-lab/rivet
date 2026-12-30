@@ -358,8 +358,9 @@ impl Drop for OpenTx<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::StateStore;
+    use crate::error::Result;
+    use crate::state::row::{BackendRow, StateRow};
+    use crate::state::{Db, StateStore};
 
     /// Whether `unit`, which reads and then writes, kept another writer of the file out from its start, or the error its own write met.
     fn reads_then_writes_beside_another_writer(

@@ -188,8 +188,13 @@ impl CloudBackend for AzureBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{DestinationConfig, DestinationType};
+    use crate::destination::azure::{
+        AzureBackend, AzureDestination, SAS_NEAR_EXPIRY_THRESHOLD, SasExpiryStatus,
+        enforce_sas_expiry, parse_sas_expiry_status,
+    };
+    use crate::destination::cloud::CloudBackend;
+    use chrono::{DateTime, Utc};
 
     /// Helper: run `AzureDestination::new` expecting an error.
     fn expect_err(cfg: &DestinationConfig) -> String {

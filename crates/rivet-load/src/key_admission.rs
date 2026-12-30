@@ -89,7 +89,10 @@ pub(crate) fn admit_load_keys(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::key_admission::{ColumnLanding, admit_load_keys};
+    use crate::load_settings::LoadMode;
+    use crate::source::key_landing::KeyLanding;
     use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity, TypeMapping};
 
     fn mapping(native: &str, rivet: RivetType) -> TypeMapping {

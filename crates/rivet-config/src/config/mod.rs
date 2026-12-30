@@ -1248,8 +1248,10 @@ mod tests;
 #[cfg(test)]
 mod audit_csv_compression {
     //! Finding #10: `format: csv` + a compression codec is a silent no-op (the file stays uncompressed but the manifest records the codec).
-    use super::*;
+    use crate::config::capability::{Capability, EngineCapabilities as _};
+    use crate::config::{Config, load};
 
+    use crate::config::{CompressionType, FormatType, SourceType, compression_supported};
     fn yaml(format: &str, compression_line: &str) -> String {
         format!(
             "source:\n  type: postgres\n  url: \"postgresql://localhost/test\"\n\
@@ -1421,7 +1423,7 @@ mod audit_csv_compression {
 #[cfg(test)]
 mod row_hash_config {
     //! A DECLARED `meta_columns.row_hash` names ONE table's columns.
-    use super::*;
+    use crate::config::{Config, case_colliding_table_pair};
 
     fn yaml(export_body: &str) -> String {
         format!(
@@ -1504,7 +1506,7 @@ mod row_hash_config {
 #[cfg(test)]
 mod reserved_load_extension {
     //! A downstream first-party loader carries its warehouse target in a top-level `load:` block so ONE config drives export + load.
-    use super::*;
+    use crate::config::Config;
 
     fn loaded_yaml(load: &str) -> String {
         format!(
@@ -1730,7 +1732,7 @@ mod reserved_load_extension {
 #[cfg(test)]
 mod audit_unquoted_template_brace {
     //! yaml-hint: an unquoted `{partition}` (or `{date}`) in a path/prefix value trips serde_yaml_ng's flow-mapping parser with a cryptic message that gives no clue the brace needs quoting.
-    use super::*;
+    use crate::config::{Config, text};
 
     /// A full, otherwise-valid config whose `prefix:` value is whatever the caller passes verbatim (quoted or not).
     fn yaml_with_prefix(prefix_value: &str) -> String {
@@ -1930,7 +1932,7 @@ exports:
 #[cfg(test)]
 mod sec_config_validation_regression {
     //! Regression edge-cases that pin the *compat boundaries* of the config-validation security fixes.
-    use super::*;
+    use crate::config::{Config, is_filename_safe_name, is_loopback_host, url};
 
     /// A full, otherwise-valid config whose single export's `destination:` block is whatever the caller passes verbatim.
     fn yaml_with_destination(dest_block: &str) -> String {
@@ -2065,7 +2067,7 @@ mod sec_config_validation_regression {
 #[cfg(test)]
 mod sec_config_validation {
     //! RED security tests for config-load validation gaps (cluster: config-validation).
-    use super::*;
+    use crate::config::Config;
 
     /// A full, otherwise-valid config whose single export's `destination:` block is whatever the caller passes verbatim.
     fn yaml_with_destination(dest_block: &str) -> String {

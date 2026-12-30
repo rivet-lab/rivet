@@ -135,7 +135,9 @@ pub(super) fn accept_from_the_manifest(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::lost_state::{accept_from_the_manifest, refuse_lost_state};
+    use crate::plan::ResolvedRunPlan;
+    use crate::state::{ProgressKey, StateStore};
 
     /// An incremental plan of `orders` on column `id` delivering to `dir`.
     fn plan(dir: &std::path::Path) -> ResolvedRunPlan {

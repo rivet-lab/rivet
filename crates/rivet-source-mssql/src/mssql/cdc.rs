@@ -2147,7 +2147,18 @@ mod tests {
         }
     }
 
-    use super::*;
+    use crate::mssql::arrow_convert::numeric_to_decimal_string;
+    use crate::mssql::cdc::{
+        MssqlCdcConfig, MssqlChangeStream, Poll, Resume, after, cell_fallthrough, cell_from_data,
+        connect_to_resume, fill_sql, is_retention_gap, map_op, naive_time_to_nanos,
+        refuse_legacy_lob_delete, refuse_partial_with, resume_from_checkpoint, row_image_sql,
+        row_image_verdict,
+    };
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{ChangeOp, ChangeStream, DrainMode};
+    use crate::source::engine_interface::SourceLink;
+    use chrono::NaiveTime;
+    use tiberius::{ColumnData, Row};
 
     #[test]
     fn a_valued_cell_without_a_decoder_is_refused_not_nulled() {
@@ -2823,8 +2834,9 @@ mod window_tests {
 
 #[cfg(test)]
 mod identity_tests {
-    use super::*;
+    use crate::mssql::cdc::{DbIdentity, identity_verdict, with_identity};
     use crate::source::cdc::Position;
+    use crate::source::cdc::checkpoint_identity::IdentityVerdict;
 
     fn id(family: &str, fork: &str) -> DbIdentity {
         DbIdentity {

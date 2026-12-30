@@ -229,7 +229,8 @@ pub(crate) fn schema_cli_text(json: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::cli::args::Cli;
+    use crate::cli::roles::{Leaf, Role, registry_json, schema_cli_text};
     use clap::{CommandFactory, Parser};
     use std::collections::BTreeSet;
 

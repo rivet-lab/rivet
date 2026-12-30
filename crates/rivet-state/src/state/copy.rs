@@ -480,7 +480,11 @@ fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::copy::{
+        CopyReport, copy_sqlite_to_postgres, done_note, endpoints_in, in_memory_copy, text_of,
+    };
+    use rusqlite::types::ValueRef;
+    use std::path::Path;
 
     const PG: &str = "postgresql://u@h/db";
 

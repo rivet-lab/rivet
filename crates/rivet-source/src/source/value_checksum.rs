@@ -452,8 +452,13 @@ mod tests {
     use arrow::array::Int64Array;
     use arrow::datatypes::{Field, Schema};
 
-    use super::*;
     use crate::source::value_checksum::samples::schema3;
+    use crate::source::value_checksum::{
+        CellSource, CheckRule, ListElem, arrow_batch_checksums, arrow_batch_checksums_keyed,
+        check_rule, column_xxh3, coverage_skips, is_covered, source_checksums, verify,
+    };
+    use arrow::array::RecordBatch;
+    use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 
     /// Fake source cells mirroring `covered_arrays()` row-for-row: 3 rows per column, row 2 null.
     struct FakeCells;

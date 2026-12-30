@@ -258,7 +258,8 @@ fn boundary_from_row(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::progression::cursor_advances;
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")

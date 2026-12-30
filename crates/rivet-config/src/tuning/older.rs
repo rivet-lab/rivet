@@ -167,7 +167,8 @@ fn profile_line(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::tuning::older::in_todays_settings;
+    use crate::tuning::profile::{OlderEnvironment, TuningConfig};
 
     /// The settings and the lines `yaml` gives under `environment`.
     fn read(yaml: &str, environment: Option<OlderEnvironment>) -> (String, Vec<String>) {

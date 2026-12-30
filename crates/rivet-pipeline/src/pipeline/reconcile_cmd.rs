@@ -356,9 +356,14 @@ fn format_status_note(p: &PartitionResult) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::pipeline::chunked;
+    use crate::pipeline::reconcile_cmd::{
+        ReconcileOutputFormat, emit_report, enforce_reconcile_exit, reconcile_chunked_inner,
+        reconcile_chunked_tasks, run_reconcile_command, write_report_pretty,
+    };
     use crate::plan::test_support::test_plan;
+    use crate::plan::{ReconcileReport, ReconcileSummary, ResolvedRunPlan};
+    use crate::state::StateStore;
 
     /// The command refuses an export the config does not name, before any source or state is opened.
     #[test]

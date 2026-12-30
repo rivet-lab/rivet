@@ -1807,7 +1807,7 @@ impl CdcScenario {
 mod rig_render_goldens {
     use crate::common::env;
 
-    use super::*;
+    use super::{Rig, pg, server_id_for, unique_name};
 
     /// A fixed literal names an export no other test process shares; a minted name stays as minted, and one test's rigs agree.
     #[test]

@@ -114,8 +114,11 @@ pub(super) fn kept_by_a_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
     use crate::pipeline::TEST_ENGINES as ENGINES;
+    use crate::pipeline::cdc_position::{StatePosition, Unrecorded, kept_by_a_stream, stream_of};
+    use crate::source::engine_interface::SlotPosition;
+    use crate::state::StateStore;
 
     /// The one stream of a config on `engine` delivering to `destination`.
     fn stream(engine: &str, destination: &str) -> (Config, ExportConfig) {

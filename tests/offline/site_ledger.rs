@@ -132,7 +132,7 @@ pub(crate) fn hold(ledger: &str, sites: &[String], remedy: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::site_ledger::{compare, enclosing_fn, number, parse};
 
     const LEDGER: &str = "a.rs::f: x\t2026-11-11 goes with the I2 table\nb.rs::g: y\t2026-11-11 goes with the I2 table\n";
 

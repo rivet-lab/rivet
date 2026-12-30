@@ -1008,7 +1008,11 @@ pub fn sample_export(name: &str) -> ExportConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::export::{
+        ChunkKey, ExportConfig, ExportMode, SplitSynth, VerifyMode, parse_settle_after,
+        sample_export,
+    };
+    use std::path::Path;
 
     /// `ExportMode::ALL` lists every mode once, in declaration order, and `from_label` reads back what `as_str` spells.
     #[test]

@@ -400,11 +400,13 @@ pub fn replay(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::source::cdc::ChangeOp;
     use crate::source::cdc::spill::{decode_event, encode_event};
-    use crate::source::cdc::value;
+    use crate::source::cdc::tx_buffer::{
+        Committed, SpooledTail, TxBuffer, TxTerms, check_tx_buffer_caps, close_runs,
+        head_group_continues_on_disk, replay, spill_level, spill_line, split_line,
+    };
     use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{ChangeEvent, ChangeOp, Position, value};
     use serde_json::json;
 
     const TERMS: TxTerms = TxTerms {
@@ -825,7 +827,7 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 
     const TERMS: TxTerms = TxTerms {
         tag: "eng",

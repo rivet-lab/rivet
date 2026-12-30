@@ -856,7 +856,12 @@ mod slot_tests {
 
 #[cfg(test)]
 mod session_set_tests {
-    use super::*;
+    use crate::mysql::proxy::MysqlProxyKind;
+    use crate::mysql::{
+        CLIENT_MAX_ALLOWED_PACKET, MysqlSource, ServerDefaults, SessionLimits, session_opts,
+        session_sets, wanted_sql_mode,
+    };
+    use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts};
 
     fn defaults() -> ServerDefaults {
         ServerDefaults {

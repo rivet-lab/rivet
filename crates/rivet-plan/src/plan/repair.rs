@@ -155,8 +155,8 @@ impl RepairReport {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::plan::reconcile::{PartitionKind, PartitionResult, ReconcileReport};
+    use crate::plan::repair::{RepairAction, RepairOutcome, RepairPlan, RepairReport};
 
     fn report(partitions: Vec<PartitionResult>) -> ReconcileReport {
         ReconcileReport::new(

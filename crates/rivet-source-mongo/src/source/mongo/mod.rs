@@ -1332,7 +1332,22 @@ mod fake_server;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::TlsConfig;
+    use crate::error::ConnectCause;
+    use crate::source::CursorEdge;
+    use crate::source::mongo::document_text::DocumentText;
+    use crate::source::mongo::errors::Mongo;
+    use crate::source::mongo::{
+        CLIENTS, Heartbeat, MongoSession, SharedClient, blob_mappings, blob_schema,
+        cause_by_heartbeat, decode_id_cursor, default_server_selection_timeout, dial_cause,
+        encode_id_cursor, fake_server, harm_from_server_status, id_bracket, id_to_string,
+        id_types_collide, is_id_nan, is_tls_on, last_from_identifier, nested_i64, paged_as,
+        refuse_a_missing_collection, sample_size, tls_to_mongo, uuid_of_listing,
+    };
+    use crate::types::{ColumnOverrides, RivetType};
+    use mongodb::bson::{Bson, RawDocumentBuf, doc};
+    use mongodb::options::ClientOptions;
+    use std::sync::Arc;
 
     /// A sample grows with the ranges between its two limits.
     #[test]
@@ -1850,7 +1865,8 @@ fn sets_no_cursor_timeout(configured: bool, started_as: Option<&Vec<u8>>) -> boo
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::mongo::{decode_id_cursor, seekable_id_span};
+    use mongodb::bson::Bson;
 
     /// A NaN or two-bracket `_id` span is a refusal (exit 5).
     #[test]
@@ -1874,10 +1890,23 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod collection_identity_tests {
-    use super::*;
+    use crate::config::TlsConfig;
+    use crate::error::Result;
+    use crate::source::batch_controller::Held;
     use crate::source::mongo::fake_server::FakeMongo;
+    use crate::source::mongo::{
+        Documents, FIRST_BATCH_DOCS, MongoSession, MongoSource, default_pool_ceiling,
+        encode_id_cursor, list_collection_uuids,
+    };
+    use crate::source::{BatchSink, ExportRequest, KeySampler, Source};
+    use crate::sql::TableName;
     use crate::tuning::SourceTuning;
-    use arrow::datatypes::{DataType, Field};
+    use crate::types::ColumnOverrides;
+    use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+    use arrow::record_batch::RecordBatch;
+    use mongodb::bson::{Bson, Document, doc};
+    use mongodb::options::ClientOptions;
+    use std::sync::Arc;
 
     const FIRST: [u8; 16] = [1; 16];
     const SECOND: [u8; 16] = [2; 16];

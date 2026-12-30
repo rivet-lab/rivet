@@ -69,8 +69,10 @@ pub fn refuse_an_override_without_builder<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::SourceColumn;
+    use crate::source::schema_build::{
+        SchemaBuild, own_reason, refuse_an_override_without_builder,
+    };
+    use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
     /// The mapping of the column `name` as `rivet`.
     fn mapping(name: &str, rivet: RivetType) -> TypeMapping {

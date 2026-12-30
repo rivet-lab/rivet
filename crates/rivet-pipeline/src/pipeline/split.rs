@@ -707,8 +707,19 @@ pub(crate) fn first_name_collision<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::sample_export;
+    use crate::config::capability::{Capability, EngineCapabilities as _};
+    use crate::config::{Config, ExportConfig, ExportMode, SourceType, sample_export};
+    use crate::pipeline::pool::{PoolItem, PredictedFrom};
+    use crate::pipeline::split::{
+        Realized, completed_units_in_prefix, completed_units_tile, forget_stale_unit_checkpoints,
+        probe_and_synthesize, probes_null_keys, realize, reconstruct_units_from_prefix,
+        reserved_unit_name, seal, settle, share_quality, skip_completed, split_declined,
+        split_unsafe_placeholder, splittable_key, stamp_ceased_units, synthesize, unit_resume,
+        unstable_split_prefix, windows,
+    };
+    use crate::pipeline::summary::RunSummary;
+    use crate::state::StateStore;
+    use std::collections::BTreeMap;
 
     /// One unit's RunManifest artifact — enough for the census/stamp readers.
     fn unit_manifest(

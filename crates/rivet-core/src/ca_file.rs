@@ -28,7 +28,7 @@ pub fn ca_certificates(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::ca_file::ca_certificates;
 
     /// A CA file is read whole; one that is missing, is no PEM or holds no certificate is refused by the caller's code and names the field.
     #[test]

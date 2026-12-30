@@ -236,7 +236,8 @@ impl EngineInterface for MssqlEngine {
 
 #[cfg(test)]
 mod load_probe_tests {
-    use super::*;
+    use crate::mssql::interface::MssqlEngine;
+    use crate::source::engine_interface::EngineInterface;
 
     /// A source that cannot be reached refuses the grants read and the capture-instance lookup.
     #[test]

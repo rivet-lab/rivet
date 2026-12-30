@@ -315,7 +315,10 @@ pub(crate) mod corpus {
 
 #[cfg(test)]
 mod authority_tests {
-    use super::*;
+    use crate::url_text::{
+        CredentialsEnd, Mask, authority, credential_span, credentials_end, host_port_span,
+        is_host_list, server_and_path, userinfo_password_forms, with_typed_credentials,
+    };
 
     #[test]
     fn the_authority_ends_at_the_first_slash_question_mark_or_hash() {

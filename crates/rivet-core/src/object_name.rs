@@ -12,7 +12,7 @@ pub fn unique_name(prefix: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::object_name::unique_name;
 
     /// Two names minted by one process differ only in the counter after the `r` mark.
     #[test]

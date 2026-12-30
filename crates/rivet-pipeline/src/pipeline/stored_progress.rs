@@ -154,9 +154,10 @@ fn refuse_unresumable(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::plan::ChunkedPlan;
+    use crate::pipeline::stored_progress::refuse_unresumable;
     use crate::plan::test_support::test_plan;
+    use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
+    use crate::state::StateStore;
 
     /// A chunked run is refused over the interrupted run of another plan and admitted where none is stored.
     #[test]

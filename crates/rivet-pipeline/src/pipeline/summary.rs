@@ -929,7 +929,11 @@ fn fmt_thousands(n: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::summary::{
+        RunSummary, compact_error, fmt_duration_ms, fmt_thousands, format_block, fresh_run_id,
+        incremental_position_line, run_scoped_stamp, run_scoped_tag, sanitize_run_id,
+        time_window_skip_line,
+    };
     use crate::plan::test_support::test_plan;
 
     /// The summary of a run reaches stderr as one block that ends its line.

@@ -3,8 +3,6 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::load;
-#[cfg(test)]
-use crate::load::ledger::ledger_status;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
@@ -2577,7 +2575,12 @@ pub fn generate_run_id() -> String {
 
 #[cfg(test)]
 mod load_message_tests {
-    use super::*;
+    use crate::load;
+    use crate::load::ledger::ledger_status;
+    use crate::load::orchestrate::{
+        IncrementalReport, TableLease, journal_at, lease_busy_message, lease_still_held,
+        no_success_note, skip_line, skipped_because, take_table_lease,
+    };
 
     /// A prefix without one Success run says what the table holds and never calls it up to date.
     #[test]

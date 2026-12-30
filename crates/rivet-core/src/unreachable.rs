@@ -137,9 +137,9 @@ pub fn url_host_port(url: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::codes;
     use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_error};
+    use crate::error::{ConnectCause, ConnectFailed, NO_DRIVER, Said, Surface, codes};
+    use crate::unreachable::{cause_by_wire, connect_failed, describe_http_error, url_host_port};
     use std::io::{Read as _, Write as _};
 
     /// A failed dial is told by the kind of its socket error and never by its words.

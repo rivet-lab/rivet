@@ -144,8 +144,9 @@ mod tests {
 
     /// The Oracle refusal text for a number with a scale or a float, as the operator reads it.
     const ORACLE_INEXACT_NUMBER: &str = "is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly whatever type `columns:` delivers it as";
-    use super::*;
-    use crate::types::{RivetType, SourceColumn, TimeUnit};
+    use crate::config::SourceType;
+    use crate::source::keyset_key::{KeyShape, Wider, column_refusal, keyset_key_refusal, samples};
+    use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeMapping};
 
     const ENGINES: [SourceType; 4] = [
         SourceType::Postgres,

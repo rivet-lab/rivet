@@ -873,7 +873,16 @@ fn commits_cursor(runner: BatchRunner, mode: ExportMode) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::ExportMode;
+    use crate::config::capability::{
+        Answer, Capability, EngineCapabilities, KeysetRules, ProgressIdentity, RunnerCapabilities,
+        TableNames, cdc_resources, table_names, url_form,
+    };
+    use crate::config::cdc::{CdcExportConfig, CdcResource};
+    use crate::config::load::LoadTargetKind;
+    use crate::engine::SourceType;
+    use crate::error::codes;
+    use crate::runner::BatchRunner;
 
     #[test]
     fn a_runner_runs_on_the_engines_that_have_its_loop() {
