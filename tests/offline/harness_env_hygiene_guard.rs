@@ -316,7 +316,6 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "crates/rivet-pipeline/src/pipeline/keyset.rs maybe_panic_at \"keyset_after_data_complete\"",
     "crates/rivet-pipeline/src/pipeline/keyset.rs maybe_panic_at \"keyset_after_open_before_first_page\"",
     "crates/rivet-pipeline/src/pipeline/manifest_writer.rs maybe_panic_at \"manifest_before_success_marker\"",
-    "crates/rivet-pipeline/src/pipeline/mongo_parallel.rs maybe_error_at_index \"mongo_parallel_worker\"",
     "crates/rivet-pipeline/src/pipeline/repair_cmd.rs maybe_panic_at \"repair_after_manifest\"",
     "crates/rivet-pipeline/src/pipeline/repair_cmd.rs maybe_panic_at \"repair_after_parts\"",
     "crates/rivet-pipeline/src/pipeline/unit_driver.rs maybe_block_at \"after_source_read\"",

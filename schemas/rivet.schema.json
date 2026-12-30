@@ -339,6 +339,11 @@
           "$ref": "#/$defs/MongoJsonMode",
           "default": "relaxed"
         },
+        "verify_json": {
+          "description": "Read every `document` text back and compare it with the document it was\nwritten from, in batch and in `mode: cdc`: a text that reads back as\nanother value stops the run instead of being delivered. Costs time (a\nlocal export of a million small documents took 1.8 times as long), so it is off\nby default. The checksum of the finished text against the built column is\nalways on and does not need it.",
+          "type": "boolean",
+          "default": false
+        },
         "read_concern": {
           "description": "Read concern for the collection scan. `snapshot` gives a **point-in-time\nconsistent** full export (no doc missed/double-read under concurrent\nwrites) — requires MongoDB 5.0+ on a replica set; a standalone rejects it.\nDefault (`server`) uses the server's default read concern.",
           "$ref": "#/$defs/MongoReadConcern",

@@ -3,18 +3,18 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_for,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_unless_off,
     with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    UnresolvedCapture, no_key_ranges,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes,
+    UnresolvedCapture,
 };
 use crate::source::postgres;
 use crate::source::postgres::cdc;
@@ -164,7 +164,7 @@ impl EngineInterface for PostgresEngine {
                 peek,
                 cfg.drain,
                 &opts.configured_tables,
-                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
+                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
                 cfg.checkpoint.as_deref(),
                 opts.resolved_grants.clone(),
             )
@@ -214,17 +214,6 @@ impl EngineInterface for PostgresEngine {
         _collection: &str,
     ) -> Result<Option<String>> {
         Ok(None)
-    }
-
-    fn split_key_ranges(
-        &self,
-        _url: &str,
-        _source: &SourceConfig,
-        _collection: &str,
-        _incarnation: Option<&str>,
-        _parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        Err(no_key_ranges(SourceType::Postgres))
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {

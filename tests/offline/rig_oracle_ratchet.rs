@@ -61,7 +61,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 600 -> 585 (2026-12-23): the chunked crash twins, the parallel keyset crash tests and the rapid-run tests of the generated resilience matrix share seeded bodies.
 // 585 -> 577 (2026-12-24): eight Oracle cells share one rows-and-distinct-keys read, four new Oracle CDC cells read their parts through `assert_complete`, and the parallel MongoDB `_id` cell leaves its row count to the rig's own oracle.
 // 577 -> 574 (2026-12-26): the cells of the removed batch memory policies are gone.
-const DUCKDB_HELPER_CEILING: usize = 574; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 574 -> 572 (2026-12-29): the two parallel keyset bodies read their keys once.
+const DUCKDB_HELPER_CEILING: usize = 572; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];

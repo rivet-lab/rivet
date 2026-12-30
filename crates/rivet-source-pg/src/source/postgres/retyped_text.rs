@@ -223,7 +223,7 @@ impl RetypedText {
         &mut self,
         client: &mut Client,
         line: &Line<'_>,
-        ahead: &[postgres::Row],
+        ahead: &[(String, String)],
         keep: Option<&[String]>,
         written: Written<'_>,
         follow: bool,
@@ -235,8 +235,8 @@ impl RetypedText {
             return Ok(!mine.is_empty());
         }
         let mut cells: BTreeMap<Key, TypeNow> = mine.into_iter().collect();
-        for row in ahead {
-            let Some(next) = tokenize(row.get(1)) else {
+        for (_, row) in ahead {
+            let Some(next) = tokenize(row) else {
                 continue;
             };
             if split_qualified_ident(next.relations) == at {

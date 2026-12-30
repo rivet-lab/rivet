@@ -125,8 +125,8 @@ DATE_COLUMN = {"users": "created_at", "orders": "ordered_at", "content_items": "
 # four export runners and three of them own their own execution loop that
 # returns before the shared one — so a feature proven on `full` is proven on
 # ONE of four paths. That is the runner-bypass class the coverage matrix exists
-# for, and it has bitten repeatedly (the drift gate absent on keyset and
-# mongo_parallel; value-checksum Form B absent on all three large-table
+# for, and it has bitten repeatedly (the drift gate absent on both keyset
+# runners; value-checksum Form B absent on all three large-table
 # runners). Walking the chain on `full` alone would repeat the mistake at the
 # level of the chain.
 #
@@ -134,7 +134,7 @@ DATE_COLUMN = {"users": "created_at", "orders": "ordered_at", "content_items": "
 # fail as if the product were broken: date windows need a timestamp column, and
 # Mongo refuses `mode: chunked` (validate_source_modes, crates/rivet-config/src/config/mod.rs).
 # Mongo's keyset is `source.mongo.page_size`: sequential with `resume` (a
-# continued-key export) and the `_id`-range reader with `parallel`.
+# continued-key export) and split into `_id` ranges with `parallel`.
 SCENARIOS: dict[str, dict] = {
     "full":     {"block": "    mode: full", "applies": lambda t, e: True},
     "keyset":   {"block": "    mode: chunked\n    chunk_by_key: id\n    chunk_size: 20000",

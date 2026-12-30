@@ -193,7 +193,7 @@ fn run_stamp_head(run_id: &str, export_name: &str) -> String {
     }
 }
 
-/// The run-unique stamp of a single-runner or Mongo-parallel part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
+/// The run-unique stamp of a single-runner part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
 pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
     use rand::RngExt;
     format!(
@@ -203,7 +203,7 @@ pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
     )
 }
 
-/// What every part file name a single-runner or Mongo-parallel run wrote starts with: `<export>_<stamp head>_`.
+/// What every part file name a single-runner run wrote starts with: `<export>_<stamp head>_`.
 pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
     format!("{export_name}_{}_", run_stamp_head(run_id, export_name))
 }

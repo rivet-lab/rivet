@@ -1024,39 +1024,31 @@ fn a_query_with_a_trailing_semicolon_or_comment_still_exports() {
     }
 }
 
-/// The fetch calls the server counted for rivet's reads of `table` that returned `rows` rows or more; none once it dropped those cursors.
-fn fetches_of(table: &str, rows: i64) -> Option<i64> {
-    let sql = format!(
-        "SELECT TO_CHAR(SUM(fetches)) FROM v$sql WHERE sql_text LIKE '%{table}%' \
-         AND sql_text NOT LIKE '%v$sql%' AND command_type = 3 AND module = 'rivet' AND rows_processed >= {rows}"
-    );
-    ora_text_rows(&sql)[0][0]
-        .as_ref()
-        .map(|fetches| fetches.parse().unwrap())
-}
-
-/// A table with a JSON or LOB column is read in as few fetches as one without: 3,000 rows in under five.
+/// A table with a JSON or LOB column is read in as few requests as one without: 3,000 rows take under twenty more than one row.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn rows_with_a_json_or_lob_column_are_fetched_by_the_batch_size() {
     let _oracle = needs::<Oracle>();
-    let n = 3_000;
     for (column, value) in [
         ("JSON", "JSON_OBJECT('n' VALUE LEVEL)"),
         ("CLOB", "TO_CLOB('n' || LEVEL)"),
         ("BLOB", "TO_BLOB(HEXTORAW('AB'))"),
         ("VARCHAR2(40)", "'n' || LEVEL"),
     ] {
-        let t = OracleTable::create("ora_few", &format!("id NUMBER PRIMARY KEY, doc {column}"));
-        let rows = format!("SELECT LEVEL, {value} FROM dual CONNECT BY LEVEL <= {n}");
-        SqlEngine::Oracle.insert_select(t.name(), "id, doc", &rows);
-        let read_and_count = |_| {
-            assert_ok(&Rig::oracle_batch(t.name()).run_args(&[]), column);
-            fetches_of(t.name(), n)
+        let requests_for = |rows: usize| {
+            let t = OracleTable::create("ora_few", &format!("id NUMBER PRIMARY KEY, doc {column}"));
+            let filled = format!("SELECT LEVEL, {value} FROM dual CONNECT BY LEVEL <= {rows}");
+            SqlEngine::Oracle.insert_select(t.name(), "id, doc", &filled);
+            let (rig, forward) = Rig::oracle_batch(t.name()).behind_a_forward();
+            assert_ok(&rig.run_args(&[]), column);
+            forward.requests()
         };
-        let fetches = (0..5).find_map(read_and_count);
-        let fetches = fetches.expect("the server forgot every one of five reads");
-        assert!(fetches < 5, "{column}: {n} rows took {fetches} fetches");
+        let (one, many) = (requests_for(1), requests_for(3_000));
+        assert!(one > 0, "{column}: the read went past the forwarder");
+        assert!(
+            many < one + 20,
+            "{column}: one row takes {one} requests, 3,000 take {many}"
+        );
     }
 }
 

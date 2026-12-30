@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::value::CellRules;
@@ -156,16 +156,6 @@ pub trait EngineInterface: Sync {
         collection: &str,
     ) -> Result<Option<String>>;
 
-    /// The key ranges a parallel read of `collection` splits into, pinned to `incarnation`, each opened by its own worker.
-    fn split_key_ranges(
-        &self,
-        url: &str,
-        source: &SourceConfig,
-        collection: &str,
-        incarnation: Option<&str>,
-        parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>>;
-
     /// This engine's preflight probe of `source`, for `rivet check` and `rivet plan`.
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>>;
 
@@ -214,23 +204,6 @@ impl RecordedKeyTypes for NoKeyTypes {
     fn refuse_mixed_on_source(self: Box<Self>, _url: &str, _tls: Option<&TlsConfig>) -> Result<()> {
         Ok(())
     }
-}
-
-/// One key range of a parallel read: a worker opens its own reader of it.
-pub trait KeyRange: Send {
-    /// A reader of this range alone, connected to the source at the resolved `url`.
-    fn open(self: Box<Self>, url: &str) -> Result<Box<dyn Source>>;
-}
-
-/// The refusal of an engine that splits no key ranges for a parallel read.
-pub fn no_key_ranges(engine: SourceType) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-        format!(
-            "{}: parallel key-range reads are a MongoDB read; this source splits none",
-            engine.key_name()
-        ),
-    )
 }
 
 /// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
@@ -478,17 +451,6 @@ impl EngineInterface for ReadsNothing {
         _tls: Option<&TlsConfig>,
         _collection: &str,
     ) -> Result<Option<String>> {
-        Err(test_anyhow!("the test engine reads nothing"))
-    }
-
-    fn split_key_ranges(
-        &self,
-        _url: &str,
-        _source: &SourceConfig,
-        _collection: &str,
-        _incarnation: Option<&str>,
-        _parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 

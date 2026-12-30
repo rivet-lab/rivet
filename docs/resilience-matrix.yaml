@@ -126,12 +126,12 @@ scenarios:
     oracle: { test: parallel_range_crash_resume_checkpoint_oracle }
 
   - id: parallel_keyset_crash_recovery
-    what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint`, a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice."
-    needs: [mode_chunked]
+    what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint` (on MongoDB `page_size` with `parallel: 4` and `resume: true`), a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice."
     postgres: { test: parallel_keyset_crash_recovery_postgres }
     mysql: { test: parallel_keyset_crash_recovery_mysql }
     mssql: { test: parallel_keyset_crash_recovery_mssql }
     oracle: { test: parallel_keyset_crash_recovery_oracle }
+    mongo: { test: parallel_keyset_crash_recovery_mongo }
 
   - id: parallel_keyset_crash_recovery__oracle_every_hook
     what: "Oracle: the parallel keyset runner faulted at a range's start, mid-range and after a range commits, then recovered, loses no row."

@@ -855,13 +855,30 @@ fn seek_key(
     )
 }
 
-/// The key a fresh parallel `keyset_incremental` run of `plan` stops at: the newest one past `anchor`, by one index seek.
+/// The bare relation of `plan` an engine's own key sampler reads.
+fn sampled_relation(plan: &ResolvedRunPlan) -> Result<&str> {
+    crate::sql::strip_select_star_from(&plan.base_query).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            format!(
+                "export '{}': parallel `_id`-range reads need a `table:` shortcut (a bare collection), \
+                 not a hand-written `query:`.",
+                plan.export_name
+            ),
+        )
+    })
+}
+
+/// The key a fresh parallel run that continues past `anchor` stops at: the newest one past it, by one index seek.
 fn ceiling_past(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     key: &str,
     anchor: Option<&str>,
 ) -> Result<Option<String>> {
+    if let Some(sampler) = src.key_sampler() {
+        return sampler.key_ceiling(sampled_relation(plan)?, anchor);
+    }
     let st = plan.sql_engine()?;
     let key_q = crate::sql::quote_ident(st, key);
     let of = crate::source::query::KeyOf {
@@ -909,6 +926,11 @@ pub(super) fn refuse_an_unreadable_ceiling(
     ceiling_past(src, plan, &kp.key_column, anchor.as_deref()).map(|_| ())
 }
 
+/// How many key ranges `parallel` workers share on an engine SQL seeks sample.
+fn ranges_for(parallel: usize) -> usize {
+    (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel))
+}
+
 /// Sample the N key ranges for a FRESH parallel keyset run.
 #[allow(clippy::type_complexity)]
 fn sample_parallel_ranges(
@@ -919,8 +941,13 @@ fn sample_parallel_ranges(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<(usize, Option<String>, Option<String>, bool)>> {
-    let ranges = (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
-    let bounds = sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?;
+    let bounds = match src.key_sampler() {
+        Some(sampler) => sampler.key_bounds(sampled_relation(plan)?, parallel, floor, ceil)?,
+        None => {
+            let ranges = ranges_for(parallel);
+            sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?
+        }
+    };
     Ok(partition_ranges(&bounds, floor, ceil))
 }
 
@@ -942,9 +969,16 @@ fn partition_ranges(
     ranges
 }
 
-/// A connection to read a range on: an idle one that still answers over the export's query, or a fresh one.
-fn range_source(idle: &chunked::IdleSources, plan: &ResolvedRunPlan) -> Result<Box<dyn Source>> {
+/// A connection to read a range on: an idle one that still answers over the export's query, or a fresh one that reads the relation under `incarnation`.
+fn range_source(
+    idle: &chunked::IdleSources,
+    plan: &ResolvedRunPlan,
+    incarnation: Option<&str>,
+) -> Result<Box<dyn Source>> {
     if let Some(mut open) = idle.idle() {
+        if open.key_sampler().is_some() {
+            return Ok(open);
+        }
         let no_rows = format!(
             "SELECT COUNT(*) FROM ({}) {} WHERE 1 = 0",
             plan.base_query,
@@ -954,7 +988,12 @@ fn range_source(idle: &chunked::IdleSources, plan: &ResolvedRunPlan) -> Result<B
             return Ok(open);
         }
     }
-    idle.engines.create_source(&plan.source)
+    let mut fresh = idle.engines.create_source(&plan.source)?;
+    if let Some(incarnation) = seeded!("mongo-parallel-worker-pins-its-own-uuid", None, incarnation)
+    {
+        fresh.pin_incarnation(sampled_relation(plan)?, incarnation);
+    }
+    Ok(fresh)
 }
 
 /// Sampled ranges as the worker seeks them: a composite key's lead-column bounds become one-value key tuples.
@@ -1234,6 +1273,8 @@ struct RangeWorker<'a> {
     first_key: &'a std::sync::Mutex<Option<String>>,
     max_keys: &'a std::sync::Mutex<Vec<Option<String>>>,
     idle: &'a chunked::IdleSources,
+    /// What the run reads its relation as, for every connection a worker opens.
+    incarnation: Option<&'a str>,
     permits: &'a crate::resource::Semaphore,
     slots: &'a crate::resource::Semaphore,
 }
@@ -1246,7 +1287,7 @@ impl RangeWorker<'_> {
             plan, key, size, ..
         } = self.pages;
         let _slot = crate::pipeline::governor::TaskPermit::acquire(self.slots);
-        let mut src = range_source(self.idle, plan)?;
+        let mut src = range_source(self.idle, plan, self.incarnation)?;
         let mut cursor = lo;
         let mut pages = 0usize;
         let mut max_key: Option<String> = None;
@@ -1410,20 +1451,36 @@ fn planned_ranges(
     }))
 }
 
-/// Read the `pending` ranges on `kp.parallel` workers into `summary`; `max_keys` holds what each range had committed before.
+/// The ranges a parallel run still reads, what each range had committed before, and the relation's incarnation.
+struct RangeWork<'a> {
+    pending: Vec<(usize, Option<String>, Option<String>)>,
+    max_keys: Vec<Option<String>>,
+    incarnation: Option<&'a str>,
+}
+
+/// Read the ranges of `work` on `kp.parallel` workers into `summary`.
 fn read_ranges(
     engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
     kp: &KeysetPlan,
     summary: &mut RunSummary,
     state: Option<&StateStore>,
-    pending: Vec<(usize, Option<String>, Option<String>)>,
-    max_keys: Vec<Option<String>>,
+    work: RangeWork<'_>,
 ) -> Result<()> {
     use std::sync::Mutex;
 
+    let RangeWork {
+        pending,
+        max_keys,
+        incarnation,
+    } = work;
+
     let (dest, ext) = frame::RunnerFrame::open_shared(plan)?;
-    let run_tag = summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let run_tag = seeded!(
+        "part-named-by-the-clock",
+        chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string(),
+        summary::run_scoped_tag(&summary.run_id, &plan.export_name)
+    );
     let run_id = summary.run_id.clone();
     let (key, key_plan) = (kp.cursor_identity(), key_plan_of(kp));
     let parallel = kp.parallel;
@@ -1463,6 +1520,7 @@ fn read_ranges(
                 first_key: &range_first,
                 max_keys: &range_max,
                 idle: &idle,
+                incarnation,
                 permits: &semaphore,
                 slots: &slots,
             };
@@ -1555,7 +1613,16 @@ pub(crate) fn run_keyset_parallel(
     );
 
     let max_keys = seeded_range_max(total_ranges, committed);
-    read_ranges(engines, plan, kp, summary, state, pending, max_keys)?;
+    let incarnation = match src.key_sampler() {
+        Some(sampler) => sampler.read_incarnation(sampled_relation(plan)?),
+        None => None,
+    };
+    let work = RangeWork {
+        pending,
+        max_keys,
+        incarnation: incarnation.as_deref(),
+    };
+    read_ranges(engines, plan, kp, summary, state, work)?;
 
     log::info!(
         "export '{}': parallel keyset complete — {} range(s), {} parts, {} rows",
@@ -1648,10 +1715,10 @@ fn refuse_a_sequential_anchor(st: &StateStore, export_name: &str, rid: &str) -> 
     }
     crate::rivet_bail!(
         crate::error::codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
-        "export '{export_name}': interrupted run {rid} was a sequential `keyset_incremental` \
-             run whose cursor already moved past pages no manifest names — a parallel run would \
-             seek past them and lose them. Re-run once with `parallel: 1` to finish run {rid}, \
-             then raise `parallel:`."
+        "export '{export_name}': interrupted run {rid} read one page after another and continues past \
+             the last key (`keyset_incremental`, or `source.mongo.resume`), and its cursor already \
+             moved past pages no manifest names — a parallel run would seek past them and lose them. \
+             Re-run once with `parallel: 1` to finish run {rid}, then raise `parallel:`."
     )
 }
 
@@ -2029,15 +2096,94 @@ mod tests {
         idle.give(Box::new(
             ScriptedSource::default().scalar_with(|_| Ok(Some("0".into()))),
         ));
-        assert!(keyset::range_source(&idle, &plan).is_ok(), "no dial");
+        assert!(keyset::range_source(&idle, &plan, None).is_ok(), "no dial");
         idle.give(Box::new(ScriptedSource::default().scalar_with(|_| {
             Err(crate::error::coded(
                 crate::error::codes::SOURCE_QUERY_FAILED,
                 "closed",
             ))
         })));
-        assert!(keyset::range_source(&idle, &plan).is_err(), "a new dial");
+        assert!(
+            keyset::range_source(&idle, &plan, None).is_err(),
+            "a new dial"
+        );
         assert!(idle.idle().is_none(), "the closed one is not kept");
+        idle.give(Box::new(of_its_own_keys()));
+        assert!(
+            keyset::range_source(&idle, &plan, None).is_ok(),
+            "a source with its own sampler is asked no SQL"
+        );
+    }
+
+    /// A key sampler that answers with what it was asked.
+    struct Echo;
+
+    impl crate::source::KeySampler for Echo {
+        fn key_ceiling(&mut self, relation: &str, anchor: Option<&str>) -> Result<Option<String>> {
+            Ok(Some(format!("{relation} past {anchor:?}")))
+        }
+
+        fn key_bounds(
+            &mut self,
+            relation: &str,
+            parts: usize,
+            floor: Option<&str>,
+            ceil: Option<&str>,
+        ) -> Result<Vec<String>> {
+            Ok(vec![format!(
+                "{relation} in {parts}, {floor:?} to {ceil:?}"
+            )])
+        }
+
+        fn read_incarnation(&self, _relation: &str) -> Option<String> {
+            None
+        }
+    }
+
+    /// A source that samples its own keys and refuses every SQL question.
+    fn of_its_own_keys() -> crate::source::catalog::scripted::ScriptedSource {
+        let mut source =
+            crate::source::catalog::scripted::ScriptedSource::default().scalar_with(|sql| {
+                Err(crate::error::coded(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    sql.to_string(),
+                ))
+            });
+        source.sampler = Some(Box::new(Echo));
+        source
+    }
+
+    /// Every worker has sixteen ranges until the cap, and never less than one.
+    #[test]
+    fn the_ranges_grow_with_the_workers_up_to_the_cap() {
+        let ranges = [1, 2, 16, 64, 300].map(keyset::ranges_for);
+        assert_eq!(ranges, [16, 32, 256, 256, 300]);
+    }
+
+    /// The ceiling and the ranges of a source with its own sampler come from it, over the bare relation; a hand-written query is refused.
+    #[test]
+    fn a_source_with_its_own_sampler_answers_the_ceiling_and_the_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
+        plan.base_query = "SELECT * FROM orders".into();
+        let mut src = of_its_own_keys();
+        assert_eq!(
+            keyset::ceiling_past(&mut src, &plan, "_id", Some("a")).unwrap(),
+            Some("orders past Some(\"a\")".to_string())
+        );
+        let cut = "orders in 3, Some(\"a\") to Some(\"z\")".to_string();
+        let ranges =
+            keyset::sample_parallel_ranges(&mut src, &plan, "_id", 3, Some("a"), Some("z"));
+        assert_eq!(
+            ranges.unwrap(),
+            [
+                (0, Some("a".to_string()), Some(cut.clone()), false),
+                (1, Some(cut), Some("z".to_string()), false)
+            ]
+        );
+        plan.base_query = "SELECT * FROM orders WHERE x = 1".into();
+        let refused = keyset::ceiling_past(&mut src, &plan, "_id", None).unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
     }
 
     /// A keyset page the destination holds at another size than the state logged is refused on resume, never declared.
