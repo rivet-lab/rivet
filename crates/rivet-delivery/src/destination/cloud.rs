@@ -60,20 +60,22 @@ impl opendal::layers::RetryInterceptor for RivetRetryNotify {
     }
 }
 
+/// What the first retry of a process says: the host that does not resolve with the setting to correct, or the store's error.
+fn first_retry_words(err: &opendal::Error, dur: Duration) -> String {
+    let secs = dur.as_secs_f64();
+    match crate::error::failed_connect_of(err) {
+        Some(failed) => format!("{}; retrying in {secs:.1}s", failed.told()),
+        None => format!(
+            "transient error, retrying in {secs:.1}s (further retries log at DEBUG; the run summary reports the total): {err}"
+        ),
+    }
+}
+
 /// Count one absorbed retry; only the first of the process warns.
 fn note_retry(err: &opendal::Error, dur: Duration) {
     let n = TRANSIENT_RETRIES.fetch_add(1, Ordering::Relaxed);
-    if n == 0
-        && let Some(failed) = crate::error::failed_connect_of(err)
-    {
-        log::warn!(target: "rivet::destination::cloud",
-            "destination: {}; retrying (the run summary reports the total)", failed.told());
-    } else if n == 0 {
-        log::warn!(target: "rivet::destination::cloud",
-            "destination: transient error, retrying in {:.1}s (further retries log at \
-             DEBUG; the run summary reports the total): {err}",
-            dur.as_secs_f64(),
-        );
+    if n == 0 {
+        log::warn!(target: "rivet::destination::cloud", "destination: {}", first_retry_words(err, dur));
     } else {
         log::debug!(target: "rivet::destination::cloud",
             "destination: transient error, retrying in {:.1}s: {err}",
@@ -464,6 +466,29 @@ mod tests {
         take_from,
     };
     use crate::destination::gcs;
+    /// The first retry of a request to a host that does not resolve leads with the host and the setting to correct; any other names the store's error.
+    #[test]
+    fn the_first_retry_leads_with_an_unknown_host() {
+        let wait = std::time::Duration::from_millis(300);
+        let failed = crate::unreachable::connect_failed(
+            crate::error::Surface::OwnStore,
+            "https://store.corp.example:9000/b",
+            crate::error::ConnectCause::HostUnknown,
+            crate::error::Said {
+                words: "dns".into(),
+                retry: crate::error::retry::PERMANENT,
+            },
+        );
+        let err = opendal::Error::new(opendal::ErrorKind::Unexpected, "send");
+        assert!(
+            cloud::first_retry_words(&err, wait).starts_with("transient error, retrying in 0.3s")
+        );
+        assert_eq!(
+            cloud::first_retry_words(&err.set_source(failed.into_chain()), wait),
+            "cannot resolve host `store.corp.example` — check the host name in `endpoint:`, and that this machine's DNS knows it; retrying in 0.3s"
+        );
+    }
+
     /// Only the first transient retry of the process warns; every later one is DEBUG, so a retry storm cannot flood the log.
     #[test]
     fn a_transient_retry_after_the_first_does_not_warn() {

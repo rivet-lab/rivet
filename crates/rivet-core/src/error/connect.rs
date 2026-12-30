@@ -467,8 +467,9 @@ mod tests {
                     seen.without_advice()
                 );
                 assert!(whole.ends_with("(driver: db error: x)"), "{whole}");
-                let product = matches!(from, BigQueryApi | SecretManager);
-                assert!(!(product && told.contains("`url:`")), "{told}");
+                let no_url = !matches!(from, Source(_) | State | ClickhouseLoad);
+                let names_a_url = told.contains("`url:`") || told.contains("`load.");
+                assert!(!(no_url && names_a_url), "{from:?} {cause:?}: {told}");
             }
         }
         for (cause, whole) in [
