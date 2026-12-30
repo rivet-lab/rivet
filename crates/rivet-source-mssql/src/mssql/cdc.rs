@@ -1583,6 +1583,10 @@ impl ChangeStream for MssqlChangeStream {
     }
 
     /// The capture instance names its source object in `cdc.change_tables`, so this engine ALWAYS knows the real pair.
+    fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+        &crate::source::cdc::OpenedKeys::NOT_READ
+    }
+
     fn resolved_identity(&self, configured: &str) -> Option<(String, String)> {
         let Relation { schema, table, .. } = &self.relation;
         self.relation

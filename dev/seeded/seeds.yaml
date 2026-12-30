@@ -12980,6 +12980,23 @@ seeds:
       lib:
         cells: ["lib:a_connection_handed_back_opens_the_next_export_once"]
 
+  - name: oracle-cdc-asks-the-key-again
+    class: "a change stream reads the keys of a captured table when it opens, and the run asks the catalog for the same key again"
+    history: "2026-12-06 - an Oracle CDC run read 38% more blocks of the source than 0.33.0 (#1407); on 2026-12-30 the second read of the keys was 91 of the 584 blocks of a run"
+    scope: source
+    switch: oracle-cdc-asks-the-key-again
+    engines:
+      postgres:
+        na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table"
+      mysql:
+        na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table"
+      mssql:
+        na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table"
+      oracle:
+        cells: [oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement]
+      mongo:
+        na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table"
+
   - name: cdc-question-on-a-connection-of-its-own
     class: "each question a change stream asks before it reads opens a connection of its own, so a run logs in to the source many times for every table it captures"
     history: "2026-12-27 - 150 SQL Server tables opened 1,200 connections in the first CDC run and 450 in each run after it"

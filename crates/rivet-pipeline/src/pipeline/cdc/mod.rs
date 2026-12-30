@@ -224,7 +224,7 @@ fn resolved_outputs<'a>(
                 refuse_undeclared_key(export_name, &o.table, &k, &columns)?;
                 k
             }
-            None => match told_key {
+            None => match told_key.or_else(|| stream.opened_keys().told(&o.table).map(Some)) {
                 Some(key) => key.unwrap_or_default(),
                 None => crate::source::catalog::primary_key_or_empty(
                     resolver.source().catalog(),
