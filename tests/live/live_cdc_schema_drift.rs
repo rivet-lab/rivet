@@ -1414,18 +1414,20 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
             };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
             for slot in over {
+                let pinned = |label: &str, cols: &str| {
+                    let scn = slot(CdcScenario::pg_with(label, cols, |rig, _| rig));
+                    scn.rig.run_ok();
+                    scn
+                };
                 written_before_the_retype(
-                    |cols| slot(CdcScenario::pg("pre_type_pg", cols)),
+                    |cols| pinned("pre_type_pg", cols),
                     &exec,
                     ALTER,
                     &PG_RETYPED,
                     &accepts_what_no_log_tells,
                 );
                 refused_until_altered_back(
-                    slot(CdcScenario::pg(
-                        "back_type_pg",
-                        "id BIGINT PRIMARY KEY, v VARCHAR(16)",
-                    )),
+                    pinned("back_type_pg", "id BIGINT PRIMARY KEY, v VARCHAR(16)"),
                     &exec,
                     ALTER,
                     &accepts_what_no_log_tells,

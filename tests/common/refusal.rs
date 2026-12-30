@@ -514,8 +514,8 @@ fn state_changes(
         };
         let table_kind = |row: &str| {
             let kind = row_kind;
-            if let Leftover::ChunkCheckpoint = kind {
-                Leftover::ChunkCheckpoint
+            if let Leftover::ChunkCheckpoint | Leftover::CdcCheckpoint = kind {
+                kind
             } else if gone.contains(&field(row, "export_name")) {
                 Leftover::ResumePoint
             } else if owner_pointer(t, row) {

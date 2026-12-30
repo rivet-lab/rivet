@@ -84,7 +84,7 @@ fn configured_point() -> Option<&'static str> {
 pub fn maybe_panic_at(point: &str) {
     maybe_pause_at(point);
     assert!(
-        configured_point() != Some(point),
+        configured_point() != Some(point) || seeded!("fault-point-passed-by", true, false),
         "rivet test-hook: injected crash at '{point}' (RIVET_TEST_PANIC_AT)"
     );
 }

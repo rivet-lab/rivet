@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::pipeline::cdc;
 use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
 use crate::pipeline::cdc_admission;
+use crate::pipeline::cdc_position;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
 use crate::pipeline::job::error_class::connect_class;
@@ -661,6 +662,7 @@ fn link<'a>(
 pub(super) fn at_the_anchor(
     stream: cdc_admission::Stream<'_>,
     prior: crate::source::cdc::PriorRun,
+    position: Option<&dyn crate::source::engine_interface::SlotPosition>,
     what: impl FnOnce(
         &dyn crate::source::engine_interface::EngineInterface,
         &crate::source::engine_interface::CdcAnchor<'_>,
@@ -686,6 +688,7 @@ pub(super) fn at_the_anchor(
             tables: &tables,
             capture_instance: cdc.capture_instance.as_deref(),
             checkpoint: checkpoint.as_deref(),
+            position,
             prior,
             export_args: Some(&export_args(config_path, &export.name)),
         },
@@ -840,6 +843,7 @@ fn cdc_opts(
         engine: defaults.engine,
         configured_tables: defaults.configured_tables,
         export_args: defaults.export_args,
+        position: defaults.position,
     }
 }
 
@@ -931,8 +935,9 @@ fn run_cdc_inner(
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let config_dir = dir_of(config_path);
-    let url = match config.source.resolve_url() {
-        Ok(u) => u,
+    let kept = cdc_position::kept_by_a_stream(engines, config, export, state);
+    let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
+        Ok(kept) => kept,
         Err(e) => return (Vec::new(), Err(e)),
     };
     let cdc = export.cdc.clone().unwrap_or_default();
@@ -996,7 +1001,8 @@ fn run_cdc_inner(
                     admitted.grants(),
                     &all_overrides,
                 )
-                .of_export(export_args(config_path, &export.name)),
+                .of_export(export_args(config_path, &export.name))
+                .keeping(position),
             },
             outputs,
             format: export.format,
@@ -1008,7 +1014,7 @@ fn run_cdc_inner(
             state: Some(state),
             kept: stream.kept,
             schema_gate: Some(&schema_gate),
-            refused_open: Some(&|e| admitted.first_refusal(e)),
+            refused_open: Some(&|e| admitted.first_refusal(Some(state), e)),
             meta: meta.map_or(
                 CaptureMeta::Open((engines.of)(config.source.source_type)),
                 CaptureMeta::Lent,
@@ -1314,7 +1320,7 @@ mod tests {
                 &path,
             );
             let admitted = AdmittedStream::of(stream, Some(&state), None, asker);
-            admitted.map(|a| format!("{:#}", a.first_refusal(test_anyhow!("later"))))
+            admitted.map(|a| format!("{:#}", a.first_refusal(None, test_anyhow!("later"))))
         };
         let of_the_server = "the test engine reads nothing";
         write_checkpoint(dir.path());

@@ -43,7 +43,7 @@ pub mod source {
             open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
             refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
             resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
-            source_type_from_url, spill_dir_for, spill_dir_unless_off, stopped_delete_warning,
+            source_type_from_url, spill_dir_unless_off, stopped_delete_warning,
             stream_override_refusal, table_absent, table_unreadable, undeclared_key_column,
             validate_table_ident, with_setup_hint,
         };
@@ -69,6 +69,9 @@ pub mod source {
         }
         pub mod row_log {
             pub use crate::source::cdc::row_log::{LoggedRows, RowLog};
+        }
+        pub mod sorted_log {
+            pub use crate::source::cdc::sorted_log::{SortedLog, SortedRows};
         }
         pub mod spill {
             pub use crate::source::cdc::spill::{decode_event, encode_event};
@@ -104,8 +107,8 @@ pub mod source {
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
             CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, KeptConnections,
-            NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove, SourceLink,
-            UnresolvedCapture,
+            KeptSlotPosition, NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove,
+            SlotPosition, SourceLink, UnresolvedCapture,
         };
     }
     pub mod init {

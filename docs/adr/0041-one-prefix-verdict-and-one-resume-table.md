@@ -136,9 +136,10 @@ Each step is one PR, with the defect RED on `main` first.
 | D1 verdict, D2 table with R1 and R5 | done | `prefix_verdict.rs` (`PrefixVerdict`, `resume_action`); the unit test `the_resume_table_is_the_adrs` holds every cell of the table |
 | D4 step 2: `run --resume`, `apply --resume`, `apply --pool --resume` of batch exports | done | `prefix_gate.rs`, `check_success_gate_for_resume` and `needs_run` in `finalize.rs` |
 | D4 step 2: chunked and keyset preambles | open | the gate refuses before them, but they list the prefix a second time (`docs/seams.yaml`, seam `prefix-verdict`) |
-| D4 step 2: `split`, `validate`, CDC | open | each still reads the prefix itself; CDC keeps its own checkpoint and guards |
+| D4 step 2: `validate` of a prefix with no manifest (batch exports and CDC baselines) | done | `unmanifested_verdict` in `prefix_gate.rs` asks `inspect_without_manifest` with the newest run recorded at that destination |
+| D4 step 2: `split`, the rest of `validate`, CDC | open | each still reads the prefix itself; CDC keeps its own checkpoint and guards |
 | Owner decisions 1, 2, 3, 6, 7 | done | 6 and 7 read in the code, 1 to 3 run, below |
-| Owner decision 5 (`validate` after a run killed after its first part) | **open** | `validate --depth full` still exits 0 with `legacy_run` |
+| Owner decision 5 (`validate` after a run killed after its first part) | done (batch exports, CDC baselines, `--split` units) | exit 3 `RIVET_VERIFY_DELIVERY_UNFINISHED`, naming the run (owner, 2026-12-29: exit 3) |
 | Owner decision 8 (a plain run of a cursor export checks the last run's parts) | **open** | the plain run exits 0 and delivers the delta; the removed part is not named |
 | D3 live cells generated from the table, D4 step 3 matrix re-run | open | no generator reads the table |
 

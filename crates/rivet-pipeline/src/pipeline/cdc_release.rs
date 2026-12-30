@@ -7,8 +7,9 @@ use crate::source::cdc::Position;
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove, SourceLink,
 };
-use crate::state::{ProgressKey, RunScope, StateStore};
+use crate::state::{ProgressKey, RunScope, SlotStream, StateStore};
 
+use crate::pipeline::cdc_position;
 use crate::pipeline::summary::RunSummary;
 
 /// How to ask a server whether a slot exists.
@@ -88,6 +89,7 @@ impl<'a> EngineSlots<'a> {
             tables,
             capture_instance: None,
             checkpoint: None,
+            position: None,
             prior: Default::default(),
             export_args: None,
         })
@@ -128,6 +130,7 @@ pub(super) struct FirstRun {
     checkpoint: Option<std::path::PathBuf>,
     key: ProgressKey,
     destination: String,
+    position: SlotStream,
     export: String,
 }
 
@@ -210,6 +213,7 @@ impl FirstRun {
             checkpoint,
             key,
             destination,
+            position: cdc_position::stream_of(config, export),
             export: export.name.clone(),
         })
     }
@@ -325,6 +329,13 @@ impl FirstRun {
                 self.export
             );
             not_released(&self.export, "capture record", &e, &remedy);
+        }
+        if let Err(e) = state.slot_positions().forget(&self.position) {
+            let remedy = format!(
+                "delete the `cdc_slot_position` row of export '{}' from the state DB",
+                self.export
+            );
+            not_released(&self.export, "slot position", &e, &remedy);
         }
     }
 }
@@ -565,10 +576,15 @@ mod tests {
                 .baselines()
                 .record_captured_tables(&key, &dest)
                 .unwrap();
+            let position = cdc_position::stream_of(&config, &export);
+            let slot_positions = state.slot_positions();
+            slot_positions.record(&position, "s_o", "0/10").unwrap();
             let outcome = if outcome_is_stop { stopped() } else { Ok(()) };
             first.release(&state, &outcome, Some(&slots));
             let kept = !outcome_is_stop;
             assert_eq!(slots.exists("s_o").unwrap(), kept);
+            let recorded = slot_positions.confirmed(&position, "s_o").unwrap();
+            assert_eq!(recorded.is_some(), kept);
             assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
             assert_eq!(
                 state
@@ -892,6 +908,7 @@ mod tests {
             checkpoint: Some(dir.path().join("cdc/o.ckpt")),
             key: key_of(&config, &export),
             destination: export.destination.state_key(),
+            position: cdc_position::stream_of(&config, &export),
             export: export.name.clone(),
         };
         write_checkpoint(dir.path());

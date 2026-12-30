@@ -13,10 +13,9 @@ pub(crate) mod tables;
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
+use crate::source::cdc::sorted_log::{SortedLog, SortedRows};
 use crate::source::cdc::value::RivetValue;
-use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
-};
+use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns};
 use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
 use crate::source::oracle::cdc::logs::{
@@ -29,7 +28,7 @@ use crate::source::oracle::cdc::query::container;
 use crate::source::oracle::cdc::redo_text::{UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
-    Ask, GOES_ON, Side, TX_TERMS, changes_no_value, commit_group_order, contents_sql, image_sides,
+    Ask, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value, contents_sql, image_sides,
     joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
     value_slot,
 };
@@ -39,7 +38,6 @@ use crate::source::oracle::cdc::tables::{
 use crate::source::oracle::ddl::DdlReader;
 use crate::source::oracle::{Ora, connect};
 use oracledb::{Connection, Cursor, Row};
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -60,7 +58,10 @@ pub(crate) struct OracleChangeStream {
     miner: Miner,
     window: Window,
     anchor: Anchor,
-    queue: VecDeque<ChangeEvent>,
+    /// The commit group being handed out.
+    group: Option<SortedRows>,
+    /// Where a commit group past the memory limits goes.
+    spill_dir: Option<PathBuf>,
     owed: Owed,
     /// A captured table's TRUNCATE, raised on the pass after the changes before it are acked.
     truncated: Option<String>,
@@ -91,7 +92,7 @@ struct Window {
     from: Scns,
     /// The open-time frontier the checkpoint moves to once the drain is fully acknowledged.
     frontier: Scns,
-    /// The commit SCN of the last whole commit group queued; a re-mine resumes after it.
+    /// The commit SCN of the last whole commit group read; a re-mine resumes after it.
     mined_through: u64,
     exhausted: bool,
 }
@@ -143,6 +144,12 @@ impl OracleChangeStream {
             };
             read_as_text(&mut t.columns, text);
         }
+        self
+    }
+
+    /// This stream with its large commit groups written under `dir`.
+    pub(crate) fn spilling_to(mut self, dir: Option<PathBuf>) -> Self {
+        self.spill_dir = seeded!("oracle-commit-group-held-in-memory", None, dir);
         self
     }
 
@@ -205,7 +212,8 @@ impl OracleChangeStream {
                 identity,
                 checkpoint: checkpoint.to_path_buf(),
             },
-            queue: VecDeque::new(),
+            group: None,
+            spill_dir: None,
             owed: Owed::default(),
             truncated: None,
             grants,
@@ -261,6 +269,8 @@ impl OracleChangeStream {
                     moved.filter(|m| m.truncate),
                     moved
                 );
+                let moved =
+                    moved.filter(|m| !m.truncate || seeded!("cdc-truncate-read-past", false, true));
                 if let Some((moved, hit)) = moved.and_then(|m| {
                     moved_table(&self.tables, &m, (&owner, &table), &user).map(|t| (m, t))
                 }) && self.committed_after_start(&row)?
@@ -390,7 +400,7 @@ impl OracleChangeStream {
         })
     }
 
-    /// Read every transaction of one commit SCN into the queue: a checkpoint lands only after all of them.
+    /// Read every transaction of one commit SCN into one group: a checkpoint lands only after all of them.
     fn fill(&mut self) -> Result<bool> {
         let first = match self.miner.carry.take() {
             Some(m) => m,
@@ -410,24 +420,14 @@ impl OracleChangeStream {
             }
         };
         let commit = first.commit;
-        let mut bytes = crate::source::cdc::ResidentBytes::default();
-        bytes.add(&first.event);
-        let mut group = vec![first];
+        let mut group = SortedLog::new(&TX_TERMS, self.spill_dir.clone());
+        let mut transactions = Transactions::default();
+        let mut row = first;
         loop {
-            crate::source::cdc::tx_buffer::check_tx_buffer_caps(
-                &TX_TERMS,
-                group.len(),
-                bytes.bytes(),
-                (
-                    crate::source::cdc::max_tx_rows(),
-                    crate::source::cdc::max_tx_bytes(),
-                ),
-            )?;
+            let place = (transactions.number(&row.xid), row.sequence);
+            group.push(place, row.event, &commit)?;
             match self.next_mined()? {
-                Some(Ok(m)) if joins_commit_group(commit, m.commit) => {
-                    bytes.add(&m.event);
-                    group.push(m);
-                }
+                Some(Ok(m)) if joins_commit_group(commit, m.commit) => row = m,
                 Some(m) => {
                     self.miner.carry = Some(m);
                     break;
@@ -435,39 +435,14 @@ impl OracleChangeStream {
                 None => break,
             }
         }
-        let order = commit_group_order(
-            &group
-                .iter()
-                .map(|m| (m.xid.as_str(), m.sequence))
-                .collect::<Vec<_>>(),
-        );
         let pos = Scns {
             low_water: self.window.from.low_water,
             commit_scn: commit,
         }
         .position();
-        let mut slots: Vec<Option<ChangeEvent>> =
-            group.into_iter().map(|m| Some(m.event)).collect();
-        let mut events: Vec<ChangeEvent> = order
-            .into_iter()
-            .map(|i| slots.get_mut(i).and_then(Option::take))
-            .collect::<Option<_>>()
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                    format!("oracle cdc: the changes committed at SCN {commit} were not ordered"),
-                )
-            })?;
-        TxnFramer::close_group(&mut events, &pos);
-        seeded!(
-            "committed-every-event",
-            for e in &mut events {
-                e.committed = true;
-            },
-            ()
-        );
+        let group = group.close(pos, &commit)?;
         self.prove_online_read(self.miner.carry.is_some().then_some(commit))?;
-        self.queue.extend(events);
+        self.group = Some(group);
         self.window.mined_through = commit;
         Ok(true)
     }
@@ -606,14 +581,14 @@ impl ChangeStream for OracleChangeStream {
         None
     }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-        if self.queue.is_empty()
+        if self.group.is_none()
             && let Some(why) = &self.truncated
         {
             return Some(Err(crate::source::cdc::checkpoint_identity::truncated(
                 why.clone(),
             )));
         }
-        while self.queue.is_empty() && !self.window.exhausted {
+        while self.group.is_none() && !self.window.exhausted {
             match self.fill() {
                 Ok(true) => {}
                 Ok(false) => self.window.exhausted = true,
@@ -634,12 +609,16 @@ impl ChangeStream for OracleChangeStream {
                 }
             }
         }
-        match self.queue.pop_front() {
-            Some(ev) => {
+        let next = self.group.as_mut().map(SortedRows::next_change);
+        self.group.take_if(|group| group.is_empty());
+        match next.transpose().map(Option::flatten) {
+            Err(e) => Some(Err(e)),
+            Ok(Some(mut ev)) => {
+                ev.committed = seeded!("committed-every-event", true, ev.committed);
                 self.owed.note(&ev);
                 Some(Ok(ev))
             }
-            None => self.save_frontier().err().map(Err),
+            Ok(None) => self.save_frontier().err().map(Err),
         }
     }
 

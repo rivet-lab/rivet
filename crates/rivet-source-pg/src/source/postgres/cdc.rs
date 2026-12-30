@@ -20,8 +20,10 @@ use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
+use crate::source::engine_interface::KeptSlotPosition;
 use crate::source::postgres::cdc::checkpoint::{
-    confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
+    Confirmed, confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
+    settle_the_position,
 };
 use crate::source::postgres::cdc::decode::decode_line;
 use crate::source::postgres::cdc::label::{
@@ -103,6 +105,8 @@ pub(super) struct SlotReads {
     pub(super) name: String,
     /// The export's checkpoint file, kept at the slot's position before every advance rivet makes.
     checkpoint: Option<std::path::PathBuf>,
+    /// The state's record of that position, written before every advance too.
+    position: Option<KeptSlotPosition>,
     /// Wire budget per `peek` — the memory bound of the drain (O(batch), not O(total backlog)).
     pub(super) batch_limit: i32,
 }
@@ -215,7 +219,14 @@ impl PgChangeStream {
         let mut unresolved = None;
         for cfg in configured {
             match names.of(client, cfg) {
-                Ok(named) => resolved.push((cfg.as_str(), named.elected.clone())),
+                Ok(named) => resolved.push((
+                    cfg.as_str(),
+                    seeded!(
+                        "cdc-table-name-read-as-written",
+                        None,
+                        named.elected.clone()
+                    ),
+                )),
                 Err(e) => {
                     unresolved = Some(e);
                     break;
@@ -236,7 +247,12 @@ impl PgChangeStream {
                     }
                 }
                 RoutingVerdict::Never(why) => {
-                    crate::rivet_bail!(crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED, "{why}")
+                    if seeded!("cdc-table-not-checked-at-open", false, true) {
+                        crate::rivet_bail!(
+                            crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                            "{why}"
+                        )
+                    }
                 }
             }
         }
@@ -303,6 +319,12 @@ impl PgChangeStream {
         self
     }
 
+    /// This stream with every advance of its slot recorded in `position` first.
+    pub(crate) fn recording_in(mut self, position: Option<KeptSlotPosition>) -> Self {
+        self.slot.position = position;
+        self
+    }
+
     /// The settings every value is read under, on this connection.
     fn settle_session(client: &mut Client) -> Result<()> {
         client
@@ -324,9 +346,11 @@ impl PgChangeStream {
         mode: DrainMode,
         configured_tables: &[String],
         spill_dir: Option<&std::path::Path>,
-        checkpoint: Option<&std::path::Path>,
+        kept: impl Into<Confirmed<'a>>,
         readable: Option<std::sync::Arc<HashMap<String, ReadableColumns>>>,
     ) -> Result<Self> {
+        let kept: Confirmed<'a> = kept.into();
+        let checkpoint = kept.checkpoint;
         let at: SlotRef<'a> = at.into();
         let at = SlotRef {
             tables: if at.tables.is_empty() {
@@ -355,13 +379,13 @@ impl PgChangeStream {
             )?;
         }
         let bare_schema = search_path_schemas(&mut client, &mut names, configured_tables)?;
-        let resumed = resumed_slot(&mut client, at, prior, checkpoint)?;
-        if resumed.is_some() {
-            settle_the_checkpoint(&mut client, slot, checkpoint)?;
+        let resumed = resumed_slot(&mut client, at, prior, kept)?;
+        if let Some(found) = &resumed {
+            settle_the_checkpoint(slot, found.confirmed.as_deref(), checkpoint)?;
         }
         let created = resumed.is_none();
-        let plugin = match resumed {
-            Some(plugin) => plugin,
+        let plugin = match &resumed {
+            Some(found) => found.plugin.clone(),
             None => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
                 pgoutput_stream::create_slot(&mut client, at, &mut names)?
@@ -376,6 +400,7 @@ impl PgChangeStream {
                 Probe::of(readable.as_deref()),
             )?;
         }
+        settle_the_position(&mut client, slot, resumed.as_ref(), kept.position)?;
         let spill = spill_dir.map(std::path::Path::to_path_buf);
         let assembler = || {
             Assembler::new(spill).draining(mode).keeping(
@@ -401,6 +426,7 @@ impl PgChangeStream {
             slot: SlotReads {
                 name: slot.to_string(),
                 checkpoint: checkpoint.map(std::path::Path::to_path_buf),
+                position: None,
                 batch_limit: wire_budget(peek),
             },
             scope: Scope {
@@ -526,6 +552,7 @@ impl PgChangeStream {
         if let Some((schema, table)) = truncate_targets(data)
             .into_iter()
             .find(|(sc, tb)| self.scope.routes(sc, tb))
+            .filter(|_| seeded!("cdc-truncate-read-past", false, true))
         {
             let past = peek
                 .commit_ahead(wire_text, |line| line.starts_with("COMMIT"))?
@@ -865,6 +892,11 @@ impl PgChangeStream {
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                 "pg cdc: refusing to advance to a malformed LSN {lsn:?}"
             );
+        }
+        if let Some(position) = &self.slot.position
+            && seeded!("pg-slot-advanced-before-its-record", false, true)
+        {
+            position.0.record(lsn)?;
         }
         self.client
             .query_typed(
@@ -1546,6 +1578,36 @@ mod tests {
         stream.slot.checkpoint = Some(file.clone());
         stream.record_confirmed("0/10").unwrap();
         assert!(std::fs::read_to_string(&file).unwrap().contains("0/10"));
+    }
+
+    /// Every advance is recorded before the slot moves, so a run stopped between the two finds its slot at or behind the record.
+    #[test]
+    fn a_slot_is_recorded_before_it_is_advanced() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
+        struct Last(std::cell::RefCell<Option<String>>);
+        impl SlotPosition for Last {
+            fn confirmed(&self) -> crate::error::Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn record(&self, lsn: &str) -> crate::error::Result<()> {
+                self.0.replace(Some(lsn.to_string()));
+                Ok(())
+            }
+        }
+        let (url, _queries) = recording_server();
+        let stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        let last = std::sync::Mutex::new(Last(Default::default()));
+        let kept = KeptSlotPosition(std::sync::Arc::new(last));
+        assert_eq!(format!("{kept:?}"), "KeptSlotPosition");
+        let mut stream = stream.recording_in(Some(kept.clone()));
+        assert!(
+            stream.advance_slot("0/10").is_err(),
+            "the recorder moves no slot"
+        );
+        assert_eq!(kept.0.confirmed().unwrap().as_deref(), Some("0/10"));
+        assert!(stream.advance_slot("0/1'").is_err());
+        assert_eq!(kept.0.confirmed().unwrap().as_deref(), Some("0/10"));
     }
 
     /// A name in doubt is proven by the batch's own spelling of it, with one read of the batch and one of the catalog however many changes bear it.

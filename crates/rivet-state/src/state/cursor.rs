@@ -993,6 +993,7 @@ impl Cursors<'_> {
         let sql = [
             "export_state",
             "export_progression",
+            "cdc_slot_position",
             "chunk_run",
             "export_metrics",
             "run_status",
@@ -1039,6 +1040,13 @@ impl Cursors<'_> {
                         placeholders(1, batch.len())
                     ),
                     params.get(1..).unwrap_or_default(),
+                )?;
+                self.store.db.execute(
+                    &format!(
+                        "DELETE FROM cdc_slot_position \
+                         WHERE source = ?1 AND export_name IN ({marks})"
+                    ),
+                    &params,
                 )?;
             }
             Ok(())

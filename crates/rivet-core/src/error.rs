@@ -52,7 +52,10 @@ mod server_said;
 
 pub use absent::{AbsentObject, absent_object};
 pub use anyhow::{Driver, NO_DRIVER};
-pub use connect::{ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure};
+pub use connect::{
+    ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure, failed_connect_of,
+    store_connect_failure,
+};
 #[cfg(any(test, feature = "testkit"))]
 pub use server_said::server_said;
 
@@ -2217,6 +2220,10 @@ pub mod findings {
         "RIVET_VERIFY_DELIVERY_ABSENT",
         "the files of a recorded run are gone: restore them, or run the export again",
     );
+    pub const DELIVERY_UNFINISHED: Finding = Finding::new(
+        "RIVET_VERIFY_DELIVERY_UNFINISHED",
+        "the run that began at the prefix did not finish and left no manifest: run the export again, then validate",
+    );
     pub const MANIFEST_MISSING: Finding = Finding::new(
         "RIVET_VERIFY_MANIFEST_MISSING",
         "`manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again",
@@ -2259,6 +2266,7 @@ pub mod findings {
         MANIFEST_REQUIRED,
         PARTITION_NOT_DELIVERED,
         DELIVERY_ABSENT,
+        DELIVERY_UNFINISHED,
         MANIFEST_MISSING,
         RUN_NOT_SUCCESSFUL,
         VALUE_CHECK_NOT_AVAILABLE,

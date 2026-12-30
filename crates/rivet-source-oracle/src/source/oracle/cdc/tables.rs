@@ -284,7 +284,16 @@ pub(super) fn resolve_tables(
     let mut out = Vec::new();
     for cfg in configured {
         let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
+        let owner = seeded!(
+            "cdc-table-name-read-as-written",
+            cfg.rsplit_once('.')
+                .map_or(owner.clone(), |(o, _)| format!("'{o}'")),
+            owner
+        );
         let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
+        if seeded!("cdc-table-not-checked-at-open", cols.is_empty(), false) {
+            continue;
+        }
         let (o, t, catalog) = catalog_of(cfg, &cols, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(
             catalog

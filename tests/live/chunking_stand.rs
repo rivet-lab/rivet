@@ -436,6 +436,20 @@ fn run_pool_split_rerun_with(
         partial < n,
         "run 1 must leave the split INCOMPLETE (a unit crashed), got {partial} of {n}"
     );
+    let left = run_rivet_env(&["validate", "-c", cfg.to_str().unwrap()], &[]);
+    let refusal = match std::fs::read_to_string(rig.out_dir().join("manifest.json")) {
+        Err(_) => (Some(3), "RIVET_VERIFY_DELIVERY_ABSENT"),
+        Ok(m) if m.contains("\"status\": \"failed\"") => {
+            (Some(1), "RIVET_VERIFY_RUN_NOT_SUCCESSFUL")
+        }
+        Ok(_) => (Some(3), "RIVET_VERIFY_DELIVERY_UNFINISHED"),
+    };
+    let said = String::from_utf8_lossy(&left.stdout);
+    assert!(
+        left.status.code() == refusal.0 && said.contains(refusal.1),
+        "`validate` over a split that did not finish owes {refusal:?}: {:?} {said}",
+        left.status
+    );
 
     // Optional source growth between the crash and the resume.
     if let Some((lo, hi)) = grow {

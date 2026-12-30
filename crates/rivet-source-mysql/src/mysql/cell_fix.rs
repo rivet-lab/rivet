@@ -15,34 +15,34 @@ use crate::types::TypeMapping;
 const ZERO_DATE: &[u8] = b"0000-00-00 00:00:00.000000";
 
 /// Map a MySQL driver value to `RivetValue` — structurally, no string reparse.
-pub(crate) fn cell_of(v: &mysql::Value) -> RivetValue {
+pub(crate) fn cell_of(v: mysql::Value) -> RivetValue {
     use mysql::Value;
     match v {
         Value::NULL => RivetValue::Null,
-        Value::Int(i) => RivetValue::Int(*i),
-        Value::UInt(u) => RivetValue::UInt(*u),
-        Value::Float(f) => RivetValue::Float(f64::from(*f)),
-        Value::Double(d) => RivetValue::Float(*d),
+        Value::Int(i) => RivetValue::Int(i),
+        Value::UInt(u) => RivetValue::UInt(u),
+        Value::Float(f) => RivetValue::Float(f64::from(f)),
+        Value::Double(d) => RivetValue::Float(d),
         Value::Date(y, mo, d, h, mi, s, us) => {
-            let (y, mo, d) = (i32::from(*y), u32::from(*mo), u32::from(*d));
-            let (h, mi, s) = (u32::from(*h), u32::from(*mi), u32::from(*s));
+            let (y, mo, d) = (i32::from(y), u32::from(mo), u32::from(d));
+            let (h, mi, s) = (u32::from(h), u32::from(mi), u32::from(s));
             NaiveDate::from_ymd_opt(y, mo, d)
-                .and_then(|date| date.and_hms_micro_opt(h, mi, s, *us))
+                .and_then(|date| date.and_hms_micro_opt(h, mi, s, us))
                 .map_or_else(
                     || {
-                        let text = crate::types::mysql_datetime_text((y, mo, d), (h, mi, s), *us);
+                        let text = crate::types::mysql_datetime_text((y, mo, d), (h, mi, s), us);
                         RivetValue::Bytes(text.into_bytes())
                     },
                     RivetValue::DateTime,
                 )
         }
         Value::Time(neg, days, h, mi, s, us) => {
-            let (days, h, mi) = (i64::from(*days), i64::from(*h), i64::from(*mi));
-            let seconds = days * 86_400 + h * 3_600 + mi * 60 + i64::from(*s);
-            let micros = seconds * 1_000_000 + i64::from(*us);
-            RivetValue::TimeMicros(if *neg { -micros } else { micros })
+            let (days, h, mi) = (i64::from(days), i64::from(h), i64::from(mi));
+            let seconds = days * 86_400 + h * 3_600 + mi * 60 + i64::from(s);
+            let micros = seconds * 1_000_000 + i64::from(us);
+            RivetValue::TimeMicros(if neg { -micros } else { micros })
         }
-        Value::Bytes(b) => RivetValue::Bytes(b.clone()),
+        Value::Bytes(b) => RivetValue::Bytes(b),
     }
 }
 
@@ -1298,24 +1298,24 @@ mod tests {
     /// The `Value::Time` arm's arithmetic, which nothing exercised.
     #[test]
     fn mysql_time_arm_pins_every_arithmetic_step() {
-        let v = cell_of(&mysql::Value::Time(false, 2, 3, 4, 5, 678_901));
+        let v = cell_of(mysql::Value::Time(false, 2, 3, 4, 5, 678_901));
         assert_eq!(
             v,
             RivetValue::TimeMicros(183_845_678_901),
             "days, hours, minutes, seconds and microseconds must each carry their \
              own weight"
         );
-        let neg = cell_of(&mysql::Value::Time(true, 2, 3, 4, 5, 678_901));
+        let neg = cell_of(mysql::Value::Time(true, 2, 3, 4, 5, 678_901));
         assert_eq!(neg, RivetValue::TimeMicros(-183_845_678_901));
         assert_eq!(
-            cell_of(&mysql::Value::Time(false, 0, 0, 0, 0, 1)),
+            cell_of(mysql::Value::Time(false, 0, 0, 0, 0, 1)),
             RivetValue::TimeMicros(1)
         );
     }
 
     #[test]
     fn temporal_is_structural_not_string() {
-        let v = cell_of(&mysql::Value::Date(2026, 6, 23, 11, 58, 1, 500_000));
+        let v = cell_of(mysql::Value::Date(2026, 6, 23, 11, 58, 1, 500_000));
         let expected = NaiveDate::from_ymd_opt(2026, 6, 23)
             .unwrap()
             .and_hms_micro_opt(11, 58, 1, 500_000)
@@ -1332,7 +1332,7 @@ mod tests {
                 b"2024-02-30 00:00:00.000000",
             ),
         ] {
-            let marker = cell_of(&zero);
+            let marker = cell_of(zero);
             assert_eq!(marker, RivetValue::Bytes(text.to_vec()));
             for native in ["date", "datetime", "datetime(6)"] {
                 let fix = mysql_cell_fix(native).expect(native);

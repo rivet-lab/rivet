@@ -281,18 +281,23 @@ impl Db {
         }
     }
 
+    /// The statement that opens a unit of work: SQLite takes the write lock at once, because a transaction that has read is refused it without a wait.
+    fn begin_to_write(&self) -> &'static str {
+        match &self.conn {
+            StateConn::Sqlite(_) => {
+                seeded!("unit-of-work-begins-deferred", "BEGIN", "BEGIN IMMEDIATE")
+            }
+            StateConn::Postgres(_) => "BEGIN",
+        }
+    }
+
     /// Run `work` as one unit of work: its statements commit together on `Ok` and roll back on `Err` or panic.
     pub(super) fn transaction<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
         if self.in_tx.get() {
             return work();
         }
         let _turn = self.write_turn();
-        self.batch(match &self.conn {
-            StateConn::Sqlite(_) => {
-                seeded!("unit-of-work-begins-deferred", "BEGIN", "BEGIN IMMEDIATE")
-            }
-            StateConn::Postgres(_) => "BEGIN",
-        })?;
+        self.batch(self.begin_to_write())?;
         self.in_tx.set(true);
         let open = OpenTx(self);
         let out = work()?;
@@ -307,7 +312,8 @@ impl Db {
         if self.in_tx.get() {
             return work();
         }
-        self.batch("BEGIN")?;
+        let _turn = self.write_turn();
+        self.batch(self.begin_to_write())?;
         self.in_tx.set(true);
         let open = OpenTx(self);
         let out = work();
@@ -356,25 +362,43 @@ mod tests {
     use crate::state::StateStore;
     use crate::state::row::{BackendRow, StateRow};
 
-    /// A unit of work that reads before it writes holds the write lock from its start.
-    #[test]
-    fn a_unit_of_work_that_reads_first_writes_beside_another_writer() {
+    /// Whether `unit`, which reads and then writes, kept another writer of the file out from its start, or the error its own write met.
+    fn reads_then_writes_beside_another_writer(
+        unit: impl FnOnce(&Db, &dyn Fn() -> Result<bool>) -> Result<bool>,
+    ) -> Result<bool> {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("rivet.yaml");
         std::fs::write(&cfg, "# test").unwrap();
         let s = StateStore::open(cfg.to_str().unwrap()).unwrap();
         let other = rusqlite::Connection::open(dir.path().join(".rivet_state.db")).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
         let row = "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \
                    VALUES (?1, '1', 'now')";
-        let done = s.db.transaction(|| {
+        unit(&s.db, &|| {
             s.db.query_opt("SELECT COUNT(*) FROM export_state", &[], |r| r.i64(0))?;
             let other_is_held = other.execute(row, ["theirs"]).is_err();
             s.db.execute(row, &["ours".into()])?;
             Ok(other_is_held)
-        });
+        })
+    }
+
+    /// A unit of work that reads before it writes holds the write lock from its start.
+    #[test]
+    fn a_unit_of_work_that_reads_first_writes_beside_another_writer() {
+        let done = reads_then_writes_beside_another_writer(|db, work| db.transaction(work));
         assert!(
             matches!(done, Ok(true)),
             "a unit of work that read first lost its write to another writer, or let that writer in: {done:?}"
+        );
+    }
+
+    /// A rehearsal of a run's writes holds the write lock from its start, as the run's own unit of work does.
+    #[test]
+    fn a_rehearsal_that_reads_first_writes_beside_another_writer() {
+        let done = reads_then_writes_beside_another_writer(|db, work| db.rehearsal(work));
+        assert!(
+            matches!(done, Ok(true)),
+            "a rehearsal that read first lost its write to another writer, or let that writer in: {done:?}"
         );
     }
 

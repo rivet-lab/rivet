@@ -155,12 +155,13 @@ fn code_write_failure(err: anyhow::Error, remote_key: &str) -> anyhow::Error {
         return err;
     }
     let verdict = crate::error::retry::classify_error(&err);
+    let said = match crate::error::store_connect_failure(&err) {
+        Some(failed) => format!("{}; `{remote_key}` was not written", failed.told()),
+        None => format!("the destination refused the write of `{remote_key}`"),
+    };
     err.context(
-        crate::error::CodedError::new(
-            crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
-            format!("the destination refused the write of `{remote_key}`"),
-        )
-        .over(verdict),
+        crate::error::CodedError::new(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN, said)
+            .over(verdict),
     )
 }
 
@@ -198,6 +199,9 @@ impl<D: Destination> Destination for CodedWrites<D> {
 
 /// A raw probe error cut to its cause, without the store's request and response, for one operator-visible line.
 pub fn trim_probe_error(err: &anyhow::Error) -> String {
+    if let Some(failed) = crate::error::store_connect_failure(err) {
+        return failed.told();
+    }
     let raw = format!("{err:#}");
     let flat = raw.replace(['\n', '\r'], " ");
     let lower = flat.to_ascii_lowercase();

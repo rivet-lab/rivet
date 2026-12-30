@@ -1775,9 +1775,14 @@ fn run_cdc_scenario_cell(
             &format!("no fixture: {why}"),
         );
     }
+    let own = unique_name("pm_cer_cdc_cli_slot");
+    let _own = (e == SourceType::Postgres).then(|| Slot::new(own.clone()));
+    let apart = ungraded(Rig::pg_cdc(sc.rig.cdc_table(), &own));
     let mut h = cdc_harness(&sc.rig);
     if lost {
         h.cdc = None;
+    } else if e == SourceType::Postgres {
+        h.cdc = Some(Box::new(|| apart.cli_cdc_raw(false, &[])));
     }
     let expect = if lost { Expect::Refuse } else { Expect::Pass };
     for (pair, o, ev) in grade_cell(&h, expect, codes) {
