@@ -512,7 +512,11 @@ fn write_manifest_staged(
     let put = |name: &str| dest.write(manifest_tmp.path(), name).map(|_| ());
     let retire = || match success && how != Commit::HoldMarker {
         true => Ok(()),
-        false => dest.remove(SUCCESS_FILENAME),
+        false => seeded!(
+            "failed-run-leaves-the-success-marker",
+            Ok(()),
+            dest.remove(SUCCESS_FILENAME)
+        ),
     };
     let body = success_marker_body(&bytes);
     let settled = match how {
