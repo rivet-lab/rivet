@@ -248,7 +248,7 @@ fn base_takes_every_delta(
     }
 }
 
-/// The body of a batch row of docs/cycle-matrix.yaml: `mode` into `target` on `kind`, three cycles.
+/// The body of a batch row of docs/cycle-matrix.yaml: `mode` into `target` on `kind`, three cycles. Fix cell of #1806 (postgres).
 fn batch_cycles(mode: ExportMode, target: ExportTarget, kind: SourceType) {
     let warehouse = WarehouseKind::from(target);
     match (Batch::of(mode), LiveSource::of(kind)) {
@@ -976,7 +976,6 @@ fn chunked_into_duckdb_three_cycles_oracle() {
     )
 }
 
-/// A keyset export under `base_buffer` lands its first pass as the base, and every later delta reaches it. Fix cell of #1806.
 #[test]
 #[ignore = "live: needs Postgres + BigQuery creds"]
 fn chunked_into_bigquery_three_cycles_postgres() {
