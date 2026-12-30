@@ -1166,7 +1166,7 @@ behaviour depends on whether rivet is **running**:
   which **releases** WAL and relieves the pressure) or drop the slot. If PostgreSQL
   is too degraded to answer, rivet's query fails → the run fails → re-read next run.
 
-**Memory on MySQL, PostgreSQL and SQL Server does not grow with the transaction.** Changes are written to
+**Memory on MySQL, PostgreSQL, Oracle and SQL Server does not grow with the transaction.** Changes are written to
 the open part as they arrive, in portions of 5,000 rows or 16 MiB per table, and
 the part is uploaded only when it is complete, so a transaction is still one part
 and the position still moves only after its COMMIT. While the adapter waits
@@ -1180,10 +1180,10 @@ another directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the
 transaction in memory. When the directory cannot be used, rivet warns and keeps the transaction
 in memory too. Measured peaks of one transaction:
 
-| Rows in the transaction | MySQL, 550-byte rows | PostgreSQL `pgoutput`, 120-byte rows | PostgreSQL `test_decoding` | SQL Server, 150-byte rows |
-|---|---|---|---|---|
-| 600,000 | 88 MB | 82 MB | 83 MB | 74 MB |
-| 1,200,000 | 94 MB | 89 MB | 95 MB | 79 MB |
+| Rows in the transaction | MySQL, 550-byte rows | PostgreSQL `pgoutput`, 120-byte rows | PostgreSQL `test_decoding` | Oracle, 170-byte rows | SQL Server, 150-byte rows |
+|---|---|---|---|---|---|
+| 600,000 | 88 MB | 82 MB | 83 MB | 73 MB | 74 MB |
+| 1,200,000 | 94 MB | 89 MB | 95 MB | 75 MB | 79 MB |
 
 PostgreSQL answers a peek of the slot in one piece, so rivet first takes the whole answer off
 the connection: what passes the first portion waits in a second file of the same directory, also
@@ -1194,8 +1194,13 @@ transaction, and nothing of it is delivered before the poll is over and the type
 columns are read again. What passes the first portion therefore waits on disk also when it is many
 small transactions: plan free disk for the larger of the two.
 
-**On Oracle memory is O(largest transaction).** Its adapter buffers a whole transaction until its
-COMMIT and always refuses at the cap.
+Oracle rows are delivered in the order of LogMiner's `SEQUENCE#`, which the view does not promise,
+so a commit SCN that passes the first portion goes to disk whole, sorted: one file when its rows
+arrive in order, and one more for each part that does not (at most 64, then they are merged into
+one). LogMiner also stages the whole transaction in the memory of the Oracle server; where that
+passes `PGA_AGGREGATE_LIMIT` the server refuses the read with `ORA-04036` and the position stays
+(measured: 1,200,000 rows at the stand's default of 3,000 MB). Raise the limit, or split the
+transaction.
 
 A transaction kept in memory that passes the hard caps (5M buffered rows or 2 GiB
 estimated bytes by default; `RIVET_CDC_MAX_TX_ROWS` / `RIVET_CDC_MAX_TX_BYTES`

@@ -12692,6 +12692,23 @@ seeds:
         na: "the reader takes LogMiner rows an array at a time; a slot peek is PostgreSQL only"
       mongo:
         na: "the reader takes one change event at a time from the stream's cursor"
+  - name: oracle-commit-group-held-in-memory
+    class: "every change of one Oracle commit SCN is kept in memory until the last of them is read, so rivet's peak memory grows with the largest transaction"
+    history: "2026-12-29 measurement: one transaction of 600,000 rows peaked at 970 MB, and at 73 MB once its rows are sorted on disk"
+    scope: source
+    switch: oracle-commit-group-held-in-memory
+    engines:
+      postgres:
+        na: "the answer of a slot peek is graded by pg-peek-held-in-memory; commit SCN groups are Oracle only"
+      mysql:
+        na: "the open transaction is graded by mysql_cdc_memory_does_not_grow_with_the_transaction; commit SCN groups are Oracle only"
+      mssql:
+        na: "a poll is held through read_settled, a path of its own; commit SCN groups are Oracle only"
+      oracle:
+        cells:
+          - oracle_cdc_memory_does_not_grow_with_the_transaction
+      mongo:
+        na: "every change is a resume point of its own, so no group of changes is held"
   - name: row-group-held-past-the-writer-memory
     class: "an open Parquet row group is ended by its row count alone, so the writer holds the whole file of a table with many columns or poorly compressible values"
     history: "2026-12-29 profile of the peak: 100,000 rows of 120 columns peaked at 417 to 437 MB on four engines, and at 116 to 138 MB once the group ends at 64 MB of writer memory"
