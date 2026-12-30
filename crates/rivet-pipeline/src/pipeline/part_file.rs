@@ -64,13 +64,13 @@ impl PartFile {
     }
 }
 
-/// The file of a part, digested as it is written.
-struct Hashed {
-    file: std::fs::File,
+/// What a part is written to, digested as it is written.
+struct Hashed<W> {
+    file: W,
     digests: Arc<Mutex<Digests>>,
 }
 
-impl Write for Hashed {
+impl<W: Write> Write for Hashed<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let n = self.file.write(bytes)?;
         let mut held = self.digests.lock().unwrap_or_else(PoisonError::into_inner);
@@ -127,5 +127,18 @@ mod tests {
         writer.flush().unwrap();
         assert_eq!(part.checksums(), file_checksums(part.path()));
         assert_eq!(part.path().metadata().unwrap().len(), 560_000);
+    }
+
+    /// A flush of the digesting writer flushes what it writes to.
+    #[test]
+    fn a_flush_goes_through_to_what_is_written() {
+        let mut hashed = Hashed {
+            file: std::io::BufWriter::new(Vec::new()),
+            digests: Default::default(),
+        };
+        hashed.write_all(b"tail").unwrap();
+        assert!(hashed.file.get_ref().is_empty());
+        hashed.flush().unwrap();
+        assert_eq!(hashed.file.get_ref(), b"tail");
     }
 }
