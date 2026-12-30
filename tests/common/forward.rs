@@ -147,6 +147,11 @@ impl TcpForward {
     /// Listen on 127.0.0.1 at a free port and relay to `upstream`.
     pub fn start(upstream: SocketAddr) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the forwarder");
+        Self::on(listener, upstream)
+    }
+
+    /// Relay what `listener` takes to `upstream`.
+    pub fn on(listener: TcpListener, upstream: SocketAddr) -> Self {
         let addr = listener.local_addr().expect("forwarder address");
         STARTED
             .lock()

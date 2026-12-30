@@ -201,14 +201,14 @@ mysql_common = ["rivet-cli-source-mysql", "mysql"]
 tiberius = ["rivet-cli", "rivet-cli-source-mssql"]
 mongodb = ["rivet-cli", "rivet-cli-source-mongo"]
 bson = ["mongodb"]
-oracledb = ["rivet-cli", "rivet-cli-source-oracle"]
+rivet-oracledb = ["rivet-cli", "rivet-cli-source-oracle"]
 
 [dev-dependencies]
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 uuid = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
-oracledb = "=26.0.0-beta.7"
+oracledb = { package = "rivet-oracledb", version = "=26.0.0-beta.7" }
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 simdutf8 = "0.1"
 atoi = "3"
@@ -261,7 +261,6 @@ mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "
 mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
 tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "3630ffbc9e5b06379f8dda3f5db72b01fdfaebea" }
 opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
-oracledb = { git = "https://github.com/rivet-lab/rust-oracledb", rev = "bf8c04a5607663b01b97a7c8e5c9d277be71c203" }
 
 [[bench]]
 name = "hot_paths"

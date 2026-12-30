@@ -3145,28 +3145,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oracledb"
-version = "26.0.0-beta.7"
-source = "git+https://github.com/rivet-lab/rust-oracledb?rev=bf8c04a5607663b01b97a7c8e5c9d277be71c203#bf8c04a5607663b01b97a7c8e5c9d277be71c203"
-dependencies = [
- "aes",
- "base16ct",
- "base64ct",
- "cbc",
- "jiff",
- "md-5",
- "pbkdf2",
- "pkcs8",
- "rand 0.10.5",
- "rustls",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "uuid",
- "webpki-roots",
- "whoami",
-]
-
-[[package]]
 name = "ordered-multimap"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4094,7 +4072,6 @@ dependencies = [
  "mongodb",
  "mysql",
  "openssl",
- "oracledb",
  "parquet",
  "percent-encoding",
  "postgres",
@@ -4121,6 +4098,7 @@ dependencies = [
  "rivet-cli-source-oracle",
  "rivet-cli-source-pg",
  "rivet-cli-state",
+ "rivet-oracledb",
  "rivet-scenarios",
  "rusqlite",
  "rustix",
@@ -4475,12 +4453,12 @@ dependencies = [
  "arrow",
  "chrono",
  "log",
- "oracledb",
  "proptest",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-error",
  "rivet-cli-source",
+ "rivet-oracledb",
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
@@ -4530,6 +4508,29 @@ dependencies = [
  "serde_json",
  "tempfile",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-oracledb"
+version = "26.0.0-beta.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a9103ec1e26fce683372980619a722c543f62c039dc664356ba44fd1f012473"
+dependencies = [
+ "aes",
+ "base16ct",
+ "base64ct",
+ "cbc",
+ "jiff",
+ "md-5",
+ "pbkdf2",
+ "pkcs8",
+ "rand 0.10.5",
+ "rustls",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "uuid",
+ "webpki-roots",
+ "whoami",
 ]
 
 [[package]]

@@ -7,8 +7,9 @@ use crate::common::need::{Azurite, DuckDb, FakeGcs, Held, Minio, Postgres, needs
 use crate::common::*;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const GCS_BUCKET: &str = "rivet-qa-destination-credential";
 const S3_BUCKET: &str = "rivet-qa-destination-credential-s3";
@@ -499,4 +500,83 @@ fn a_plain_http_store_at_a_remote_name_needs_its_own_opt_in() {
     let pulled = tempfile::tempdir().expect("a temp dir");
     let files = format!("{prefix}/{}/", table.name());
     assert!(minio_pull_prefix(S3_BUCKET, &files, pulled.path()) > 0);
+}
+
+/// A loopback address whose queue is full of `held` connections, so that a new one gets no answer at all.
+struct SilentAddress {
+    listener: TcpListener,
+    held: Vec<TcpStream>,
+}
+
+impl SilentAddress {
+    /// Fill a short queue until a connection is left without an answer.
+    fn start() -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .expect("a runtime");
+        let listener = runtime.block_on(async {
+            let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+            let any = SocketAddr::from(([127, 0, 0, 1], 0));
+            socket.bind(any).expect("bind a loopback port");
+            socket.listen(1).expect("listen").into_std().expect("std")
+        });
+        listener.set_nonblocking(false).expect("a blocking accept");
+        let mut silent = Self {
+            listener,
+            held: Vec::new(),
+        };
+        let at = silent.at();
+        while let Ok(taken) = TcpStream::connect_timeout(&at, Duration::from_millis(500)) {
+            silent.held.push(taken);
+            assert!(silent.held.len() < 1024, "{at} takes every connection");
+        }
+        silent
+    }
+
+    fn at(&self) -> SocketAddr {
+        self.listener.local_addr().expect("the address")
+    }
+
+    /// Let go of the queue and answer as the store at `upstream`.
+    fn answer_as(self, upstream: &str) -> TcpForward {
+        drop(self.held);
+        let at = upstream.trim_start_matches("http://").trim_end_matches('/');
+        TcpForward::on(self.listener, at.parse().expect("an address and a port"))
+    }
+}
+
+/// `doctor` gives up on a store address that gives no answer after the 10 s a connection may wait, not after 30, and the same config delivers once the address answers. Fix cell of #2092.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_store_address_is_given_up_within_the_connect_limit() {
+    let (pg, minio, _duckdb) = needs::<(Postgres, Minio, DuckDb)>();
+    ensure_minio_bucket(S3_BUCKET);
+    let table = seed_pg_numeric_table(20);
+    let prefix = unique_name("dc_silent");
+    let source = unique_name("RIVET_SILENT_STORE_SOURCE").to_uppercase();
+    let store = SilentAddress::start();
+    let rig = Rig::pg_batch(table.name()).source_url_env(&source).dest_s3(
+        S3_BUCKET,
+        &prefix,
+        &format!("http://{}", store.at()),
+    );
+    let mut env = vec![
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+    ];
+    let asked = Instant::now();
+    let doctor = rig.cli_env(&["doctor"], &env);
+    let waited = asked.elapsed();
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    let failed = format!("[FAIL] Destination S3({S3_BUCKET}) -- ");
+    assert!(!doctor.status.success() && said.contains(&failed), "{said}");
+    assert!(waited < Duration::from_secs(20), "doctor took {waited:?}");
+
+    let _answers = store.answer_as(&minio.url());
+    let url = pg.url();
+    env.push((&source, &url));
+    let run = rig.run_args_env(&[], &env);
+    assert!(run.status.success(), "{}", stderr_of(&run));
+    assert_eq!(minio_parquet_total_rows(S3_BUCKET, &prefix), 20);
 }
