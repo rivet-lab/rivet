@@ -331,11 +331,11 @@ scenarios:
 
   - id: failed_after_a_part
     what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay"
-    needs: [mode_chunked]
     postgres: { test: a_run_that_failed_after_a_part_withdraws_the_marker_postgres }
     mysql: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mysql }
     mssql: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mssql }
     oracle: { test: a_run_that_failed_after_a_part_withdraws_the_marker_oracle }
+    mongo: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mongo }
 
   - id: resume_failed_before_first_write
     what: "RESULTS 8 on a resume: a `--resume` that never connected leaves the prefix of the run that failed after its first chunk byte for byte: its parts and the failed manifest that names them"
@@ -355,11 +355,11 @@ scenarios:
 
   - id: forced_resume_over_a_marker
     what: "docs/cloud-destinations.md, Resume: over a prefix that holds `_SUCCESS`, a `--resume --force` that never connected leaves the marker and manifest byte for byte; one that wrote a part and then failed withdraws the marker and leaves a failed manifest"
-    needs: [mode_chunked]
     postgres: { test: a_forced_resume_keeps_the_marker_until_it_writes_postgres }
     mysql: { test: a_forced_resume_keeps_the_marker_until_it_writes_mysql }
     mssql: { test: a_forced_resume_keeps_the_marker_until_it_writes_mssql }
     oracle: { test: a_forced_resume_keeps_the_marker_until_it_writes_oracle }
+    mongo: { test: a_forced_resume_keeps_the_marker_until_it_writes_mongo }
 
   - id: wave_retry_after_failed_before_first_write
     what: "RESULTS 8 and `apply --resume`: the wave retry runs again the export whose last run never connected (the marker at its prefix is an earlier run's; the journal says the last run failed)"
