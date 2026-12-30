@@ -131,7 +131,14 @@ pub fn table_matches(
     table: &str,
 ) -> bool {
     match table_names(engine) {
-        TableNames::Literal => return cfg == table,
+        TableNames::Literal => {
+            let named = cfg == table;
+            return seeded!(
+                "cdc-table-name-read-as-written",
+                named || split_configured(cfg).is_some_and(|(_, t)| t == table),
+                named
+            );
+        }
         TableNames::Qualified => {}
     }
     if seeded!(

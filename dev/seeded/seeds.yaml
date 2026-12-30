@@ -612,7 +612,9 @@ seeds:
         cells: [roast_mssql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash]
       oracle:
         switch: committed-every-event
-        cells: [roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash]
+        cells:
+          - roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash
+          - roast_oracle_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume
       mongo:
         na: "committed on every event IS the MongoDB contract (TxnFramer::single_event_commit, #158) - its consume-free resume token re-reads a mid-transaction tail, so there is no defect to seed"
 
@@ -3805,7 +3807,7 @@ seeds:
       mssql:
         na: "an unbounded run exits on catch-up"
       oracle:
-        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
+        na: "continuous mode is refused: the config refuses `until_current: false`"
 
   - name: continuous-cdc-quiet-table-leaves-the-checkpoint-behind
     class: "an unbounded run that exits on catch-up leaves the checkpoint at the last change of a table that fell silent, so the next run is refused as a log gap once the server drops the older log"
@@ -3822,7 +3824,7 @@ seeds:
       mssql:
         cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
       oracle:
-        na: "continuous mode is refused: RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED"
+        na: "continuous mode is refused: the config refuses `until_current: false`"
 
   - name: stdout-drain-leaves-the-checkpoint-behind
     class: "one of two outputs of the same stream misses a fix of the other: `rivet cdc` to stdout read the log to its end and left the checkpoint at the last change it printed, so a quiet source was refused as a log gap once the server dropped the older log"
@@ -13192,3 +13194,226 @@ seeds:
         na: "the server sends the rows of a query in one answer, there is no portion to ask for (crates/rivet-source-mssql)"
       mongo:
         na: "a getMore is sized by the driver from the batch size, with no size of its own for wide documents (crates/rivet-source-mongo)"
+
+  - name: cdc-position-saved-before-the-parts
+    class: "the change stream saves and acknowledges its position before the parts of the roll are written: a stop between the two loses the changes of the roll"
+    history: "the former hand ledger's rows `resume_reads_a_fresh_destination` (2026-08-25): a resume read beside the crashed run's parts stayed green under it"
+    scope: source
+    switch: cdc-position-saved-before-the-parts
+    engines:
+      postgres:
+        cells: [postgres_cdc_crash_before_the_ack_is_reread_on_resume]
+      mysql:
+        cells: [mysql_cdc_crash_before_the_ack_is_reread_on_resume]
+      mssql:
+        cells: [mssql_cdc_crash_before_the_ack_is_reread_on_resume]
+      mongo:
+        cells: [mongo_cdc_crash_before_the_ack_is_reread_on_resume]
+      oracle:
+        cells: [oracle_cdc_crash_before_the_ack_is_reread_on_resume]
+
+  - name: cdc-manifest-names-the-last-part-only
+    class: "the manifest of a change stream run names its last part alone, so a reader of the manifest gets the changes of that part and no other"
+    history: "the former hand ledger's rows `readback_is_manifest_scoped` and `fold_fixture_crosses_its_threshold` (2026-08-25): a reader of every file under the prefix, and a run of one part, both stayed green under it"
+    scope: source
+    switch: cdc-manifest-names-the-last-part-only
+    engines:
+      postgres:
+        cells: [cdc_axis_memory_roll_postgres]
+      mysql:
+        cells: [cdc_axis_memory_roll_mysql]
+      mssql:
+        cells: [cdc_axis_memory_roll_mssql]
+      mongo:
+        cells: [cdc_axis_memory_roll_mongo]
+      oracle:
+        cells: [cdc_axis_memory_roll_oracle]
+
+  - name: cdc-checksum-of-the-last-part-only
+    class: "the value checksums a change stream run records are those of its last part, not of every part it wrote, so `validate --depth full` cannot verify the run"
+    history: "the former hand ledger's rows `fold_fixture_crosses_its_threshold` (2026-08-25): a fixture of one part stayed green under it"
+    scope: source
+    switch: cdc-checksum-of-the-last-part-only
+    engines:
+      postgres:
+        cells: [cdc_axis_memory_roll_postgres]
+      mysql:
+        cells: [cdc_axis_memory_roll_mysql]
+      mssql:
+        cells: [cdc_axis_memory_roll_mssql]
+      mongo:
+        cells: [cdc_axis_memory_roll_mongo]
+      oracle:
+        cells: [cdc_axis_memory_roll_oracle]
+
+  - name: cdc-table-not-checked-at-open
+    class: "a change stream opens over a configured table that can never deliver a change (a partitioned parent, an unknown capture instance, a misspelled name) and acknowledges past what it dropped"
+    history: "MEASURED on PostgreSQL 2026-08-24: a partitioned parent took 2 committed rows to `rows: 0, status: success` and the slot moved past them"
+    scope: source
+    switch: cdc-table-not-checked-at-open
+    engines:
+      postgres:
+        cells: [roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot]
+      mysql:
+        na: "MySQL emits every change under the logical table the config names, a partitioned one too (measured 2026-08-24), and a missing table is refused by the schema probe"
+      mssql:
+        cells: [mssql_cdc_refuses_an_unknown_capture_instance_before_the_snapshot_is_durable]
+      mongo:
+        switch: mongo-cdc-absent-collection-passes
+        cells: [mongo_cdc_refuses_a_configured_collection_that_does_not_exist]
+      oracle:
+        cells: [oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack]
+
+  - name: cdc-table-name-read-as-written
+    class: "one reading of a change stream's `table:` takes the configured text instead of the relation the other readings resolved: another table's columns, baseline or changes reach the export"
+    history: "MEASURED on SQL Server 2026-08-26: the snapshot leg read a table of the same name in the default schema and wrote its row as the baseline, exit 0"
+    scope: source
+    switch: cdc-table-name-read-as-written
+    engines:
+      postgres:
+        cells: [pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_one]
+      mysql:
+        switch: mysql-cdc-bare-name-refused-beside-a-twin
+        cells: [mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table]
+      mssql:
+        cells: [mssql_cdc_snapshot_leg_reads_the_captured_relation_not_the_default_schema]
+      mongo:
+        cells: [mongo_cdc_captures_a_dotted_collection_without_swallowing_its_sibling]
+      oracle:
+        cells: [oracle_cdc_schema_qualified_table_config_captures_events]
+
+  - name: mysql-cdc-nameless-binlog-opened
+    class: "a MySQL change stream opens on a server whose binlog carries no column names (`binlog_row_metadata = MINIMAL`, the server's default) and reads on, though no value of it can be placed under a name"
+    history: "the former hand ledger's rows `runs_the_engine_default_configuration`: the stand pinned FULL, so no test ran the default"
+    scope: source
+    switch: mysql-cdc-nameless-binlog-opened
+    engines:
+      postgres:
+        na: "both PostgreSQL readers get the column names from the server with every change, whatever its settings"
+      mysql:
+        cells: [mysql_cdc_refuses_minimal_row_metadata_at_open]
+      mssql:
+        na: "a change table has a column per captured column, so a change always carries its names"
+      mongo:
+        na: "a MongoDB change is a document, which carries the names of its fields"
+      oracle:
+        na: "the Oracle reader names every value from the catalog it read at the open, never by position"
+
+  - name: mongo-cdc-delete-without-its-pre-image
+    class: "a MongoDB delete is delivered without the document the server sent with it, though the collection keeps pre-images"
+    history: "the former hand ledger's rows `delete_semantics_are_end_to_end` (2026-08-25): a collection without pre-images cannot tell this from a working request"
+    scope: source
+    switch: mongo-cdc-delete-without-its-pre-image
+    engines:
+      postgres:
+        na: "a PostgreSQL delete carries the old row's columns in the change itself, not in a second document"
+      mysql:
+        na: "a MySQL delete carries the old row's columns in the change itself, not in a second document"
+      mssql:
+        na: "a SQL Server delete carries the old row's columns in the change itself, not in a second document"
+      mongo:
+        cells: [mongo_cdc_delete_carries_the_pre_image_when_the_collection_has_one]
+      oracle:
+        na: "an Oracle delete carries the old row's columns in the change itself, not in a second document"
+
+  - name: cdc-truncate-read-past
+    class: "a change stream reads past the TRUNCATE of a captured table: the source is empty, the destination keeps every row, exit 0"
+    history: "MEASURED 2026-08-24 on PostgreSQL and MySQL: `status: success, rows: 2` over an empty source"
+    scope: source
+    switch: cdc-truncate-read-past
+    engines:
+      postgres:
+        cells: [roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging]
+      mysql:
+        cells: [roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging]
+      mssql:
+        na: "SQL Server refuses to TRUNCATE a table that change data capture is enabled on (mssql_refuses_to_truncate_a_captured_table)"
+      mongo:
+        na: "MongoDB has no TRUNCATE; a dropped collection ends the stream with an event of its own"
+      oracle:
+        cells: [oracle_cdc_refuses_a_truncate_of_a_captured_table_on_every_rerun]
+
+  - name: cdc-hollow-checkpoint-read-as-absent
+    class: "a checkpoint file that parses but holds no position is read as no checkpoint: the stream starts at another place and skips or repeats changes, exit 0"
+    history: "MEASURED on SQL Server 2026-08-25: the whole retained change table was read again, ids [1,2,3,4] where [4] was owed"
+    scope: source
+    switch: cdc-hollow-checkpoint-read-as-absent
+    engines:
+      postgres:
+        na: "a PostgreSQL stream resumes from its slot; the checkpoint file is never read as a position"
+      mysql:
+        cells: ["lib:mysql_hollow_checkpoint_refusal_is_not_masked_by_the_grants_hint"]
+      mssql:
+        cells: [mssql_cdc_checkpoint_without_an_lsn_must_refuse_not_silently_reread_everything, "lib:a_checkpoint_without_an_lsn_is_refused_not_read_as_absent"]
+      mongo:
+        na: "a MongoDB position is one token: a file without it has no other field a reader could go on from, and it is refused as damaged"
+      oracle:
+        cells: ["lib:a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused"]
+
+  - name: mongo-cdc-bounded-run-without-a-bound
+    class: "a bounded MongoDB change stream run whose server gives no cluster time starts without an end: under steady writes it never finishes"
+    history: "the former hand ledger's rows `unknown_input_fails_loud_not_silent` (2026-08-25): an `.ok()` swallowed every failure of `hello`"
+    scope: source
+    switch: mongo-cdc-bounded-run-without-a-bound
+    engines:
+      postgres:
+        na: "the bound is the server's current WAL position, read by a statement whose failure stops the run"
+      mysql:
+        na: "the bound is the server's current binlog position, read by a statement whose failure stops the run"
+      mssql:
+        na: "the bound is the capture job's highest LSN, read by a statement whose failure stops the run"
+      mongo:
+        cells: ["lib:until_current_refuses_when_the_cluster_time_bound_is_unavailable"]
+      oracle:
+        na: "the bound is the server's current SCN, read by a statement whose failure stops the run"
+
+  - name: fault-point-passed-by
+    class: "a crash point of the change stream never fires, so a crash test runs a healthy export and passes"
+    history: "the former hand ledger's rows `fault_hook_has_a_crash_test` and `the_test_asserts_its_own_fault_fired`: a sweep of every test that injects a fault, 2026-08-25"
+    scope: source
+    switch: fault-point-passed-by
+    engines:
+      postgres:
+        cells: [cdc_axis_crash_after_checkpoint_before_ack_postgres, roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot]
+      mysql:
+        cells: [cdc_axis_crash_after_checkpoint_before_ack_mysql]
+      mssql:
+        cells: [cdc_axis_crash_after_checkpoint_before_ack_mssql]
+      mongo:
+        cells: [cdc_axis_crash_after_checkpoint_before_ack_mongo]
+      oracle:
+        cells: [cdc_axis_crash_after_checkpoint_before_ack_oracle]
+
+  - name: cdc-delete-flag-inverted
+    class: "the current state view of a change stream flags live rows deleted and deleted rows live, so `WHERE NOT __is_deleted` serves the wrong rows"
+    history: "the former hand ledger's rows `delete_semantics_are_end_to_end`: the capture of a delete was graded, the flag a reader filters by was not"
+    scope: source
+    switch: cdc-delete-flag-inverted
+    engines:
+      postgres:
+        cells: [a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source]
+      mysql:
+        cells: [a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source]
+      mssql:
+        cells: [a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source]
+      mongo:
+        cells: [a_mongo_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source]
+      oracle:
+        cells: [an_oracle_cdc_stream_loads_and_the_clickhouse_view_matches_the_source]
+
+  - name: spilled-row-closes-its-transaction
+    class: "every row read back from the spill file closes its transaction, so the stream checkpoints past a commit while the rest of its rows are only in the spill file of the process"
+    history: "RED 2026-10-03: PostgreSQL {0..4} of {0..11}, MySQL 5 of 12, SQL Server 19 of 21 rows after a crash between two spilled rows"
+    scope: source
+    switch: spilled-row-closes-its-transaction
+    engines:
+      postgres:
+        cells: [roast_pg_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume]
+      mysql:
+        cells: [roast_mysql_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume]
+      mssql:
+        cells: [roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume]
+      mongo:
+        na: "every MongoDB change is its own commit, so no transaction is held and none is spilled"
+      oracle:
+        na: "the Oracle reader marks the last row of a transaction itself, after the spill file; committed-every-event grades that place over a spilled transaction"

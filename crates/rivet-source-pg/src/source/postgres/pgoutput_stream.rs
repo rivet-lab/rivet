@@ -486,7 +486,10 @@ impl PgChangeStream {
         }
         if let Message::Truncate { relation_ids } = &msg {
             let named = assembler.relation_names(relation_ids);
-            let ours = named.iter().find(|(s, t)| self.scope.routes(s, t));
+            let ours = named
+                .iter()
+                .find(|(s, t)| self.scope.routes(s, t))
+                .filter(|_| seeded!("cdc-truncate-read-past", false, true));
             let Some((schema, table)) = ours else {
                 return Ok(Step::Next);
             };

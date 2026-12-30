@@ -68,7 +68,9 @@ pub(crate) fn row_metadata_or_legacy(
 /// Live half of [`row_metadata_refusal`]: refuse at open unless the server writes column names.
 pub(crate) fn refuse_nameless_binlog(conn: &mut mysql::Conn) -> Result<()> {
     let m = row_metadata_or_legacy(conn.query_first("SELECT @@global.binlog_row_metadata")).my()?;
-    if let Some(why) = row_metadata_refusal(m.as_deref()) {
+    if let Some(why) = row_metadata_refusal(m.as_deref())
+        && seeded!("mysql-cdc-nameless-binlog-opened", false, true)
+    {
         crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
     }
     Ok(())
