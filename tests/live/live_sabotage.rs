@@ -2942,6 +2942,34 @@ fn interrupted_run_format_mismatch(engine: SqlEngine) {
     );
 }
 
+/// [`interrupted_run_format_mismatch`] on MongoDB, whose `resume: true` run stopped after its first page.
+fn interrupted_mongo_run_format_mismatch() {
+    let refused = Refused::by_code("RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH", 5);
+    let (rig, _guard) = mongo_rig("sab_mformat");
+    let rig = stopped_mid_run(rig.mongo("page_size: 20, resume: true"), &[]);
+    crashed_at(&rig, "after_keyset_page:0");
+    let export = rig.export_name().to_string();
+    rig.with_format("csv").refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        refused,
+        vec![
+            Remedy::new(
+                "restore `format: parquet` and run once to finish run",
+                Then::DeliversTheSource,
+                |r| r.rebuilt(|r| r.with_format("parquet")),
+            ),
+            Remedy::new(
+                "abandons it and the next run starts with a full pass as `csv`",
+                Then::DeliversTheSource,
+                |r| state(r, "reset", &export),
+            ),
+            Remedy::wrong("runs `rivet run --resume`", Then::Refuses(refused), |_| {})
+                .rerun_as(&["run", "--resume"]),
+        ],
+    );
+}
+
 // versions_*: the previous release and this build on one state and one prefix
 
 /// This rig, its twin that runs the previous release, and a state database of the cell's own when the pass grades the shared Postgres state (which the old binary must not migrate back and forth under other cells).
@@ -4855,8 +4883,10 @@ fn an_unfinished_run_whose_destination_path_is_edited_delivers_the_source(kind: 
 
 /// The sabotage row `edit_format_unfinished_checkpoint` on the source `kind`.
 fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(kind: SourceType) {
-    let engine = sql(kind);
-    interrupted_run_format_mismatch(engine);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => interrupted_run_format_mismatch(engine),
+        LiveSource::Mongo => interrupted_mongo_run_format_mismatch(),
+    }
 }
 
 /// The sabotage row `edit_compression_incremental` on the source `kind`.
@@ -8430,6 +8460,13 @@ fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql() {
 fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]

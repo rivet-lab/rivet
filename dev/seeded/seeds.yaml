@@ -3444,6 +3444,23 @@ seeds:
       lib:
         cells: ["lib:a_cursor_is_refused_for_another_destination_or_format_until_restored_or_reset"]
 
+  - name: failed-run-leaves-the-success-marker
+    class: a run that put a part at the destination and then failed leaves the `_SUCCESS` of an earlier run beside its own failed manifest, so a sensor reads a mixed prefix as a whole dataset
+    history: "docs/cloud-destinations.md states that the marker is withdrawn; until 2026-12-30 the guarantee list named no MongoDB test for it and nothing said so"
+    scope: source
+    switch: failed-run-leaves-the-success-marker
+    engines:
+      postgres:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_postgres, a_forced_resume_keeps_the_marker_until_it_writes_postgres]
+      mysql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mysql, a_forced_resume_keeps_the_marker_until_it_writes_mysql]
+      mssql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mssql, a_forced_resume_keeps_the_marker_until_it_writes_mssql]
+      oracle:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_oracle, a_forced_resume_keeps_the_marker_until_it_writes_oracle]
+      mongo:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mongo, a_forced_resume_keeps_the_marker_until_it_writes_mongo]
+
   - name: unfinished-run-finished-in-another-format
     class: an unfinished checkpointed run is continued in another format than the parts it already wrote, and its success manifest names parts of both
     history: "2026-10-08, sabotage row edit_format_unfinished_checkpoint - a range-checkpoint run killed after three parquet parts and resumed under `format: csv` finished with a manifest naming parquet and csv parts, exit 0 on main 95bef44a and on v0.31.0"
@@ -3457,7 +3474,7 @@ seeds:
       mssql:
         cells: [an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql, an_unfinished_run_whose_format_is_edited_is_refused_twice_mssql]
       mongo:
-        na: "a MongoDB `resume: true` run has no crash point a cell can place, so no unfinished MongoDB run is staged; the format check it shares (StateStore::refuse_unfinished_run) is graded by the lib cell"
+        cells: [an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mongo]
       oracle:
         cells: [an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle, an_unfinished_run_whose_format_is_edited_is_refused_twice_oracle]
       lib:

@@ -52,6 +52,10 @@ pub enum Surface {
     BigQueryApi,
     /// The Secret Manager endpoint the product fixes.
     SecretManager,
+    /// An object store at the `endpoint:` of its destination.
+    OwnStore,
+    /// An object store at the provider's host, made of the destination's settings.
+    ProviderStore,
 }
 
 /// What a surface tells its operator for each cause that has a remedy there.
@@ -78,6 +82,7 @@ impl Surface {
             }
             Surface::ClickhouseLoad | Surface::BigQueryApi => &codes::LOAD_WAREHOUSE_UNAVAILABLE,
             Surface::SecretManager => &codes::CONFIG_GCP_SECRET_UNREADABLE,
+            Surface::OwnStore | Surface::ProviderStore => &codes::DEST_REQUEST_FAILED,
         }
     }
 
@@ -114,6 +119,20 @@ impl Surface {
                 tls: "the endpoint is fixed by rivet: check this machine's CA certificates and clock, and any proxy that intercepts TLS",
                 ..url
             },
+            Surface::OwnStore => Remedies {
+                host: "check the host name in `endpoint:`, and that this machine's DNS knows it",
+                port: "check the port in `endpoint:` and that the store is up",
+                silence: "check the host and port in `endpoint:`, and the firewall or VPN on the way",
+                tls: "name the private CA that signed the store's certificate in `ca_file:`",
+                ..url
+            },
+            Surface::ProviderStore => Remedies {
+                host: "check the `region:` or `account_name:` the host is made of, and this machine's DNS and network",
+                port: "check the network path and any proxy to it",
+                silence: "check the network path and the firewall",
+                tls: "check this machine's clock, and any proxy that intercepts TLS",
+                ..url
+            },
         }
     }
 
@@ -124,7 +143,9 @@ impl Surface {
             Surface::State
             | Surface::ClickhouseLoad
             | Surface::BigQueryApi
-            | Surface::SecretManager => "database",
+            | Surface::SecretManager
+            | Surface::OwnStore
+            | Surface::ProviderStore => "database",
         }
     }
 }
@@ -250,7 +271,7 @@ impl ConnectFailed {
     }
 
     /// What happened, with the endpoint.
-    fn verdict(&self) -> String {
+    pub fn verdict(&self) -> String {
         let at = &self.at;
         match self.cause {
             ConnectCause::LoginRefused => format!("{at} refused the login"),
@@ -286,6 +307,11 @@ impl ConnectFailed {
         }
     }
 
+    /// What happened and what to do about it, without the driver's words.
+    pub fn told(&self) -> String {
+        format!("{} — {}", self.verdict(), self.advice())
+    }
+
     /// The failure without its advice, for a report that shows the advice on its own.
     pub fn without_advice(&self) -> String {
         format!("{} (driver: {})", self.verdict(), self.said.words)
@@ -297,13 +323,7 @@ impl std::fmt::Display for ConnectFailed {
         if seeded!("column-grants-connect-hint-lost", true, false) {
             return f.write_str(&self.without_advice());
         }
-        write!(
-            f,
-            "{} — {} (driver: {})",
-            self.verdict(),
-            self.advice(),
-            self.said.words
-        )
+        write!(f, "{} (driver: {})", self.told(), self.said.words)
     }
 }
 
@@ -322,6 +342,18 @@ impl Coded for ConnectFailed {
 /// The failed connect `err` is, under whatever context a caller put over it.
 pub fn connect_failure(err: &anyhow::Error) -> Option<&ConnectFailed> {
     err.downcast_ref::<ConnectFailed>()
+}
+
+/// The failed connect to an object store that opendal's error in the chain of `err` carries.
+pub fn store_connect_failure(err: &anyhow::Error) -> Option<&ConnectFailed> {
+    err.chain()
+        .find_map(crate::error::retry::opendal_error)
+        .and_then(failed_connect_of)
+}
+
+/// The failed connect one opendal error carries.
+pub fn failed_connect_of(err: &opendal::Error) -> Option<&ConnectFailed> {
+    std::error::Error::source(err)?.downcast_ref::<ConnectFailed>()
 }
 
 #[cfg(test)]
@@ -421,6 +453,8 @@ mod tests {
             ClickhouseLoad,
             BigQueryApi,
             SecretManager,
+            OwnStore,
+            ProviderStore,
         ] {
             for cause in ConnectCause::ALL {
                 let err = failed(from, cause, PERMANENT);
@@ -433,8 +467,9 @@ mod tests {
                     seen.without_advice()
                 );
                 assert!(whole.ends_with("(driver: db error: x)"), "{whole}");
-                let product = matches!(from, BigQueryApi | SecretManager);
-                assert!(!(product && told.contains("`url:`")), "{told}");
+                let no_url = !matches!(from, Source(_) | State | ClickhouseLoad);
+                let names_a_url = told.contains("`url:`") || told.contains("`load.");
+                assert!(!(no_url && names_a_url), "{from:?} {cause:?}: {told}");
             }
         }
         for (cause, whole) in [

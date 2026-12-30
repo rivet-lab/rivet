@@ -3,8 +3,6 @@
 use crate::error::codes;
 use crate::scalar::to_u32;
 use anyhow::{Context as _, OrCode as _};
-use std::io::Read;
-use std::path::Path;
 
 use crate::destination::Destination;
 use crate::error::Result;
@@ -170,35 +168,6 @@ impl ManifestBuilder {
     pub fn set_split_window(&mut self, window: Option<crate::manifest::SplitWindow>) {
         self.manifest.split_window = window;
     }
-}
-
-/// Compute both part-body hashes in a **single pass** over the file.
-pub(crate) fn compute_part_checksums(path: &Path) -> Result<(String, String)> {
-    use base64::Engine as _;
-    use md5::{Digest, Md5};
-    use xxhash_rust::xxh3::Xxh3;
-    let mut f = std::fs::File::open(path).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-    let mut xxh = Xxh3::new();
-    let mut md5 = Md5::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        if n == 0 {
-            break;
-        }
-        let read = buf.get(..n).ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::INTERNAL_RUN_INVARIANT,
-                format!("a read of a part file returned {n} bytes into a smaller buffer"),
-            )
-        })?;
-        xxh.update(read);
-        md5.update(read);
-    }
-    Ok((
-        format!("xxh3:{:016x}", xxh.digest()),
-        base64::engine::general_purpose::STANDARD.encode(md5.finalize()),
-    ))
 }
 
 /// Capture the run's schema fingerprint on the summary.
@@ -512,7 +481,11 @@ fn write_manifest_staged(
     let put = |name: &str| dest.write(manifest_tmp.path(), name).map(|_| ());
     let retire = || match success && how != Commit::HoldMarker {
         true => Ok(()),
-        false => dest.remove(SUCCESS_FILENAME),
+        false => seeded!(
+            "failed-run-leaves-the-success-marker",
+            Ok(()),
+            dest.remove(SUCCESS_FILENAME)
+        ),
     };
     let body = success_marker_body(&bytes);
     let settled = match how {
@@ -629,7 +602,6 @@ mod tests {
     use super::*;
     use crate::config::{DestinationConfig, DestinationType};
     use crate::destination::local::LocalDestination;
-    use std::io::Write;
 
     fn plan_snapshot() -> PlanSnapshot {
         PlanSnapshot {
@@ -650,7 +622,7 @@ mod tests {
         }
     }
 
-    fn local_dest(base: &Path) -> LocalDestination {
+    fn local_dest(base: &std::path::Path) -> LocalDestination {
         LocalDestination::new(&DestinationConfig {
             destination_type: DestinationType::Local,
             path: Some(base.to_string_lossy().into_owned()),
@@ -751,81 +723,6 @@ mod tests {
         );
         let m = b.finalize(ManifestStatus::Failed);
         assert_eq!(m.status, ManifestStatus::Failed);
-    }
-
-    #[test]
-    fn single_pass_checksums_equal_independent_recompute() {
-        use base64::Engine as _;
-        use md5::{Digest, Md5};
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("part.bin");
-        let data = b"the quick brown fox jumps over the lazy dog";
-        std::fs::write(&p, data).unwrap();
-        let (fp, md5) = compute_part_checksums(&p).unwrap();
-        assert_eq!(
-            fp,
-            format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(data))
-        );
-        let mut h = Md5::new();
-        h.update(data);
-        assert_eq!(
-            md5,
-            base64::engine::general_purpose::STANDARD.encode(h.finalize())
-        );
-    }
-
-    #[test]
-    fn fingerprint_format_matches_adr_0012() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("part.bin");
-        std::fs::write(&p, b"hello world").unwrap();
-        let (fp, _) = compute_part_checksums(&p).unwrap();
-        assert!(fp.starts_with("xxh3:"));
-        assert_eq!(fp.len(), "xxh3:".len() + 16);
-        let hex = &fp["xxh3:".len()..];
-        assert!(
-            hex.chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        );
-    }
-
-    #[test]
-    fn fingerprint_is_content_dependent() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.bin");
-        let b = dir.path().join("b.bin");
-        std::fs::write(&a, b"alpha").unwrap();
-        std::fs::write(&b, b"beta").unwrap();
-        assert_ne!(
-            compute_part_checksums(&a).unwrap().0,
-            compute_part_checksums(&b).unwrap().0
-        );
-    }
-
-    #[test]
-    fn fingerprint_is_deterministic_for_same_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("part.bin");
-        std::fs::write(&p, b"deterministic").unwrap();
-        let fp1 = compute_part_checksums(&p).unwrap().0;
-        let fp2 = compute_part_checksums(&p).unwrap().0;
-        assert_eq!(fp1, fp2);
-    }
-
-    #[test]
-    fn fingerprint_streams_files_larger_than_buffer() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("big.bin");
-        let payload: Vec<u8> = (0..(128 * 1024))
-            .map(|i| u8::try_from(i % 251).unwrap())
-            .collect();
-        {
-            let mut f = std::fs::File::create(&p).unwrap();
-            f.write_all(&payload).unwrap();
-        }
-        let (fp, _) = compute_part_checksums(&p).unwrap();
-        let one_shot = format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(&payload));
-        assert_eq!(fp, one_shot);
     }
 
     fn build_manifest(status: ManifestStatus) -> RunManifest {
