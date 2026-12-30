@@ -3443,10 +3443,10 @@ fn roast_mysql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
 }
 
 /// Rows of the spilled transaction in the two crash-mid-tail tests.
-const SPILL_CRASH_ROWS: i64 = 12;
+pub(crate) const SPILL_CRASH_ROWS: i64 = 12;
 
 /// Run 1 spills the transaction's tail and crashes at the first ack that follows a roll with parts; returns its stderr.
-fn crash_with_a_spilled_tail(rig: &Rig) -> String {
+pub(crate) fn crash_with_a_spilled_tail(rig: &Rig) -> String {
     let crashed = rig.run_with_envs(&[
         ("RIVET_CDC_MAX_TX_ROWS", "4"),
         ("RIVET_CDC_SPILL_DIR", "1"),
@@ -3466,7 +3466,7 @@ fn crash_with_a_spilled_tail(rig: &Rig) -> String {
 }
 
 /// The union of both runs' parts (`ids`, read by DuckDB) must hold the transaction exactly once.
-fn assert_spilled_transaction_whole_once(ids: &[i64]) {
+pub(crate) fn assert_spilled_transaction_whole_once(ids: &[i64]) {
     let got: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
     let want: std::collections::BTreeSet<i64> = (0..SPILL_CRASH_ROWS).collect();
     assert_eq!(

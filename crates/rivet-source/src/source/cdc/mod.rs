@@ -14,6 +14,7 @@ pub(crate) mod sink {
     pub(crate) use crate::source::cdc::identity::table_matches;
 }
 pub(crate) mod row_log;
+pub(crate) mod sorted_log;
 pub(crate) mod spill;
 pub(crate) mod tx_buffer;
 pub(crate) mod value;
@@ -874,7 +875,7 @@ pub fn log_unreadable(engine: &str, said: &str, hint: &str) -> anyhow::Error {
 }
 
 /// The directory `RIVET_CDC_SPILL_DIR` names, or `None` when it is unset, empty or off.
-pub fn spill_dir_for(
+fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
