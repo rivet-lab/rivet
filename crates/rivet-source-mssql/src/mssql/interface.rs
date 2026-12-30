@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mssql::cdc;
 use crate::mssql::cdc::MSSQL_CDC_HINT;
@@ -18,8 +18,8 @@ use crate::source::cdc::{
     resumes_from, spill_dir_for, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    SourceLink, UnresolvedCapture, no_key_ranges,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
+    UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -196,17 +196,6 @@ impl EngineInterface for MssqlEngine {
         _collection: &str,
     ) -> Result<Option<String>> {
         Ok(None)
-    }
-
-    fn split_key_ranges(
-        &self,
-        _url: &str,
-        _source: &SourceConfig,
-        _collection: &str,
-        _incarnation: Option<&str>,
-        _parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        Err(no_key_ranges(SourceType::Mssql))
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {

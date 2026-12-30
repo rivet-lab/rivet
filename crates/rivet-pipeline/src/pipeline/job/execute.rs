@@ -166,8 +166,7 @@ fn run_batch_runner(
         | BatchRunner::ChunkedSequential
         | BatchRunner::ChunkedSequentialCheckpoint
         | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => run_with_reconnect(
+        | BatchRunner::KeysetParallel => run_with_reconnect(
             meta,
             (state, types),
             progress,

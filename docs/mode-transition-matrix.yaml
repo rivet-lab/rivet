@@ -53,7 +53,7 @@ scenarios:
     oracle: { test: keyset_checkpoint_then_incremental_same_key_oracle }
 
   - id: parallel_keyset_then_incremental_same_key
-    what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB the parallel reader stores no position, so `resume` after it is a full pass"
+    what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB `parallel` pages, then `resume`"
     postgres: { test: parallel_keyset_then_incremental_same_key_postgres }
     mysql: { test: parallel_keyset_then_incremental_same_key_mysql }
     mssql: { test: parallel_keyset_then_incremental_same_key_mssql }
@@ -287,7 +287,7 @@ scenarios:
     mongo: { test: keyset_incremental_repointed_at_another_table_mongo }
 
   - id: parallel_keyset_incremental_repointed_at_another_table
-    what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB the parallel reader stores no position, so nothing is refused and the other collection is read whole"
+    what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB plain `parallel` pages continue nothing, so nothing is refused and the other collection is read whole"
     postgres: { test: parallel_keyset_incremental_repointed_at_another_table_postgres }
     mysql: { test: parallel_keyset_incremental_repointed_at_another_table_mysql }
     mssql: { test: parallel_keyset_incremental_repointed_at_another_table_mssql }

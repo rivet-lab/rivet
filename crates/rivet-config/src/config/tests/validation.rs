@@ -773,14 +773,14 @@ fn a_three_part_backfill_table_is_refused_only_on_sql_engines() {
     );
 }
 
+/// A paged MongoDB export with `resume: true` may fan out: its ranges are checkpointed like those of a SQL keyset export.
 #[test]
-fn mongo_parallel_plus_resume_is_rejected() {
+fn mongo_parallel_plus_resume_is_accepted() {
     let yaml = r#"
 source:
   type: mongo
   url: "mongodb://localhost:27017/testdb"
-  mongo:
-    resume: true
+  mongo: { resume: true, page_size: 100 }
 exports:
   - name: t
     table: t
@@ -789,11 +789,11 @@ exports:
     format: parquet
     destination: { type: local, path: ./out }
 "#;
-    let msg = format!("{:#}", Config::from_yaml(yaml).unwrap_err());
-    assert!(
-        msg.contains("resume") && msg.contains("parallel") && msg.contains("silently ignored"),
-        "mongo parallel+resume must be rejected naming the silent-ignore risk, got: {msg}"
-    );
+    let config = Config::from_yaml(yaml).expect("parallel with resume");
+    assert_eq!(config.exports[0].parallel, 2);
+    let unpaged = yaml.replace(", page_size: 100", "");
+    let err = Config::from_yaml(&unpaged).unwrap_err();
+    assert!(format!("{err:#}").contains("page_size"), "{err:#}");
 }
 
 #[test]

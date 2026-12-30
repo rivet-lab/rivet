@@ -68,7 +68,7 @@ pub mod without_oracle {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+    use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
     use crate::error::Result;
     use crate::source::Source;
     use crate::source::cdc::value::CellRules;
@@ -76,7 +76,7 @@ pub mod without_oracle {
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
     use crate::source::engine_interface::{
-        CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
+        CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes,
         SourceLink, UnresolvedCapture,
     };
     use crate::source::init::InitEngine;
@@ -241,17 +241,6 @@ pub mod without_oracle {
             Ok(None)
         }
 
-        fn split_key_ranges(
-            &self,
-            _url: &str,
-            _source: &SourceConfig,
-            _collection: &str,
-            _incarnation: Option<&str>,
-            _parallel: usize,
-        ) -> Result<Vec<Box<dyn KeyRange>>> {
-            Err(oracle_feature_missing())
-        }
-
         fn open_export_probe<'a>(
             &self,
             _source: ProbedSource<'a>,
@@ -299,7 +288,6 @@ mod without_oracle_tests {
     /// A build without the `oracle` feature reads no CDC baseline, slot, keyed table or incarnation of an Oracle source.
     #[test]
     fn the_pipeline_answers_of_an_oracle_less_build_are_empty() {
-        let plan = crate::plan::test_support::test_plan();
         let config = crate::config::Config::from_yaml(
             "source: { type: oracle, url: \"oracle://u@127.0.0.1:1/app\" }\nexports:\n  - name: e\n    table: t\n    format: parquet\n    destination: { type: local, path: ./out }\n",
         )
@@ -335,11 +323,6 @@ mod without_oracle_tests {
         OracleFeatureMissing
             .refuse_unloadable_checkpoint_keys(None, Path::new("."), "t")
             .expect("no checkpoint keys");
-        let split = OracleFeatureMissing
-            .split_key_ranges(URL, &plan.source, "t", None, 2)
-            .err()
-            .expect("a build without oracle refuses a key split");
-        crate::error::assert_coded(&split, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
     }
 
     /// A build without the `oracle` feature reads no grants and resolves no capture instance of an Oracle source.
@@ -801,20 +784,7 @@ mod pipeline_answer_tests {
         config(load).or_else(|_| config("")).unwrap()
     }
 
-    /// The code an engine without key ranges refuses a parallel key-range split by.
-    fn refusal_of_no_key_ranges(engine: SourceType) -> &'static str {
-        match engine {
-            #[cfg(not(feature = "oracle"))]
-            SourceType::Oracle => "RIVET_CONFIG_SOURCE_FEATURE_MISSING",
-            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
-                "RIVET_CONFIG_MODE_SETTING_INVALID"
-            }
-            #[cfg(feature = "oracle")]
-            SourceType::Oracle => "RIVET_CONFIG_MODE_SETTING_INVALID",
-        }
-    }
-
-    /// Whether `engine` keeps a resume slot, records collection incarnations and splits key ranges: only the server can answer for those that do.
+    /// Whether `engine` keeps a resume slot and records collection incarnations: only the server can answer for those that do.
     fn asks_the_server(engine: SourceType) -> (bool, bool) {
         match engine {
             SourceType::Postgres => (true, false),
@@ -823,7 +793,7 @@ mod pipeline_answer_tests {
         }
     }
 
-    /// An engine without slots, incarnations or key ranges answers without dialing; one that has them asks its server and fails on a dead one.
+    /// An engine without slots or incarnations answers without dialing; one that has them asks its server and fails on a dead one.
     #[test]
     fn each_engine_answers_the_pipeline_questions_it_owns() {
         let tables = vec!["orders".to_string()];
@@ -861,17 +831,6 @@ mod pipeline_answer_tests {
             );
             let dir = tempfile::tempdir().unwrap();
             let config = keyed_cdc(dir.path(), engine);
-            let split = e.split_key_ranges(url, &config.source, "orders", None, 2);
-            let err = split
-                .err()
-                .expect("a dead server or an engine without key ranges refuses");
-            if !collections {
-                assert_eq!(
-                    crate::error::error_code(&err),
-                    Some(refusal_of_no_key_ranges(engine)),
-                    "{engine:?}"
-                );
-            }
             let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
             assert_eq!(!keyed.is_empty(), collections, "{engine:?}");
         }

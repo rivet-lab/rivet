@@ -96,6 +96,15 @@ pub struct MongoConfig {
     #[serde(default)]
     pub json: MongoJsonMode,
 
+    /// Read every `document` text back and compare it with the document it was
+    /// written from, in batch and in `mode: cdc`: a text that reads back as
+    /// another value stops the run instead of being delivered. Costs time (a
+    /// local export of a million small documents took 1.8 times as long), so it is off
+    /// by default. The checksum of the finished text against the built column is
+    /// always on and does not need it.
+    #[serde(default)]
+    pub verify_json: bool,
+
     /// Read concern for the collection scan. `snapshot` gives a **point-in-time
     /// consistent** full export (no doc missed/double-read under concurrent
     /// writes) — requires MongoDB 5.0+ on a replica set; a standalone rejects it.
@@ -142,6 +151,7 @@ impl Default for MongoConfig {
     fn default() -> Self {
         Self {
             json: MongoJsonMode::default(),
+            verify_json: false,
             read_concern: MongoReadConcern::default(),
             no_cursor_timeout: true,
             page_size: None,
@@ -196,7 +206,7 @@ pub enum MongoReadConcern {
 ///     mode: verify-full
 ///     ca_file: /etc/ssl/certs/rds-ca-2019-root.pem
 /// ```
-#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Default)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     /// Enforcement level. See [`TlsMode`].

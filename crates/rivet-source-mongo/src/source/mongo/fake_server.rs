@@ -27,6 +27,8 @@ pub(super) struct Shelf {
     /// The id a change stream's cursor stays open under; 0 closes it at once.
     pub stream_cursor: i64,
     pub cursors_killed: usize,
+    /// The last aggregate that drew a sample.
+    pub sampled: Option<Document>,
 }
 
 /// A server on a loopback port, answering from a [`Shelf`].
@@ -132,7 +134,15 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 "{db}.{}",
                 command.get_str("aggregate").unwrap_or("$cmd.aggregate")
             );
-            if watch {
+            let samples = command.get_array("pipeline").is_ok_and(|stages| {
+                let stage = |b: &Bson| b.as_document().is_some_and(|d| d.contains_key("$sample"));
+                stages.iter().any(stage)
+            });
+            if samples {
+                shelf.sampled = Some(command.clone());
+                let rows: Vec<Bson> = shelf.docs.iter().cloned().map(Bson::Document).collect();
+                doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": rows }, "ok": 1.0 }
+            } else if watch {
                 doc! { "cursor": { "id": shelf.stream_cursor, "ns": ns, "firstBatch": [], "postBatchResumeToken": { "_data": "00" } }, "ok": 1.0 }
             } else {
                 let n = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);

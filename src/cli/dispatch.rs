@@ -286,6 +286,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             capture_instance: a.capture_instance,
             engine: source_type,
             canonical_json: false,
+            verify_json: false,
             configured_tables: a.table.clone(),
             keyed_tables: Vec::new(),
             resolved_grants: None,

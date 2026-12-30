@@ -1,5 +1,5 @@
 """Mongo keyset: `source.mongo.page_size` pages `_id` sequentially, and `parallel: N` fans out
-`_id` ranges (`run_mongo_parallel`). Both must deliver every document once, and a
+`_id` ranges (`run_keyset_parallel`). Both must deliver every document once, and a
 heterogeneous `_id` must be REFUSED (`ensure_uniform_id_type`) — `$gt` is BSON-type-bracketed,
 so a keyset over int+string `_id`s would otherwise export one bracket and report success.
 """
@@ -68,7 +68,7 @@ def sc_mongo_keyset(led: Ledger, engine: str, tag: str, url: str) -> None:
                 return
             src = f"{db[uniform].count_documents({})} {len(db[uniform].distinct('_id'))}"
             fails, counts = [], {}
-            for label, par, stamp in (("sequential", None, r"_keyset_([^/']+)\.parquet"), ("parallel:4", 4, r"_w(\d+)_keyset")):
+            for label, par, stamp in (("sequential", None, r"_keyset_([^/']+)\.parquet"), ("parallel:4", 4, r"_pk_w(\d+)_")):
                 dest = sc.dir("mk", label.replace(":", ""))
                 rc, err = _export(url, uniform, dest, par)
                 if rc != 0:
