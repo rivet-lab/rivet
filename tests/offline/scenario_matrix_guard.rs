@@ -354,7 +354,7 @@ fn every_state_table_command_and_runner_has_its_sabotage_row() {
 
 /// Every ordered pair of two classes a config can name is a derived row or a scenario row of the mode-transition matrix.
 #[test]
-fn every_pair_of_mode_classes_has_a_mode_live_row() {
+fn every_pair_of_mode_classes_has_a_mode_transition_row() {
     let named = ModeClass::ALL.len() - 1;
     assert_eq!(Switch::all().len(), named * (named - 1));
     for s in Switch::all() {
