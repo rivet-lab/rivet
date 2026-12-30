@@ -5,6 +5,7 @@ use crate::common::*;
 use crate::live_load_missing_part::Pipeline;
 use crate::live_load_missing_table::{Feed, Served, run_beside};
 use rivet::config::SourceType;
+use rivet::config::load::LoadTargetKind;
 use std::rc::Rc;
 
 const NOT_RIVETS: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
@@ -51,6 +52,17 @@ impl TwoServers {
         assert_eq!(served, self.s.source_keys(), "{round} at {url}");
     }
 
+    /// How many loads `rivet state loads` lists under the server at `url`.
+    fn loads_listed_at(&self, url: &str) -> usize {
+        let server = LoadTargetKind::Clickhouse.server_key(url);
+        let out = self.s.export_rig().cli(&["state", "loads"]);
+        assert!(out.status.success(), "state loads: {out:?}");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| line.split_whitespace().any(|cell| cell == server))
+            .count()
+    }
+
     /// Load into the first server.
     fn load_the_first(&mut self, round: &str) {
         self.load_at(self.first, round);
@@ -62,7 +74,7 @@ impl TwoServers {
     }
 }
 
-/// The second server joins at the second round, and both serve the source after each.
+/// The second server joins at the second round, both serve the source after each, and `rivet state loads` lists every load under its server.
 fn two_servers_get_every_run(served: Option<Served>) {
     let Some(mut two) = TwoServers::of(served) else {
         return;
@@ -72,6 +84,8 @@ fn two_servers_get_every_run(served: Option<Served>) {
         two.load_the_first(round);
         two.load_the_second(round);
     }
+    let listed = [two.first, &two.second].map(|url| two.loads_listed_at(url));
+    assert_eq!(listed, [3, 2], "loads listed under each server");
 }
 
 /// The second server holds the table as of the first round while the first one has two: a load there is refused twice, another run changes nothing, and the table copied again with `rivet state move-target` delivers the source.
