@@ -646,9 +646,20 @@ pub(super) fn accept(stream: Stream<'_>, state: &StateStore) -> Result<Option<St
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig, SchemaDriftPolicy};
+    use crate::manifest::ColumnRename;
+    use crate::pipeline::cdc_added::{
+        Ahead, Asked, Known, Records, Settled, forget_streamed_columns, keep_baseline_marks,
+        marked, refuse_ahead, removed_or,
+    };
+    use crate::pipeline::cdc_admission::Stream;
+    use crate::pipeline::cdc_job::cdc_drift_key;
+    use crate::pipeline::schema_drift::delivered_columns;
     use crate::source::catalog::scripted::ScriptedCatalog;
-    use crate::types::RivetType;
+    use crate::source::catalog::{ColumnAlter, ColumnMark};
+    use crate::source::cdc::value::RivetValue;
+    use crate::state::{PendingBaselines, SchemaColumn, StateStore};
+    use crate::types::{ColumnOverrides, EngineTypes, RivetType, TypeMapping};
 
     fn mapping(name: &str) -> TypeMapping {
         TypeMapping::from_source(

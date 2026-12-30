@@ -97,9 +97,11 @@ impl<'a> RunStore<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::run_store::{Progression, RunStore};
+    use crate::pipeline::summary::RunSummary;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
+    use crate::state::StateStore;
 
     fn test_summary(plan: &ResolvedRunPlan, run_id: &str) -> RunSummary {
         let mut s = RunSummary::stub_for_testing(run_id, plan.export_name.clone());

@@ -67,8 +67,9 @@ impl TypeMapping {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::{RivetType, SourceColumn};
+    use crate::types::outcome::TargetOutcome;
+    use crate::types::target::ExportTarget;
+    use crate::types::{RivetType, SourceColumn, TextForm, TypeMapping};
 
     /// A text-delivered column is its form on every target and a refused one is refused whatever its delivery.
     #[test]

@@ -263,7 +263,13 @@ fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> anyhow::Result<Vec<Par
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::PartitionGranularity;
+    use crate::plan::partition::{
+        PartitionRange, build_chunk_query_sql, build_null_count_query, build_null_query,
+        build_range_query, generate_ranges, is_child_label, is_label_at,
+    };
+    use crate::sql::dialect::SqlEngine;
+    use chrono::NaiveDate;
 
     /// A window whose end is past the last date is refused, bare table and derived query alike; the last window before it is built.
     #[test]

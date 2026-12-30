@@ -1311,7 +1311,8 @@ pub fn open_store(dest: &crate::config::DestinationConfig) -> Result<GcsStore> {
 
 #[cfg(test)]
 mod ask_within_tests {
-    use super::*;
+    use crate::load::{Ask, ask_within, plan};
+    use std::sync::Arc;
 
     /// A check whose thread died says so; only a check that ran out of time names the budget.
     #[test]

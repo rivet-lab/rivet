@@ -140,10 +140,14 @@ impl crate::format::FormatWriter for ParquetFormatWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::CompressionType;
     use crate::format::Format;
+    use crate::format::parquet::{ParquetFormat, ParquetFormatWriter};
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
+    use parquet::arrow::ArrowWriter;
+    use parquet::basic::Compression;
+    use std::io::Write;
     use std::sync::Arc;
 
     fn int64_schema() -> Arc<Schema> {

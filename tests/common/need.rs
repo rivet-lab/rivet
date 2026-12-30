@@ -664,7 +664,7 @@ pub fn require_no_shadowing_schema(url: &str) {
 
 #[cfg(test)]
 mod shadowing_schema_tests {
-    use super::*;
+    use super::{shadowing_schema, shadowing_schema_text};
 
     /// A schema named like the role is found; others and a near name are not.
     #[test]

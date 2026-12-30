@@ -520,7 +520,13 @@ pub(crate) fn record_part(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::pipeline::commit::{
+        CommitLedger, Integrity, Observations, PartKind, PartRecord, UnitId, adopt_part,
+        adopted_parts, chunk_index_of, chunk_part_filename, compute_coverage,
+        harvest_column_checksums, logged_part, part_indexed_name, record_part, write_part_file,
+    };
+    use crate::pipeline::part_file::PartFile;
 
     /// The adopted parts are the ones this run recorded no commit unit for.
     #[test]

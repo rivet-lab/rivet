@@ -112,7 +112,11 @@ pub(super) fn run_with_retries<S, T>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::pipeline::RunSummary;
+    use crate::pipeline::chunked::attempt::{RetryTally, reuses_idle_connection, run_with_retries};
+    use crate::pipeline::retry::RetryClass;
+    use crate::plan::ResolvedRunPlan;
     use std::cell::{Cell, RefCell};
 
     fn plan(max_retries: u32) -> ResolvedRunPlan {

@@ -112,7 +112,7 @@ pub fn table_stats(url: &str, schema: Option<&str>) -> Result<ServerRows> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::server_stats::{connect, table_stats_sql};
 
     /// A `schema` an MCP client could supply that stays inside one SELECT.
     const HOSTILE_MYSQL: &str =

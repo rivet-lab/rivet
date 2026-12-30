@@ -66,7 +66,8 @@ impl SlotPositions<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::slot_position_store::SlotStream;
 
     /// The stream `export` of one source, delivered to `destination`.
     fn stream(export: &str, destination: &str) -> SlotStream {

@@ -75,8 +75,8 @@ fn is_rewritten(before: &SchemaColumn, now: &SchemaColumn) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::CatalogMark;
+    use crate::pipeline::column_moves::Moves;
+    use crate::state::{CatalogMark, SchemaColumn};
 
     /// Columns as (name, number, definition, rows); number 0 is a column without a mark.
     fn columns(of: &[(&str, i64, &str, &str)]) -> Vec<SchemaColumn> {

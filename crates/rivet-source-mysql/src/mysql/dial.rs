@@ -121,10 +121,14 @@ fn cause_by_number(code: u16) -> ConnectCause {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::ConnectCause;
+    use crate::mysql::dial::{address, bounded, cause_of};
+    use crate::source::TCP_WAIT;
     use ConnectCause::{
         DatabaseUnknown, LoginRefused, NoAnswer, Other, PortClosed, ServerBusy, TlsFailed,
     };
+    use mysql::Opts;
+    use mysql::error::DriverError;
     use mysql_common::proto::codec::error::PacketCodecError;
 
     const URL: &str = "mysql://u:p@127.0.0.1:1/d";

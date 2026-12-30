@@ -260,7 +260,9 @@ pub(super) fn answers() -> init::InitEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::init::{
+        COLUMNS_SQL, LIST_TABLES_SQL, TABLE_STATS_SQL, resolve_database_for_listing, table_stats,
+    };
 
     #[test]
     fn introspection_sql_binds_identifiers_instead_of_interpolating() {

@@ -358,8 +358,11 @@ pub fn failed_connect_of(err: &opendal::Error) -> Option<&ConnectFailed> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::{classify_exit, code_of, error_code, stop_class};
+    use crate::error::connect::{
+        ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure,
+    };
+    use crate::error::retry::{PERMANENT, RetryClass, TRANSIENT_RECONNECT, transient};
+    use crate::error::{classify_exit, code_of, codes, error_code, stop_class};
 
     const HINTS: ConnectHints = ConnectHints {
         tls: "the engine's TLS hint",

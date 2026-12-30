@@ -594,8 +594,17 @@ mod tests {
         assert_eq!(on(|o| o.strict = true), (false, false, false, true));
     }
 
-    use super::*;
+    use crate::config::Config;
+    use crate::error::Result;
+    use crate::pipeline::planning::{
+        AdmittedExport, PlanFlags, admit_columns, connected, described_statement,
+        plan_batch_export, plan_run, refuse_recorded_unit, refuse_stream_columns, refuse_to_seal,
+        refuse_uncuttable_chunks, refuse_unless_the_source_was_away, refuse_unreadable_statement,
+    };
+    use crate::source::Source;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::state::StateStore;
+    use std::path::Path;
 
     /// A connected source is handed to the plan, a failed connection is not.
     #[test]

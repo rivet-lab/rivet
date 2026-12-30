@@ -249,8 +249,11 @@ pub(crate) fn only_unread_columns_changed(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::cdc::ReadableColumns;
+    use crate::source::cdc::value::RivetValue;
     use crate::source::postgres::cdc::decode::parse_test_decoding_keeping;
+    use crate::source::postgres::column_grants::{only_unread_columns_changed, readable_of};
+    use std::collections::HashMap;
 
     fn names(cols: &[&str]) -> Vec<String> {
         cols.iter().map(|c| c.to_string()).collect()

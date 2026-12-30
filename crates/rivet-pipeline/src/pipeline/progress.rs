@@ -155,7 +155,8 @@ fn fmt_rate(rps: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::progress::{ChunkProgress, fmt_rate, fmt_rows};
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn handle_inc_advances_counter() {

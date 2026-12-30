@@ -612,7 +612,10 @@ pub fn assert_names_the_columns_left_out(out: &std::process::Output, table: &str
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Refused, Remedy, Rig, Said, Then, assert_refused, missing_sentence, not_a_walk,
+        not_the_outcome, not_the_refusal, said, same_words,
+    };
 
     const WANT: Refused<'_> = Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 5);
 

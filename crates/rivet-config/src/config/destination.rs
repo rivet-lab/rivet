@@ -352,7 +352,11 @@ pub(super) fn anchor_paths(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::destination::{
+        DestinationConfig, DestinationType, anchor_paths, anchors, literal_parts, literal_root,
+        normalized, relative_path_moved,
+    };
+    use std::path::Path;
 
     #[test]
     fn literal_parts_are_the_text_around_each_substituted_placeholder() {

@@ -767,8 +767,8 @@ pub(super) fn has_live_child(cfg: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
+    use super::Rig;
     /// A rig that measures peak memory runs rivet under `/usr/bin/time`, so spawning a run the test would signal is refused.
     #[test]
     #[should_panic(expected = "cannot be signalled")]

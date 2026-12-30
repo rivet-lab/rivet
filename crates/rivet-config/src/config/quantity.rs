@@ -233,8 +233,8 @@ impl Knob {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::error_code;
+    use crate::config::quantity::{DEFAULT_COUNT, Knob};
+    use crate::error::{Result, error_code};
 
     fn code_of(r: Result<()>) -> &'static str {
         error_code(&r.expect_err("refused")).expect("coded")

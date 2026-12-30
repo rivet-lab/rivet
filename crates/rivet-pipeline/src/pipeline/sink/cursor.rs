@@ -234,9 +234,17 @@ fn render_cursor_value(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::SourceType;
+    use crate::pipeline::sink::cursor::{
+        extract_first_cursor_value, extract_key_tuple, extract_last_cursor_value,
+        render_cursor_value,
+    };
     use arrow::array::*;
+    use arrow::array::{
+        Date32Array, Float32Array, StringArray, TimestampMicrosecondArray, TimestampNanosecondArray,
+    };
     use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
+    use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
 
     use crate::plan::cursor_admission::cursor_renders;

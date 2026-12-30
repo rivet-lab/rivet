@@ -1147,8 +1147,13 @@ pub fn missing_snowflake_place(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::target::TargetStatus;
+    use crate::host_env::EnvVar;
+    use crate::load::TargetLoader;
+    use crate::snowflake::{
+        Place, SnowflakeLoader, build_alter_add_columns_sql, copy_files_clause, extract_count,
+        extract_named, is_meta_column, missing_snowflake_place, staging_table,
+    };
+    use crate::types::target::{SfType, TargetColumnSpec, TargetStatus};
 
     fn spec(name: &str, ty: SfType) -> TargetColumnSpec {
         TargetColumnSpec {

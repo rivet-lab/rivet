@@ -2282,7 +2282,10 @@ mod unrepresentable_temporal_text {
 
 #[cfg(test)]
 mod array_element_tests {
-    use super::*;
+    use crate::source::postgres::arrow_convert::{
+        PgInt, PgJsonText, is_oid_array, non_empty_text, pg_array_element,
+    };
+    use postgres::types::{FromSql as PgFromSql, Type};
 
     #[test]
     fn an_array_type_names_its_element_and_a_scalar_names_none() {

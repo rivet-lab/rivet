@@ -140,7 +140,7 @@ fn mongo_checks(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::mongo::doctor::mongo_capability_verdicts;
 
     /// A standalone fails with the replica-set remedy; the tier hints an upgrade only below 6.0.
     #[test]

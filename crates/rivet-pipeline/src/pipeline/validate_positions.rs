@@ -488,7 +488,7 @@ mod v016_checkpoint_compat {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::validate_positions::{check_order, parse_pos};
 
     #[test]
     fn pos_ordering_per_engine() {

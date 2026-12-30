@@ -55,7 +55,8 @@ fn said(export: &str, slot: &str, moved: Option<(&str, SlotMove)>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::slot_cmd::{move_slot, said};
+    use crate::source::engine_interface::SlotMove;
 
     /// Each outcome says whether anything changed.
     #[test]

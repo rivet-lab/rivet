@@ -235,7 +235,8 @@ impl EngineInterface for OracleEngine {
 
 #[cfg(test)]
 mod capture_vetting_tests {
-    use super::*;
+    use crate::source::engine_interface::EngineInterface;
+    use crate::source::oracle::interface::OracleEngine;
 
     /// No captured table reads no catalog; one captured table connects.
     #[test]
@@ -254,7 +255,8 @@ mod capture_vetting_tests {
 
 #[cfg(test)]
 mod load_probe_tests {
-    use super::*;
+    use crate::source::engine_interface::EngineInterface;
+    use crate::source::oracle::interface::OracleEngine;
 
     /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
     #[test]

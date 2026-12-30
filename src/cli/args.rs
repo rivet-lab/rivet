@@ -1031,7 +1031,8 @@ pub struct RunArgs {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::cli::args::{Cli, Commands, InitArgs};
+    use crate::pipeline::ValidateDepth;
     use clap::Parser;
 
     /// Every variable a clap argument reads is an `EnvVar`, so the documented table lists it.

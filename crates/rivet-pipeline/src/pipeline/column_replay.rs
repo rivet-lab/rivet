@@ -184,8 +184,12 @@ fn definition_before(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
     use crate::pipeline::column_moves::Moves;
+    use crate::pipeline::column_replay::numbered;
+    use crate::source::catalog::{ColumnAlter, ColumnMark};
+    use crate::state::{CatalogMark, SchemaColumn};
+    use crate::types::EngineTypes;
 
     /// The types of the test engine, which keeps a value only under the type it has.
     fn types() -> &'static dyn EngineTypes {

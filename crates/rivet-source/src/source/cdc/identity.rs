@@ -160,8 +160,8 @@ pub fn table_matches(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::SourceType;
+    use crate::source::cdc::identity::{CatalogMatch, resolve_captured_table, table_matches};
 
     fn m(schema: &str, table: &str) -> CatalogMatch {
         CatalogMatch {
@@ -455,7 +455,7 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::cdc::identity::{CatalogMatch, resolve_captured_table};
 
     fn rel(schema: &str, table: &str, kind: &str) -> CatalogMatch {
         CatalogMatch {

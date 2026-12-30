@@ -745,10 +745,19 @@ pub(crate) mod stand {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::snowflake_account::Account;
     use crate::error::{codes, error_code};
     use crate::gcp_auth::TEST_RSA_PKCS8_PEM;
+    use crate::secret::Secret;
     use crate::snowflake_rest::stand::{Seen, Stand, test_signer};
+    use crate::snowflake_rest::{
+        CellKind, Context, KeyPairSigner, MAX_TRANSIENT_RETRIES, Reply, SnowflakeApi, error_detail,
+        new_request_id, public_key_fingerprint, read_key_file, statement_error, typed_cell,
+        unix_now,
+    };
+    use rsa::pkcs8::{DecodePrivateKey as _, EncodePublicKey as _};
+    use serde_json::{Value, json};
+    use std::time::Duration;
 
     /// The SHA-256 fingerprint of the test key's public half, computed with `openssl` and not by this module.
     const FINGERPRINT: &str = "SHA256:d2NBmwH552sXWCQPWGmKNzUj0TZo2HKZ0AMrBo4LxO4=";

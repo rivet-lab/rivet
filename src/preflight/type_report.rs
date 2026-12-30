@@ -341,9 +341,18 @@ mod tests {
         .expect("a string override is not the batch table's pair");
     }
 
-    use super::*;
+    use crate::config::{Config, ExportConfig};
+    use crate::error::Result;
+    use crate::plan::type_probe::{
+        CapturedUnit, OnUnresolvedCapture, ReadAs, SourceReach, probe_mappings,
+        refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
+    };
+    use crate::preflight::type_report::{
+        ReportContext, collect_reports, load_units, refuse_override_wire_mismatch,
+    };
     use crate::types::narrowing::{downgrade_narrowing_overrides, override_narrows};
-    use crate::types::{RivetType, TypeFidelity};
+    use crate::types::policy::TypePolicy;
+    use crate::types::{ColumnOverrides, RivetType, TypeFidelity};
 
     fn mapping(column: &str, native: &str, t: RivetType) -> crate::types::TypeMapping {
         crate::types::TypeMapping {

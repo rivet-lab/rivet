@@ -1188,7 +1188,12 @@ mod clickhouse {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::target::{
+        BqType, ChType, DuckType, ExportTarget, SfType, TargetColumnSpec, TargetInput,
+        TargetStatus, TargetType, TemporalKind, clickhouse_range, unsupported_reason,
+    };
+    use crate::types::{RivetType, TypeFidelity, TypeMapping};
+    use arrow::datatypes::DataType;
 
     #[test]
     fn a_target_type_equals_its_own_name_and_no_other() {

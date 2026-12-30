@@ -84,7 +84,9 @@ impl DiscoveryArtifact {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::init::artifact::{
+        CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
+    };
 
     #[test]
     fn json_round_trip_artifact() {

@@ -143,9 +143,11 @@ pub(crate) mod scripted;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::error::codes;
     use crate::source::catalog::scripted::ScriptedCatalog;
+    use crate::source::catalog::{Catalog, primary_key_of, primary_key_or_empty};
+    use crate::sql::TableName;
+    use crate::types::ColumnOverrides;
 
     fn refusal() -> anyhow::Error {
         anyhow::Error::new(crate::error::CodedError::new(
