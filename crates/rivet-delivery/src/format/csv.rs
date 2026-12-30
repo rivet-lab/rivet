@@ -496,14 +496,17 @@ fn count_csv_records(path: &Path) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::codes;
+    use crate::format::csv::{CsvFormat, csv_serializable, write_csv_value};
+    use arrow::array::types::Int32Type;
     use arrow::array::{
-        ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
+        Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
         FixedSizeBinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
-        StringArray, Time64MicrosecondArray, TimestampMicrosecondArray, TimestampNanosecondArray,
-        UInt64Array,
+        ListArray, StringArray, Time64MicrosecondArray, TimestampMicrosecondArray,
+        TimestampNanosecondArray, UInt64Array,
     };
-    use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
+    use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+    use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
 
     fn cell<A: Array + 'static>(array: A, idx: usize) -> String {
@@ -1015,14 +1018,15 @@ mod tests {
 
 #[cfg(test)]
 mod text_cell_tests {
-    use super::*;
-    use arrow::array::types::{Int32Type, TimestampNanosecondType};
+    use crate::format::csv::{csv_serializable, refuse_column, write_csv_value};
+    use arrow::array::types::{Int32Type, TimestampNanosecondType, UInt64Type};
     use arrow::array::{
-        BinaryBuilder, Date32Builder, Decimal128Array, Decimal256Array, FixedSizeBinaryBuilder,
-        ListBuilder, PrimitiveBuilder, StringBuilder, Time64MicrosecondBuilder,
-        TimestampMicrosecondArray, TimestampMicrosecondBuilder, TimestampNanosecondArray,
+        Array, BinaryBuilder, Date32Builder, Decimal128Array, Decimal256Array,
+        FixedSizeBinaryBuilder, ListArray, ListBuilder, PrimitiveBuilder, StringBuilder,
+        Time64MicrosecondBuilder, TimestampMicrosecondArray, TimestampMicrosecondBuilder,
+        TimestampNanosecondArray,
     };
-    use arrow::datatypes::i256;
+    use arrow::datatypes::{DataType, TimeUnit, i256};
     use std::sync::Arc;
 
     fn cell(array: &dyn Array, idx: usize) -> String {
@@ -1301,12 +1305,15 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod out_of_range_tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::format::csv::CsvFormat;
     use arrow::array::{
-        ArrayRef, Date32Array, Date32Builder, ListBuilder, Time64MicrosecondArray,
+        Array, ArrayRef, Date32Array, Date32Builder, ListBuilder, Time64MicrosecondArray,
         TimestampMicrosecondArray, TimestampMicrosecondBuilder, TimestampNanosecondArray,
     };
-    use arrow::datatypes::{Field, Schema};
+    use arrow::datatypes::{Field, Schema, SchemaRef};
+    use arrow::record_batch::RecordBatch;
+    use std::io::Write;
     use std::sync::Arc;
 
     fn natural_days(date: chrono::NaiveDate) -> i32 {

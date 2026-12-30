@@ -338,7 +338,9 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::destination::{
+        Destination, WriteCommitProtocol, create_destination, local, log_capabilities,
+    };
 
     /// A destination that is not retry-safe warns about partial artifacts only when retries are configured; a retry-safe one never does.
     #[test]
@@ -532,7 +534,8 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod coded_writes_tests {
-    use super::*;
+    use crate::config::DestinationConfig;
+    use crate::destination::{code_write_failure, create_destination};
 
     /// The error `failure` leaves after the write coder.
     fn write(failure: fn() -> anyhow::Error) -> anyhow::Error {

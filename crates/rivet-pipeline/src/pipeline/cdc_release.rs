@@ -360,9 +360,16 @@ fn not_released_message(export: &str, what: &str, cause: &anyhow::Error, remedy:
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::SourceType;
+    use crate::config::{Config, ExportConfig, SourceType};
+    use crate::error::Result;
     use crate::pipeline::TEST_ENGINES as ENGINES;
+    use crate::pipeline::cdc_release::{
+        EngineSlots, FirstRun, NewSlot, SlotProbe, SlotServer, not_released_message, remove_file,
+    };
+    use crate::pipeline::summary::RunSummary;
+    use crate::source::cdc::Position;
+    use crate::source::engine_interface::CdcSlots;
+    use crate::state::{ProgressKey, StateStore};
     use std::cell::RefCell;
 
     struct FakeSlots {

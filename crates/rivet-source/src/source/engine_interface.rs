@@ -531,7 +531,8 @@ impl EngineInterface for ReadsNothing {
 
 #[cfg(test)]
 mod reads_nothing_tests {
-    use super::*;
+    use crate::config::SourceType;
+    use crate::source::engine_interface::{EngineInterface, ReadsNothing};
 
     /// The test engine refuses a grants read and names no capture-instance relation.
     #[test]

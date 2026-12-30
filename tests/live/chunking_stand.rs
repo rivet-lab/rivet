@@ -2519,7 +2519,13 @@ fn a_float_chunk_column_under_query_is_refused_by_code_postgres() {
 
 #[cfg(feature = "oracle")]
 mod oracle_cells {
-    use super::*;
+    use crate::chunking_stand::{
+        Eng, dense_ids, run_chunk_by_days, run_chunk_count, run_empty_table_under_chunk_by_days,
+        run_keyset_decimal_key_bails, run_non_integer_chunk_column_bail, run_null_keyed_bail,
+        run_pool_split_resume, run_pool_split_resume_with, run_sparse_guard,
+        seed_dense_wide_for_split, seed_gappy_split,
+    };
+    use crate::common::need::DuckDb;
 
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]

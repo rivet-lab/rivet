@@ -403,11 +403,17 @@ pub fn resume_action(kind: VerdictKind, class: ModeClass, force: bool) -> Resume
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::destination::ObjectMeta;
     use crate::manifest::{
         ExtractionMetadata, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
-        PartStatus,
+        ManifestStatus, PartStatus, RunManifest,
     };
+    use crate::pipeline::manifest_reconcile::PartPresence;
+    use crate::pipeline::prefix_verdict::{
+        Foreign, ModeClass, PartRange, PrefixEvidence, PrefixVerdict, Read, ReadStep, Refusal,
+        ResumeAction, StateView, VerdictKind, inspect, resume_action,
+    };
+    use std::collections::BTreeMap;
 
     fn manifest(status: ManifestStatus, parts: &[(&str, u64)]) -> RunManifest {
         RunManifest {

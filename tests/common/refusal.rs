@@ -764,7 +764,12 @@ pub(crate) fn judge(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        BTreeMap, BTreeSet, Finding, KNOWN_PRODUCT_DEFECTS, Leftover, Path, PathBuf, STATE_TABLES,
+        Scope, Snapshot, StateAt, Verdict, crashed_by_the_test, declared_in_env, diff, judge,
+        live_rivet, names_its_delivery, names_rivet, sqlite_rows, state_changes,
+        without_delivered_baseline_legs, without_delivering_siblings, without_other_runs,
+    };
 
     /// A scratch destination holding one delivered run, and a SQLite state with its cursor.
     fn fixture() -> (tempfile::TempDir, Scope) {

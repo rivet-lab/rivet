@@ -139,7 +139,10 @@ pub fn capability_cells() -> Vec<CapabilityCell> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::capability::{Capability, EngineCapabilities};
+    use crate::config::capability_cells::{CapabilityCell, capability_cells, runner_cells};
+    use crate::engine::SourceType;
+    use crate::runner::BatchRunner;
 
     /// Every engine has one cell per batch runner, named by both.
     #[test]

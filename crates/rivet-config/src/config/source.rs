@@ -674,9 +674,11 @@ pub(super) fn mixed_connection_methods() -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::capability::EngineCapabilities;
     use crate::config::gcp_secret;
 
-    use super::*;
+    use crate::config::source::{SourceConfig, TlsMode, bracket_ipv6, source_state_key};
+    use crate::engine::SourceType;
 
     #[test]
     fn a_source_state_key_names_the_server_and_database_without_credentials() {

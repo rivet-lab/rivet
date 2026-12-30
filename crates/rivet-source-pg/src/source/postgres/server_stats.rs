@@ -211,7 +211,8 @@ fn console_rows(url: &str, sql: &str) -> Result<ServerRows> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::ServerRows;
+    use crate::source::postgres::server_stats::{table_stats, table_stats_sql, top_queries_by_io};
 
     /// A `schema` an MCP client could supply that stays inside one SELECT.
     const HOSTILE_PG: &str = "x' UNION SELECT usename, passwd, 0, 0, 0, '-', '-' FROM pg_shadow --";

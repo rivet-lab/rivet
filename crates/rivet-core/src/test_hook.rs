@@ -240,7 +240,8 @@ pub fn maybe_block_at(point: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT};
+    use crate::test_hook::{fault_at_index, injected};
 
     #[test]
     fn the_injected_fault_carries_its_code_only_at_its_point() {

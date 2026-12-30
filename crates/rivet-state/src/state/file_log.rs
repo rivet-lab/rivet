@@ -329,7 +329,8 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::file_log::{DurablePart, FilePart};
 
     /// A page that rotated into parts and crashed before its last one is not committed.
     #[test]

@@ -305,9 +305,13 @@ mod tests {
     use arrow::array::{Int64Array, RecordBatch};
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 
-    use super::*;
+    use crate::pipeline::value_readback::{
+        AlteredPart, ReadbackFault, latest_split_generation, part_row_count_mismatch, read_part,
+        split_unit_manifests, validate_manifest_checksums, validate_one_manifest_checksums,
+        validate_recorded_checksums,
+    };
     use crate::source::value_checksum::samples::schema3;
-    use crate::source::value_checksum::{arrow_batch_checksums, arrow_batch_checksums_keyed};
+    use crate::source::value_checksum::{Fold, arrow_batch_checksums, arrow_batch_checksums_keyed};
 
     fn csv_manifest(parts: Vec<crate::manifest::ManifestPart>) -> crate::manifest::RunManifest {
         use crate::manifest::*;
@@ -815,8 +819,8 @@ mod tests {
 mod error_code_tests {
     use std::sync::Arc;
 
-    use super::*;
-    use crate::source::value_checksum::verify;
+    use crate::pipeline::value_readback::validate_recorded_checksums;
+    use crate::source::value_checksum::{Fold, verify};
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 
     /// A converter mismatch is internal (exit 6).

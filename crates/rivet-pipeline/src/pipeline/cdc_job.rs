@@ -1542,10 +1542,16 @@ mod tests {
         );
     }
 
-    use super::*;
-    use crate::config::{DestinationConfig, DestinationType};
-    use crate::pipeline::cdc_admission;
-    use crate::pipeline::cdc_job;
+    use crate::config::capability::EngineCapabilities as _;
+    use crate::config::{DestinationConfig, DestinationType, ExportConfig};
+    use crate::pipeline::cdc_job::{
+        DEFAULT_CDC_ROLLOVER_MEMORY_BYTES, apply_backfill_recipe, cdc_drift_key,
+        cdc_ignored_knobs_warning, cdc_ignored_meta_warning, cdc_ignored_run_flags_warning,
+        cdc_rollover_memory_bytes, rejoins_over_a_baseline, snapshot_plan, synth_snapshot_export,
+        synth_snapshot_export_for_test, writes_before_the_drain,
+    };
+    use crate::pipeline::{cdc_admission, cdc_job};
+    use crate::state::StateStore;
 
     /// #196: cdc_summary must carry bytes_read into the RunSummary (the CDC read leg).
     #[test]

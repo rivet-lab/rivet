@@ -324,7 +324,13 @@ impl PreflightSchemaError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::ExportConfig;
+    use crate::source::preflight::{
+        PreflightSchemaError, auto_pk_probe_target, incremental_key_expr, index_probe_target, mib,
+        preflight_range_col, preflight_range_col_resolved, resolve_preflight_base_query,
+        restore_or_recover, strategy_probes_index, whole_table_relation,
+    };
+    use crate::sql::dialect::SqlEngine;
 
     fn cfg(extra_yaml: &str) -> ExportConfig {
         let yaml = format!(

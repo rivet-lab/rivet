@@ -393,10 +393,17 @@ fn or_open(b: &Option<String>) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::manifest::{ManifestStatus, run_unique_manifest_name};
-    use crate::pipeline::prefix_verdict::{ReadStep, VerdictKind};
-    use crate::state::FilePart;
+    use crate::config::{Config, ExportConfig};
+    use crate::error::retry::RetryClass;
+    use crate::manifest::{
+        MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
+    };
+    use crate::pipeline::prefix_gate::{chunk_part_ranges, refusal_error, resume_verdict};
+    use crate::pipeline::prefix_verdict::{
+        PartRange, PrefixVerdict, ReadStep, Refusal, VerdictKind,
+    };
+    use crate::state::{FilePart, RunScope, StateStore};
+    use std::collections::BTreeMap;
 
     /// An unreadable prefix keeps its cause's typed verdict: a transient read exits 2, a permanent one 1.
     #[test]

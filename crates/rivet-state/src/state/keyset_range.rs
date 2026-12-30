@@ -215,7 +215,8 @@ impl KeysetRanges<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::keyset_range::{KeysetRangePart, KeysetRangeRow};
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")

@@ -1787,9 +1787,24 @@ mod tests {
     use crate::pipeline::cdc::sink;
     use std::collections::VecDeque;
 
-    use super::*;
+    use crate::config::FormatType;
+    use crate::error::Result;
+    use crate::manifest::{ColumnRename, ManifestStatus, RunManifest};
+    use crate::pipeline::cdc::sink::{
+        FileSink, Fills, RolloverPolicy, SinkConfig, SinkRun, TableOutput, TableSink, WrittenTypes,
+        column_cells, ensure_schema, fix_of_row, fixes_of, flush, image_cell, image_name_memo,
+        ledger_part_name, pass_must_roll, place_lacking, refine_decimal_scales, replaced_column,
+        replaced_refusal, roll_wrote_a_part, run_to_files,
+    };
     use crate::source::cdc::value::RivetValue;
-    use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
+    use crate::source::cdc::{
+        ChangeEvent, ChangeOp, ChangeStream, Drain, PORTION, Position, ResidentBytes,
+        named_image_arity_mismatch, value,
+    };
+    use crate::types::TypeMapping;
+    use arrow::array::StringArray;
+    use arrow::datatypes::{DataType, Field};
+    use std::sync::Arc;
 
     #[test]
     fn rollover_policy_count_budget_and_commit_gate() {

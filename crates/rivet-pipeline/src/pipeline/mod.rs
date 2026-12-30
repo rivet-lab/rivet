@@ -194,8 +194,9 @@ pub(crate) fn clamp_line(s: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::SourceConfig;
+    use crate::pipeline::summary::RunSummary;
+    use crate::pipeline::{aggregate, clamp_line, job, strip_chunked_recovery_hint};
     use crate::plan::test_support::test_plan;
     use crate::plan::{
         CompressionType, DestinationConfig, DestinationType, DiagnosticLevel, ExtractionStrategy,

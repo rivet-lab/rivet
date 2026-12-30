@@ -312,7 +312,8 @@ fn default_was_dropped(conn: &mut mysql::Conn, table: TableName<'_>, column: &st
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::added_columns::{Declared, file_name, read_any_time};
+    use crate::source::cdc::value::RivetValue;
 
     #[test]
     fn a_time_cell_is_read_in_the_storage_forms_it_is_long_enough_for() {

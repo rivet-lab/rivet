@@ -75,7 +75,13 @@ pub fn rows_that_fit(held: &HashSet<i64>, buckets: &[i64], cap: usize) -> usize 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::load::Granularity;
+    use crate::rollover::{
+        NULL_BUCKET, PartitionUnit, parse_partition_buckets_note, partition_buckets_note,
+        rows_that_fit, to_epoch_seconds,
+    };
+    use crate::source::partition_bucket::bucket_of;
+    use std::collections::HashSet;
 
     #[test]
     fn a_partition_column_containing_a_pipe_round_trips_through_the_footer_note() {

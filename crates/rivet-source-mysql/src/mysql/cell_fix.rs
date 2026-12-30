@@ -599,9 +599,15 @@ impl CellFix for MysqlCellFix {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::cell_fix::{
+        MysqlCellFix, ZERO_DATE, cell_of, fix_at, mysql_cell_fix, parse_enum_labels, typed_fix,
+    };
     use crate::source::cdc;
-    use crate::source::cdc::value::build_column;
+    use crate::source::cdc::value::{
+        CellFix, CellRefusal, FixRefusal, RivetValue, WireLabels, build_column,
+    };
+    use arrow::datatypes::{DataType, TimeUnit};
+    use chrono::NaiveDate;
 
     /// A built column, or the run error of the refused cell.
     fn build(

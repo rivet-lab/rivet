@@ -352,8 +352,9 @@ impl Drop for OpenTx<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
     use crate::state::StateStore;
+    use crate::state::row::{BackendRow, StateRow};
 
     /// A unit of work that reads before it writes holds the write lock from its start.
     #[test]

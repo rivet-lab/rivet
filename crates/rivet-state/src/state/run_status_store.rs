@@ -700,7 +700,11 @@ impl Runs<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::run_status_store::{
+        FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, live_on_prefix, prefix_overlaps,
+    };
+    use std::collections::HashSet;
 
     /// In a process of its own whose environment names a Postgres state nothing serves: it is opened, not skipped.
     #[test]

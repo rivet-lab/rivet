@@ -56,7 +56,8 @@ pub(crate) fn reconnect_failure_is_fatal(parent_had_state: bool, worker_has_stat
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::load::pool::{LedgerKind, pool_ceiling_warning, reconnect_failure_is_fatal};
+    use crate::workers::MAX_POOL;
 
     /// The ceiling warning fires only when the ASK exceeds it, and names both bounds.
     #[test]

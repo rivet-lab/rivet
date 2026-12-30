@@ -672,9 +672,16 @@ pub(super) fn destination_error_hint(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::SourceType;
     use crate::config::capability::EngineCapabilities as _;
+    use crate::config::{Config, DestinationType, SourceType};
+    use crate::destination::trim_probe_error;
+    use crate::error::Result;
+    use crate::preflight::doctor::{
+        Transient, categorize_dest_error, check_destination_auth, check_source_auth,
+        destination_error_hint, doctor, doctor_failure_error, emit_check, failed_source_check,
+        note_harm_permission, remove_destination_probe, run_plan_checks, write_destination_probe,
+    };
+    use crate::source::preflight::{DoctorCheck, HarmNote};
 
     /// A check's detail is redacted where it is recorded, so the text line and the JSON report carry the same masked string.
     #[test]

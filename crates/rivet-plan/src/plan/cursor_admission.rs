@@ -243,10 +243,16 @@ fn unverified(export: &ExportConfig, column: &str, cause: &anyhow::Error) -> Adm
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, IncrementalCursorMode, SourceType};
+    use crate::error::Result;
+    use crate::plan::cursor_admission::{
+        Admission, CursorCause, admission, admit_exports, admit_incremental_cursor, cursor_cause,
+        cursor_renders,
+    };
     use crate::plan::test_support::engines;
     use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
     use crate::types::RivetType;
+    use std::path::Path;
 
     const MODES: [IncrementalCursorMode; 2] = [
         IncrementalCursorMode::SingleColumn,

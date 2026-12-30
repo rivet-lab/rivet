@@ -315,7 +315,11 @@ fn extract_scan_type(plan: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::ExportConfig;
+    use crate::source::postgres::preflight::{
+        analyze_plan_pg, estimate_rows_pg, extract_scan_type, get_cursor_range_pg,
+        parse_pg_row_estimate, parse_pg_row_width,
+    };
     use crate::sql::table_from_simple_query;
 
     #[test]

@@ -79,7 +79,7 @@ pub fn is_creation_stamp(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::ident::{latin_fold, latin_lookalike};
 
     #[test]
     fn only_a_name_that_is_plain_once_its_cyrillic_lookalikes_are_latin_folds() {

@@ -405,7 +405,14 @@ fn mssql_text_literal(value: &str, base_query: &str, key_expr: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::engine::SourceType;
+    use crate::sql::dialect::{
+        SqlEngine, alias, before_year_one_suffix, bind_marker, cap_floors, comma_joined,
+        default_batch_rows, derived, escape_mysql_literal, escape_oracle_literal,
+        escape_pg_literal, first_rows, mssql_cursor_literal, orders_uuid_as_text, page_limit,
+        quote_for_source, quote_ident, row_at, row_estimate_sql, sampler_estimate_sql,
+        spelled_dialect,
+    };
 
     #[test]
     fn only_postgres_reads_more_rows_a_batch_by_default() {

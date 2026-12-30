@@ -2397,7 +2397,10 @@ mod tests {
         assert_eq!(documented, expected);
     }
 
-    use super::*;
+    use crate::error::{
+        CodedError, ExitClass, classify_exit, coded, codes, codes_markdown, error_code, recoded,
+    };
+    use anyhow::{Code, ErrorKind, Retry};
 
     #[test]
     fn every_exit_class_round_trips_through_its_code_and_ranks_distinctly() {

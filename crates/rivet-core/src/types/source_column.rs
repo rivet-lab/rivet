@@ -57,7 +57,7 @@ impl SourceColumn {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::source_column::SourceColumn;
 
     #[test]
     fn simple_constructor_leaves_optional_metadata_blank() {

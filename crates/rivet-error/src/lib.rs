@@ -389,7 +389,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{Code, Coded, Context, Error, ErrorKind, OrCode, Result, Retry};
+    use std::error::Error as StdError;
+    use std::fmt;
+    use std::fmt::{Debug, Display};
 
     const SURFACE: Code = Code {
         id: "RIVET_TEST_SURFACE",

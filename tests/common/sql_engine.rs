@@ -1390,7 +1390,7 @@ fn sorted_ids(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Int64Array, SqlEngine, label_of, labels_are_the_ids_own};
     use arrow::array::{ArrayRef, StringArray};
     use arrow::record_batch::RecordBatch;
     use std::sync::Arc;

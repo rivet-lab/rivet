@@ -121,11 +121,14 @@ fn infer_freshness_hint(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::{ExportConfig, SourceConfig, TimeColumnType};
-    use crate::plan::PlanDiagnostics;
+    use crate::config::{ExportConfig, IncrementalCursorMode, SourceConfig, TimeColumnType};
     use crate::plan::contract::{ChunkedPlan, IncrementalCursorPlan};
+    use crate::plan::inputs::{PrioritizationHints, build_prioritization_inputs};
     use crate::plan::test_support::test_plan;
+    use crate::plan::{
+        ComputedPlanData, CursorQuality, ExtractionStrategy, PlanDiagnostics, ResolvedRunPlan,
+        SourceFreshnessHint,
+    };
 
     fn export_cfg(name: &str) -> ExportConfig {
         let yaml =

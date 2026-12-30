@@ -770,12 +770,15 @@ fn render_json(
 #[cfg(any(test, feature = "testkit"))]
 /// Fixtures the validate tests share with the tests that grade a source read-back over the real engines.
 pub mod test_support {
-    use super::*;
     use crate::error::Result;
     use crate::manifest::{
         MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
         RunManifest,
     };
+    use crate::pipeline::validate_cmd::ExportVerdict;
+    use crate::pipeline::validate_manifest::ManifestVerification;
+    use anyhow::OrCode as _;
+    use std::path::Path;
 
     pub fn success_manifest(parts: Vec<ManifestPart>) -> Result<RunManifest> {
         let row_count: i64 = parts.iter().map(|p| p.rows).sum();
@@ -841,8 +844,17 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
     use crate::pipeline::validate_cmd::test_support::*;
+    use crate::pipeline::validate_cmd::{
+        ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
+        nothing_to_validate, render_pretty, report_unexpanded_partitions,
+        resolved_prefix_for_display, run_validate_command, settle_recorded_deliveries,
+        verdict_fails_exit, verify_one_prefix,
+    };
+    use crate::pipeline::validate_manifest::{ManifestVerification, ValidateDepth};
+    use chrono::NaiveDate;
+    use std::path::Path;
 
     #[test]
     fn target_default_uses_today() {

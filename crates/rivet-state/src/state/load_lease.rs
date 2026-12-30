@@ -753,7 +753,15 @@ impl<'a> Leases<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::load_lease::{
+        Dead, Keeper, Kept, LoadLease, Place, Shared, holder_is_dead_here, host_name,
+        keeper_unavailable, pid_space,
+    };
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
 
     /// The pid of a process that ran here and is gone.
     fn dead_pid() -> u32 {
@@ -1078,7 +1086,7 @@ mod tests {
 
 #[cfg(test)]
 mod lease_path_tests {
-    use super::*;
+    use crate::state::load_lease::{lease_file_token, lease_path};
 
     /// Where the SQLite lease sidecar lives: BESIDE the state DB for a real file, in the temp dir (per process) only for `:memory:`.
     #[test]
@@ -1110,7 +1118,8 @@ mod lease_path_tests {
 
 #[cfg(test)]
 mod lease_file_tests {
-    use super::*;
+    use crate::state::load_lease::{file_token, flocked, lease_path, legacy_lease_path};
+    use crate::state::{StateRef, StateStore};
 
     /// Keys a lossy token reads alike get two lease files, and two stores holding them do not refuse each other.
     #[test]
@@ -1205,7 +1214,9 @@ mod lease_file_tests {
 
 #[cfg(test)]
 mod lock_wait_tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::load_lease::{NOTHING_DONE, note_due};
+    use std::time::{Duration, Instant};
 
     /// A timeout says what the command did before it.
     #[test]

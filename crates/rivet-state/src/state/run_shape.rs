@@ -129,8 +129,8 @@ impl Progress<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::state::StateStore;
+    use crate::state::run_shape::RunShape;
 
     fn shape(fields: &[(&str, &str)]) -> RunShape {
         RunShape::new(

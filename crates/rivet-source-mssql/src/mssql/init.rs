@@ -252,7 +252,9 @@ pub(super) fn answers() -> init::InitEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mssql::init::{RS, US, mark_catalog_exact, parse_columns_agg, table_schema};
+    use crate::source::init;
+    use crate::source::init::TableInfo;
 
     fn table(row_estimate: i64) -> TableInfo {
         TableInfo {

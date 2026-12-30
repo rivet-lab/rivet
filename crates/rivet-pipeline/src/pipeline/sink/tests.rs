@@ -1,11 +1,21 @@
 //! Unit tests for `ExportSink` — extracted from `mod.rs` to keep the implementation file focused.
 
-use super::*;
+use crate::pipeline::part_file::PartFile;
 use crate::pipeline::sink;
-use crate::pipeline::sink::mark;
+use crate::pipeline::sink::evidence::ColumnEvidence;
+use crate::pipeline::sink::mark::CursorMark;
+use crate::pipeline::sink::pipelined::PipelinedSink;
 use crate::pipeline::sink::value_ceiling::{check_value_ceiling, hex_digits_per_byte};
+use crate::pipeline::sink::{
+    DestShape, ExportSink, PartBudget, PartFormat, PartWriter, RunCounters, mark,
+    partition_unit_of, should_split,
+};
+use crate::plan::rollover::PartitionUnit;
+use crate::quality::QualityTracker;
+use crate::source::BatchSink;
 use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
 use std::sync::Arc;
 
 #[test]

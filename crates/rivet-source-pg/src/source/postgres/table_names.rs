@@ -214,8 +214,11 @@ pub(crate) fn election_note_to_say(note: Option<&String>, say_note: bool) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
+    use crate::source::postgres::table_names::{
+        NamedTable, TableNames, found_for, is_a_system_schema,
+    };
+    use postgres::Client;
     use postgres::types::Type;
 
     /// A server that lists `rows` for any names: the configured name, schema, relation, kind, persistence, and whether the `search_path` leads to it.

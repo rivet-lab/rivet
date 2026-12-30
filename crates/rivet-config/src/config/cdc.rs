@@ -903,8 +903,13 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::cdc::{
+        AutoWord, CdcBackfill, CdcExportConfig, CdcInitialMode, any_declares_columns,
+        backfill_recipe_for, backfill_recipe_names, baseline_checkpoint_refusal,
+        batch_plan_skip_reason, effective_columns, resolve_backfill, without_backfill_recipes,
+    };
     use crate::config::export::sample_export;
+    use crate::config::{ExportConfig, ExportMode};
 
     /// A one-export `mode: cdc` config on `source_type` with the given `until_current`.
     fn cdc_yaml(source: &str, url: &str, until_current: bool) -> String {

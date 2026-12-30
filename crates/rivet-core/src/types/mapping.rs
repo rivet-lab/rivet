@@ -278,7 +278,12 @@ fn logical_type_label(t: &RivetType) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::mapping::{
+        META_FIDELITY, META_LOGICAL_TYPE, META_NATIVE_TYPE, META_TEXT_FORM, TypeMapping,
+        build_arrow_field, derive_fidelity, logical_type_label, rivet_type_to_arrow,
+    };
+    use crate::types::{Delivery, RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
+    use arrow::datatypes::{DataType, TimeUnit as ArrowTimeUnit};
 
     #[test]
     fn list_fidelity_propagates_unsupported_element() {

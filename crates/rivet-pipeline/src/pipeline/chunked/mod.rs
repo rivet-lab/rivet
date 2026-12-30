@@ -852,7 +852,14 @@ mod tests {
         }
     }
 
-    use super::*;
+    use crate::pipeline::RunSummary;
+    use crate::pipeline::chunked::math::chunk_plan_fingerprint;
+    use crate::pipeline::chunked::{
+        ChunkSource, IdleSources, chunk_run_unfinished, chunked_plan, claim_export_progress,
+        claim_run, config_hint, ensure_chunk_checkpoint_plan, record_chunked_commit,
+        recover_checkpoint_run, replan, resumed_chunk_plan, stored_windows,
+    };
+    use crate::state::StateStore;
 
     use crate::pipeline::chunked;
     use crate::plan::test_support::test_plan;

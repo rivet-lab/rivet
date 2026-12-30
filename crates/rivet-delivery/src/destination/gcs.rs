@@ -305,7 +305,10 @@ fn unless_gone<T>(r: opendal::Result<T>) -> Result<Option<T>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::DestinationConfig;
+    use crate::destination::cloud::CloudBackend;
+    use crate::destination::gcs::{GcsBackend, GcsStore, dir_boundary, operator_for, push_within};
+    use std::sync::Arc;
 
     /// The load store opens the destination's own backend, not GCS for every export.
     #[test]

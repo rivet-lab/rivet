@@ -984,9 +984,17 @@ mod tests {
         let p = throughput_pair(&e, &prev);
         assert_eq!((p.cur_rows, p.prev_rows), (3, prev.total_rows));
     }
-    use super::*;
+    use crate::pipeline::aggregate::{
+        ChildReport, ChildReports, Incomparable, ThroughputPair, build, chunked_recovery_text,
+        collect_child_entries, entry_from_summary, format_duration, format_rate, incomparable,
+        metrics_to_json, mode_shares_the_source, persist, snapshot_leg_entry, snapshot_leg_names,
+        throughput_pair, throughput_regressions, truncate, write_json,
+    };
     use crate::pipeline::ipc;
-    use chrono::Duration;
+    use crate::pipeline::summary::RunSummary;
+    use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry};
+    use chrono::{Duration, Utc};
+    use std::collections::BTreeMap;
 
     /// A comparable pair by default — same export mode both sides, so each test names only the dimension it is about.
     fn pair(

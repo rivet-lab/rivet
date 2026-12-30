@@ -195,7 +195,12 @@ pub fn refuse_missing_table(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::load::ObjectKind;
+    use crate::load::missing_tables::{
+        Held, emptied_table_note, missing_table_refusal, rows_are_gone,
+    };
+    use crate::load::plan::LoadMode;
+    use crate::state::DeliveredRun;
     use ObjectKind::{Absent, Other, Table, View};
 
     fn run(export_leg: bool, carried_rows: bool) -> DeliveredRun {

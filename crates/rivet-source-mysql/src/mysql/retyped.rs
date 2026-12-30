@@ -567,7 +567,9 @@ fn json_text(v: &Json) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::cell_fix::MysqlCellFix;
+    use crate::mysql::retyped::{LOCAL_ZONE, Room, narrower, retyped};
+    use crate::source::cdc::value::RivetValue;
 
     /// A character takes up to four bytes, so a column of characters is held whole only by four times the bytes.
     #[test]

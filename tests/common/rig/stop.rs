@@ -347,7 +347,10 @@ impl Rig {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Left, Parked, Signal, Stop, StoppedRun, Survived, graceful_is_worse, its_running_rows,
+        not_a_stop, not_parked,
+    };
 
     fn left(exit: Option<i32>, signal: Option<i32>) -> Left {
         Left {

@@ -1768,8 +1768,14 @@ mod golden;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::{StateConn, StateStore, connect_pg, open_connection};
+    use crate::error::Result;
+    use crate::state::migrations::{
+        MIGRATIONS, PG_MIGRATIONS, SCHEMA_VERSION, already_current, created_table_names,
+        ensure_schema_version_table, get_current_version, migrate, migrate_pg, needs_copy,
+        pg_backup_schema, pg_state_table_names, wait_while_a_lease_is_held,
+    };
+    use crate::state::{StateConn, StateStore, connect_pg, load_lease, open_connection};
+    use rusqlite::Connection;
 
     /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
     pub(super) fn live_pg_state_url() -> std::result::Result<String, &'static str> {

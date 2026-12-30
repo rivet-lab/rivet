@@ -213,7 +213,14 @@ mod tests {
     use mongodb::bson::spec::BinarySubtype;
     use mongodb::bson::{Binary, DateTime, JavaScriptCodeWithScope, Regex, Timestamp, bson, doc};
 
-    use super::*;
+    use crate::config::{MongoConfig, MongoJsonMode};
+    use crate::error::Result;
+    use crate::source::mongo::document_text::{DocumentText, MongoCellSource};
+    use crate::source::value_checksum::CellSource;
+    use arrow::array::RecordBatch;
+    use arrow::datatypes::{DataType, SchemaRef};
+    use mongodb::bson::{Bson, Document};
+    use serde_json::Value;
 
     const RELAXED: DocumentText = DocumentText {
         canonical: false,

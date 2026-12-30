@@ -759,7 +759,7 @@ mod plaintext_remote_warning {
 
 #[cfg(test)]
 mod state_url_guard {
-    use super::*;
+    use crate::state::postgres_state_url;
 
     #[test]
     fn a_postgres_url_in_either_spelling_is_the_postgres_backend_and_an_empty_one_is_sqlite() {
@@ -812,7 +812,7 @@ mod state_url_guard {
 
 #[cfg(test)]
 mod empty_state_path_guard {
-    use super::*;
+    use crate::state::{StateStore, connect_pg};
 
     /// An empty config path must FAIL the open, not resolve to the CWD.
     #[test]
@@ -909,7 +909,7 @@ mod tests {
         assert!(!err.contains("wait for it to finish"), "{err}");
     }
 
-    use super::*;
+    use crate::state::{StateRef, StateStore, pg_detail, pg_sql, state_connect_failed};
 
     /// A state host that does not resolve exits as the source host does, by the verdict the connect seam gave.
     #[test]
@@ -1228,7 +1228,10 @@ mod names_a_server_tests {
 
 #[cfg(test)]
 mod sqlite_state_url_tests {
-    use super::*;
+    use crate::state::{
+        StateStore, holds_state, postgres_state_url, refuse_a_state_left_behind, sqlite_state_path,
+        state_file_rows,
+    };
 
     #[test]
     fn a_sqlite_url_names_its_file_and_a_relative_one_is_anchored_to_the_config() {

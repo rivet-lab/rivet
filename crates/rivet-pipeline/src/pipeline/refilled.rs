@@ -292,10 +292,18 @@ fn accepted_newest_row(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::refilled::{
+        accepted_newest_row, behind, cursor_plan, refuse_progress_past_the_source,
+        refuse_when_behind, whole_table,
+    };
+    use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
+    use crate::source::CursorEdge;
     use crate::source::catalog::scripted::ScriptedSource;
+    use crate::state::StateStore;
+    use crate::types::CursorState;
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
 
     const TABLE: &str = "SELECT * FROM orders";
