@@ -350,8 +350,8 @@ fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
     };
     let mut places: Vec<(Vec<char>, u128)> = Vec::new();
     let (mut a, mut b) = (0u128, 0u128);
-    for j in 0.. {
-        if j >= written && a.abs_diff(b) >= u128::from(to_u64(parts)) || j > written + 1 {
+    for j in 0..written + 2 {
+        if j >= written && a.abs_diff(b) >= u128::from(to_u64(parts)) {
             break;
         }
         let of = alphabet(rl.get(j).copied(), rh.get(j).copied());
