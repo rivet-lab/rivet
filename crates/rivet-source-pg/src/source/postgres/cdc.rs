@@ -237,15 +237,18 @@ impl PgChangeStream {
             }
             match classify_routing(&rel) {
                 RoutingVerdict::Routable => {}
-                RoutingVerdict::Never(_)
-                    if seeded!("cdc-table-not-checked-at-open", true, false) => {}
                 RoutingVerdict::Partial(why) => {
                     if say_note {
                         log::warn!(target: "rivet::source::postgres::cdc", "{why}");
                     }
                 }
                 RoutingVerdict::Never(why) => {
-                    crate::rivet_bail!(crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED, "{why}")
+                    if seeded!("cdc-table-not-checked-at-open", false, true) {
+                        crate::rivet_bail!(
+                            crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+                            "{why}"
+                        )
+                    }
                 }
             }
         }
