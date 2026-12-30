@@ -208,9 +208,13 @@ fn fmt_rows(rows: Option<i64>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::{ExportMode, FormatType};
+    use crate::config::{ExportConfig, ExportMode, FormatType};
+    use crate::plan::ExtractionStrategy;
     use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict};
+    use crate::plan::explain::{
+        explain_geometry, explain_risk, explain_strategy, fmt_rows, parallel_workers,
+    };
+    use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb};
 
     /// A row count is shortened from ten thousand on.
     #[test]

@@ -375,7 +375,11 @@ fn readable_columns_of<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mssql::column_grants::{
+        Capture, capture_refusal, enable_statement, readable_columns_of,
+    };
+    use crate::source::cdc::ReadableColumns;
+    use std::collections::HashMap;
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

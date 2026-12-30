@@ -705,7 +705,7 @@ impl ChunkRuns<'_> {
 mod tests {
     use crate::state::write_turn;
 
-    use super::*;
+    use crate::state::{RunScope, StateStore};
 
     fn store_on_disk() -> (tempfile::TempDir, StateStore) {
         let dir = tempfile::tempdir().expect("tempdir");

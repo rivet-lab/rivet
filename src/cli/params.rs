@@ -62,7 +62,7 @@ pub(super) fn resolve_init_source(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::cli::params::parse_params;
 
     #[test]
     fn parse_params_basic() {

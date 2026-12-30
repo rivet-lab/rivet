@@ -1866,7 +1866,14 @@ impl<'a> Progress<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::state::cursor::{
+        Accepted, CHUNKED, FoundTable, Landing, ProgressClaim, ProgressKey,
+        descriptor_cursor_column, identity_matches, incarnation_of_tables, lacks_the_incarnation,
+        one_incarnation, population_of, resolved, same_place, same_rows, schemas_moved,
+        shown_source, streams_differ,
+    };
+    use crate::state::{RunShape, StateStore};
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")

@@ -240,7 +240,10 @@ pub(crate) fn compression_profile_override_warning(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::format::{
+        CompressionProfile, CompressionType, FormatType, ParquetConfig, RowGroupStrategy,
+        compression_profile_override_warning,
+    };
 
     #[test]
     fn format_type_labels_stable() {

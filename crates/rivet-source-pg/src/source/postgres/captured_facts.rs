@@ -155,11 +155,12 @@ fn mapped(columns: &[(&str, Type)], hints: &Hints) -> Result<Vec<TypeMapping>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server, sent};
-    use crate::source::catalog::Catalog as _;
+    use crate::source::catalog::{CapturedFacts, CapturedTable, Catalog as _, ColumnMark};
     use crate::source::cdc::ReadableColumns;
     use crate::source::postgres::PostgresSource;
+    use crate::types::TypeMapping;
+    use postgres::types::Type;
 
     /// A type number no driver knows, as an enum of the server has.
     const ENUM_OID: u32 = 99_999;

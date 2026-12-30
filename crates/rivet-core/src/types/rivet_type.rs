@@ -129,7 +129,7 @@ impl RivetType {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::rivet_type::{RivetType, TimeUnit};
 
     #[test]
     fn label_includes_decimal_precision_and_scale() {

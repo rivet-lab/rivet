@@ -264,8 +264,14 @@ pub(crate) fn guard_keyed(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::source::mongo::id_types::{
+        CHECKPOINT_KEY, IdTypes, admit_change, bracket_name, bracket_of, flat_id_label,
+        guard_keyed, keyed_tables,
+    };
+    use crate::types::TypeFidelity;
     use mongodb::bson::oid::ObjectId;
+    use mongodb::bson::{Bson, Document, doc};
     use serde_json::json;
 
     #[test]

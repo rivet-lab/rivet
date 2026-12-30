@@ -8,12 +8,6 @@ pub use rivet_load::facade::type_report::load_type_reports;
 
 pub(crate) use crate::plan::diagnostic::ExportDiagnostic;
 pub use crate::plan::diagnostic::HealthVerdict;
-#[cfg(test)]
-use analysis::{
-    build_suggestion, check_connection_limit, check_dense_surrogate_cost,
-    check_parallel_memory_risk, check_sparse_range, compute_verdict, derive_strategy,
-    recommend_parallelism,
-};
 #[allow(unused_imports)]
 pub use doctor::{RunPlanProbe, doctor};
 
@@ -678,9 +672,23 @@ mod tests {
             "a legal config must produce no refusals at all"
         );
     }
-    use super::*;
-    use crate::config::{DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType};
-    use doctor::{categorize_dest_error, destination_error_hint};
+    use crate::config::{
+        Config, DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType,
+    };
+    use crate::plan::analysis::{
+        build_suggestion, check_connection_limit, check_dense_surrogate_cost,
+        check_parallel_memory_risk, check_sparse_range, compute_verdict, derive_strategy,
+        recommend_parallelism,
+    };
+    use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict};
+    use crate::preflight::doctor::{categorize_dest_error, destination_error_hint};
+    use crate::preflight::{
+        TargetFailTally, TypeReportOutcome, destination_identity, fatal_violations,
+        print_diagnostic, refuse_unknown_target, target_fail_note, type_report,
+        unplannable_exports, write_unbuilt_diagnostic,
+    };
+    use crate::types::target::{ExportTarget, TargetStatus};
+    use rivet_load::facade::type_report::load_type_reports;
     use serde_json::Value;
 
     fn make_export(name: &str, mode: ExportMode, cursor: Option<&str>) -> ExportConfig {

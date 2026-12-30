@@ -782,7 +782,16 @@ mod type_table;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::arrow_convert::{
+        Stamp, append_raw_of_width, autodetect, bare_number_warning, checked_timestamp, date_days,
+        deliver_number_text, interval_ds_iso, interval_ym_iso, is_bare_number, is_ltz,
+        is_number_infinity_text, sub_microsecond, timestamp_micros, timestamp_nanos,
+        timestamp_text, timestamp_within_range, upper_hex, with_oracle_warning,
+    };
+    use crate::source::oracle::kind::OraKind;
+    use crate::types::{RivetType, TextForm, TypeMapping};
+    use arrow::array::FixedSizeBinaryBuilder;
+    use arrow::datatypes::DataType;
 
     impl Stamp {
         /// A value with every field given.
@@ -1531,8 +1540,10 @@ mod renderer_twins {
 
 #[cfg(test)]
 mod override_builder_tests {
-    use super::*;
+    use crate::source::oracle::arrow_convert::{build_column, schema_from_mappings};
     use crate::types::decimal::decimal_str_to_scaled_i128;
+    use crate::types::{ColumnOverrides, SourceColumn, TypeMapping};
+    use arrow::datatypes::DataType;
 
     /// Every override type either builds on zero rows or is refused by code at the schema stage, never an internal stop.
     #[test]

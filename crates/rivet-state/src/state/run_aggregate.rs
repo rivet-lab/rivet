@@ -136,8 +136,8 @@ impl Metrics<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::state::StateStore;
+    use crate::state::run_aggregate::{RunAggregate, RunAggregateEntry};
 
     fn sample(id: &str) -> RunAggregate {
         RunAggregate {

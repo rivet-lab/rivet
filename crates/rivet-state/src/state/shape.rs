@@ -91,8 +91,8 @@ impl Schemas<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::state::StateStore;
+    use std::collections::BTreeMap;
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")

@@ -443,7 +443,9 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::column_alters::{Gathered, Watched, keeps_values};
+    use crate::mysql::statement::SqlMode;
+    use crate::source::catalog::ColumnAlter;
 
     /// What the statements, run in the database `d`, make of the table `d.t`.
     fn gathered(statements: &[&str], folds: bool) -> Vec<ColumnAlter> {

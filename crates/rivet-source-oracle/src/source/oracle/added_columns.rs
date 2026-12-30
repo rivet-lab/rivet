@@ -156,7 +156,8 @@ fn sorted_single(raw: &[u8]) -> Option<RivetValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::oracle::added_columns::stored_value;
 
     /// The bytes Oracle 23ai shows in `sys.ecol$` read as the value the column was added with.
     #[test]

@@ -338,7 +338,7 @@ pub(crate) fn only_group(table: &str, groups: Vec<PartGroup>) -> Result<Option<P
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::load::renamed::{PartGroup, only_group};
 
     fn group(uri: &str) -> PartGroup {
         PartGroup {

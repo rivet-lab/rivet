@@ -530,7 +530,14 @@ mod tests {
     use crate::pipeline::ipc;
     use crate::pipeline::parent_ui;
 
-    use super::*;
+    use crate::pipeline::ipc::ChildEvent;
+    use crate::pipeline::parent_ui::{
+        CardState, ChildWaitStatus, MIN_MODE_COL, MIN_NAME_COL, Renderer, UiMessage,
+        fmt_duration_ms, fmt_rate, fmt_rows, fmt_thousands, log_frame, pick_width,
+        render_final_line, run_ui_linear, should_render_interactive,
+    };
+    use crate::redact::sanitize_terminal;
+    use std::time::Instant;
 
     /// A `log` line during an interactive run lands ABOVE the block (cursor up to the anchor, print, newline) and resets the anchor, so the next redraw repaints below it instead of walking up past a line it did not draw.
     #[test]

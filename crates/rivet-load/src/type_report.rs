@@ -526,8 +526,12 @@ pub fn load_type_reports(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::RivetType;
+    use crate::type_report::{
+        ExportTypeReport, TypeReportRow, col_width, fidelity_marker, render_table, rivet_type_label,
+    };
+    use crate::types::policy::PolicyViolation;
+    use crate::types::target::{ExportTarget, TargetStatus};
+    use crate::types::{RivetType, TypeFidelity};
 
     /// `display_name` is what an operator reads in the type-report header, and it must distinguish the N documents a multiplex export now emits.
     #[test]

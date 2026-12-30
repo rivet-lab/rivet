@@ -1169,7 +1169,17 @@ pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::cdc::value::{
+        CellRules, FixRefusal, NO_READING, RivetValue, bool_value, build_column, cells_checksum,
+        decimal_to_i128, decimal_to_i256, decode_hex, f32_value, f64_value, flag_value, int_value,
+        is_buildable, prints_stamp_text, render_str, stamp_text, time_nanos_value, time_value,
+        utf8_cell,
+    };
+    use arrow::array::ArrayRef;
+    use arrow::datatypes::{DataType, TimeUnit};
+    use chrono::{NaiveDate, NaiveDateTime};
+    use serde_json::Value as Json;
+    use std::sync::Arc;
 
     /// Two hex digits of either case are one byte; anything else has no reading.
     #[test]

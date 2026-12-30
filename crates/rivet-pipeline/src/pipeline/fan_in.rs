@@ -281,8 +281,11 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::journal::RunEvent;
     use crate::pipeline::commit::tests::{synthetic_parts, test_summary};
+    use crate::pipeline::commit::{Observations, PartKind, UnitChecksums, UnitId};
+    use crate::pipeline::fan_in::{FanIn, commit_unit, inner};
+    use crate::pipeline::summary::RunSummary;
     use crate::plan::test_support::test_plan;
     use std::sync::atomic::Ordering;
 

@@ -1,15 +1,17 @@
 //! The compaction SQL of the shared CDC builders, graded under BigQuery's dialect.
 
 use crate::bigquery::compaction::*;
-use crate::types::target::{BqType, TargetColumnSpec};
-use rivet_load::facade::load::cdc::{
-    CompactOrder, flag_spec, inc_dedup_view_sql, meta_column_specs, meta_spec,
-};
 
 #[cfg(test)]
 mod compact_tests {
-    use super::*;
+    use crate::bigquery::cdc_tests::{
+        CompactArm, CompactProbe, CompactRename, MergeFilter, RangeBound, compact_arm,
+        compact_merge_filtered_sql, compact_probe_sql, compact_script_sql, day_windows,
+        key_array_type, plan_compact_merges, time_literal, trusts_buffer_days,
+    };
     use crate::load::plan::{Granularity, PartitionKey};
+    use crate::types::target::{BqType, TargetColumnSpec};
+    use rivet_load::facade::load::cdc::{CompactOrder, meta_spec};
 
     /// Only the engine whose stream refuses an UPDATE without its old partition is compacted from the buffer alone.
     #[test]
@@ -792,8 +794,10 @@ mod compact_tests {
 
 #[cfg(test)]
 mod compact_column_tests {
-    use super::*;
+    use crate::bigquery::cdc_tests::{CompactProbe, compact_script_sql, plan_compact_merges};
     use crate::load::plan::{Granularity, PartitionKey};
+    use crate::types::target::BqType;
+    use rivet_load::facade::load::cdc::{flag_spec, meta_column_specs, meta_spec};
 
     /// A probe that does not say where its values lie inside the partitioned days.
     fn probe(rows: u64, lo: &str, hi: &str, nulls: u64) -> CompactProbe {
@@ -879,7 +883,8 @@ mod compact_column_tests {
 
 #[cfg(test)]
 mod compact_order_tests {
-    use super::*;
+    use crate::types::target::BqType;
+    use rivet_load::facade::load::cdc::{CompactOrder, inc_dedup_view_sql};
 
     /// The compaction and the current-state view must rank ONE key the same way, or a compacted base and a view over the same rows disagree about which is latest.
     #[test]
@@ -922,7 +927,9 @@ mod compact_order_tests {
 
 #[cfg(test)]
 mod compact_flag_tests {
-    use super::*;
+    use crate::bigquery::cdc_tests::compact_script_sql;
+    use crate::types::target::{BqType, TargetColumnSpec};
+    use rivet_load::facade::load::cdc::{flag_spec, meta_spec};
 
     /// A query-based export cannot express a DELETE, so its base need not carry `__is_deleted`.
     #[test]

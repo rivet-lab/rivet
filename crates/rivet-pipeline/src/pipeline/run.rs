@@ -1787,7 +1787,12 @@ mod force_without_resume_tests {
 
 #[cfg(test)]
 mod render_guard_tests {
-    use super::*;
+    use crate::pipeline::ipc;
+    use crate::pipeline::run::{
+        CardUi, MULTI_EXPORT_CONCURRENT, RenderFlags, compact_cards, emit_child_stderr,
+        multi_export_mode, per_unit_skip_applies,
+    };
+    use std::sync::atomic::Ordering as AtomicOrdering;
 
     /// What the children said is kept in one file beside the config; a run whose children said nothing leaves none.
     #[test]

@@ -110,7 +110,8 @@ fn oracle_reads(native: &str, src: Kind, tgt: Kind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::OracleEngine;
+    use crate::types::{EngineTypes, RivetType};
 
     /// Oracle caps a decimal at 38 digits, keeps binary bytes out of JSON and names XMLTYPE and object as XML.
     #[test]

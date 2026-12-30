@@ -979,12 +979,19 @@ fn preview(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{DestinationConfig, DestinationType};
+    use crate::destination::Destination;
     use crate::destination::local::LocalDestination;
+    use crate::error::Result;
+    use crate::manifest::census::ManifestCensus;
     use crate::manifest::{
-        MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
-        PartStatus, RunManifest,
+        MANIFEST_FILENAME, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
+        ManifestStatus, PartStatus, RunManifest, SUCCESS_FILENAME, success_marker_body,
+    };
+    use crate::pipeline::validate_manifest::{
+        Failure, ManifestVerification, SUCCESS_MARKER_MAX_BYTES, ValidateDepth,
+        merge_split_unit_parts, preview, read_capped, read_run_copies,
+        refuse_unmeetable_content_verify, verify_at_destination,
     };
     use std::path::Path;
 

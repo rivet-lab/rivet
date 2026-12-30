@@ -163,7 +163,7 @@ fn fetch(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::gcp_secret::{fetch, version_name};
     use crate::test_stub::http::{Stand, json};
 
     #[test]

@@ -488,8 +488,16 @@ fn hash_column(batch: &RecordBatch, n: usize, cols: &[usize]) -> Result<Int64Arr
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use arrow::array::StringArray;
+    use crate::config::{MetaColumns, RowHash};
+    use crate::enrich::{
+        COL_EXPORTED_AT, COL_ROW_HASH, DELETE_FLAG_COLUMN, ROW_HASH_RENDER_ID, RowHashContract,
+        enrich_batch, enrich_schema, row_hash_array, row_hash_columns, row_hash_columns_of,
+        stream_hash_columns,
+    };
+    use arrow::array::{ArrayRef, Int64Array, StringArray, TimestampMicrosecondArray};
+    use arrow::datatypes::{DataType, Schema, SchemaRef, TimeUnit};
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
 
     /// A source column named like any meta column, `__is_deleted` included, is refused before the first batch.
     #[test]

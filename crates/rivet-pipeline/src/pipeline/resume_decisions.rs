@@ -98,11 +98,13 @@ pub fn build_resume_plan(manifest: &RunManifest, listing: &[ObjectMeta]) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::destination::ObjectMeta;
     use crate::manifest::{
         MANIFEST_FILENAME, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
         ManifestStatus, PartStatus, RunManifest, SUCCESS_FILENAME,
     };
+    use crate::pipeline::resume_decisions::{QuarantineReason, ResumeDecision, build_resume_plan};
+    use std::collections::BTreeSet;
 
     fn part(part_id: u32, path: &str, size: u64) -> ManifestPart {
         ManifestPart {

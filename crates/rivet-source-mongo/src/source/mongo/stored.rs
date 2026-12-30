@@ -37,10 +37,8 @@ pub(crate) struct StoredEvent {
     pub(crate) document_key: Option<Document>,
     pub(crate) update_description: Option<Updated>,
     pub(crate) cluster_time: Option<Timestamp>,
-    #[serde(default, deserialize_with = "stored")]
-    pub(crate) full_document: Option<Document>,
-    #[serde(default, deserialize_with = "stored")]
-    pub(crate) full_document_before_change: Option<Document>,
+    pub(crate) full_document: Option<RawDocumentBuf>,
+    pub(crate) full_document_before_change: Option<RawDocumentBuf>,
 }
 
 /// Which fields an update touched.
@@ -120,8 +118,8 @@ mod tests {
         let event: StoredEvent =
             mongodb::bson::from_slice(raw(&event).as_bytes()).expect("an event");
         assert_eq!(event.document_key, Some(doc! { "_id": 7_i32 }));
-        assert_eq!(event.full_document.as_ref(), Some(&stored));
-        assert_eq!(event.full_document_before_change.as_ref(), Some(&stored));
+        assert_eq!(event.full_document, Some(raw(&stored)));
+        assert_eq!(event.full_document_before_change, Some(raw(&stored)));
         let updated = event.update_description.expect("what it set");
         assert_eq!(updated.removed_fields, ["gone"]);
         assert!(!updated.updated_fields.is_empty() && updated.truncated_arrays.is_none());

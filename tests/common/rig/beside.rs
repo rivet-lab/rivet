@@ -583,7 +583,11 @@ impl Rig {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        CEILING, Local, Met, Rig, TinyVolume, declared_twice, not_filled, not_named_by_its_run,
+        not_taken_away, wait_mid_run,
+    };
+    use std::path::PathBuf;
 
     #[test]
     fn nothing_is_done_beside_a_run_that_exited_or_never_got_there() {

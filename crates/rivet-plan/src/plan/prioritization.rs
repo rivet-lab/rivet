@@ -173,10 +173,13 @@ pub struct PrioritizationInputs {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::IncrementalCursorMode;
     use crate::plan::ExtractionStrategy;
     use crate::plan::contract::{ChunkedPlan, IncrementalCursorPlan};
+    use crate::plan::prioritization::{
+        CostClass, ExportRecommendation, PrioritizationStrategyKind, PriorityClass,
+        RecommendationReason, RecommendationReasonKind, RiskClass,
+    };
 
     #[test]
     fn strategy_kind_from_extraction_variants() {

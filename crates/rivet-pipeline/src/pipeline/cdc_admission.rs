@@ -446,8 +446,13 @@ fn mark_an_unmarked_baseline(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::Config;
     use crate::pipeline::TEST_ENGINES as ENGINES;
+    use crate::pipeline::cdc_admission::{AdmittedStream, Baselines, Stream};
+    use crate::pipeline::cdc_position::StatePosition;
+    use crate::source::cdc::PriorRun;
+    use crate::source::engine_interface::SlotPosition;
+    use crate::state::StateStore;
 
     /// The recorded position the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
     fn position_handed_over(cdc: &str, taken: bool) -> Option<String> {

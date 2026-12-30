@@ -383,8 +383,9 @@ impl LoadSpecs<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::TimeUnit;
+    use crate::state::StateStore;
+    use crate::state::load_spec_store::{LoadSpec, LoadSpecColumn};
+    use crate::types::{RivetType, TimeUnit, TypeFidelity, TypeMapping};
 
     fn col(name: &str, rivet_type: RivetType) -> LoadSpecColumn {
         LoadSpecColumn {

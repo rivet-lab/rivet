@@ -653,7 +653,7 @@ pub fn transaction_over_wide(
 
 #[cfg(test)]
 mod slot_name_tests {
-    use super::*;
+    use super::{Slot, unique_name};
 
     /// A URL that does not parse, so a guard's drop connects nowhere and does nothing.
     const NOWHERE: &str = "";
