@@ -3281,6 +3281,17 @@ mod tests {
             last = at;
         }
         assert!(src.seen_sql.len() < 40, "{}", src.seen_sql.len());
+        let two = ["a", "z"].into_iter().flat_map(group).collect();
+        let mut src = Indexed::postgres(two, false);
+        let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
+        assert_eq!(got.len(), 3, "half of the ranges is cut again: {got:?}");
+        assert!(
+            src.seen_sql
+                .iter()
+                .any(|q| q.contains(">=") && q.contains("< E'z-000'")),
+            "a cut inside a group stays below the next group: {:?}",
+            src.seen_sql
+        );
     }
 
     /// Every dialect's percentile, seek and recut paths read through the run's statement timeout, and a timeout of 0 leaves the boundaries as they were.

@@ -202,8 +202,8 @@ fn uuid_place(s: &str, order: &[usize; 16]) -> Option<u128> {
     let u = (s.len() == 36)
         .then(|| uuid::Uuid::try_parse(s).ok())
         .flatten()?;
-    let byte = |i: &usize| u.as_bytes().get(*i).copied().unwrap_or(0);
-    Some(order.iter().fold(0, |n, i| n << 8 | u128::from(byte(i))))
+    let byte = |i: usize| u.as_bytes().get(i).copied().unwrap_or(0);
+    Some(u128::from_be_bytes(order.map(byte)))
 }
 
 /// Hyphenated UUID keys, split as the 128-bit numbers their bytes make in `order`, in the case `lo` is written in.
@@ -561,6 +561,12 @@ mod tests {
         assert!(Axis::of("000123", ST).is_none(), "text sorts by characters");
         assert!(Axis::of("0", ST).is_some() && Axis::of("-10", ST).is_some());
         assert_eq!(split("00.5", "09.5", 2).len(), 1);
+        assert_eq!(split("0001", "1000", 4), v(&["0250", "0500", "0750"]));
+        assert_eq!(split("00.5", "10.5", 2), v(&["05.5"]));
+        assert_eq!(split("a-", "az", 2), v(&["aS"]));
+        let mut near = split("a", "b", 256);
+        near.dedup();
+        assert_eq!(near.len(), 255, "places are added until every cut differs");
     }
 
     /// A uniqueidentifier is cut where SQL Server sorts it: by its last six bytes first, then towards the front.
