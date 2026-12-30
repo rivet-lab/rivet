@@ -217,7 +217,7 @@ mod compact_gate_tests {
                 "could not be read",
             ),
         ] {
-            let gate = compact_gate(kind, ownership, "p.d.t", "p.d.t__changes");
+            let gate = compact_gate(kind, ownership.clone(), "p.d.t", "p.d.t__changes");
             let CompactGate::Refuse(_, msg) = gate else {
                 panic!("{kind:?}/{ownership:?} must refuse: {gate:?}")
             };
@@ -265,7 +265,7 @@ mod compact_gate_tests {
             ),
         ] {
             let CompactGate::Refuse(code, msg) =
-                compact_gate(kind, ownership, "p.d.t", "p.d.t__changes")
+                compact_gate(kind, ownership.clone(), "p.d.t", "p.d.t__changes")
             else {
                 panic!("{kind:?}/{ownership:?} must refuse")
             };

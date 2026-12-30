@@ -3,9 +3,9 @@
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::ledger::{ledger_load_id, ledger_status, ownership_of};
+use crate::load::ledger::{ledger_load_id, ledger_status, ownership_of, target_of};
 use crate::load::orchestrate::{
-    command_result, failures_of, hand_off_state, holds, journal_at, journals_of, lease_still_held,
+    command_result, failures_of, hand_off_state, journal_at, journals_of, lease_still_held,
     needs_source_engine, no_outcome_error, open_state, reconnect, require_pk, resolve_run_id,
     take_table_lease,
 };
@@ -13,7 +13,7 @@ use crate::load::pin::pin_plan_to_its_run;
 use crate::load::result::{TableDone, Work};
 use crate::load::{ObjectKind, Ownership};
 use crate::scalar::to_i64;
-use crate::state::{LoadRecord, StateStore};
+use crate::state::{LoadRecord, StateStore, TargetTable};
 use anyhow::Context as _;
 
 /// `rivet compact` arguments.
@@ -77,6 +77,14 @@ pub fn compact_gate(
                 "refusing to compact `{buffer_fqtn}` into `{base_fqtn}`: it exists, and this state \
              DB's load ledger has no record of a successful rivet load — a MERGE would rewrite someone \
              else's rows. Drop or rename it, or point the export at another table"
+            ),
+        ),
+        (ObjectKind::Table, Ownership::Elsewhere { known, here }) => CompactGate::Refuse(
+            crate::error::codes::LOAD_TARGET_NOT_RIVETS,
+            format!(
+                "refusing to compact `{buffer_fqtn}` into `{base_fqtn}`: it exists, and {}. \
+                 Nothing was merged and the buffer is untouched",
+                load::elsewhere_reason(&known, &here)
             ),
         ),
         (ObjectKind::Table, Ownership::Unreadable) => CompactGate::Refuse(
@@ -182,7 +190,7 @@ pub fn compact_gate_of(
         return Ok(());
     }
     let base_fqtn = loader.fqtn(table);
-    let ownership = ownership_of(state, &base_fqtn, "compact");
+    let ownership = ownership_of(state, &target_of(loader, table), "compact");
     match compact_gate(
         loader.object_kind(table)?,
         ownership,
@@ -216,13 +224,14 @@ impl TableCompactions<'_> {
     ) -> Result<TableDone> {
         let pinned = pin_plan_to_its_run(plan, state, self.cfg, "compact")?;
         let loader = pinned.targets.build_loader(&pinned, self.run_id, journal);
-        let target_fqtn = loader.fqtn(&pinned.table);
-        let lease = take_table_lease(state, &target_fqtn)?;
+        let target = target_of(&*loader, &pinned.table);
+        let lease = take_table_lease(state, &target)?;
         let pk = require_pk(&pinned, pinned.mode.ledger_str())?;
         let report = match compact_preflight(loader.as_ref(), &pinned.table, state)
             .and_then(|()| load::before_write(compact_order_of(&pinned, self.engine)))
-            .and_then(|order| lease_still_held(holds(&lease), &target_fqtn, false).map(|()| order))
-        {
+            .and_then(|order| {
+                lease_still_held(lease.is_held(), &target.table, false).map(|()| order)
+            }) {
             Err(e) => Err(e),
             Ok(order) => {
                 let mut specs = pinned.specs.clone();
@@ -232,13 +241,13 @@ impl TableCompactions<'_> {
                 loader
                     .compact(&pinned.table, &specs, pk, order)
                     .and_then(|merged| {
-                        lease_still_held(holds(&lease), &target_fqtn, true).map(|()| merged)
+                        lease_still_held(lease.is_held(), &target.table, true).map(|()| merged)
                     })
             }
         };
         if let Some(s) = state {
             let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
-            record_compaction(s, load_id, &pinned, &target_fqtn, &report);
+            record_compaction(s, load_id, &pinned, target, &report);
         }
         let report = report?;
         if report.had_buffer {
@@ -267,13 +276,13 @@ fn record_compaction(
     s: &crate::state::StateStore,
     load_id: String,
     pinned: &load::plan::LoadPlan,
-    target_fqtn: &str,
+    target: TargetTable,
     report: &Result<load::CompactReport>,
 ) {
     let rec = LoadRecord {
         load_id,
         export_name: pinned.table.clone(),
-        target_table: target_fqtn.to_string(),
+        target,
         warehouse: pinned.load.target.name().to_string(),
         mode: "compact".to_string(),
         source_run_ids: Vec::new(),
@@ -286,7 +295,10 @@ fn record_compaction(
         finished_at: chrono::Utc::now().to_rfc3339(),
     };
     if let Err(e) = s.loads().store_load(&rec) {
-        eprintln!("  warning: compact ledger write failed for `{target_fqtn}`: {e:#}");
+        eprintln!(
+            "  warning: compact ledger write failed for `{}`: {e:#}",
+            rec.target.table
+        );
     }
 }
 
@@ -420,6 +432,28 @@ mod document_tests {
             several.contains("2 of 3 compacted table(s) failed"),
             "{several}"
         );
+    }
+
+    /// A compaction is a row of the ledger under the server and table it merged into.
+    #[test]
+    fn a_compaction_is_recorded_under_its_server() {
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let orders = crate::state::TargetTable::new("ch-a", "d.orders");
+        compact::record_compaction(
+            &state,
+            "c1".into(),
+            &crate::load::plan::test_plan(
+                LoadMode::Cdc,
+                "gs://b/p/",
+                std::sync::Arc::new(crate::load::target::NoTargets),
+            ),
+            orders.clone(),
+            &Err(anyhow::Error::msg("the merge broke")),
+        );
+        let rows = state.loads().recent_loads_of(&orders, 5).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].mode.as_str(), rows[0].rows_loaded), ("compact", 0));
+        assert_eq!(rows[0].status, "failed");
     }
 
     /// The word `compact_skip_reason` gives a table of this shape.

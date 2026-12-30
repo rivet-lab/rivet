@@ -286,6 +286,12 @@ impl Warehouse {
         &self.ch.as_ref().expect("a ClickHouse database").0
     }
 
+    /// Create this cell's ClickHouse database on the server at `url` too, dropped with the cell.
+    pub fn also_at(&mut self, url: &str) {
+        let twin = ChDatabase::created(url, self.database(), "");
+        self.guards.push(Box::new(twin));
+    }
+
     /// Drop `table` and its change log when the cell ends, however it ends.
     pub fn adopt(&mut self, table: &str) {
         let changes = format!("{table}__changes");

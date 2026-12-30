@@ -109,6 +109,7 @@ slots! {
     RunId => "run_id", "r1";
     Checkpoint => "checkpoint", "orders.ckpt";
     CaptureInstance => "capture_instance", "dbo_orders";
+    Server => "server", "warehouse.example";
     Out => "out", "out";
 }
 

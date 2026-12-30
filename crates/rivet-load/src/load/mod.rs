@@ -9,6 +9,7 @@ pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod ledger;
 pub(crate) mod missing_tables;
+pub(crate) mod move_target;
 pub(crate) mod orchestrate;
 pub(crate) mod part_lists;
 pub(crate) mod part_pos;
@@ -118,6 +119,9 @@ impl ObjectKind {
 pub trait TargetLoader {
     /// Fully-qualify `table` for this warehouse (`project.dataset.t` / `db.schema.t`).
     fn fqtn(&self, table: &str) -> String;
+
+    /// The server the load writes to, as [`crate::config::LoadTargetKind::server_key`] spells it; empty where [`TargetLoader::fqtn`] alone tells two servers' tables apart.
+    fn server(&self) -> String;
 
     /// Overwrite `table` with the Parquet at `uris` in the native column types of `specs`: land them beside `table`, pass the warehouse's own count to [`check_staged_rows`], and only then replace it.
     fn materialize(
@@ -605,10 +609,15 @@ fn ask_within(
 }
 
 /// Whether an existing warehouse table is one rivet loaded, per the load ledger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ownership {
     Own,
     Foreign,
+    /// No load into it is on record for the server `here`, and loads into a table of its name are for the servers `known`.
+    Elsewhere {
+        known: Vec<String>,
+        here: String,
+    },
     /// No load into it is on record as landed, and one is on record as started: stopped, failed, or its last ledger write lost.
     Unfinished,
     /// No ledger to ask (a stateless load) — absent BY DESIGN, so proceed with a note.
@@ -617,8 +626,23 @@ pub enum Ownership {
     Unreadable,
 }
 
+/// What the ledger says of a table whose loads went to the servers `known` and not to `here`, and the command for a server that moved.
+pub(crate) fn elsewhere_reason(known: &[String], here: &str) -> String {
+    let from = match known {
+        [one] => one.as_str(),
+        _ => "<the one that moved>",
+    };
+    let known = known.join("`, `");
+    format!(
+        "this state DB's load ledger records rivet's loads into that name on the server `{known}`, \
+         not on `{here}`, which this config names. If this is the same server under a new address, or a \
+         copy that holds every row loaded there, run `rivet state move-target -c <config> \
+         --from {from} --to {here}` and load again"
+    )
+}
+
 /// Refuse to touch a table rivet did not load; without a ledger, proceed with a note.
-fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str, kind: ObjectKind) -> Result<()> {
+fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -> Result<()> {
     let way_on = match kind {
         ObjectKind::View => format!(
             "It is a view and holds no rows of its own: drop it, do not rename it, and then drop \
@@ -636,6 +660,11 @@ fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str, kind: ObjectKind) ->
              record of a successful rivet load into it — it may hold someone else's data, or \
              what a first rivet load that never completed left behind (such a load consumed no \
              run, so the next load delivers its rows again). {way_on}"
+        ),
+        Ownership::Elsewhere { known, here } => crate::rivet_bail!(
+            crate::error::codes::LOAD_TARGET_NOT_RIVETS,
+            "refusing to {verb} `{fqtn}`: it exists, and {}. {way_on}",
+            elsewhere_reason(known, here)
         ),
         Ownership::Unfinished => crate::rivet_bail!(
             crate::error::codes::LOAD_TARGET_NOT_RIVETS,
@@ -683,7 +712,7 @@ pub fn ensure_target_own(
     for (name, verb) in names {
         let kind = loader.object_kind(&name)?;
         if kind != ObjectKind::Absent {
-            ensure_own(&loader.fqtn(&name), ownership, verb, kind)?;
+            ensure_own(&loader.fqtn(&name), &ownership, verb, kind)?;
         }
     }
     Ok(())
@@ -695,7 +724,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
     match loader.object_kind(table)? {
         ObjectKind::Absent => Ok(()),
         ObjectKind::Table => {
-            ensure_own(&fqtn, ownership, "overwrite", ObjectKind::Table)?;
+            ensure_own(&fqtn, &ownership, "overwrite", ObjectKind::Table)?;
             let Some(shape) = loader.shape() else {
                 eprintln!("{}", loader.warehouse().shape_unverified_note(&fqtn));
                 return Ok(());
@@ -883,7 +912,7 @@ fn whole_table_preflight(
 }
 
 /// What an append-mode load lands: the target, the table, its columns and parts, the expected delta and the ownership verdict.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Append<'a> {
     pub loader: &'a dyn TargetLoader,
     pub table: &'a str,
@@ -1040,10 +1069,9 @@ pub fn adopt_full_load_table(a: &Append<'_>, rebuild: bool) -> Result<Option<u64
         specs,
         uris,
         pk,
-        ownership,
         ..
     } = a;
-    if !before_write(adoptable(loader, table, specs, ownership))? {
+    if !before_write(adoptable(loader, table, specs, a.ownership.clone()))? {
         return Ok(None);
     }
     if !rebuild
@@ -1114,7 +1142,7 @@ pub fn adoptable(
     }
     ensure_own(
         &loader.fqtn(table),
-        ownership,
+        &ownership,
         "turn into a change log",
         ObjectKind::Table,
     )?;
@@ -1164,7 +1192,7 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
         uris,
         pk,
         expected_delta,
-        ownership,
+        ownership: _,
         outranks_held: _,
         renames: _,
     } = a;
@@ -1172,7 +1200,7 @@ pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
     seeded!(
         "load-append-writes-before-asking",
         Ok(()),
-        before_write(ensure_target_own(loader, table, true, ownership))
+        before_write(ensure_target_own(loader, table, true, a.ownership.clone()))
     )?;
     let over_held = mark_over_held(&a)?;
     let rows_appended = append_parts(&a, over_held)?;
@@ -1325,7 +1353,21 @@ mod ask_within_tests {
 
 #[cfg(test)]
 mod tests {
-    use crate::load::rows_added;
+    use crate::load::{elsewhere_reason, rows_added};
+
+    /// The one server a table is known on is named in the command to run; of several the operator picks.
+    #[test]
+    fn the_command_names_the_one_server_the_table_is_known_on() {
+        let said = |known: &[&str]| {
+            let known: Vec<String> = known.iter().map(ToString::to_string).collect();
+            elsewhere_reason(&known, "ch-c")
+        };
+        let one = said(&["ch-a"]);
+        assert!(one.contains("--from ch-a --to ch-c`"), "{one}");
+        let two = said(&["ch-a", "ch-b"]);
+        assert!(two.contains("on the server `ch-a`, `ch-b`"), "{two}");
+        assert!(two.contains("--from <the one that moved> --to"), "{two}");
+    }
 
     /// The rows a load added are the difference of the two counts, and a table that shrank is refused, not read as zero rows.
     #[test]

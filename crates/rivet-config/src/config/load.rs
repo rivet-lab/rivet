@@ -159,6 +159,17 @@ impl LoadTargetKind {
         }
     }
 
+    /// The one spelling of the server `address` names, without its scheme, login and path; empty where a table's full name says which server holds it, and for an address no client could dial.
+    pub fn server_key(self, address: &str) -> String {
+        match self {
+            LoadTargetKind::Bigquery => String::new(),
+            LoadTargetKind::Snowflake => crate::config::snowflake_account::Account::parse(address)
+                .map(|a| a.name().to_string())
+                .unwrap_or_default(),
+            LoadTargetKind::Clickhouse => clickhouse_server(address).unwrap_or_default(),
+        }
+    }
+
     /// Whether `rivet load` can show a value in rows loaded before their column was added.
     pub fn fills_an_added_column(self) -> bool {
         match self {
@@ -183,6 +194,29 @@ impl LoadTargetKind {
             LoadTargetKind::Clickhouse => was != now && !(stamp(was) && stamp(now)),
         }
     }
+}
+
+/// The ports ClickHouse and a proxy before it answer HTTP and HTTPS on, which name no other server.
+const CLICKHOUSE_HTTP_PORTS: [u16; 4] = [80, 443, 8123, 8443];
+
+/// The host of a ClickHouse URL, or of one written without its scheme, and its port when it is not a usual one.
+fn clickhouse_server(address: &str) -> Option<String> {
+    let address = address.trim();
+    let url = match address.contains("://") {
+        true => reqwest::Url::parse(address),
+        false => reqwest::Url::parse(&format!("http://{address}")),
+    }
+    .ok()?;
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    Some(
+        match url
+            .port()
+            .filter(|port| !CLICKHOUSE_HTTP_PORTS.contains(port))
+        {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        },
+    )
 }
 
 /// Refuse a `load:` block that names another warehouse's field or misses one of its own target's.
@@ -1327,6 +1361,47 @@ mod partition_form_tests {
             PartitionForm::Ingestion(Granularity::Day).column(),
             None,
             "ingestion time is not a source column"
+        );
+    }
+}
+
+#[cfg(test)]
+mod server_key_tests {
+    use crate::config::load::LoadTargetKind::{Bigquery, Clickhouse, Snowflake};
+
+    /// One server has one key however its address is written, and two servers have two.
+    #[test]
+    fn a_server_has_one_key_however_its_address_is_written() {
+        for (address, key) in [
+            ("http://ch-a:8123", "ch-a"),
+            ("https://CH-A.:8443/", "ch-a"),
+            ("https://ch-a", "ch-a"),
+            ("http://ch-a", "ch-a"),
+            ("http://user:p%40ss@ch-a:8123/?database=x", "ch-a"),
+            ("ch-a", "ch-a"),
+            (" ch-a:8123 ", "ch-a"),
+            ("http://ch-a:18123", "ch-a:18123"),
+            ("ch-a:18123", "ch-a:18123"),
+            ("http://[::1]:9000", "[::1]:9000"),
+            ("http://ch_b:8123", "ch_b"),
+            ("", ""),
+            ("http://", ""),
+        ] {
+            assert_eq!(Clickhouse.server_key(address), key, "{address}");
+        }
+        for (address, key) in [
+            ("MyOrg-Acct", "myorg-acct"),
+            ("myorg-my_acct", "myorg-my-acct"),
+            ("https://myorg-acct.snowflakecomputing.com", "myorg-acct"),
+            ("xy12345.us-east-1", "xy12345.us-east-1"),
+            ("not an account", ""),
+        ] {
+            assert_eq!(Snowflake.server_key(address), key, "{address}");
+        }
+        assert_eq!(
+            Bigquery.server_key("project"),
+            "",
+            "a table's name holds it"
         );
     }
 }

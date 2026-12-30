@@ -222,6 +222,10 @@ impl TargetLoader for SnowflakeLoader {
         format!("{}.{}.{}", self.database, self.schema, table)
     }
 
+    fn server(&self) -> String {
+        crate::config::load::LoadTargetKind::Snowflake.server_key(&self.account)
+    }
+
     fn materialize(
         &self,
         table: &str,

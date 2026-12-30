@@ -27,7 +27,7 @@ pub mod load {
     }
     pub mod ledger {
         pub use crate::load::ledger::{
-            closing_status, ledger_load_id, ledger_status, ownership_of,
+            closing_status, ledger_load_id, ledger_status, ownership_of, target_of,
         };
     }
     pub mod renamed {
@@ -38,7 +38,7 @@ pub mod load {
     pub mod orchestrate {
         pub use crate::load::orchestrate::{
             IncrementalReport, LedgerSignal, LegLedger, LoadArgs, LoadCtx, LoadInputs, LoadJob,
-            LogPass, RebaselineAction, SplitRuns, active_run_note, address_of,
+            LogPass, RebaselineAction, SplitRuns, TableLease, active_run_note, address_of,
             aggregate_load_failures, append_passes, buffer_uris, build_missing_base, cdc_done_line,
             cdc_ok_line, cdc_work, cleanable_runs, closing_record_applies,
             conflicting_source_ident, consumable_run_ids, empty_prefix_note, execute_load,
@@ -56,6 +56,9 @@ pub mod load {
     }
     pub mod missing_tables {
         pub use crate::load::missing_tables::refuse_missing_table;
+    }
+    pub mod move_target {
+        pub use crate::load::move_target::move_target;
     }
     pub mod part_lists {
         pub use crate::load::part_lists::{first_null_list, list_columns, null_list_remedy};

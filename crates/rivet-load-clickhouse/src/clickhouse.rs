@@ -385,6 +385,10 @@ impl TargetLoader for ClickhouseLoader {
         format!("{}.{}", self.database, table)
     }
 
+    fn server(&self) -> String {
+        self.server.key()
+    }
+
     fn materialize(
         &self,
         table: &str,

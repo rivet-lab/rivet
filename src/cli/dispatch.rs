@@ -924,6 +924,12 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
         }
         StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
+        StateAction::MoveTarget { config, from, to } => {
+            for line in crate::load::move_target::move_target(&config, &from, &to)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
         StateAction::Files {
             config,
             export,
@@ -1136,6 +1142,14 @@ fn empty_loads_message(target: Option<&str>, last: usize) -> Option<String> {
     })
 }
 
+/// The server a load went to, `-` where the ledger names none.
+fn shown_server(target: &crate::state::TargetTable) -> &str {
+    match target.server.as_str() {
+        "" => "-",
+        server => server,
+    }
+}
+
 fn show_loads(config: &str, target: Option<&str>, last: usize) -> Result<()> {
     let store = StateStore::open(config)?;
     let loads = store.loads().recent_loads(target, last)?;
@@ -1145,20 +1159,27 @@ fn show_loads(config: &str, target: Option<&str>, last: usize) -> Result<()> {
         }
         return Ok(());
     }
+    let width = loads
+        .iter()
+        .map(|l| shown_server(&l.target).len())
+        .max()
+        .unwrap_or_default()
+        .max("server".len());
     println!(
-        "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  target",
-        "finished_at", "warehouse", "mode", "rows", "status", "runs"
+        "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  {:<width$}  target",
+        "finished_at", "warehouse", "mode", "rows", "status", "runs", "server"
     );
     for l in &loads {
         println!(
-            "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  {}",
+            "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  {:<width$}  {}",
             l.finished_at,
             l.warehouse,
             l.mode,
             l.rows_loaded,
             l.status,
             l.source_run_ids.len(),
-            l.target_table,
+            shown_server(&l.target),
+            l.target.table,
         );
     }
     Ok(())
@@ -1186,7 +1207,15 @@ mod state_accept_dispatch_tests {
 
 #[cfg(test)]
 mod loads_listing_tests {
-    use crate::cli::dispatch::empty_loads_message;
+    use crate::cli::dispatch::{empty_loads_message, shown_server};
+    use crate::state::TargetTable;
+
+    /// A load whose row names no server is listed with a dash.
+    #[test]
+    fn a_load_without_a_server_is_listed_with_a_dash() {
+        assert_eq!(shown_server(&TargetTable::new("", "d.t")), "-");
+        assert_eq!(shown_server(&TargetTable::new("ch-a", "d.t")), "ch-a");
+    }
 
     #[test]
     fn empty_loads_message_distinguishes_zero_request_and_filter_miss() {
