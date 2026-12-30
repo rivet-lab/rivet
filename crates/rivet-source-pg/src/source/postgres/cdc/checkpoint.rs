@@ -1,18 +1,16 @@
 //! Whether a stored checkpoint still belongs to the slot it is resumed on.
 
 use crate::config::TlsConfig;
-use crate::config::dial::postgres::Pg;
 use crate::error::Result;
 use crate::source::cdc::{Position, PriorRun};
 use crate::source::engine_interface::{CdcAnchor, SlotPosition};
 use crate::source::postgres::cdc::slot::{
-    SlotAction, SlotPlugin, refuse_a_foreign_slot_plugin, slot_action, slot_plugin_on,
+    FoundSlot, SlotAction, refuse_a_foreign_slot_plugin, slot_action, slot_on,
 };
 use crate::source::postgres::cdc::window::parse_lsn;
 use crate::source::postgres::pgoutput_stream::SlotRef;
 use crate::source::postgres::slot_move;
 use postgres::Client;
-use postgres::types::Type;
 use serde_json::json;
 
 /// Whether `lsn` falls outside the pg_lsn charset (hex digits and `/`), so it may not be interpolated into a statement.
@@ -59,19 +57,20 @@ impl<'a> From<&CdcAnchor<'a>> for Confirmed<'a> {
     }
 }
 
-/// The plugin of the slot a stream goes on with, `None` when its first run creates one; refused when the slot is lost, foreign or read by another; writes nothing.
+/// The slot a stream goes on with, `None` when its first run creates one; refused when the slot is lost, foreign or read by another; writes nothing.
 pub(super) fn resumed_slot(
     client: &mut Client,
     at: SlotRef<'_>,
     prior: PriorRun,
     kept: Confirmed<'_>,
-) -> Result<Option<SlotPlugin>> {
-    let existing = slot_plugin_on(client, at.slot)?;
+) -> Result<Option<FoundSlot>> {
+    let existing = slot_on(client, at.slot)?;
     slot_move::check_for_an_interrupted_move(client, at, existing.is_some())?;
     match slot_action(at.slot, existing.is_some(), prior) {
         SlotAction::Reuse => {
-            refuse_a_foreign_slot_plugin(at.slot, existing.clone())?;
-            refuse_a_slot_another_reader_advanced(client, at, kept)?;
+            refuse_a_foreign_slot_plugin(at.slot, existing.as_ref().map(|s| s.plugin.clone()))?;
+            let confirmed = existing.as_ref().and_then(|s| s.confirmed.as_deref());
+            refuse_a_slot_another_reader_advanced(at, confirmed, kept)?;
             Ok(existing)
         }
         SlotAction::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
@@ -91,13 +90,13 @@ pub(crate) fn refuse_a_lost_position(
     resumed_slot(&mut client, at, prior, kept).map(drop)
 }
 
-/// Refuse a slot another reader advanced past the last position rivet confirmed for this export.
+/// Refuse a slot `confirmed` past the last position rivet confirmed for this export: another reader advanced it.
 fn refuse_a_slot_another_reader_advanced(
-    client: &mut postgres::Client,
     at: SlotRef<'_>,
+    confirmed: Option<&str>,
     kept: Confirmed<'_>,
 ) -> Result<()> {
-    if open_verdict_of(client, at.slot, kept.checkpoint)?.is_some() {
+    if open_verdict_of(at.slot, confirmed, kept.checkpoint)?.is_some() {
         return Ok(());
     }
     let recorded = seeded!(
@@ -111,34 +110,27 @@ fn refuse_a_slot_another_reader_advanced(
     let Some(own) = recorded else {
         return Ok(());
     };
-    let confirmed = confirmed_flush(client, at.slot)?;
-    match slot_advanced_by_another(at.slot, &own, confirmed.as_deref(), KeptIn::State(at)) {
+    match slot_advanced_by_another(at.slot, &own, confirmed, KeptIn::State(at)) {
         Some(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
         None => Ok(()),
     }
 }
 
-/// The position `slot` is confirmed at on the server.
-fn confirmed_flush(client: &mut postgres::Client, slot: &str) -> Result<Option<String>> {
-    Ok(client
-        .query_typed_one(
-            "SELECT confirmed_flush_lsn::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
-            &[(&slot, Type::NAME)],
-        )
-        .pg()?
-        .get(0))
-}
-
-/// Record where `slot` stands as the stream opens it, so a later advance that is not rivet's shows.
+/// Record where `slot` stands as the stream opens it, so a later advance that is not rivet's shows; the server is asked only for a slot this run made.
 pub(super) fn settle_the_position(
-    client: &mut postgres::Client,
+    client: &mut Client,
     slot: &str,
+    resumed: Option<&FoundSlot>,
     position: Option<&dyn SlotPosition>,
 ) -> Result<()> {
     let Some(position) = position else {
         return Ok(());
     };
-    match confirmed_flush(client, slot)? {
+    let confirmed = match resumed {
+        Some(found) => found.confirmed.clone(),
+        None => slot_on(client, slot)?.and_then(|made| made.confirmed),
+    };
+    match confirmed {
         Some(at) if position.confirmed()?.as_deref() != Some(at.as_str()) => position.record(&at),
         _ => Ok(()),
     }
@@ -146,8 +138,8 @@ pub(super) fn settle_the_position(
 
 /// The checkpoint of a reused slot and what its open does with it, `None` when it saved no position; refused when another reader advanced the slot past it.
 fn open_verdict_of(
-    client: &mut postgres::Client,
     slot: &str,
+    confirmed: Option<&str>,
     checkpoint: Option<&std::path::Path>,
 ) -> Result<Option<(Position, OpenVerdict)>> {
     let Some(saved) = checkpoint.map(Position::load).transpose()?.flatten() else {
@@ -156,8 +148,7 @@ fn open_verdict_of(
     let Some(own) = saved.json().get("lsn").and_then(|v| v.as_str()) else {
         return Ok(None);
     };
-    let confirmed = confirmed_flush(client, slot)?;
-    match open_verdict(slot, &saved, own, confirmed.as_deref()) {
+    match open_verdict(slot, &saved, own, confirmed) {
         OpenVerdict::Refuse(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
         verdict @ (OpenVerdict::Adopt(_) | OpenVerdict::Mark | OpenVerdict::Keep) => {
             Ok(Some((saved, verdict)))
@@ -167,14 +158,14 @@ fn open_verdict_of(
 
 /// Rewrite the checkpoint an older release left beside a reused slot in the form this release writes.
 pub(super) fn settle_the_checkpoint(
-    client: &mut postgres::Client,
     slot: &str,
+    confirmed: Option<&str>,
     checkpoint: Option<&std::path::Path>,
 ) -> Result<()> {
     let Some(path) = checkpoint else {
         return Ok(());
     };
-    match open_verdict_of(client, slot, checkpoint)? {
+    match open_verdict_of(slot, confirmed, checkpoint)? {
         Some((saved, OpenVerdict::Adopt(at))) => {
             log::warn!(target: "rivet::source::postgres::cdc",
                 "pg cdc: slot '{slot}' is confirmed at {at}, past {own}, the checkpoint an earlier \
@@ -297,10 +288,10 @@ fn slot_advanced_by_another(
 #[cfg(test)]
 mod tests {
     use crate::source::postgres::cdc::checkpoint::{
-        Confirmed, KeptIn, SlotPosition, SlotRef, is_malformed_lsn, open_verdict_of,
+        Confirmed, KeptIn, SlotPosition, SlotRef, is_malformed_lsn,
         refuse_a_slot_another_reader_advanced, settle_the_position, slot_advanced_by_another,
     };
-    use crate::source::postgres::cdc::slot::slot_exists_on;
+    use crate::source::postgres::cdc::slot::{FoundSlot, SlotPlugin, slot_exists_on, slot_on};
 
     /// An LSN is well formed when it is non-empty hex digits and slashes only.
     #[test]
@@ -317,7 +308,7 @@ mod tests {
         }
     }
 
-    /// Whether a slot is there is the server's answer; a refused question is an error, also for a slot with a checkpoint.
+    /// Whether a slot is there is the server's answer; a refused question is an error, also where its position is asked.
     #[test]
     fn a_slot_is_there_as_the_server_says_and_a_refused_question_is_an_error() {
         use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
@@ -334,12 +325,9 @@ mod tests {
             }]));
             assert_eq!(slot_exists_on(&mut client, "s").unwrap(), there);
         }
-        let dir = tempfile::tempdir().unwrap();
-        let checkpoint = dir.path().join("cp.json");
-        std::fs::write(&checkpoint, r#"{"lsn":"0/10"}"#).unwrap();
         let mut client = asked(Answer::Error("42501"));
         let exists = slot_exists_on(&mut client, "s").map(drop);
-        let opened = open_verdict_of(&mut client, "s", Some(&checkpoint)).map(drop);
+        let opened = slot_on(&mut client, "s").map(drop);
         for refused in [exists, opened] {
             crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
         }
@@ -427,14 +415,17 @@ mod tests {
         }
     }
 
-    /// A client of a server whose slot is confirmed at `lsn`.
+    /// A client of a server whose `pgoutput` slot is confirmed at `lsn`.
     fn confirmed_at(lsn: &'static str) -> postgres::Client {
         use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
         let (url, _queries) = answering_server(Answer::Scripted(vec![Script {
             statement: "FROM pg_replication_slots",
             params: vec![19],
-            columns: vec![25],
-            rows: vec![vec![Some(lsn.as_bytes().to_vec())]],
+            columns: vec![25, 25],
+            rows: vec![vec![
+                Some(b"pgoutput".to_vec()),
+                Some(lsn.as_bytes().to_vec()),
+            ]],
         }]));
         crate::connect::postgres::connect_client(&url, None).unwrap()
     }
@@ -454,7 +445,7 @@ mod tests {
                 checkpoint,
                 position: Some(&position),
             };
-            refuse_a_slot_another_reader_advanced(&mut confirmed_at("0/20"), at(args), kept)
+            refuse_a_slot_another_reader_advanced(at(args), Some("0/20"), kept)
         };
         for own in [None, Some("0/20"), Some("0/30")] {
             verdict(own, None, Some(&file)).unwrap();
@@ -508,15 +499,22 @@ mod tests {
         assert!(alone.position.is_none());
     }
 
-    /// The open records where the slot stands, behind or ahead of the record it finds, and writes nothing where they agree.
+    /// The open records where the slot stands, behind or ahead of the record it finds, and writes nothing where they agree; a slot the run found is not asked for again.
     #[test]
     fn an_opened_stream_records_where_its_slot_stands() {
         for (own, writes) in [(None, 1), (Some("0/20"), 0), (Some("0/30"), 1)] {
-            let position = Recorded::holding(own);
-            settle_the_position(&mut confirmed_at("0/20"), "s", Some(&position)).unwrap();
-            assert_eq!(position.0.borrow().as_deref(), Some("0/20"), "{own:?}");
-            assert_eq!(position.1.get(), writes, "{own:?}");
+            let found = FoundSlot {
+                plugin: SlotPlugin::Pgoutput,
+                confirmed: Some("0/20".to_string()),
+            };
+            for (resumed, on_the_server) in [(None, "0/20"), (Some(&found), "0/99")] {
+                let position = Recorded::holding(own);
+                let mut client = confirmed_at(on_the_server);
+                settle_the_position(&mut client, "s", resumed, Some(&position)).unwrap();
+                assert_eq!(position.0.borrow().as_deref(), Some("0/20"), "{own:?}");
+                assert_eq!(position.1.get(), writes, "{own:?}");
+            }
         }
-        settle_the_position(&mut confirmed_at("0/20"), "s", None).unwrap();
+        settle_the_position(&mut confirmed_at("0/20"), "s", None, None).unwrap();
     }
 }
