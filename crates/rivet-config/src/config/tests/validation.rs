@@ -1494,6 +1494,19 @@ fn a_destination_ca_file_is_read_beside_the_config() {
         "source: { type: postgres, url: \"postgresql://localhost/test\" }\nexports:\n  - name: t\n    table: t\n    format: parquet\n    destination: { type: s3, bucket: b, ca_file: tls/ca.pem }\n",
     )
     .unwrap();
+    let ca = dir.path().join("tls/ca.pem");
+    std::fs::create_dir(ca.parent().unwrap()).unwrap();
+    std::fs::write(&ca, "not a certificate").unwrap();
+    let refused = Config::load(path.to_str().unwrap()).unwrap_err();
+    crate::error::assert_coded(&refused, "RIVET_CONFIG_TLS_CA_INVALID", 1);
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../dev/clickhouse/tls/ca.pem"
+        ),
+        &ca,
+    )
+    .unwrap();
     let cfg = Config::load(path.to_str().unwrap()).unwrap();
     assert_eq!(
         cfg.exports[0].destination.ca_file.as_deref(),

@@ -23,6 +23,7 @@ mod text;
 pub(crate) mod url;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::http::ca_certificates;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
@@ -325,8 +326,14 @@ impl Config {
         }
         for export in &mut self.exports {
             if let Some(ca_file) = &mut export.destination.ca_file {
-                let field = format!("export '{}': destination.ca_file", export.name);
-                *ca_file = anchor.file(&field, ca_file)?;
+                let export = format!("export '{}'", export.name);
+                *ca_file = anchor.file(&format!("{export}: destination.ca_file"), ca_file)?;
+                ca_certificates(
+                    &export,
+                    "destination.ca_file",
+                    ca_file,
+                    &crate::error::codes::CONFIG_TLS_CA_INVALID,
+                )?;
             }
             let Some(written) = export.destination.credentials_file.clone() else {
                 continue;
