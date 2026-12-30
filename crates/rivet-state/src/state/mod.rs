@@ -34,6 +34,7 @@ mod run_shape;
 mod run_status_store;
 mod schema;
 mod shape;
+mod slot_position_store;
 mod write_turn;
 
 pub use cdc_snapshot_store::BaselineLog;
@@ -75,6 +76,7 @@ pub use schema::{
     CatalogMark, PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns,
     schema_change_between, schema_fingerprint,
 };
+pub use slot_position_store::{SlotPositions, SlotStream};
 
 const STATE_DB_NAME: &str = ".rivet_state.db";
 
@@ -590,6 +592,11 @@ impl StateStore {
     /// What the store knows of the baselines of a change stream.
     pub fn baselines(&self) -> BaselineLog<'_> {
         BaselineLog { store: self }
+    }
+
+    /// What the store knows of the replication slots its change streams read.
+    pub fn slot_positions(&self) -> SlotPositions<'_> {
+        SlotPositions { store: self }
     }
 
     /// The runs of chunked exports.

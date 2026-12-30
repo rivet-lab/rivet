@@ -31,7 +31,8 @@ use crate::pipeline::job::status::synthetic_failed_summary;
 use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{
-    RunOptions, cdc_job, cdc_release, chunked, load_spec, manifest_writer, planning, run,
+    RunOptions, cdc_job, cdc_position, cdc_release, chunked, load_spec, manifest_writer, planning,
+    run,
 };
 use crate::plan::{ResolvedRunPlan, validate_plan};
 use crate::state::StateStore;
@@ -163,6 +164,7 @@ fn run_cdc_job(
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
     }
+    let unrecorded = cdc_position::Unrecorded::of(config, export, state);
     let asked = sessions.asked_by_a_stream();
     let mut meta = sessions.open(&config.source).ok();
     let first_run = cdc_release::FirstRun::of(
@@ -185,7 +187,11 @@ fn run_cdc_job(
         .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
     let (admitted, pending) = match admitted {
         Ok(admitted) => admitted,
-        Err(e) => return stop_around_baseline(stream, state, first_run, e),
+        Err(e) => {
+            let outcome = stop_around_baseline(stream, state, first_run, e);
+            unrecorded.forget_after(state, &outcome.0);
+            return outcome;
+        }
     };
     let meta = sessions.lend_to_baselines(pending.len(), meta);
     let outcomes = run_snapshot_legs(
@@ -211,6 +217,7 @@ fn run_cdc_job(
     if let Some(first) = first_run {
         first.release_after(config, state, &outcome.0);
     }
+    unrecorded.forget_after(state, &outcome.0);
     outcome.1.emit_finished();
     outcome
 }

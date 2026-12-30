@@ -6,6 +6,7 @@ pub(crate) mod cdc;
 mod cdc_added;
 pub(crate) mod cdc_admission;
 pub(crate) mod cdc_job;
+mod cdc_position;
 pub(crate) mod cdc_release;
 mod cdc_tables;
 pub(crate) mod chunked;

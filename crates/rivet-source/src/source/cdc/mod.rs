@@ -658,6 +658,8 @@ pub struct CdcOpts {
     pub declared_text: DeclaredText,
     /// The `-c` and `-e` that name this stream's export to a printed rivet command; `None` for `rivet cdc`, which has no config.
     pub export_args: Option<String>,
+    /// Where a PostgreSQL stream keeps the position it confirmed on its slot; `None` for `rivet cdc`, which has no state.
+    pub position: Option<crate::source::engine_interface::KeptSlotPosition>,
 }
 
 impl CdcOpts {
@@ -676,12 +678,22 @@ impl CdcOpts {
             resolved_grants: None,
             declared_text: DeclaredText::default(),
             export_args: None,
+            position: None,
         }
     }
 
     /// These options for the export that `args` name to a rivet command.
     pub fn of_export(mut self, args: String) -> Self {
         self.export_args = Some(args);
+        self
+    }
+
+    /// These options with the slot's confirmed position kept in `position`.
+    pub fn keeping(
+        mut self,
+        position: Option<crate::source::engine_interface::KeptSlotPosition>,
+    ) -> Self {
+        self.position = position;
         self
     }
 }

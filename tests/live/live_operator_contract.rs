@@ -2094,20 +2094,18 @@ fn rows_gone_unlogged_are_refused_by_code(
 }
 
 /// Both reports, RESULTS 13: a corrupt checkpoint is refused as `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), every cycle; restoring the file or the re-baseline delivers the source, and deleting the file alone ends as `delete_alone`.
-fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then<'_>) {
-    let (mut s, good) = with_a_corrupt_checkpoint(s);
-    s.rig.refuses_twice_and_walks_out(
-        &["run"],
-        &[],
-        Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5),
-        vec![
-            Remedy::new("Restore the file", Then::DeliversTheSource, move |r| {
-                std::fs::write(r.checkpoint(), &good).expect("restore the checkpoint")
-            }),
-            deletes_only_the_checkpoint(delete_alone),
-            rebaseline(true),
-        ],
-    );
+fn corrupt_checkpoint_is_refused_by_code(stream: impl Fn() -> CdcScenario, delete_alone: Then<'_>) {
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+    let (mut s, _) = with_a_corrupt_checkpoint(stream());
+    let given_up = vec![deletes_only_the_checkpoint(delete_alone), rebaseline(true)];
+    s.rig
+        .refuses_twice_and_walks_out(&["run"], &[], refused, given_up);
+    let (mut s, good) = with_a_corrupt_checkpoint(stream());
+    let restored = Remedy::new("Restore the file", Then::DeliversTheSource, move |r| {
+        std::fs::write(r.checkpoint(), &good).expect("restore the checkpoint")
+    });
+    s.rig
+        .refuses_twice_then(&["run"], &[], refused, vec![restored]);
 }
 
 /// `rivet check`, `doctor`, `plan` (a batch export has one) and `run` each refuse the config of `rig` as `want`.
@@ -4829,38 +4827,48 @@ fn a_corrupt_cdc_checkpoint_is_refused_by_code(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::pg_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-                    r.cdc("initial: snapshot").relative_checkpoint("cdc.ckpt")
-                }),
+                || {
+                    CdcScenario::pg_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+                        r.cdc("initial: snapshot").relative_checkpoint("cdc.ckpt")
+                    })
+                },
                 Then::DeliversTheSource,
             );
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::mysql_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-                    r.cdc("initial: snapshot")
-                }),
+                || {
+                    CdcScenario::mysql_with(
+                        "oc_ckptc",
+                        "id BIGINT PRIMARY KEY, v BIGINT",
+                        |r, _| r.cdc("initial: snapshot"),
+                    )
+                },
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::mssql_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-                    r.cdc("initial: snapshot")
-                }),
+                || {
+                    CdcScenario::mssql_with(
+                        "oc_ckptc",
+                        "id BIGINT PRIMARY KEY, v BIGINT",
+                        |r, _| r.cdc("initial: snapshot"),
+                    )
+                },
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::oracle_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
+                || CdcScenario::oracle_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
         LiveSource::Mongo => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::mongo_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
+                || CdcScenario::mongo_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
