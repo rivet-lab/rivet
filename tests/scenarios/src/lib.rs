@@ -10,6 +10,7 @@ pub mod artifact;
 pub mod attr;
 pub mod cdc_axis;
 pub mod cdc_flag;
+pub mod config_field;
 pub mod crash;
 pub mod csv;
 pub mod fuzz;

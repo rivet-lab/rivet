@@ -1054,6 +1054,7 @@
           ]
         },
         "endpoint": {
+          "description": "Address of an S3-compatible, GCS-compatible or Azure Blob service to use instead of the\nprovider's own, e.g. `https://s3.corp.example.com`. A loopback address needs nothing\nelse; any other host also needs `allow_remote_endpoint: true`.",
           "type": [
             "string",
             "null"
@@ -1123,6 +1124,21 @@
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "allow_remote_endpoint": {
+          "description": "Allow `endpoint` to name a host other than this machine: every exported file goes to\nthat host, in requests signed with this destination's credential. Off by default.",
+          "type": "boolean"
+        },
+        "allow_plaintext": {
+          "description": "Allow a remote `endpoint` to be `http://`: every exported row, and a SAS or OAuth token,\nthen crosses the network unencrypted. Only for a network path that is already trusted.\nNeeds `allow_remote_endpoint: true` too. Off by default.",
+          "type": "boolean"
+        },
+        "ca_file": {
+          "description": "PEM file of the private CA that signed the certificate of `endpoint`, trusted beside the\nbuilt-in public roots. A relative path is read beside the config file.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

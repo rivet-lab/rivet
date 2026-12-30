@@ -2870,6 +2870,18 @@ fn path_case(field: &str, out: &Path) -> Result<PathCase, &'static str> {
             ),
             places: vec![("beside", Expect::Refuse)],
         }),
+        "DestinationConfig.ca_file" => Ok(PathCase {
+            file: "store-ca.pem",
+            content: "not a certificate".into(),
+            yaml: yaml(
+                &env,
+                q,
+                &format!(
+                    "destination: {{ type: gcs, bucket: pm-check-equals-run, prefix: pm_check_equals_run/, allow_anonymous: true, endpoint: \"{FAKE_GCS_ENDPOINT}\", ca_file: store-ca.pem }}"
+                ),
+            ),
+            places: vec![("beside", Expect::Refuse)],
+        }),
         "CdcExportConfig.checkpoint" => Err(
             "a CDC checkpoint path is written by the run, not read before it; the cdc rows cover it",
         ),

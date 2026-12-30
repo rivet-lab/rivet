@@ -18,6 +18,7 @@ use rivet_scenarios::attr::{
 };
 use rivet_scenarios::cdc_axis::{self, CdcDrill, CdcField, CdcHook, CdcPromise, GradedBy};
 use rivet_scenarios::cdc_flag::{self, CdcFlag};
+use rivet_scenarios::config_field;
 use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::fuzz::{FuzzTarget, UNFUZZED};
 use rivet_scenarios::leftover::column_runner;
@@ -27,7 +28,7 @@ use rivet_scenarios::sabotage::{self, Beside, Lost, StateTable};
 use rivet_scenarios::source_method::{self, SourceMethod};
 use rivet_scenarios::transition::{self, Switch};
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
@@ -84,7 +85,7 @@ fn registry() -> serde_json::Value {
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
 }
 
-/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods, the fuzz targets the `rivet cdc` flags or the stream axes it lists.
+/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods, the fuzz targets the `rivet cdc` flags, the stream axes or the config fields it lists.
 fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
     [
         kinds(matrix),
@@ -97,8 +98,103 @@ fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
         fuzzed(matrix),
         cdc_flags(matrix),
         cdc_axes(matrix),
+        config_fields(matrix),
     ]
     .concat()
+}
+
+/// The config schema as `rivet schema config` prints it.
+static SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../schemas/rivet.schema.json")).expect("the schema")
+});
+
+/// A leaf property of the config schema: the path an operator writes it at, and the schema's words for it.
+struct ConfigLeaf {
+    path: String,
+    words: String,
+}
+
+/// The struct a property's value is, through a reference, an option or a list; `None` for a leaf and for a map, whose keys the operator names.
+fn block_of(value: &serde_json::Value) -> Option<&'static str> {
+    let named = value["$ref"]
+        .as_str()
+        .and_then(|r| r.strip_prefix("#/$defs/"));
+    if let Some((name, def)) = named.and_then(|n| SCHEMA["$defs"].as_object()?.get_key_value(n)) {
+        let holds = def["properties"].is_object();
+        return if holds { Some(name) } else { block_of(def) };
+    }
+    let any = ["anyOf", "oneOf"].into_iter();
+    let any = any.filter_map(|k| value[k].as_array()).flatten();
+    any.chain(value.get("items")).find_map(block_of)
+}
+
+/// Every leaf property of the config schema, by struct and name, each at its shortest path.
+fn schema_leaves() -> BTreeMap<String, ConfigLeaf> {
+    let mut leaves = BTreeMap::new();
+    let mut open = VecDeque::from([("Config", String::new())]);
+    let mut seen = BTreeSet::from(["Config"]);
+    while let Some((name, at)) = open.pop_front() {
+        let def = if name == "Config" {
+            &*SCHEMA
+        } else {
+            &SCHEMA["$defs"][name]
+        };
+        for (key, value) in def["properties"].as_object().expect("a struct") {
+            let path = format!("{at}{key}");
+            let list = value["type"].as_str() == Some("array");
+            if let Some(block) = block_of(value) {
+                if seen.insert(block) {
+                    let dot = if list { "[]." } else { "." };
+                    open.push_back((block, format!("{path}{dot}")));
+                }
+                continue;
+            }
+            let words = value["description"].as_str().unwrap_or_default();
+            let words = words.split("\n\n").next().unwrap_or_default();
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            leaves.insert(format!("{name}.{key}"), ConfigLeaf { path, words });
+        }
+    }
+    leaves
+}
+
+/// The rows of the cross-config matrix: one per leaf property of the config schema, held by the test that fails without the field; none for another matrix.
+fn config_fields(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::CrossConfig {
+        return Vec::new();
+    }
+    let leaves = schema_leaves();
+    let row = |&(id, test): &config_field::Held| {
+        let leaf = leaves.get(id)?;
+        let what = if leaf.words.is_empty() {
+            format!("`{}`", leaf.path)
+        } else {
+            format!("`{}`: {}", leaf.path, leaf.words)
+        };
+        let cell =
+            serde_json::json!({ "column": null, "test": test, "wrapper": null, "live": null });
+        Some(
+            serde_json::json!({ "id": id, "what": what, "axis": Axis::Once.kind(), "cells": [cell] }),
+        )
+    };
+    config_field::FIELDS.iter().filter_map(row).collect()
+}
+
+/// The config fields with a row are the leaf properties of the schema `rivet schema config` prints, no more and no fewer.
+#[test]
+fn every_leaf_field_of_the_config_schema_has_a_cross_config_row() {
+    let leaves: BTreeSet<String> = schema_leaves().into_keys().collect();
+    let held = config_field::FIELDS.iter().map(|(id, _)| id.to_string());
+    let listed: Vec<String> = held.collect();
+    let held: BTreeSet<String> = listed.iter().cloned().collect();
+    assert_eq!(held.len(), listed.len(), "a field is listed twice");
+    let missing: Vec<_> = leaves.difference(&held).collect();
+    let gone: Vec<_> = held.difference(&leaves).collect();
+    assert!(
+        missing.is_empty() && gone.is_empty(),
+        "tests/scenarios/src/config_field.rs: name the test that fails without each of {missing:?}; \
+         no longer in the schema: {gone:?}"
+    );
 }
 
 /// The flag rows of the cdc-cli-surface matrix, each with a generated live cell per engine that reads the flag; none for another matrix.

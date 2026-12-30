@@ -3213,6 +3213,46 @@ fn a_partitioned_incremental_export_into_clickhouse_serves_the_latest_rows() {
     );
 }
 
+/// `load.tables.<name>` of a stream of two tables partitions the one it names and not the other.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_streams_load_block_for_one_table_is_that_tables_alone() {
+    let (clickhouse, _minio, _pg) = needs::<(ClickHouse, Minio, PostgresCdc)>();
+    ensure_minio_bucket(S3_BUCKET);
+    let db = Db::new("rivet_chtest");
+    let slot = unique_name("cfg_tables");
+    let _slot = Slot::new(slot.clone());
+    let (one, other) = (unique_name("cfg_one"), unique_name("cfg_other"));
+    let _tables = [&one, &other].map(|t| pg_same_table_on(postgres_cdc_url(), t, 3));
+    let own = "partition: { column: server_time, granularity: month }";
+    let rig = Rig::pg_cdc(&one, &slot).tables(&[&one, &other]);
+    let rig = rig.cdc("initial: snapshot");
+    let rig = rig.export_line(&format!("load: {{ tables: {{ {one}: {{ {own} }} }} }}"));
+    let rig = on_s3(rig).top_line(&load_line(&clickhouse.url(), &db, ""));
+    let run = rig.run_with_envs(&MINIO_ENV);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    rig.load_ok(
+        &[],
+        &[
+            MINIO_ENV[0],
+            MINIO_ENV[1],
+            (PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()),
+        ],
+    );
+    let query = |t: &str| format!("SELECT id, id FROM {}.{t} ORDER BY id FORMAT TSV", db.0);
+    for t in [&one, &other] {
+        let rows = clickhouse_rows(&query(t));
+        assert_eq!(rows, [(1, 1), (2, 2), (3, 3)], "{t}");
+    }
+    let partition = |t: &str| partition_key(&db, &format!("{t}__changes"));
+    assert_eq!(partition(&one), "toYYYYMM(server_time)");
+    assert_eq!(partition(&other), "");
+}
+
 // ─── cleanup_source + gc_orphans on every staging store, and the sibling they spare ───
 
 /// A staging object store on the stand.

@@ -93,7 +93,7 @@ define_matrix! {
     };
     CrossConfig => {
         slug: "cross-config",
-        header: "# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.\n# A row per leaf field of the config schema is ADR-0042's target and still owed.\n\n"
+        header: "# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `FIELDS` of tests/scenarios/src/config_field.rs and `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.\n# A `Struct.property` row is a leaf property of the schema `rivet schema config` prints (tests/scenarios/src/config_field.rs), and names a test that fails when rivet does not read the field; a property without a row is red.\n# The fields only Snowflake, BigQuery or Secret Manager read are held by a config test: it shows that the value reaches the load or the source, not what the cloud does with it.\n\n"
     };
     TypeFidelity => {
         slug: "type-fidelity",
@@ -2175,6 +2175,16 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_destination_credential.rs",
             test: "an_s3_profile_beside_env_keys_is_refused",
+        }),
+    };
+    RemoteEndpointNeedsTheOptIn => {
+        matrix: Destination,
+        id: "remote_endpoint_needs_the_opt_in",
+        what: "a cloud destination whose `endpoint` names a remote host is refused by RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE before any request until the config says `allow_remote_endpoint: true`; then S3, GCS and Azure each get every row over https under a private CA named by `ca_file`, and without the CA nothing is delivered. Neighbour a_plain_http_store_at_a_remote_name_needs_its_own_opt_in: `http://` also needs `allow_plaintext: true`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_destination_credential.rs",
+            test: "a_store_at_a_remote_name_is_written_only_where_the_config_allows_it",
         }),
     };
     RangeSplitResumeAfterSourceGrowth => {

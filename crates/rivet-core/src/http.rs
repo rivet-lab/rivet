@@ -34,15 +34,20 @@ pub fn blocking_client(
     Ok(reqwest::blocking::Client::builder().tls_certs_only(roots(extra)?))
 }
 
+/// An async client of its own that trusts the compiled-in public roots and `extra`.
+pub fn client_trusting(extra: Vec<Certificate>) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .tls_certs_only(roots(extra)?)
+        .build()
+}
+
 /// The process's async client, trusting the compiled-in public roots.
 pub fn shared_client() -> reqwest::Result<reqwest::Client> {
     static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = reqwest::Client::builder()
-        .tls_certs_only(roots(Vec::new())?)
-        .build()?;
+    let built = client_trusting(Vec::new())?;
     Ok(HTTP.get_or_init(|| built).clone())
 }
 
@@ -120,6 +125,17 @@ mod tests {
             }
         });
         url
+    }
+
+    /// A client given a private CA reaches the server it signed; the process's shared client still does not.
+    #[test]
+    fn a_client_trusts_the_ca_it_was_given_and_no_other_client_does() {
+        let url = tls_server(2);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let given = client_trusting(vec![Certificate::from_pem(CA).unwrap()]).unwrap();
+        assert_eq!(rt.block_on(given.get(&url).send()).unwrap().status(), 200);
+        let shared = rt.block_on(shared_client().unwrap().get(&url).send());
+        assert!(shared.unwrap_err().is_connect());
     }
 
     /// Said to the child process whose machine store holds the test CA.

@@ -930,10 +930,10 @@ pub(crate) mod codes {
             "RIVET_CONFIG_DESTINATION_AUTH_INVALID",
             "configure one complete auth mode for the destination (keys, a credentials file, or `allow_anonymous`) and drop the others",
         );
-        /// A custom cloud `endpoint` that is neither loopback nor anonymous.
+        /// A custom cloud `endpoint` on a remote host the config does not allow, or one that is not an `http(s)://` address.
         pub const CONFIG_DESTINATION_ENDPOINT_UNSAFE: Code = usage(
             "RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE",
-            "drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true`",
+            "if the host is your own object store, write its full `https://` address and add `destination.allow_remote_endpoint: true`; otherwise drop `endpoint:` to use the provider default",
         );
         /// The source is a remote host and the config declares no `source.tls:` block.
         pub const CONFIG_SOURCE_TLS_REQUIRED: Code = usage(
@@ -943,7 +943,7 @@ pub(crate) mod codes {
         /// An outbound `http://` URL on a remote host that would carry a credential or rows in cleartext.
         pub const CONFIG_REMOTE_PLAINTEXT: Code = usage(
             "RIVET_CONFIG_REMOTE_PLAINTEXT",
-            "use an `https://` URL, or point it at a loopback host; a ClickHouse `load.url` on a trusted network may opt in with `load.allow_plaintext: true`",
+            "use an `https://` URL, or point it at a loopback host; on a trusted network a ClickHouse `load.url` may opt in with `load.allow_plaintext: true`, a destination `endpoint` with `destination.allow_plaintext: true`",
         );
         /// A numeric, size, duration or level value outside what rivet accepts, or two sizing knobs set together.
         pub const CONFIG_VALUE_OUT_OF_RANGE: Code = usage(
@@ -1916,10 +1916,10 @@ pub(crate) mod codes {
             "RIVET_CONFIG_TARGET_UNKNOWN",
             "set `target:` (or `--target`) to one of the names the message lists",
         );
-        /// `tls.ca_file` cannot be read or holds no PEM certificate.
+        /// `tls.ca_file` or `destination.ca_file` cannot be read or holds no PEM certificate.
         pub const CONFIG_TLS_CA_INVALID: Code = usage(
             "RIVET_CONFIG_TLS_CA_INVALID",
-            "point `tls.ca_file` at a readable PEM file holding the CA certificate",
+            "point `tls.ca_file` (or `destination.ca_file`) at a readable PEM file holding the CA certificate",
         );
         /// A column of a type the export's file format cannot write (CSV: a nested type; Parquet: a negative decimal scale).
         pub const CONFIG_FORMAT_COLUMN_UNSUPPORTED: Code = usage(
