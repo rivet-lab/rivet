@@ -45,7 +45,7 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
             "M8 rehydration LISTS durable parts of a prior run; it writes nothing",
         ),
         (
-            "keyset.rs",
+            "keyset/pages.rs",
             "round-5 resume probe: rehydrate_keyset_pages_probed LISTS the destination \
              to verify prior committed pages still exist before re-declaring them — a \
              reader; a missing page REFUSES the resume, writes nothing",
