@@ -356,8 +356,7 @@ exclude_re = [
     "replace <impl ChangeStream for PgChangeStream>::ack -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-11-21 load_domains reads the catalog on a live Client; witness: live_ddl_on_a_type_after_the_open_leaves_array_decoding_as_the_open_map_does, RED under the stub (hand run 2026-12-04 on the one-statement open).
     "replace load_domains -> Result<TypeKnowledge> with ",
-    # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes, live_cdc_column_grants_postgres::*.
-    "replace refuse_a_slot_another_reader_advanced -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # 2026-12-05 live catalog and slot reads of the PG CDC reader; each stub CAUGHT by a cargo-mutants live run on PG16 over live_suite cells roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row, roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot, roast_pg_cdc_empty_transaction_churn_must_not_pin_the_slot, live_cdc_column_grants_postgres::*.
     "^crates/rivet-source-pg/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
     # 2026-12-10 mssql read_columns reads the grants catalog on a live client; stub run by hand (Ok(None) RED in 10 of 13 live_cdc_column_grants_mssql cells, led by live_cdc_column_grants_mssql::a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql; the Some(.., Default::default()) stubs do not compile).
     "^crates/rivet-source-mssql/src/mssql/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
@@ -630,14 +629,11 @@ exclude_re = [
     #   a_cdc_capture_delivers_sql_variant_and_udt_columns_as_the_source_renders_them
     #   both TIMEOUT at 240s. Its decisions are held by live_only_purity_gate.
     "replace MssqlChangeStream::fill -> Result",
-    # Two more live-only bodies of the same SQL Server reader (2026-10-07), each measured: the stub
+    # One more live-only body of the same SQL Server reader (2026-10-07), measured: the stub
     # applied, the named live cell run, then restored.
-    #   pin_checkpoint_at_max_lsn -> Ok(())  writes no anchor, so the first changes run re-reads the
-    #     change table: mssql_cdc_initial_snapshot_covers_preexisting_rows FAILS.
     #   <impl ChangeStream for MssqlChangeStream>::drained_frontier -> None  leaves an idle checkpoint
     #     behind the cleanup job: mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap
     #     and mssql_a_never_changed_table_is_not_refused_after_cleanup_passes_its_anchor FAIL.
-    "replace pin_checkpoint_at_max_lsn -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace <impl ChangeStream for MssqlChangeStream>::drained_frontier -> Option<crate::source::cdc::Position> with None$",
     # - Oracle interval_iso (each stub): edge_oracle_types_export_losslessly
     #   fails on IYM/IDS ("unsupported conversion from interval day to second to
