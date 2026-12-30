@@ -278,14 +278,14 @@
       needs: postgres
 
 # Parallel keyset has no Form-B live test (tests/live/live_keyset_parallel.rs asserts none), so the
-# large-table runner graded here is mongo_parallel.
-- id: mongo-parallel-form-b-harvest-missing
-  class: "Parallel Mongo runner drops its per-unit checksums -> no Form B in the manifest, validate's re-read is a no-op"
-  file: crates/rivet-pipeline/src/pipeline/mongo_parallel.rs
+# large-table runner graded here reads MongoDB.
+- id: parallel-keyset-form-b-harvest-missing
+  class: "Parallel keyset runner drops its per-unit checksums -> no Form B in the manifest, validate's re-read is a no-op"
+  file: crates/rivet-pipeline/src/pipeline/keyset/parallel.rs
   old: |2-
-            fan.contribute(unit, p.checksums);
+            self.fan.contribute(commit::UnitId::Range(nth), c);
   new: |2-
-            drop(p.checksums);
+            drop(c);
   detectors:
     - test: mongo_parallel_export_records_form_b_checksum
       suite: live_suite

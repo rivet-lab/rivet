@@ -1,23 +1,819 @@
 # Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.
 # GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
-# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
+# (dev/pytools/scenario_matrix.py over `FIELDS` of tests/scenarios/src/config_field.rs and `Scenario::ALL` of tests/scenarios/src/attr.rs).
 #
 # Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.
 # A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.
 # `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.
-# A row per leaf field of the config schema is ADR-0042's target and still owed.
+# A `Struct.property` row is a leaf property of the schema `rivet schema config` prints (tests/scenarios/src/config_field.rs), and names a test that fails when rivet does not read the field; a property without a row is red.
+# The fields only Snowflake, BigQuery or Secret Manager read are held by a config test: it shows that the value reaches the load or the source, not what the cloud does with it.
 
 axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: CdcExportConfig.backfill
+    what: "`exports[].cdc.backfill`: Which EXPORTS supply the baseline read (see [`CdcBackfill`]). Absent ⇒ no baseline: the stream captures changes only, and the operator owns the initial load."
+    varies: none
+    cell: { test: cdc_axis_backfill_postgres }
+
+  - id: CdcExportConfig.capture_instance
+    what: "`exports[].cdc.capture_instance`: SQL Server CDC capture instance, e.g. `dbo_orders` — required for `sqlserver://` sources."
+    varies: none
+    cell: { test: cdc_axis_own_stream_mssql }
+
+  - id: CdcExportConfig.checkpoint
+    what: "`exports[].cdc.checkpoint`: Persist/resume the source log position to this file. Omit to tail from the current position without checkpointing."
+    varies: none
+    cell: { test: a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory }
+
+  - id: CdcExportConfig.initial
+    what: "`exports[].cdc.initial`: First-run behaviour: `snapshot` = anchor → full snapshot → drain (see [`CdcInitialMode`]). Omitted ⇒ capture changes only, with no anchor step (the default; the operator owns the initial load)."
+    varies: none
+    cell: { test: mysql_cdc_initial_snapshot_covers_preexisting_rows }
+
+  - id: CdcExportConfig.max_events
+    what: "`exports[].cdc.max_events`: Stop at the first COMMIT BOUNDARY once N change events have been captured (default: until end of stream / interrupted). A soft cap, like `rollover`: a transaction is never split, so the run may overshoot N by the remainder of the transaction the cap landed in — a hard per-event stop cut transactions mid-flight and left the stream unable to advance past them. MongoDB numbers every change of a transaction, so there the run stops at exactly N, inside a transaction too, and the next run delivers the rest."
+    varies: none
+    cell: { test: cdc_axis_capped_postgres }
+
+  - id: CdcExportConfig.publication
+    what: "`exports[].cdc.publication`: PostgreSQL publication a `pgoutput` slot is read through (default: the slot name); rivet creates it when its account may. Unused by a `test_decoding` slot."
+    varies: none
+    cell: { test: cdc_axis_own_stream_postgres }
+
+  - id: CdcExportConfig.rollover
+    what: "`exports[].cdc.rollover`: Rows per output part file (default 100000). A part also rolls at a transaction boundary, so it never splits a transaction, except on MongoDB, where it can roll after any change of one. Larger ⇒ fewer, bigger files but more drain memory — the PostgreSQL peek reads a part's worth per batch, so drain RSS is O(rollover). Tune per workload: raise it to cut file count, lower it to cap memory on a small extractor."
+    varies: none
+    cell: { test: cdc_rollover_in_the_config_is_unchanged_postgres }
+
+  - id: CdcExportConfig.rollover_memory_mb
+    what: "`exports[].cdc.rollover_memory_mb`: Roll a part once its buffered changes reach this many MB, whichever comes first with `rollover`. Caps the in-memory buffer and the part file size by bytes instead of a fixed row count — predictable for tables with wide (large JSON / blob) rows, mirroring the batch path's `batch_size_memory_mb`. Defaults to 256 (MiB): the row count alone is a budget for one row width, and absence must not mean \"no byte budget\". The bytes are the buffered changes' RESIDENT cost (struct + commit position + values), not the part file's size on disk. Rows leave the buffer for their table's open part in portions of 5,000 rows or 16 MiB, so a few large tables stay well below the budget and a stream of many small tables comes near it (measured 239 MB on 60 tables)."
+    varies: none
+    cell: { test: cdc_axis_memory_roll_postgres }
+
+  - id: CdcExportConfig.server_id
+    what: "`exports[].cdc.server_id`: MySQL replica server-id for the binlog connection (default 4271; must be distinct from the source's and any other replica)."
+    varies: none
+    cell: { test: cdc_axis_own_stream_mysql }
+
+  - id: CdcExportConfig.slot
+    what: "`exports[].cdc.slot`: PostgreSQL logical replication slot name (default `rivet_slot`)."
+    varies: none
+    cell: { test: doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots }
+
+  - id: CdcExportConfig.until_current
+    what: "`exports[].cdc.until_current`: Catch up to the source's current end and exit (a bounded run), instead of streaming indefinitely — ideal for a scheduler. For MySQL this is a non-blocking binlog dump; PostgreSQL / SQL Server already drain-and-exit. **Defaults to `true`** (bounded): the OSS model is scheduler-driven, and omitting this must NOT silently start a never-terminating stream. Setting `false` opts into the continuous model, which is engine-specific: MySQL and MongoDB stay up while changes arrive and end once the captured tables fell silent (docs/reference/cdc.md says after how long); PostgreSQL / SQL Server still exit on catch-up — one unbounded pass. Run it under a supervisor. Oracle refuses `false`: LogMiner is always a bounded drain to the SCN current at open."
+    varies: none
+    cell: { test: mysql_cdc_stream_that_loses_its_server_id_names_the_setting }
+
+  - id: Config.parallel_export_processes
+    what: "`parallel_export_processes`: Same as `rivet run --parallel-export-processes`: every export is a `rivet` process of its own, at most 16 at once (a CDC export with `until_current: false` is not counted); the next one starts when one ends."
+    varies: none
+    cell: { test: parallel_export_processes_run_at_once }
+
+  - id: Config.parallel_exports
+    what: "`parallel_exports`: Same as `rivet run --parallel-exports`: the exports run concurrently, at most 16 at once; a CDC export run alone also takes its pending baseline snapshots at most 16 at once."
+    varies: none
+    cell: { test: parallel_exports_run_at_once }
+
+  - id: DestinationConfig.access_key_env
+    what: "`exports[].destination.access_key_env`"
+    varies: none
+    cell: { test: validate_fails_on_a_missing_bucket_s3 }
+
+  - id: DestinationConfig.account_key_env
+    what: "`exports[].destination.account_key_env`: Name of an env var holding the Azure Storage account key. Treated as a credential and wiped from heap on drop — same SecOps treatment as `access_key_env`. Pair with `account_name`. Mutually exclusive with `sas_token_env`."
+    varies: none
+    cell: { test: stand_dest_azure_postgres }
+
+  - id: DestinationConfig.account_name
+    what: "`exports[].destination.account_name`: Azure storage account name (the prefix in `<account>.blob.core.windows.net`). Plain string — not a secret. Pair with `account_key_env`. See `docs/cloud-auth.md` for the Azure auth-flow matrix."
+    varies: none
+    cell: { test: stand_dest_azure_postgres }
+
+  - id: DestinationConfig.allow_anonymous
+    what: "`exports[].destination.allow_anonymous`"
+    varies: none
+    cell: { test: stand_dest_gcs_postgres }
+
+  - id: DestinationConfig.allow_plaintext
+    what: "`exports[].destination.allow_plaintext`: Allow a remote `endpoint` to be `http://`: every exported row, and a SAS or OAuth token, then crosses the network unencrypted. Only for a network path that is already trusted. Needs `allow_remote_endpoint: true` too. Off by default."
+    varies: none
+    cell: { test: a_plain_http_store_at_a_remote_name_needs_its_own_opt_in }
+
+  - id: DestinationConfig.allow_remote_endpoint
+    what: "`exports[].destination.allow_remote_endpoint`: Allow `endpoint` to name a host other than this machine: every exported file goes to that host, in requests signed with this destination's credential. Off by default."
+    varies: none
+    cell: { test: a_store_at_a_remote_name_is_written_only_where_the_config_allows_it }
+
+  - id: DestinationConfig.aws_profile
+    what: "`exports[].destination.aws_profile`"
+    varies: none
+    cell: { test: an_s3_profile_alone_signs_with_the_profile }
+
+  - id: DestinationConfig.bucket
+    what: "`exports[].destination.bucket`"
+    varies: none
+    cell: { test: a_run_into_a_missing_bucket_is_refused_by_code_gcs }
+
+  - id: DestinationConfig.ca_file
+    what: "`exports[].destination.ca_file`: PEM file of the private CA that signed the certificate of `endpoint`, trusted beside the built-in public roots. A relative path is read beside the config file."
+    varies: none
+    cell: { test: a_store_at_a_remote_name_is_written_only_where_the_config_allows_it }
+
+  - id: DestinationConfig.credentials_file
+    what: "`exports[].destination.credentials_file`"
+    varies: none
+    cell: { test: a_missing_credentials_file_is_coded_secret_unset }
+
+  - id: DestinationConfig.endpoint
+    what: "`exports[].destination.endpoint`: Address of an S3-compatible, GCS-compatible or Azure Blob service to use instead of the provider's own, e.g. `https://s3.corp.example.com`. A loopback address needs nothing else; any other host also needs `allow_remote_endpoint: true`."
+    varies: none
+    cell: { test: stand_dest_gcs_postgres }
+
+  - id: DestinationConfig.oneshot_budget_mb
+    what: "`exports[].destination.oneshot_budget_mb`: Cap on the RAM one-shot (single-PUT) upload buffers may hold, in MB (default 64; cloud destinations only). A one-shot PUT buffers the whole part; on GCS and Azure the store then records a `Content-MD5` that `validate` checks, and on every store it is one request instead of a sequential multipart (S3 verifies size-only either way). A part that does not fit the remaining budget streams instead (memory-bounded). `0` streams every non-empty part. Each distinct value is one pool per rivet process, shared by every destination configured with it (including each table of a CDC export). Different values are separate pools, so worst-case one-shot RAM is the sum of the distinct values in use; under `parallel_export_processes` every child has its own."
+    varies: none
+    cell: { test: a_part_over_the_one_shot_budget_is_uploaded_in_pieces }
+
+  - id: DestinationConfig.path
+    what: "`exports[].destination.path`: Local directory for the output files. A relative path is anchored to the directory of the config file, whatever directory rivet is started from (since 0.32; before, it was relative to the working directory)."
+    varies: none
+    cell: { test: a_relative_destination_path_follows_the_config }
+
+  - id: DestinationConfig.prefix
+    what: "`exports[].destination.prefix`"
+    varies: none
+    cell: { test: cdc_multi_table_to_gcs_lands_per_table_prefixes }
+
+  - id: DestinationConfig.region
+    what: "`exports[].destination.region`"
+    varies: none
+    cell: { test: validate_fails_on_a_missing_bucket_s3 }
+
+  - id: DestinationConfig.sas_token_env
+    what: "`exports[].destination.sas_token_env`: Name of an env var holding an Azure Storage **SAS token** — typically a short-lived, scope-limited credential issued out-of-band (Azure portal / `az storage container generate-sas` / Azure SDK). Use this instead of `account_key_env` when the operator does not have the long-lived account key or wants per-job scoped access. Pair with `account_name`. Mutually exclusive with `account_key_env`."
+    varies: none
+    cell: { test: a_shared_access_signature_uploads_into_azure }
+
+  - id: DestinationConfig.secret_key_env
+    what: "`exports[].destination.secret_key_env`"
+    varies: none
+    cell: { test: validate_fails_on_a_missing_bucket_s3 }
+
+  - id: DestinationConfig.session_token_env
+    what: "`exports[].destination.session_token_env`: Name of an env var holding an AWS STS session token, for use with short-lived credentials issued by AWS IAM Identity Center / SSO, `aws sts assume-role`, MFA-protected sessions, EKS IAM Roles for Service Accounts, etc. Pair with `access_key_env` + `secret_key_env`. See `docs/cloud-auth.md` for the AWS auth-flow matrix."
+    varies: none
+    cell: { test: temporary_s3_keys_upload_with_their_session_token }
+
+  - id: DestinationConfig.type
+    what: "`exports[].destination.type`"
+    varies: none
+    cell: { test: check_json_flag_outputs_type_report_as_json }
+
+  - id: ExportConfig.chunk_by_days
+    what: "`exports[].chunk_by_days`"
+    varies: none
+    cell: { test: stand_chunk_by_days_postgres }
+
+  - id: ExportConfig.chunk_by_key
+    what: "`exports[].chunk_by_key`: Keyset (seek) pagination on an index-backed unique key: one column, or the primary key's columns in order."
+    varies: none
+    cell: { test: keyset_pg_uuid_pk_via_explicit_chunk_by_key_roundtrips_full_set }
+
+  - id: ExportConfig.chunk_checkpoint
+    what: "`exports[].chunk_checkpoint`: Persist per-chunk / per-page progress so a **crashed** run resumes from the last durably committed point instead of re-reading from the start. This is pure crash-recovery: a *clean* re-run (the prior run finished) still does a full pass — it never silently skips already-exported rows. Safe to enable on any table; `rivet init` defaults it on for chunked and keyset exports."
+    varies: none
+    cell: { test: audit_repair_keeps_validate_clean }
+
+  - id: ExportConfig.chunk_column
+    what: "`exports[].chunk_column`"
+    varies: none
+    cell: { test: pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered }
+
+  - id: ExportConfig.chunk_count
+    what: "`exports[].chunk_count`: Divide the column range into exactly this many equal chunks. Mutually exclusive with `chunk_by_days`. When set, `chunk_size` is computed dynamically from min/max."
+    varies: none
+    cell: { test: stand_chunk_count_postgres }
+
+  - id: ExportConfig.chunk_dense
+    what: "`exports[].chunk_dense`: Removed. Kept only so a config that still sets `chunk_dense: true` is refused at load."
+    varies: none
+    cell: { test: chunk_dense_true_is_refused_with_the_removal_message }
+
+  - id: ExportConfig.chunk_max_attempts
+    what: "`exports[].chunk_max_attempts`"
+    varies: none
+    cell: { test: a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres }
+
+  - id: ExportConfig.chunk_size
+    what: "`exports[].chunk_size`"
+    varies: none
+    cell: { test: chunk_size_within_i64_delivers_the_source_ids_postgres }
+
+  - id: ExportConfig.chunk_size_memory_mb
+    what: "`exports[].chunk_size_memory_mb`: Target memory budget per chunk in MB. When set, `chunk_size` is derived from this budget at plan-build time using the engine's row-size estimate (PostgreSQL `pg_relation_size / reltuples`; MySQL `information_schema` average row length; a defensive 512 B/row default when no estimate exists, e.g. SQL Server), clamped to `[10_000, 5_000_000]` rows."
+    varies: none
+    cell: { test: range_chunk_size_memory_mb_postgres }
+
+  - id: ExportConfig.columns
+    what: "`exports[].columns`: Per-column type overrides (roadmap §8). Keys are column names; values are short type strings such as `decimal(18,2)`, `timestamp_tz`, `json`."
+    varies: none
+    cell: { test: check_says_it_read_no_values_only_under_columns_postgres }
+
+  - id: ExportConfig.compression
+    what: "`exports[].compression`"
+    varies: none
+    cell: { test: stand_compression_codecs_postgres }
+
+  - id: ExportConfig.compression_level
+    what: "`exports[].compression_level`"
+    varies: none
+    cell: { test: a_higher_compression_level_writes_a_smaller_part }
+
+  - id: ExportConfig.compression_profile
+    what: "`exports[].compression_profile`"
+    varies: none
+    cell: { test: a_compression_profile_names_the_codec }
+
+  - id: ExportConfig.cursor_column
+    what: "`exports[].cursor_column`"
+    varies: none
+    cell: { test: an_incremental_read_walks_the_index_of_its_cursor_column }
+
+  - id: ExportConfig.cursor_fallback_column
+    what: "`exports[].cursor_fallback_column`: Secondary column for [`IncrementalCursorMode::Coalesce`] only (see ADR-0007)."
+    varies: none
+    cell: { test: coalesce_over_a_nullable_cursor_delivers_postgres }
+
+  - id: ExportConfig.days_window
+    what: "`exports[].days_window`"
+    varies: none
+    cell: { test: stand_time_window_postgres }
+
+  - id: ExportConfig.format
+    what: "`exports[].format`"
+    varies: none
+    cell: { test: stand_format_csv_postgres }
+
+  - id: ExportConfig.incremental_cursor_mode
+    what: "`exports[].incremental_cursor_mode`: How primary (and optional fallback) columns drive incremental progression."
+    varies: none
+    cell: { test: coalesce_over_a_nullable_cursor_delivers_postgres }
+
+  - id: ExportConfig.keyset_incremental
+    what: "`exports[].keyset_incremental`: Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last exported key — pull ONLY rows with a key past the high-water mark. This is incremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose key already passed is silently never re-read, and neither is a row committed after the run under a lower key: `check` and `run` warn). Opt-in and off by default; crash-recovery does not need it (that is `chunk_checkpoint`). For a mutable table use `mode: incremental` on a timestamp cursor instead."
+    varies: none
+    cell: { test: parallel_keyset_incremental_on_a_timestamptz_key_reads_each_row_once_in_a_tokyo_session }
+
+  - id: ExportConfig.max_file_size
+    what: "`exports[].max_file_size`: Rotate to a new part when the current file reaches this size. Accepts `B`/`KB`/`MB`/`GB` (case-insensitive) or a bare byte count; a fractional value is allowed (`1.5GB`). Units are binary (IEC-style): `KB` = 1024 bytes, `MB` = 1024 KB, `GB` = 1024 MB. Example: `256MB`. Parquet row groups are capped at a quarter of it, so a part stays within about one row group of the size whatever `parquet.row_group_strategy` says."
+    varies: none
+    cell: { test: crashed_keyset_then_max_file_size_edited_postgres }
+
+  - id: ExportConfig.mode
+    what: "`exports[].mode`"
+    varies: none
+    cell: { test: chunked_over_an_empty_then_one_row_table_postgres }
+
+  - id: ExportConfig.name
+    what: "`exports[].name`"
+    varies: none
+    cell: { test: run_unknown_export_lists_available_names }
+
+  - id: ExportConfig.on_schema_drift
+    what: "`exports[].on_schema_drift`: Policy applied when structural schema drift is detected (column added, removed, or retyped). Defaults to `warn`: log a warning and continue."
+    varies: none
+    cell: { test: chunked_range_export_enforces_on_schema_drift_fail }
+
+  - id: ExportConfig.parallel
+    what: "`exports[].parallel`: Concurrent chunk/page workers (default 1). On a RANGE chunk (`chunk_column`) or KEYSET (`chunk_by_key`) export, `parallel: N` fans the table into N key ranges that seek concurrently over separate connections — the half-open intervals partition the key, so the union reads every row exactly once (structural parity, all engines). Extraction is I/O-bound, so the win plateaus early (~3x at N=4, little beyond). `rivet init` writes 2 for a table of 500K rows or more and 1 below; a preflight warns past ~5M rows (peak RSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any table size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense in one corner, or a few far outliers) gets uneven ranges, down to one worker with a warning."
+    varies: none
+    cell: { test: keyset_parallel_reads_every_row_once_across_workers }
+
+  - id: ExportConfig.parallel_safe
+    what: "`exports[].parallel_safe`: Whether this export is cheap enough to run concurrently with its wave-mates under `rivet apply --parallel-export-processes`. Written by `rivet plan` (true when the source-aware cost class is `Low`, i.e. < ~100K rows); a heavier table already chunk-parallelizes internally, so two of them at once would overload the source. `None`/`false` → the export runs alone within its wave. Operators may hand-edit it; a later `rivet plan` refreshes it in place."
+    varies: none
+    cell: { test: stand_pool_split_gappy_key_postgres }
+
+  - id: ExportConfig.partition_by
+    what: "`exports[].partition_by`: Date/time output partitioning: split this export's rows into one destination sub-prefix per calendar bucket of this **DATE or TIMESTAMP** column, bucketed by `partition_granularity` (`day` / `month` / `year`), in a Hive-style `col=value/` layout (`created_at=2023-01-01/`, `created_at=2023-01/`, `created_at=2023/`). Requires a `{partition}` token in `destination.path` / `destination.prefix`."
+    varies: none
+    cell: { test: partition_by_day_splits_into_hive_dirs_with_null_bucket }
+
+  - id: ExportConfig.partition_granularity
+    what: "`exports[].partition_granularity`: Calendar bucket width for `partition_by`: `day` (default), `month`, or `year`. Determines how the partition column's date/timestamp range is split into contiguous Hive buckets (`col=2023-01-01/` / `col=2023-01/` / `col=2023/`). Has no effect unless `partition_by` is set."
+    varies: none
+    cell: { test: partition_by_month_granularity_buckets_by_month }
+
+  - id: ExportConfig.query
+    what: "`exports[].query`"
+    varies: none
+    cell: { test: run_param_flag_substitutes_in_query }
+
+  - id: ExportConfig.query_file
+    what: "`exports[].query_file`"
+    varies: none
+    cell: { test: a_query_file_is_the_query_of_the_export }
+
+  - id: ExportConfig.reconcile_required
+    what: "`exports[].reconcile_required`: Hint (Epic C / ADR-0006) that this export should always be treated as reconcile-heavy by planning, independent of the `--reconcile` CLI flag. Advisory only."
+    varies: none
+    cell: { test: a_plan_reads_the_source_group_and_the_required_reconcile }
+
+  - id: ExportConfig.shape_drift_warn_factor
+    what: "`exports[].shape_drift_warn_factor`: Growth-factor threshold for data shape drift warnings (Epic 8). When a string/binary column's max observed byte length in the current run exceeds `stored_max * shape_drift_warn_factor`, Rivet logs a warning. `None` uses the default of 2.0. Set to `0.0` to disable shape tracking. Applies to every batch mode — multi-part runs compare the largest value any chunk, page or worker saw. `mode: cdc` does not check it."
+    varies: none
+    cell: { test: a_lower_shape_drift_factor_warns_of_a_smaller_growth }
+
+  - id: ExportConfig.skip_empty
+    what: "`exports[].skip_empty`: Record a batch run that delivers 0 rows as `skipped` (with a reason) instead of `success`, on every batch runner. No file is written for 0 rows either way, and a skipped run leaves the prefix describing the last run that delivered, so a full load keeps the previous data. `mode: cdc` does not read it."
+    varies: none
+    cell: { test: skip_empty_skips_on_the_chunked_runner }
+
+  - id: ExportConfig.source_group
+    what: "`exports[].source_group`: Optional logical group for shared source capacity (replica, host). Advisory prioritization only."
+    varies: none
+    cell: { test: a_plan_reads_the_source_group_and_the_required_reconcile }
+
+  - id: ExportConfig.table
+    what: "`exports[].table`: Shortcut for `query: \"SELECT * FROM <schema>.<table>\"`."
+    varies: none
+    cell: { test: a_batch_export_records_the_table_it_read_in_its_manifest }
+
+  - id: ExportConfig.tables
+    what: "`exports[].tables`: CDC only: capture **several** tables through ONE change stream (one PostgreSQL slot / one MySQL binlog connection) instead of one export — and one slot — per table. Each table's parts land under `<destination>/<table>/` with their own `manifest.json` + `_SUCCESS`; the checkpoint (stream position) is shared. Mutually exclusive with `table:`. Not yet supported for SQL Server (capture instances are per-table)."
+    varies: none
+    cell: { test: cdc_axis_tables_postgres }
+
+  - id: ExportConfig.target
+    what: "`exports[].target`: Downstream warehouse this export targets (`bigquery` / `bq`, `duckdb`). When set, `rivet check --type-report` resolves each column against it (native type, honest autoload type, recovery hint) without needing `--target` on the CLI — the CLI flag still wins when both are present. The Parquet interchange stays target-neutral (ADR-0014 T2); `target:` only drives guidance and the future load-schema artifact."
+    varies: none
+    cell: { test: audit_check_unknown_config_target_errors_loudly_contrast }
+
+  - id: ExportConfig.time_column
+    what: "`exports[].time_column`"
+    varies: none
+    cell: { test: stand_time_window_postgres }
+
+  - id: ExportConfig.time_column_type
+    what: "`exports[].time_column_type`"
+    varies: none
+    cell: { test: a_unix_time_column_takes_the_rows_of_the_window }
+
+  - id: ExportConfig.verify
+    what: "`exports[].verify`: Integrity depth `--validate` requires: `size` (default), or `content` (every part's MD5 as the store lists it; validation is refused on `local` and `s3`)."
+    varies: none
+    cell: { test: an_unmeetable_content_verify_is_refused_before_the_run_postgres }
+
+  - id: ExportConfig.wave
+    what: "`exports[].wave`: Advisory execution wave (1 = highest priority, run first). Written by `rivet plan` from the source-aware prioritization score (see ADR-0006) and consumed by `rivet apply`, which runs exports wave-by-wave in ascending order. `None` = unscheduled (apply treats it as the last wave). Operators may hand-edit it; a later `rivet plan` refreshes it in place."
+    varies: none
+    cell: { test: plan_wave_column_is_the_wave_apply_reads }
+
+  - id: LoadOverride.allow_source_drift
+    what: "`exports[].load.allow_source_drift`"
+    varies: none
+    cell: { test: a_source_drift_is_loaded_only_where_it_is_allowed }
+
+  - id: LoadOverride.cleanup_source
+    what: "`exports[].load.cleanup_source`"
+    varies: none
+    cell: { test: an_exports_own_load_block_wins_over_the_configs }
+
+  - id: LoadOverride.cluster_by
+    what: "`exports[].load.cluster_by`: `CLUSTER BY` of this table."
+    varies: none
+    cell: { test: check_refuses_the_load_shapes_the_load_refuses_postgres }
+
+  - id: LoadOverride.deleted_flag
+    what: "`exports[].load.deleted_flag`: Whether this table's base carries `__is_deleted`; inherits when absent."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadOverride.gc_orphans
+    what: "`exports[].load.gc_orphans`"
+    varies: none
+    cell: { test: an_exports_own_load_block_wins_over_the_configs }
+
+  - id: LoadOverride.layout
+    what: "`exports[].load.layout`: Where this table's current state lives; inherits when absent."
+    varies: none
+    cell: { test: a_base_and_buffer_layout_needs_a_compacting_warehouse }
+
+  - id: LoadOverride.pk
+    what: "`exports[].load.pk`: Dedup key of this table's current-state view."
+    varies: none
+    cell: { test: an_exports_own_load_block_wins_over_the_configs }
+
+  - id: LoadOverride.tables
+    what: "`exports[].load.tables`: On a multiplex `tables:` CDC export: the override for ONE captured table, keyed by its name, layered over this block — six tables through one stream rarely share a partition column or a key. Every name must be one of the export's `tables:`; a nested `tables:` is refused."
+    varies: none
+    cell: { test: a_streams_load_block_for_one_table_is_that_tables_alone }
+
+  - id: LoadSection.account
+    what: "`load.account`: Snowflake: the account identifier — `myorg-myaccount`, or a locator such as `xy12345.us-east-1`."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadSection.allow_plaintext
+    what: "`load.allow_plaintext`: ClickHouse: allow an `http://` `url` on a remote host, sending the password and every row in cleartext; only for a trusted network."
+    varies: none
+    cell: { test: a_remote_plaintext_clickhouse_url_is_refused_unless_allowed }
+
+  - id: LoadSection.allow_source_drift
+    what: "`load.allow_source_drift`: Load even when a run manifest's source count disagrees with what it extracted (source→file drift): warn instead of blocking."
+    varies: none
+    cell: { test: a_source_drift_is_loaded_only_where_it_is_allowed }
+
+  - id: LoadSection.ca_file
+    what: "`load.ca_file`: ClickHouse: a PEM file of root certificates to trust for an `https://` URL signed by a private CA, beside the built-in public roots; a relative path is read beside the config file."
+    varies: none
+    cell: { test: a_load_over_https_trusts_a_private_ca_only_through_ca_file }
+
+  - id: LoadSection.cleanup_source
+    what: "`load.cleanup_source`: After a successful load, delete the staged Parquet under the export prefix."
+    varies: none
+    cell: { test: cleanup_and_gc_on_s3_spare_a_sibling_prefix }
+
+  - id: LoadSection.cluster_by
+    what: "`load.cluster_by`: `CLUSTER BY` of the table the load writes: `auto` (the primary key), `none`, or explicit columns (at most 4 on BigQuery)."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadSection.database
+    what: "`load.database`: Snowflake / ClickHouse: the database the tables are created in."
+    varies: none
+    cell: { test: check_refuses_a_clickhouse_database_the_server_does_not_hold }
+
+  - id: LoadSection.dataset
+    what: "`load.dataset`: BigQuery: the dataset the tables are created in."
+    varies: none
+    cell: { test: run_records_the_load_spec_key_in_key_order_postgres }
+
+  - id: LoadSection.deleted_flag
+    what: "`load.deleted_flag`: Whether the base carries a `__is_deleted` column. Absent derives it from the mode: a CDC stream expresses deletes and gets the flag, a query-based export cannot express one and does not — an extra column per row otherwise."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadSection.gc_orphans
+    what: "`load.gc_orphans`: After a successful load, delete staged Parquet under the export prefix that no `Success` manifest references — crash leftovers. Only when no extract writes the prefix concurrently."
+    varies: none
+    cell: { test: cleanup_and_gc_on_s3_spare_a_sibling_prefix }
+
+  - id: LoadSection.layout
+    what: "`load.layout`: `log_view` or `base_buffer` — where the current state lives (`log_view` is deprecated). Absent derives it from the target: on Snowflake an incremental or CDC export is base+buffer (`log_view` keeps the changelog and its view); on BigQuery a CDC stream with a `backfill:` is base+buffer, the rest changelog+view. `base_buffer` needs `target: bigquery` or `snowflake` — `rivet compact` merges the buffer into the base, and ClickHouse has none."
+    varies: none
+    cell: { test: a_base_and_buffer_layout_needs_a_compacting_warehouse }
+
+  - id: LoadSection.named_collection
+    what: "`load.named_collection`: ClickHouse: a server-side named collection holding the bucket's URL and HMAC keys; ClickHouse then reads the Parquet itself instead of rivet sending it."
+    varies: none
+    cell: { test: a_named_collection_has_clickhouse_read_the_store }
+
+  - id: LoadSection.password_env
+    what: "`load.password_env`: ClickHouse: the env var holding that user's password."
+    varies: none
+    cell: { test: a_date_cast_to_text_in_the_query_keeps_the_value_clickhouse_cannot_hold }
+
+  - id: LoadSection.pk
+    what: "`load.pk`: Dedup key of the incremental/CDC current-state view: `auto` (the source primary key `rivet run` recorded), `none`, or explicit columns; ignored for `full`."
+    varies: none
+    cell: { test: a_changed_load_pk_is_refused_before_it_rekeys_the_change_log }
+
+  - id: LoadSection.private_key_path
+    what: "`load.private_key_path`: Snowflake: the unencrypted PKCS#8 private key file of the user's key pair; a relative path is read beside the config file."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadSection.project
+    what: "`load.project`: BigQuery: the project the dataset lives in."
+    varies: none
+    cell: { test: run_records_the_load_spec_key_in_key_order_postgres }
+
+  - id: LoadSection.role
+    what: "`load.role`: Snowflake: the role the statements run under; the user's default when omitted."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadSection.schema
+    what: "`load.schema`: Snowflake: the schema the tables are created in."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadSection.storage_integration
+    what: "`load.storage_integration`: Snowflake: a pre-created GCS `STORAGE INTEGRATION`."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: LoadSection.target
+    what: "`load.target`: The warehouse: `bigquery`, `snowflake` or `clickhouse`."
+    varies: none
+    cell: { test: check_passes_a_clickhouse_database_the_server_holds }
+
+  - id: LoadSection.url
+    what: "`load.url`: ClickHouse: the HTTP endpoint, e.g. `http://localhost:8123`."
+    varies: none
+    cell: { test: check_warns_when_clickhouse_cannot_be_reached }
+
+  - id: LoadSection.user
+    what: "`load.user`: Snowflake / ClickHouse: the user the load authenticates as."
+    varies: none
+    cell: { test: check_refuses_a_clickhouse_database_the_user_holds_no_grant_on_as_the_load_does }
+
+  - id: LoadSection.warehouse
+    what: "`load.warehouse`: Snowflake: the virtual warehouse the load runs on."
+    varies: none
+    cell: { test: the_snowflake_load_fields_reach_the_effective_section }
+
+  - id: MetaColumns.exported_at
+    what: "`exports[].meta_columns.exported_at`"
+    varies: none
+    cell: { test: stand_meta_columns_postgres }
+
+  - id: MetaColumns.row_hash
+    what: "`exports[].meta_columns.row_hash`"
+    varies: none
+    cell: { test: cdc_drain_row_hash_matches_the_independent_implementation }
+
+  - id: MongoConfig.json
+    what: "`source.mongo.json`: JSON rendering of the `document` column. `relaxed` (default) keeps common scalars native (`42`, `\"x\"`); `canonical` wraps every number (`{\"$numberLong\":\"…\"}`) so Int64/Double round-trip losslessly through a JSON-number parser that would otherwise clamp values beyond 2^53."
+    varies: none
+    cell: { test: a_canonical_mongo_document_names_its_types }
+
+  - id: MongoConfig.no_cursor_timeout
+    what: "`source.mongo.no_cursor_timeout`: Keep the scan cursor alive past the server's idle timeout (default 10 min) so a slow destination cannot let the server reap the cursor mid-scan and silently drop the tail of a large collection. Default: `true`."
+    varies: none
+    cell: { test: a_mongo_find_carries_the_read_concern_and_the_cursor_flag }
+
+  - id: MongoConfig.page_size
+    what: "`source.mongo.page_size`: When set, read the collection with **keyset (seek) pagination** on `_id` instead of one long-held cursor: each page is a bounded `find({_id: {$gt: last}}).sort({_id: 1}).limit(page_size)` — an indexed range scan that becomes one output part file. Bounds longest-query time (no 35-minute cursor to hit a timeout / snapshot window) and is the base for parallel `_id`-range reads. Works with any **uniform** `_id` type (ObjectId — the default — integer, string, date, …); a collection mixing `_id` type brackets errors with a clear message pointing at the full ordered scan (Mongo's `$gt` compares only within a type bracket, so a mixed key would silently drop every bracket but one). Unset ⇒ the single-cursor full scan."
+    varies: none
+    cell: { test: mongo_page_size_zero_is_refused }
+
+  - id: MongoConfig.read_concern
+    what: "`source.mongo.read_concern`: Read concern for the collection scan. `snapshot` gives a **point-in-time consistent** full export (no doc missed/double-read under concurrent writes) — requires MongoDB 5.0+ on a replica set; a standalone rejects it. Default (`server`) uses the server's default read concern."
+    varies: none
+    cell: { test: a_mongo_find_carries_the_read_concern_and_the_cursor_flag }
+
+  - id: MongoConfig.resume
+    what: "`source.mongo.resume`: With keyset paging (`page_size`), persist the last committed `_id` and **resume** from it next run — a crashed export continues where it left off, and a re-run captures only documents inserted since (ObjectId `_id` is time-ordered), which `rivet load` appends rather than overwrites. A document that appears after a run with an `_id` below the last one read is never exported (`check` and `run` warn); `mode: cdc` delivers it. For append-only collections: an update to a document already read is never re-read, and after a whole re-read (`rivet state reset`) the warehouse view may serve either copy of a document updated in between. Default `false` re-reads the whole collection each run (plain `mode: full` semantics). No effect without `page_size`."
+    varies: none
+    cell: { test: resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo }
+
+  - id: MongoConfig.verify_json
+    what: "`source.mongo.verify_json`: Read every `document` text back and compare it with the document it was written from, in batch and in `mode: cdc`: a text that reads back as another value stops the run instead of being delivered. Costs time (a local export of a million small documents took 1.8 times as long), so it is off by default. The checksum of the finished text against the built column is always on and does not need it."
+    varies: none
+    cell: { test: a_config_turns_the_reading_back_of_documents_on }
+
+  - id: ParquetConfig.max_row_group_mb
+    what: "`exports[].parquet.max_row_group_mb`: Hard upper bound on row group memory in MB, for every strategy: it reduces the computed row count, and the group ends once the file writer holds this much."
+    varies: none
+    cell: { test: a_row_group_cap_cuts_the_part }
+
+  - id: ParquetConfig.row_group_rows
+    what: "`exports[].parquet.row_group_rows`: Exact number of rows per group (`fixed_rows` only)."
+    varies: none
+    cell: { test: a_fixed_row_strategy_cuts_a_group_every_so_many_rows }
+
+  - id: ParquetConfig.row_group_strategy
+    what: "`exports[].parquet.row_group_strategy`: How to determine the row group size. Default: `auto`."
+    varies: none
+    cell: { test: a_fixed_row_strategy_cuts_a_group_every_so_many_rows }
+
+  - id: ParquetConfig.target_row_group_mb
+    what: "`exports[].parquet.target_row_group_mb`: Target Arrow buffer memory per row group in MB (`auto` and `fixed_memory`). Default: 128. The group also ends once the file writer holds 64 MB for it, or the target when that is below 64 or above 128."
+    varies: none
+    cell: { test: row_group_ends_at_the_writer_memory_postgres }
+
+  - id: QualityConfig.null_ratio_max
+    what: "`exports[].quality.null_ratio_max`"
+    varies: none
+    cell: { test: null_ratio_max_gate_fails_when_exceeded }
+
+  - id: QualityConfig.row_count_max
+    what: "`exports[].quality.row_count_max`"
+    varies: none
+    cell: { test: row_count_max_gate_fails_when_above_threshold }
+
+  - id: QualityConfig.row_count_min
+    what: "`exports[].quality.row_count_min`"
+    varies: none
+    cell: { test: row_count_min_gate_fails_when_below_threshold }
+
+  - id: QualityConfig.unique_columns
+    what: "`exports[].quality.unique_columns`"
+    varies: none
+    cell: { test: unique_column_on_duplicate_data_fails_export }
+
+  - id: QualityConfig.unique_max_entries
+    what: "`exports[].quality.unique_max_entries`: Cap on the number of distinct values tracked per column during uniqueness checks. When the limit is hit, a Warn issue is emitted and tracking stops for that column. Prevents unbounded HashSet growth on high-cardinality columns."
+    varies: none
+    cell: { test: gremlin_unique_max_entries_cap_emits_warn_and_export_succeeds }
+
+  - id: RawPartition.column
+    what: "`load.partition.column`: A DATE / DATETIME / TIMESTAMP column to partition by."
+    varies: none
+    cell: { test: a_full_load_into_clickhouse_is_partitioned_by_month_as_declared }
+
+  - id: RawPartition.expiration_days
+    what: "`load.partition.expiration_days`: `partition_expiration_days`."
+    varies: none
+    cell: { test: the_bigquery_partition_keys_reach_the_effective_section }
+
+  - id: RawPartition.granularity
+    what: "`load.partition.granularity`: `hour` / `day` (default) / `month` / `year`, with `column`."
+    varies: none
+    cell: { test: a_full_load_into_clickhouse_is_partitioned_by_month_as_declared }
+
+  - id: RawPartition.ingestion
+    what: "`load.partition.ingestion`: Partition by load time at this granularity."
+    varies: none
+    cell: { test: check_refuses_the_load_shapes_the_load_refuses_postgres }
+
+  - id: RawPartition.require_filter
+    what: "`load.partition.require_filter`: `require_partition_filter` on the full-load table."
+    varies: none
+    cell: { test: the_bigquery_partition_keys_reach_the_effective_section }
+
+  - id: RawRange.column
+    what: "`load.partition.range.column`"
+    varies: none
+    cell: { test: the_bigquery_partition_keys_reach_the_effective_section }
+
+  - id: RawRange.end
+    what: "`load.partition.range.end`"
+    varies: none
+    cell: { test: the_bigquery_partition_keys_reach_the_effective_section }
+
+  - id: RawRange.interval
+    what: "`load.partition.range.interval`"
+    varies: none
+    cell: { test: the_bigquery_partition_keys_reach_the_effective_section }
+
+  - id: RawRange.start
+    what: "`load.partition.range.start`"
+    varies: none
+    cell: { test: the_bigquery_partition_keys_reach_the_effective_section }
+
+  - id: SettleConfig.after
+    what: "`exports[].settle.after`: Minimum age before a row exports: `<n>s`, `<n>m`, `<n>h` or `<n>d`, e.g. `1h`."
+    varies: none
+    cell: { test: settle_holds_back_young_rows_until_they_age_postgres }
+
+  - id: SettleConfig.column
+    what: "`exports[].settle.column`: Date/timestamp column to age; defaults to the cursor. Zone-less values are UTC."
+    varies: none
+    cell: { test: settle_on_another_column_never_skips_an_out_of_order_row_postgres }
+
+  - id: SlackConfig.on
+    what: "`notifications.slack.on`"
+    varies: none
+    cell: { test: a_failed_cdc_run_sends_the_failure_notification }
+
+  - id: SlackConfig.webhook_url
+    what: "`notifications.slack.webhook_url`"
+    varies: none
+    cell: { test: a_failed_cdc_run_sends_the_failure_notification }
+
+  - id: SlackConfig.webhook_url_env
+    what: "`notifications.slack.webhook_url_env`"
+    varies: none
+    cell: { test: a_webhook_named_by_its_variable_is_told_of_the_run }
+
+  - id: SourceConfig.columns_from
+    what: "`source.columns_from`: `grants`: every export reads and delivers only the columns the source account may read: `SELECT` on MySQL, PostgreSQL, SQL Server and Oracle, the fields of a `$project` view on MongoDB."
+    varies: none
+    cell: { test: a_batch_read_is_refused_without_credentials_mongo }
+
+  - id: SourceConfig.database
+    what: "`source.database`"
+    varies: none
+    cell: { test: a_source_written_by_its_fields_is_read }
+
+  - id: SourceConfig.host
+    what: "`source.host`"
+    varies: none
+    cell: { test: a_source_written_by_its_fields_is_read }
+
+  - id: SourceConfig.password
+    what: "`source.password`"
+    varies: none
+    cell: { test: a_source_written_by_its_fields_is_read }
+
+  - id: SourceConfig.password_env
+    what: "`source.password_env`"
+    varies: none
+    cell: { test: a_source_written_by_its_fields_is_read }
+
+  - id: SourceConfig.password_secret
+    what: "`source.password_secret`: Google Secret Manager secret holding the password: `projects/<p>/secrets/<s>[/versions/<n>]`."
+    varies: none
+    cell: { test: a_config_names_the_secret_of_its_url_or_its_password }
+
+  - id: SourceConfig.port
+    what: "`source.port`"
+    varies: none
+    cell: { test: a_source_written_by_its_fields_is_read }
+
+  - id: SourceConfig.type
+    what: "`source.type`"
+    varies: none
+    cell: { test: check_json_flag_outputs_type_report_as_json }
+
+  - id: SourceConfig.url
+    what: "`source.url`"
+    varies: none
+    cell: { test: plan_json_redacts_plaintext_url_credentials }
+
+  - id: SourceConfig.url_env
+    what: "`source.url_env`"
+    varies: none
+    cell: { test: audit_plan_output_preserves_all_exports }
+
+  - id: SourceConfig.url_file
+    what: "`source.url_file`: File holding the URL; a relative path is read beside the config file, whatever directory rivet starts from."
+    varies: none
+    cell: { test: url_file_follows_the_config_postgres }
+
+  - id: SourceConfig.url_secret
+    what: "`source.url_secret`: Google Secret Manager secret holding the URL: `projects/<p>/secrets/<s>[/versions/<n>]`."
+    varies: none
+    cell: { test: a_config_names_the_secret_of_its_url_or_its_password }
+
+  - id: SourceConfig.user
+    what: "`source.user`"
+    varies: none
+    cell: { test: a_source_written_by_its_fields_is_read }
+
+  - id: TlsConfig.accept_invalid_certs
+    what: "`source.tls.accept_invalid_certs`: Accept certificates not chained to a trusted CA. Dangerous — disables server authentication — and only honored when explicitly `true`."
+    varies: none
+    cell: { test: stand_format_csv_mssql }
+
+  - id: TlsConfig.accept_invalid_hostnames
+    what: "`source.tls.accept_invalid_hostnames`: Accept certificates whose subjectAltName does not match the connection hostname. Dangerous — disables hostname verification."
+    varies: none
+    cell: { test: a_private_ca_and_a_foreign_hostname_are_each_accepted_by_their_own_field }
+
+  - id: TlsConfig.ca_file
+    what: "`source.tls.ca_file`: PEM CA certificate for server verification: the only trust anchor, the system store is not consulted when it is set; a relative path is read beside the config file."
+    varies: none
+    cell: { test: a_private_ca_and_a_foreign_hostname_are_each_accepted_by_their_own_field }
+
+  - id: TlsConfig.mode
+    what: "`source.tls.mode`: Enforcement level. See [`TlsMode`]."
+    varies: none
+    cell: { test: a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink }
+
+  - id: TuningConfig.adaptive
+    what: "`source.tuning.adaptive`: Enable real-time batch size adaptation based on DB pressure metrics. The batch loop samples the export's OWN extraction pressure: Postgres `pg_stat_bgwriter` checkpoint pressure; MySQL the read-spill pair `Created_tmp_disk_tables` and `Innodb_buffer_pool_wait_free`. SQL Server takes no batch sample — its batch size comes from the memory cap alone."
+    varies: none
+    cell: { test: governor_activates_and_run_completes }
+
+  - id: TuningConfig.batch_size
+    what: "`source.tuning.batch_size`"
+    varies: none
+    cell: { test: mode_full_documents_the_longest_statement_it_holds_postgres }
+
+  - id: TuningConfig.batch_size_memory_mb
+    what: "`source.tuning.batch_size_memory_mb`: Size batch_size from the width of the first rows: that many rows take about this many MB. Peak memory does not grow with it. Mutually exclusive with batch_size."
+    varies: none
+    cell: { test: a_memory_budget_logs_the_cap_line_over_the_probe_rows_postgres }
+
+  - id: TuningConfig.lock_timeout_s
+    what: "`source.tuning.lock_timeout_s`"
+    varies: none
+    cell: { test: time_limits_hold_for_every_statement_postgres }
+
+  - id: TuningConfig.max_retries
+    what: "`source.tuning.max_retries`"
+    varies: none
+    cell: { test: export_fails_cleanly_when_toxiproxy_is_disabled_before_run }
+
+  - id: TuningConfig.max_value_mb
+    what: "`source.tuning.max_value_mb`: Hard per-value size ceiling in MB. A single text/JSON/blob cell larger than this aborts the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables the guard. Default: 256."
+    varies: none
+    cell: { test: stand_setting_past_its_bound_postgres }
+
+  - id: TuningConfig.statement_timeout_s
+    what: "`source.tuning.statement_timeout_s`"
+    varies: none
+    cell: { test: time_limits_hold_for_every_statement_postgres }
+
+  - id: TuningConfig.throttle_ms
+    what: "`source.tuning.throttle_ms`"
+    varies: none
+    cell: { test: a_second_concurrent_full_run_does_not_double_the_prefix_postgres }
+
   - id: keyset_parallel_fanout
-    what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers."
-    needs: [mode_chunked]
+    what: "`chunk_by_key` with `parallel:` (on MongoDB `page_size` with `parallel:`) delivers every key exactly once over several key ranges on at most two connections more than its workers."
     postgres: { test: keyset_parallel_fanout_postgres }
     mysql: { test: keyset_parallel_fanout_mysql }
     mssql: { test: keyset_parallel_fanout_mssql }
     oracle: { test: keyset_parallel_fanout_oracle }
+    mongo: { test: keyset_parallel_fanout_mongo }
 
   - id: snapshot_full
     what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs."

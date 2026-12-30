@@ -346,10 +346,10 @@ guarantees:
       - file: docs/modes/chunked.md
         sentence: "**every row is read exactly once** (structural parity, proven on all engines)"
     held_by:
-      postgres: { test: keyset_parallel_fanout_postgres, asserts: "the union of all workers' keys must equal 1..=n" }
-      mysql: { test: keyset_parallel_fanout_mysql, asserts: "the union of all workers' keys must equal 1..=n" }
-      mssql: { test: keyset_parallel_fanout_mssql, asserts: "the union of all workers' keys must equal 1..=n" }
-      oracle: { test: keyset_parallel_fanout_oracle, asserts: "the union of all workers' keys must equal 1..=n" }
+      postgres: { test: keyset_parallel_fanout_postgres, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
+      mysql: { test: keyset_parallel_fanout_mysql, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
+      mssql: { test: keyset_parallel_fanout_mssql, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
+      oracle: { test: keyset_parallel_fanout_oracle, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
 
   - id: repair_writes_beside_the_originals
     stated:
@@ -869,7 +869,7 @@ guarantees:
   - id: load_never_takes_a_table_it_did_not_load
     stated:
       - file: docs/reference/errors.md
-        sentence: "the warehouse object exists and this state DB has no record of a successful rivet load: drop it, or rename it when it is a table, or load into another table"
+        sentence: "the warehouse object exists and this state DB has no record of a successful rivet load into it: run `rivet state move-target` when its server has a new address, else drop it, or rename it when it is a table, or load into another table"
     held_by:
       bigquery: { test: bigquery_load_refuses_a_table_it_did_not_load_on_every_attempt, asserts: "no record of a successful rivet load" }
       snowflake: { test: snowflake_load_refuses_a_table_it_did_not_load_on_every_attempt_postgres, asserts: "no record of a successful rivet load" }

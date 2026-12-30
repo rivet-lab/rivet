@@ -155,6 +155,8 @@ mod live_chunked_recovery;
 mod live_cli_flags;
 #[path = "live/live_clickhouse_load.rs"]
 mod live_clickhouse_load;
+#[path = "live/live_config_fields.rs"]
+mod live_config_fields;
 #[path = "live/live_config_knob_counts.rs"]
 mod live_config_knob_counts;
 #[path = "live/live_config_paths.rs"]
@@ -246,6 +248,8 @@ mod live_load_spec_pin;
 mod live_max_file_size;
 #[path = "live/live_metrics_persist.rs"]
 mod live_metrics_persist;
+#[path = "live/live_mode_switch.rs"]
+mod live_mode_switch;
 #[path = "live/live_mode_transition.rs"]
 mod live_mode_transition;
 #[path = "live/live_mongo.rs"]
@@ -357,6 +361,8 @@ mod live_rig_seams;
 mod live_sabotage;
 #[path = "live/live_sabotage_ops.rs"]
 mod live_sabotage_ops;
+#[path = "live/live_sabotage_walks.rs"]
+mod live_sabotage_walks;
 #[path = "live/live_schema_drift.rs"]
 mod live_schema_drift;
 #[path = "live/live_shape_drift.rs"]
@@ -459,6 +465,8 @@ mod live_single_abort;
 #[path = "live/soak_spill.rs"]
 mod soak_spill;
 
+#[path = "live/live_load_second_server.rs"]
+mod live_load_second_server;
 #[path = "live/live_load_unit_upgrade.rs"]
 mod live_load_unit_upgrade;
 #[path = "live/live_session_state.rs"]

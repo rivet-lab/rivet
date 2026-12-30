@@ -40,6 +40,7 @@ v38 sqlite e44365ce1d0870ea pg v38 b32639f9f262e519
 v39 sqlite d4a812e7da033a01 pg v39 1ddf957f5901d8f0
 v40 sqlite c0ee987c4b08e72c pg v40 a039e80fc1405711
 v41 sqlite d2c3b1cbfcdbbea3 pg v41 fcb47f4ac63992a2
+v42 sqlite a868945b5de07154 pg v42 4e56994ea607f209
 # schema
 index export_metrics_one_running_per_run on export_metrics: CREATE UNIQUE INDEX export_metrics_one_running_per_run
              ON export_metrics(run_id) WHERE status = 'running'
@@ -224,7 +225,7 @@ table load_run on load_run: CREATE TABLE load_run (
             rows_loaded INTEGER NOT NULL,
             status TEXT NOT NULL,
             finished_at TEXT NOT NULL
-        )
+        , target_server TEXT NOT NULL DEFAULT '')
 table load_spec_version on load_spec_version: CREATE TABLE load_spec_version (
             spec_id INTEGER PRIMARY KEY AUTOINCREMENT,
             export_name TEXT NOT NULL,
@@ -234,11 +235,13 @@ table load_spec_version on load_spec_version: CREATE TABLE load_spec_version (
             captured_at TEXT NOT NULL
         )
 table loaded_source_run on loaded_source_run: CREATE TABLE loaded_source_run (
+            target_server TEXT NOT NULL DEFAULT '',
             target_table TEXT NOT NULL,
             source_run_id TEXT NOT NULL,
             load_id TEXT NOT NULL,
-            loaded_at TEXT NOT NULL, source_ident TEXT,
-            PRIMARY KEY (target_table, source_run_id)
+            loaded_at TEXT NOT NULL,
+            source_ident TEXT,
+            PRIMARY KEY (target_server, target_table, source_run_id)
         )
 table run_aggregate on run_aggregate: CREATE TABLE run_aggregate (
             run_aggregate_id TEXT PRIMARY KEY,
@@ -310,6 +313,6 @@ chunk_task: id=2 | run_id="run-2" | chunk_index=1 | start_key="100" | end_key="1
 export_state: export_name="cdc_all" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-3" | cursor_column=NULL | stream="[\"public.a\",\"public.b\"]" | resume_owner="cdc" | source_schema="" | population="" | destination=NULL
 export_state: export_name="events" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-2" | cursor_column=NULL | stream="" | resume_owner="chunked" | source_schema="" | population="" | destination=NULL
 export_state: export_name="orders" | prefix="postgres://db.host:5432/app" | last_cursor_value="2026-12-01 00:00:00" | last_run_at=<varies> | resume_run_id=NULL | cursor_column="updated_at" | stream="public.orders" | resume_owner=NULL | source_schema="public" | population="" | destination="{\"destination\":\"s3://b/runs/{date}/{export}/\",\"format\":\"parquet\"}"
-schema_version: version=41
+schema_version: version=42
 sqlite_sequence: name="chunk_task" | seq=2
 sqlite_sequence: name="load_spec_version" | seq=0

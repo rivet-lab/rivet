@@ -144,7 +144,7 @@ fn refuse_unresumable(
             None => Ok(()),
         },
         ExtractionStrategy::Keyset(_) => {
-            crate::pipeline::keyset::refuse_unresumable_anchor(state, plan, progress)
+            crate::pipeline::keyset::anchor::refuse_unresumable_anchor(state, plan, progress)
         }
         ExtractionStrategy::Snapshot
         | ExtractionStrategy::Incremental(_)

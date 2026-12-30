@@ -340,7 +340,7 @@ fn pg_load_ledger_round_trip() {
         source_ident: "postgres:public.orders".into(),
         load_id: format!("Lpg_{}", chrono::Utc::now().timestamp_micros()),
         export_name: "pg_orders".into(),
-        target_table: target.clone(),
+        target: target.as_str().into(),
         warehouse: "bigquery".into(),
         mode: "cdc".into(),
         source_run_ids: vec!["r1".into(), "r2".into()],
@@ -350,7 +350,10 @@ fn pg_load_ledger_round_trip() {
     };
     s.loads().store_load(&rec).unwrap();
 
-    let loaded = s.loads().loaded_source_run_ids(&target).unwrap();
+    let loaded = s
+        .loads()
+        .loaded_source_run_ids(&target.as_str().into())
+        .unwrap();
     assert!(
         loaded.contains("r1") && loaded.contains("r2"),
         "a successful load marks its runs loaded on Postgres"
@@ -363,7 +366,13 @@ fn pg_load_ledger_round_trip() {
     // ON CONFLICT DO UPDATE — a replayed load never double-inserts.
     s.loads().store_load(&rec).unwrap();
     assert_eq!(s.loads().recent_loads(Some(&target), 10).unwrap().len(), 1);
-    assert_eq!(s.loads().loaded_source_run_ids(&target).unwrap().len(), 2);
+    assert_eq!(
+        s.loads()
+            .loaded_source_run_ids(&target.as_str().into())
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -376,7 +385,7 @@ fn pg_failed_load_leaves_runs_retryable() {
         source_ident: String::new(),
         load_id: id.into(),
         export_name: "pg_orders".into(),
-        target_table: target.clone(),
+        target: target.as_str().into(),
         warehouse: "bigquery".into(),
         mode: "cdc".into(),
         source_run_ids: vec!["rA".into(), "rB".into()],
@@ -388,12 +397,18 @@ fn pg_failed_load_leaves_runs_retryable() {
     // data-loss guard) — verified here on the Postgres arm specifically.
     s.loads().store_load(&rec("Lfail", "failed", 0)).unwrap();
     assert!(
-        s.loads().loaded_source_run_ids(&target).unwrap().is_empty(),
+        s.loads()
+            .loaded_source_run_ids(&target.as_str().into())
+            .unwrap()
+            .is_empty(),
         "a failed load must leave its runs retryable on Postgres"
     );
     // A later SUCCESS over the same runs marks them (the retry landed).
     s.loads().store_load(&rec("Lok", "success", 50)).unwrap();
-    let loaded = s.loads().loaded_source_run_ids(&target).unwrap();
+    let loaded = s
+        .loads()
+        .loaded_source_run_ids(&target.as_str().into())
+        .unwrap();
     assert!(loaded.contains("rA") && loaded.contains("rB"));
 }
 

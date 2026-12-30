@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
@@ -13,8 +13,8 @@ use crate::source::cdc::{
     resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    UnresolvedCapture, no_key_ranges,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
+    UnresolvedCapture,
 };
 use crate::source::oracle;
 use crate::source::oracle::cdc;
@@ -55,12 +55,12 @@ impl EngineInterface for OracleEngine {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
+        let SourceLink { url, tls, .. } = source;
         column_grants::resolve_grants(url, tls, tables, declared)
     }
 
@@ -70,13 +70,13 @@ impl EngineInterface for OracleEngine {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         _drain: DrainMode,
         _capture_instance: Option<&str>,
         _columns_from_grants: bool,
     ) -> Result<()> {
+        let SourceLink { url, tls, .. } = source;
         cdc::open_check::refuse_unmet_prerequisites(url, tls, tables)
     }
 
@@ -85,14 +85,25 @@ impl EngineInterface for OracleEngine {
             SourceType::Oracle,
             anchor.checkpoint,
             anchor.prior,
-            |ckpt| cdc::open_check::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt),
+            |ckpt| {
+                cdc::open_check::pin_checkpoint_at_current(
+                    anchor.source.url,
+                    anchor.source.tls,
+                    ckpt,
+                )
+            },
         )
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
             match resumes_from(SourceType::Oracle, ckpt, at.prior)? {
-                Some(pos) => cdc::open_check::refuse_a_lost_position(at.url, at.tls, &pos, ckpt),
+                Some(pos) => cdc::open_check::refuse_a_lost_position(
+                    at.source.url,
+                    at.source.tls,
+                    &pos,
+                    ckpt,
+                ),
                 None => Ok(()),
             }
         })
@@ -116,10 +127,11 @@ impl EngineInterface for OracleEngine {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        let url = source.url;
         let opts = &cfg.opts;
         if let Some(p) = cfg.checkpoint.as_deref() {
             Position::load(p)?;
@@ -147,8 +159,7 @@ impl EngineInterface for OracleEngine {
 
     fn cdc_baseline_reads(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _export: &str,
         _tables: &[String],
         _capture_instance: Option<&str>,
@@ -178,17 +189,6 @@ impl EngineInterface for OracleEngine {
         _collection: &str,
     ) -> Result<Option<String>> {
         Ok(None)
-    }
-
-    fn split_key_ranges(
-        &self,
-        _url: &str,
-        _source: &SourceConfig,
-        _collection: &str,
-        _incarnation: Option<&str>,
-        _parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        Err(no_key_ranges(SourceType::Oracle))
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {

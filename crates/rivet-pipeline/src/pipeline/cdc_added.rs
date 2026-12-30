@@ -567,8 +567,8 @@ fn look_ahead(
     if !read_before {
         return Ok(());
     }
-    let targets = snapshot_targets(engines, config, export, &tables, multi)?;
-    let grants = resolve_grants(engines, config, export)?;
+    let targets = snapshot_targets(stream, &tables, multi)?;
+    let grants = resolve_grants(stream)?;
     let declared = crate::config::effective_columns(export, &config.exports);
     let overrides = crate::plan::build::parse_column_overrides_pub(&declared, &export.name)?;
     let url = config.source.resolve_url()?;
@@ -739,12 +739,12 @@ mod tests {
         )
         .unwrap();
         let state = StateStore::open_in_memory().unwrap();
-        let stream = Stream {
-            engines: crate::pipeline::TEST_ENGINES,
-            config: &config,
-            export: &config.exports[0],
-            config_path: "c.yaml",
-        };
+        let stream = Stream::alone(
+            crate::pipeline::TEST_ENGINES,
+            &config,
+            &config.exports[0],
+            "c.yaml",
+        );
         let ahead = || refuse_ahead(stream, &state, &[]);
         ahead().unwrap();
         let later = removed_or(

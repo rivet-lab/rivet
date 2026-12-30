@@ -3,18 +3,18 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_for,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_unless_off,
     with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    UnresolvedCapture, no_key_ranges,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
+    UnresolvedCapture,
 };
 use crate::source::postgres;
 use crate::source::postgres::cdc;
@@ -69,12 +69,12 @@ impl EngineInterface for PostgresEngine {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
+        let SourceLink { url, tls, .. } = source;
         column_grants::resolve_grants(url, tls, tables, declared)
     }
 
@@ -84,13 +84,13 @@ impl EngineInterface for PostgresEngine {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         drain: DrainMode,
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
+        let SourceLink { url, tls, .. } = source;
         cdc::PgChangeStream::refuse_unmet_prerequisites(
             url,
             tls,
@@ -102,10 +102,10 @@ impl EngineInterface for PostgresEngine {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         drop(cdc::PgChangeStream::open(
-            anchor.url,
+            anchor.source.url,
             slot_of(anchor),
             anchor.prior,
-            anchor.tls,
+            anchor.source.tls,
             PeekBound::Unbounded,
             DrainMode::Continuous,
             &[],
@@ -118,8 +118,8 @@ impl EngineInterface for PostgresEngine {
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         cdc::checkpoint::refuse_a_lost_position(
-            at.url,
-            at.tls,
+            at.source.url,
+            at.source.tls,
             slot_of(at),
             at.prior,
             at.checkpoint,
@@ -135,7 +135,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::slot::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
+        cdc::slot::refuse_an_unpublished_table(at.source.url, at.source.tls, slot_of(at))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
@@ -144,10 +144,11 @@ impl EngineInterface for PostgresEngine {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        let url = source.url;
         let opts = &cfg.opts;
         let prior = prior_run(cfg)?;
         Ok(Box::new(
@@ -164,7 +165,7 @@ impl EngineInterface for PostgresEngine {
                 peek,
                 cfg.drain,
                 &opts.configured_tables,
-                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
+                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
                 cfg.checkpoint.as_deref(),
                 opts.resolved_grants.clone(),
             )
@@ -183,8 +184,7 @@ impl EngineInterface for PostgresEngine {
 
     fn cdc_baseline_reads(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _export: &str,
         _tables: &[String],
         _capture_instance: Option<&str>,
@@ -214,17 +214,6 @@ impl EngineInterface for PostgresEngine {
         _collection: &str,
     ) -> Result<Option<String>> {
         Ok(None)
-    }
-
-    fn split_key_ranges(
-        &self,
-        _url: &str,
-        _source: &SourceConfig,
-        _collection: &str,
-        _incarnation: Option<&str>,
-        _parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        Err(no_key_ranges(SourceType::Postgres))
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {

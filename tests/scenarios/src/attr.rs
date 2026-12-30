@@ -81,7 +81,7 @@ define_matrix! {
     };
     ModeTransition => {
         slug: "mode-transition",
-        header: "# Mode-transition matrix (ADR-0033): what an export inherits from its previous mode, table, checkpoint or partitions, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A switch ends in a full pass (no cursor was stored), a continuation (same cursor identity) or a loud refusal (another identity). A cell runs the first stage, adds or changes\n# source rows, restages the same export and reads what that run delivered; a refusal writes nothing and at least one remedy it names is then walked; a row that says `twice` asks for it twice.\n# Columns = `SourceType::ALL`. MongoDB has no `chunked` or `incremental` mode; where its `resume: true` paging meets the condition, its arm of the shared body grades that.\n# A row that runs once names one test on one engine, and says why the others have no cell.\n# The rows are scenarios. Every ordered pair of `ModeClass::ALL` and every `VerdictKind::ALL` as rows is ADR-0042's target and still owed.\n\n"
+        header: "# Mode-transition matrix (ADR-0033): what an export inherits from its previous mode, table, checkpoint or partitions, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `ModeClass::ALL`, `VerdictKind::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# A switch ends in a full pass (no cursor was stored), a continuation (same cursor identity) or a loud refusal (another identity). A cell runs the first stage, adds or changes\n# source rows, restages the same export and reads what that run delivered; a refusal writes nothing and at least one remedy it names is then walked; a row that says `twice` asks for it twice.\n# Columns = `SourceType::ALL`. MongoDB has no `chunked` or `incremental` mode; where its `resume: true` paging meets the condition, its arm of the shared body grades that.\n# A row that runs once names one test on one engine, and says why the others have no cell.\n# A `switch_*` row is an ordered pair of two classes of `ModeClass::ALL` a config can name (tests/scenarios/src/transition.rs); three pairs are the rows full_then_incremental,\n# keyset_then_incremental_same_key and keyset_checkpoint_then_incremental_same_key. A `resume_over_*` row is a verdict of `VerdictKind::ALL`: its cell runs `--resume` for every\n# class its engine has. Every other row is a scenario.\n\n"
     };
     Resilience => {
         slug: "resilience",
@@ -89,11 +89,11 @@ define_matrix! {
     };
     Sabotage => {
         slug: "sabotage",
-        header: "# Sabotage matrix: a deliberate failure, after which a run delivers the source or stops loudly and its named remedy leads there, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# After every scenario the only acceptable outcomes are (a) exit 0 with the destination equal to the source, graded by the default oracle at the rig's seam, or (b) a refusal that repeats and whose\n# named remedy leads to (a). Exit 0 over wrong data and a refusal nothing leads out of are findings.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an engine meets the condition in its\n# own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n#\n# Row families:\n#   code: rows      every `refusal` and `busy` code of `codes::ALL` is named by a row (tests/offline/scenario_matrix_guard.rs). A test enters through `Rig::refuses_twice_and_walks_out`: refuse, refuse\n#                   again, each remedy the text names, and one wrong remedy, which must refuse or deliver, never exit 0 over wrong data. A refusal other tests already assert but nobody walks is a `gap:`.\n#   corrupt_<what>  damage to what a run reads about itself: the manifest, marker and parts of a complete export, the chunk_run and chunk_task rows and committed parts of an unfinished range run, the\n#                   stored cursor. A `*_resume` row continues the same damage with `rivet run --resume`.\n#   takeaway_<what> a resource taken away while the run is alive. The run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.\n#   beside_<pair>   two processes on one export; each ends with exit 0 or a refusal by its code, and a run then delivers the source.\n#   kill_<runner>   the process killed at each named point of a runner (`RIVET_TEST_PANIC_AT`); in `kill_then_source_*` rows the source moves on before the recovery.\n#   edit_<what>     a config edited between two runs with no reset.\n#   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.\n#   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.\n#   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).\n#\n# Elsewhere: a crash at each phase is docs/resilience-matrix.yaml and docs/cdc-matrix.yaml; an edited mode, key, table, schema or source URL is docs/mode-transition-matrix.yaml.\n# Every pair of a phase and a runner as kill rows is ADR-0042's target and still owed.\n\n"
+        header: "# Sabotage matrix: a deliberate failure, after which a run delivers the source or stops loudly and its named remedy leads there, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `TABLE_ROLES`, `Leaf::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# After every scenario the only acceptable outcomes are (a) exit 0 with the destination equal to the source, graded by the default oracle at the rig's seam, or (b) a refusal that repeats and whose\n# named remedy leads to (a). Exit 0 over wrong data and a refusal nothing leads out of are findings.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an engine meets the condition in its\n# own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n#\n# Row families:\n#   code: rows      every `refusal` and `busy` code of `codes::ALL` is named by a row (tests/offline/scenario_matrix_guard.rs). A test enters through `Rig::refuses_twice_and_walks_out`: refuse, refuse\n#                   again, each remedy the text names, and one wrong remedy, which must refuse or deliver, never exit 0 over wrong data. A refusal other tests already assert but nobody walks is a `gap:`.\n#   corrupt_<what>  damage to what a run reads about itself: the manifest, marker and parts of a complete export, the chunk_run and chunk_task rows and committed parts of an unfinished range run, the\n#                   stored cursor. A `*_resume` row continues the same damage with `rivet run --resume`.\n#   takeaway_<what> a resource taken away while the run is alive. The run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.\n#   beside_<pair>   two processes on one export; each ends with exit 0 or a refusal by its code, and a run then delivers the source.\n#   kill_<runner>   the process killed at each named point of a runner (`RIVET_TEST_PANIC_AT`); in `kill_then_source_*` rows the source moves on before the recovery.\n#   edit_<what>     a config edited between two runs with no reset.\n#   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.\n#   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.\n#   lost_<table>    derived from `TABLE_ROLES`: every row of one state table gone between two runs (tests/scenarios/src/sabotage.rs).\n#   beside_<command>  derived from `Leaf::ALL` for each command no other `beside_*` row walks.\n#   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).\n#\n# Elsewhere: a crash at each phase is docs/resilience-matrix.yaml and docs/cdc-matrix.yaml; an edited mode, key, table, schema or source URL is docs/mode-transition-matrix.yaml.\n# Every pair of a phase and a runner is a `batch_crash_*` row of docs/resilience-matrix.yaml.\n\n"
     };
     CrossConfig => {
         slug: "cross-config",
-        header: "# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.\n# A row per leaf field of the config schema is ADR-0042's target and still owed.\n\n"
+        header: "# Cross-config matrix: a config option or an entry point, and the test that grades it on each engine.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `FIELDS` of tests/scenarios/src/config_field.rs and `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n# `mode:` values are graded by docs/chunking-matrix.yaml (incremental_cursor), docs/cli-flag-matrix.yaml (time_window) and docs/cdc-matrix.yaml; `parallel:` over a MongoDB `_id` by docs/chunking-matrix.yaml; the types a Parquet file holds by docs/type-fidelity-matrix.yaml.\n# A `Struct.property` row is a leaf property of the schema `rivet schema config` prints (tests/scenarios/src/config_field.rs), and names a test that fails when rivet does not read the field; a property without a row is red.\n# The fields only Snowflake, BigQuery or Secret Manager read are held by a config test: it shows that the value reaches the load or the source, not what the cloud does with it.\n\n"
     };
     TypeFidelity => {
         slug: "type-fidelity",
@@ -1693,7 +1693,7 @@ define_scenarios! {
         what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)",
         codes: &[codes::SOURCE_KEYSET_KEY_COARSE],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset/pages.rs",
             test: "a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code",
         }),
     };
@@ -2177,6 +2177,16 @@ define_scenarios! {
             test: "an_s3_profile_beside_env_keys_is_refused",
         }),
     };
+    RemoteEndpointNeedsTheOptIn => {
+        matrix: Destination,
+        id: "remote_endpoint_needs_the_opt_in",
+        what: "a cloud destination whose `endpoint` names a remote host is refused by RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE before any request until the config says `allow_remote_endpoint: true`; then S3, GCS and Azure each get every row over https under a private CA named by `ca_file`, and without the CA nothing is delivered. Neighbour a_plain_http_store_at_a_remote_name_needs_its_own_opt_in: `http://` also needs `allow_plaintext: true`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_destination_credential.rs",
+            test: "a_store_at_a_remote_name_is_written_only_where_the_config_allows_it",
+        }),
+    };
     RangeSplitResumeAfterSourceGrowth => {
         matrix: PoolSplit,
         also: &[Matrix::CliFlag],
@@ -2541,9 +2551,9 @@ define_scenarios! {
         matrix: Chunking,
         also: &[Matrix::CrossConfig],
         id: "keyset_parallel_fanout",
-        what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers.",
+        what: "`chunk_by_key` with `parallel:` (on MongoDB `page_size` with `parallel:`) delivers every key exactly once over several key ranges on at most two connections more than its workers.",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
+        needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_keyset_parallel.rs",
             body: "parallel_keyset_fans_out_and_reads_every_key",
@@ -2568,7 +2578,7 @@ define_scenarios! {
         what: "Offline, over `SqlEngine::ALL`: the range sampler reads by first-row seeks alone and lands on the same boundaries for number and text keys.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset/boundaries.rs",
             test: "every_dialect_samples_by_seeks_to_the_same_boundaries",
         }),
     };
@@ -2608,7 +2618,7 @@ define_scenarios! {
         what: "Offline, over a fake source and every dialect of `SqlEngine::ALL`: every read on the percentile, seek and recut paths carries the run's statement timeout, and 0 changes no boundary.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset/boundaries.rs",
             test: "every_sampler_read_runs_under_the_statement_timeout",
         }),
     };
@@ -3890,7 +3900,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudPostgres => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_postgres",
-        what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture. With RIVET_CDC_SPILL_DIR set the tail spills to disk instead (the *_past_the_memory_cap_* tests).",
+        what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture, when spilling is off (RIVET_CDC_SPILL_DIR=0). Otherwise the tail spills to disk (the *_past_the_memory_cap_* tests).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",
@@ -3910,7 +3920,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudMssql => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_mssql",
-        what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole.",
+        what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole, when spilling is off (RIVET_CDC_SPILL_DIR=0).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mbt.rs",
@@ -7401,7 +7411,7 @@ define_scenarios! {
     TransitionParallelKeysetThenIncrementalSameKey => {
         matrix: ModeTransition,
         id: "parallel_keyset_then_incremental_same_key",
-        what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB the parallel reader stores no position, so `resume` after it is a full pass",
+        what: "MT2 — parallel keyset records the highest range max; incremental on the key continues. On MongoDB `parallel` pages, then `resume`",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7757,7 +7767,7 @@ define_scenarios! {
     TransitionParallelKeysetIncrementalRepointedAtAnotherTable => {
         matrix: ModeTransition,
         id: "parallel_keyset_incremental_repointed_at_another_table",
-        what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB the parallel reader stores no position, so nothing is refused and the other collection is read whole",
+        what: "parallel keyset_incremental anchor repointed in place: refused twice. On MongoDB plain `parallel` pages continue nothing, so nothing is refused and the other collection is read whole",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -8185,9 +8195,9 @@ define_scenarios! {
     ResilienceParallelKeysetCrashRecovery => {
         matrix: Resilience,
         id: "parallel_keyset_crash_recovery",
-        what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint`, a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice.",
+        what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint` (on MongoDB `page_size` with `parallel: 4` and `resume: true`), a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice.",
         codes: &[],
-        needs: CHUNKED,
+        needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_keyset_parallel.rs",
             body: "parallel_keyset_rerun_after_a_range_committed",
@@ -8946,6 +8956,66 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_later_ledger_row_was_lost", stem: "a_stream_load_whose_later_ledger_row_was_lost" }),
     };
+    SabotageLoadIntoTwoServersFull => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__full",
+        what: "one state loads a full export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_full_load_into_two_servers", stem: "a_full_load_into_two_servers" }),
+    };
+    SabotageLoadIntoTwoServersIncremental => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__incremental",
+        what: "one state loads an incremental export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "an_incremental_load_into_two_servers", stem: "an_incremental_load_into_two_servers" }),
+    };
+    SabotageLoadIntoTwoServersResume => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__resume",
+        what: "one state loads a MongoDB `resume: true` export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_second_server.rs", test: "a_resume_load_into_two_servers" }),
+    };
+    SabotageLoadIntoTwoServersCdc => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__cdc",
+        what: "one state loads a change stream into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_stream_load_into_two_servers", stem: "a_stream_load_into_two_servers" }),
+    };
+    SabotageOlderCopyOnAnotherServerFull => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__full",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a full export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_full_load_over_an_older_copy_on_another_server", stem: "a_full_load_over_an_older_copy_on_another_server" }),
+    };
+    SabotageOlderCopyOnAnotherServerIncremental => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of an incremental export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "an_incremental_load_over_an_older_copy_on_another_server", stem: "an_incremental_load_over_an_older_copy_on_another_server" }),
+    };
+    SabotageOlderCopyOnAnotherServerResume => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__resume",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a MongoDB `resume: true` export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::External(External { file: "tests/live/live_load_second_server.rs", test: "a_resume_load_over_an_older_copy_on_another_server" }),
+    };
+    SabotageOlderCopyOnAnotherServerCdc => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__cdc",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a change stream is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_stream_load_over_an_older_copy_on_another_server", stem: "a_stream_load_over_an_older_copy_on_another_server" }),
+    };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,
         id: "refusal_load_target_not_rivets",
@@ -9293,7 +9363,7 @@ define_scenarios! {
     SabotageBesideRunSameInstantParallelReader => {
         matrix: Sabotage,
         id: "beside_run_same_instant_parallel_reader",
-        what: "every part a run declares is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row; each other column is the cell of beside_run_same_instant, whose runs are started together",
+        what: "every part a run declares is named after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the concurrent_full_runs row; each other column is the cell of beside_run_same_instant, whose runs are started together",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "parallel_parts_are_named_after_their_run_mongo" }),
     };

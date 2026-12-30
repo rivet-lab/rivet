@@ -320,7 +320,7 @@ scenarios:
     cell: { test: mongo_cdc_follows_a_failover_to_another_replica_set_member }
 
   - id: cdc_oversized_transaction_bails_loud_postgres
-    what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture. With RIVET_CDC_SPILL_DIR set the tail spills to disk instead (the *_past_the_memory_cap_* tests)."
+    what: "PostgreSQL: a transaction over the per-transaction cap (RIVET_CDC_MAX_TX_ROWS) fails the run naming the cap and that a transaction is buffered whole, never a silent OOM or partial capture, when spilling is off (RIVET_CDC_SPILL_DIR=0). Otherwise the tail spills to disk (the *_past_the_memory_cap_* tests)."
     varies: none
     cell: { test: roast_pg_cdc_oversized_transaction_bails_loud_not_oom }
 
@@ -330,7 +330,7 @@ scenarios:
     cell: { test: roast_mysql_cdc_oversized_transaction_bails_loud_not_oom }
 
   - id: cdc_oversized_transaction_bails_loud_mssql
-    what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole."
+    what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole, when spilling is off (RIVET_CDC_SPILL_DIR=0)."
     varies: none
     cell: { test: roast_mssql_cdc_oversized_transaction_bails_loud_not_oom }
 

@@ -5,6 +5,7 @@ pub(crate) mod checkpoint;
 pub(crate) mod decode;
 pub(crate) mod label;
 pub(crate) mod old_image;
+pub(in crate::source::postgres) mod peek;
 pub(crate) mod routing;
 pub(crate) mod slot;
 pub(crate) mod spill;
@@ -15,7 +16,6 @@ use crate::config::TlsConfig;
 use crate::config::dial::postgres::{POSTGRES, Pg};
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
-use crate::scalar::to_usize;
 use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
@@ -30,13 +30,16 @@ use crate::source::postgres::cdc::label::{
 use crate::source::postgres::cdc::old_image::{
     OldImage, no_old_key_warning, old_image, row_image_verdict,
 };
+use crate::source::postgres::cdc::peek::{Peek, Step, take_rows};
 use crate::source::postgres::cdc::routing::{
     Probe, RoutingVerdict, classify_routing, is_a_foreign_twin, refuse_grants_moved_since_resolved,
     relations_of, routes, search_path_schemas, table_probe_refusal, truncate_refusal_message,
     truncate_targets, unmet_labels,
 };
 use crate::source::postgres::cdc::slot::{CatalogRows, slot_created_warning};
-use crate::source::postgres::cdc::spill::{decode_wire_row, encode_wire_row, wire_budget};
+use crate::source::postgres::cdc::spill::{
+    decode_wire_row, encode_wire_row, wire_budget, wire_text,
+};
 use crate::source::postgres::cdc::types::{
     Domains, TypeKnowledge, absorb_types, current_columns_wanted, load_domains, read_column_types,
     read_named_types, read_reached_types, read_untouched_base, settle_types, unreached_labels,
@@ -72,7 +75,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         repeats: " Expect this line once per peek until the sink acks past the commit: a \
                   slot peek does not consume, so an un-acked transaction is re-read (and \
                   re-spilled) on the next pass.",
-        head: (usize::MAX, usize::MAX),
+        head: crate::source::cdc::PORTION,
     };
 
 /// Polls a logical slot and yields canonical changes.
@@ -86,9 +89,11 @@ pub(crate) struct PgChangeStream {
     /// What decodes a cell of a text slot.
     cells: TextCells,
     /// Directory for an oversized transaction's spill, or `None` when the run has nowhere it knows is sized for it.
-    spill_dir: Option<std::path::PathBuf>,
+    pub(super) spill_dir: Option<std::path::PathBuf>,
+    /// The peek of a text slot in hand, and its transaction still open.
+    peek: Option<(Peek<String>, TxBuffer)>,
     /// The committed changes still being handed out.
-    held: Committed,
+    pub(super) held: Committed,
     /// A TRUNCATE of a captured table, seen but NOT yet raised.
     truncated: Option<String>,
 }
@@ -411,30 +416,38 @@ impl PgChangeStream {
                 retyped: Default::default(),
             },
             spill_dir: spill_dir.map(std::path::Path::to_path_buf),
+            peek: None,
             held: Committed::default(),
             truncated: None,
         })
     }
 
     /// The next batch of the slot's text lines, read without consuming them.
-    fn peek_text_batch(&mut self) -> Result<Vec<postgres::Row>> {
+    fn peek_text(&mut self) -> Result<(Peek<String>, TxBuffer)> {
         self.cells.written = None;
         self.cells.asked.clear();
         self.cells.types.domains.proven.clear();
         self.cells.retyped.next_batch();
         self.forget_user_types();
+        self.window.moved = false;
+        let (slot, dir) = (&self.slot, self.spill_dir.clone());
         let rows = read_pinned_text(&mut self.client, |c| {
-            c.query(
+            let params: [&(dyn postgres::types::ToSql + Sync); 2] = [&slot.name, &slot.batch_limit];
+            let rows = c.query_raw(
                 "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
-                &[&self.slot.name, &self.slot.batch_limit],
-            )
+                params,
+            )?;
+            take_rows(rows, dir, |r| r.get::<_, &str>(1).as_bytes())
         })
-        .pg()?;
+        .pg()??;
         self.refuse_grants_moved()?;
-        Ok(rows)
+        Ok((
+            Peek::of(rows, self.slot.batch_limit, self.window.frontier),
+            TxBuffer::new(&TX_TERMS, self.spill_dir.clone()),
+        ))
     }
 
-    /// Peek **one bounded batch** into `held` **without consuming it** (`pg_logical_slot_peek_changes(slot, NULL, batch_limit)`).
+    /// Take committed changes into `held`, a portion of **one bounded peek** at a time and **without consuming it** (`pg_logical_slot_peek_changes(slot, NULL, batch_limit)`).
     fn fill(&mut self) -> Result<()> {
         if let Some(why) = self.truncated.take() {
             return Err(crate::source::cdc::checkpoint_identity::truncated(why));
@@ -446,100 +459,134 @@ impl PgChangeStream {
             self.wire = Some(Wire::Pgoutput(reader));
             return filled;
         }
-        let rows = self.peek_text_batch()?;
-        let n_rows = rows.len();
-        let mut tx = TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
-        let mut stopped_to_spool = false;
-        let mut yielded_any = false;
-        let mut rows = rows.into_iter();
-        while let Some(r) = rows.next() {
-            let lsn: String = r.get(0);
-            let data: String = r.get(1);
-            if data.starts_with("COMMIT") {
-                let commit_lsn = parse_lsn(&lsn).unwrap_or(0);
-                match tx_disposition(commit_lsn, self.window.frontier, self.window.bound) {
-                    TxDisposition::Yield => {
-                        let commit = Position::new(json!({ "lsn": lsn }));
-                        let (head, tail) = tx.close_transaction(&commit, &lsn)?;
-                        let head = seeded!(
-                            "committed-every-event",
-                            crate::source::postgres::cdc::window::every_event_committed(head),
-                            head
-                        );
-                        yielded_any = true;
-                        if self.hand_out(commit_lsn, lsn, head, tail) {
-                            stopped_to_spool = true;
-                            break;
-                        }
-                    }
-                    TxDisposition::AlreadyYielded => tx.clear(),
-                    TxDisposition::PastBound => {
-                        tx.clear();
-                        self.window.exhausted = true;
-                        break;
-                    }
-                }
-            } else if self
-                .window
-                .barrier
-                .as_deref()
-                .is_some_and(|n| is_barrier_line(&data, n))
-            {
-                tx.clear();
-                self.window.exhausted = true;
-                break;
-            } else if is_standalone_message(&data) {
-                if past_the_bound(&lsn, self.window.bound) {
-                    self.window.exhausted = true;
-                    break;
-                }
-                self.window.frontier_text = seeded!(
-                    "message-only-window-ends-the-drain",
-                    self.window.frontier_text.take(),
-                    Some(later_lsn(self.window.frontier_text.take(), lsn))
-                );
-            } else if data.starts_with("BEGIN") {
-                tx.clear();
-            } else if let Some((schema, table)) = truncate_targets(&data)
-                .into_iter()
-                .find(|(sc, tb)| self.scope.routes(sc, tb))
-            {
-                let past = rows
-                    .find(|r| r.get::<_, &str>(1).starts_with("COMMIT"))
-                    .map_or(lsn, |r| r.get(0));
-                let why = truncate_refusal_message(&self.slot.name, &past, &schema, &table);
-                self.stop_at_a_truncate(why, yielded_any)?;
-                break;
-            } else if let Some(ev) = self.parse(&lsn, &data, rows.as_slice())? {
-                if is_a_foreign_twin(
-                    &self.scope.tables,
-                    &self.scope.bare_schema,
-                    &ev.schema,
-                    &ev.table,
-                ) {
-                    continue;
-                }
-                if self.scope.readable.is_some() {
-                    tx.push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
-                } else {
-                    tx.push(ev, |_| encode_wire_row(&lsn, &data), &lsn)?;
+        let (mut peek, mut tx) = match self.peek.take() {
+            Some(held) => held,
+            None => self.peek_text()?,
+        };
+        while !peek.is_over() {
+            if peek.portion.is_empty() {
+                let rows = peek.next_rows(|_, data| wire_text(data))?;
+                peek.refill(rows)?;
+            }
+            while let Some((lsn, data)) = peek.portion.pop_front() {
+                match self.take_line(&mut peek, &mut tx, lsn, &data)? {
+                    Step::Next => {}
+                    Step::HandOut => break,
+                    Step::Stop => return Ok(()),
                 }
             }
+            if !self.held.is_empty() && !peek.is_over() {
+                self.peek = Some((peek, tx));
+                return Ok(());
+            }
         }
-        if !stopped_to_spool && (n_rows < to_usize(self.slot.batch_limit) || !yielded_any) {
-            self.window.exhausted = true;
+        if !peek.full || self.window.frontier == peek.before {
+            self.window.exhausted = !self.window.moved;
         }
         Ok(())
     }
 
-    /// Take the transaction committed at `lsn` to be handed out; whether its tail is on disk, which ends the batch.
+    /// Take one line of a text slot: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
+    fn take_line(
+        &mut self,
+        peek: &mut Peek<String>,
+        tx: &mut TxBuffer,
+        lsn: String,
+        data: &str,
+    ) -> Result<Step> {
+        if data.starts_with("COMMIT") {
+            return self.take_commit(tx, lsn);
+        }
+        if self
+            .window
+            .barrier
+            .as_deref()
+            .is_some_and(|n| is_barrier_line(data, n))
+        {
+            tx.clear();
+            self.window.exhausted = true;
+            return Ok(Step::Stop);
+        }
+        if is_standalone_message(data) {
+            if past_the_bound(&lsn, self.window.bound) {
+                self.window.exhausted = true;
+                return Ok(Step::Stop);
+            }
+            self.window.frontier_text = seeded!(
+                "message-only-window-ends-the-drain",
+                self.window.frontier_text.take(),
+                Some(later_lsn(self.window.frontier_text.take(), lsn))
+            );
+            return Ok(Step::Next);
+        }
+        if data.starts_with("BEGIN") {
+            tx.clear();
+            return Ok(Step::Next);
+        }
+        if let Some((schema, table)) = truncate_targets(data)
+            .into_iter()
+            .find(|(sc, tb)| self.scope.routes(sc, tb))
+        {
+            let past = peek
+                .commit_ahead(wire_text, |line| line.starts_with("COMMIT"))?
+                .unwrap_or(lsn);
+            let why = truncate_refusal_message(&self.slot.name, &past, &schema, &table);
+            self.stop_at_a_truncate(why, self.window.frontier != peek.before)?;
+            return Ok(Step::Stop);
+        }
+        let Some(ev) = self.parse(&lsn, data, peek.portion.make_contiguous())? else {
+            return Ok(Step::Next);
+        };
+        if is_a_foreign_twin(
+            &self.scope.tables,
+            &self.scope.bare_schema,
+            &ev.schema,
+            &ev.table,
+        ) {
+            return Ok(Step::Next);
+        }
+        if self.scope.readable.is_some() {
+            tx.push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
+        } else {
+            tx.push(ev, |_| encode_wire_row(&lsn, data.as_bytes()), &lsn)?;
+        }
+        Ok(Step::Next)
+    }
+
+    /// Close the open transaction of a text slot at its COMMIT, and hold it to be handed out when it is a new one.
+    fn take_commit(&mut self, tx: &mut TxBuffer, lsn: String) -> Result<Step> {
+        let commit_lsn = parse_lsn(&lsn).unwrap_or(0);
+        match tx_disposition(commit_lsn, self.window.frontier, self.window.bound) {
+            TxDisposition::Yield => {
+                let commit = Position::new(json!({ "lsn": lsn }));
+                let (head, tail) = tx.close_transaction(&commit, &lsn)?;
+                let head = seeded!(
+                    "committed-every-event",
+                    crate::source::postgres::cdc::window::every_event_committed(head),
+                    head
+                );
+                Ok(self.hand_out(commit_lsn, lsn, head, tail))
+            }
+            TxDisposition::AlreadyYielded => {
+                tx.clear();
+                Ok(Step::Next)
+            }
+            TxDisposition::PastBound => {
+                tx.clear();
+                self.window.exhausted = true;
+                Ok(Step::Stop)
+            }
+        }
+    }
+
+    /// Hold the transaction committed at `lsn` to be handed out; one with a tail on disk goes before anything after it is read.
     pub(super) fn hand_out(
         &mut self,
         commit_lsn: u64,
         lsn: String,
         head: Vec<ChangeEvent>,
         tail: Option<SpooledTail>,
-    ) -> bool {
+    ) -> Step {
         let spilled = tail.is_some();
         let window = &mut self.window;
         window.owed_through =
@@ -547,7 +594,7 @@ impl PgChangeStream {
         window.frontier = commit_lsn;
         window.frontier_text = Some(lsn);
         self.held.hold(head, tail);
-        spilled
+        if spilled { Step::HandOut } else { Step::Next }
     }
 
     /// End the drain at a TRUNCATE of a captured table: refused at once, or on the next pass when changes before it were `yielded`.
@@ -580,7 +627,7 @@ impl PgChangeStream {
         &mut self,
         lsn: &str,
         data: &str,
-        ahead: &[postgres::Row],
+        ahead: &[(String, String)],
     ) -> Result<Option<ChangeEvent>> {
         let Some(mut line) = td_line::tokenize(data) else {
             return Ok(None);
@@ -618,7 +665,7 @@ impl PgChangeStream {
     fn bring_up(
         &mut self,
         line: &mut td_line::Line<'_>,
-        ahead: &[postgres::Row],
+        ahead: &[(String, String)],
     ) -> Result<retyped_text::Refused> {
         let (schema, table) = split_qualified_ident(line.relations);
         if !self.scope.routes(&schema, &table)
@@ -826,6 +873,7 @@ impl PgChangeStream {
             )
             .pg()?;
         self.window.exhausted = false;
+        self.window.moved = true;
         Ok(())
     }
 }
@@ -870,6 +918,10 @@ impl ChangeStream for PgChangeStream {
 
     fn engine(&self) -> crate::config::SourceType {
         crate::config::SourceType::Postgres
+    }
+
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+        None
     }
 
     fn readable_columns(&self, configured: &str) -> Option<ReadableColumns> {
@@ -931,10 +983,12 @@ mod live_types;
 
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+pub(super) use test_support::{peek_of, stream_on};
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::tx_buffer::{Committed, TxBuffer};
+    use crate::source::cdc::tx_buffer::TxBuffer;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{
         ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, Position, PriorRun,
@@ -942,15 +996,15 @@ mod tests {
     };
     use crate::source::postgres::cdc::cell::map_pg_value;
     use crate::source::postgres::cdc::decode::parse_test_decoding;
+    use crate::source::postgres::cdc::peek::Step;
     use crate::source::postgres::cdc::routing::truncate_targets;
     use crate::source::postgres::cdc::slot::{SlotPlugin, slot_plugin_on};
-    use crate::source::postgres::cdc::test_support::{CONN, column, tokenized};
+    use crate::source::postgres::cdc::test_support::{CONN, column, peek_of, stream_on, tokenized};
     use crate::source::postgres::cdc::types::{Domains, FIRST_USER_OID, read_column_types};
     use crate::source::postgres::cdc::window::Window;
     use crate::source::postgres::cdc::{
-        PG_CDC_HINT, PgChangeStream, Scope, SlotReads, TX_TERMS, TextCells, server_refusal,
+        PG_CDC_HINT, PgChangeStream, Scope, TX_TERMS, server_refusal,
     };
-    use crate::source::postgres::pgoutput_stream::Wire;
     use crate::source::postgres::table_names::TableNames;
     use crate::source::postgres::{cdc, column_grants, publication};
     use postgres::{Client, NoTls};
@@ -1209,25 +1263,6 @@ mod tests {
         );
     }
 
-    /// A stream over `client` on a slot it never opened.
-    fn stream_on(client: Client) -> PgChangeStream {
-        PgChangeStream {
-            client,
-            wire: Some(Wire::TestDecoding),
-            slot: SlotReads {
-                name: "s".into(),
-                checkpoint: None,
-                batch_limit: 10,
-            },
-            scope: Scope::default(),
-            window: Window::default(),
-            cells: TextCells::default(),
-            spill_dir: None,
-            held: Committed::default(),
-            truncated: None,
-        }
-    }
-
     #[test]
     fn the_open_sends_no_statement_before_its_first_read() {
         use crate::connect::postgres::wire_recorder::{recording_server, sent};
@@ -1333,6 +1368,70 @@ mod tests {
         }
     }
 
+    /// The `first` lines, then more than a portion of lines that end in an empty commit at 0/20.
+    fn two_portions(first: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+        let line = |(lsn, text): &(&str, &str)| (lsn.to_string(), text.as_bytes().to_vec());
+        let filler = [("0/20", "BEGIN 8")].into_iter().cycle();
+        let mut rows: Vec<_> = first.iter().map(line).collect();
+        rows.extend(filler.take(crate::source::cdc::PORTION.0).map(|r| line(&r)));
+        rows.push(line(&("0/20", "COMMIT 8")));
+        rows
+    }
+
+    /// Changes in hand are handed out before the next portion of the peek is read, and the peek goes on where it stood.
+    #[test]
+    fn a_peek_is_read_on_only_after_its_changes_were_handed_out() {
+        let insert = "table public.t: INSERT: id[integer]:1";
+        let (mut stream, _queries) = one_row_stream(10);
+        let first = [("0/10", "BEGIN 7"), ("0/10", insert), ("0/10", "COMMIT 7")];
+        let peek = peek_of(two_portions(&first), 10, 0);
+        stream.peek = Some((peek, TxBuffer::new(&TX_TERMS, None)));
+        stream.fill().unwrap();
+        assert_eq!(
+            (stream.window.frontier, stream.peek.is_some()),
+            (0x10, true)
+        );
+        assert!(
+            stream
+                .next_held()
+                .expect("a held change")
+                .unwrap()
+                .committed
+        );
+        stream.fill().unwrap();
+        assert_eq!(
+            (stream.window.frontier, stream.peek.is_none()),
+            (0x20, true)
+        );
+    }
+
+    /// A TRUNCATE with nothing before it refuses at once; behind a commit it waits until that commit is handed out.
+    #[test]
+    fn a_truncate_waits_only_for_the_commits_before_it() {
+        for (frontier, waits) in [(0x10, false), (0, true)] {
+            let (mut stream, _queries) = one_row_stream(10);
+            stream.scope.tables = vec!["public.t".into()];
+            let rows = [
+                ("0/10", "BEGIN 7"),
+                ("0/10", "COMMIT 7"),
+                ("0/18", "BEGIN 8"),
+                ("0/18", "table public.t: TRUNCATE: (no-flags)"),
+                ("0/20", "COMMIT 8"),
+            ];
+            let rows = rows.map(|(lsn, text)| (lsn.to_string(), text.as_bytes().to_vec()));
+            let peek = peek_of(rows.to_vec(), 10, frontier);
+            stream.window.frontier = frontier;
+            stream.peek = Some((peek, TxBuffer::new(&TX_TERMS, None)));
+            let filled = stream.fill();
+            assert_eq!(filled.is_ok(), waits, "after {frontier:#x}");
+            let why = match filled {
+                Ok(()) => stream.fill().unwrap_err(),
+                Err(why) => why,
+            };
+            assert!(format!("{why:#}").contains("0/20"), "{why:#}");
+        }
+    }
+
     /// The changes in hand are handed out before the stream ends, and a drain that ended reads no further batch.
     #[test]
     fn a_stream_hands_out_what_it_holds_and_ends_without_another_read() {
@@ -1370,7 +1469,8 @@ mod tests {
                 tx.push(inserted(id), encode_event, &"0/10").unwrap();
             }
             let (head, tail) = tx.close_transaction(&at, &"0/10").unwrap();
-            assert_eq!(stream.hand_out(0x10, "0/10".into(), head, tail), spilled);
+            let step = stream.hand_out(0x10, "0/10".into(), head, tail);
+            assert_eq!(matches!(step, Step::HandOut), spilled);
             let ids: Vec<_> = std::iter::from_fn(|| stream.next_held())
                 .map(|c| c.unwrap().after)
                 .collect();

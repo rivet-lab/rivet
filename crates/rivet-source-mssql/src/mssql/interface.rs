@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mssql::cdc;
 use crate::mssql::cdc::MSSQL_CDC_HINT;
@@ -15,11 +15,11 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
-    resumes_from, spill_dir_for, with_setup_hint,
+    resumes_from, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    UnresolvedCapture, no_key_ranges,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
+    UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -56,13 +56,12 @@ impl EngineInterface for MssqlEngine {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         declared: &HashMap<String, Vec<String>>,
         capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        column_grants::resolve_grants(url, tls, tables, capture_instance, declared)
+        column_grants::resolve_grants(source, tables, capture_instance, declared)
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -71,15 +70,14 @@ impl EngineInterface for MssqlEngine {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         _drain: DrainMode,
         capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
         match capture_instance {
-            Some(ci) => cdc::refuse_unmet_prerequisites(url, ci, tables, tls, columns_from_grants),
+            Some(ci) => cdc::refuse_unmet_prerequisites(source, ci, tables, columns_from_grants),
             None => Ok(()),
         }
     }
@@ -87,10 +85,9 @@ impl EngineInterface for MssqlEngine {
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mssql, anchor.checkpoint, anchor.prior, |ckpt| {
             cdc::pin_checkpoint_at_max_lsn(
-                anchor.url,
+                anchor.source,
                 anchor.capture_instance.unwrap_or_default(),
                 ckpt,
-                anchor.tls,
             )
         })
     }
@@ -101,7 +98,7 @@ impl EngineInterface for MssqlEngine {
         };
         let position = resumes_from(SourceType::Mssql, ckpt, at.prior)?;
         let resume = cdc::resume_from_checkpoint(position.as_ref(), &ckpt.display().to_string())?;
-        cdc::refuse_a_lost_position(at.url, ci, resume, at.tls)
+        cdc::refuse_a_lost_position(at.source, ci, resume)
     }
 
     fn logged_alters(
@@ -122,7 +119,7 @@ impl EngineInterface for MssqlEngine {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
@@ -142,14 +139,13 @@ impl EngineInterface for MssqlEngine {
         };
         Ok(Box::new(
             cdc::MssqlChangeStream::from_url(
-                url,
+                source,
                 ci,
                 resume,
-                cfg.tls.as_ref(),
                 peek,
                 cfg.drain,
                 &opts.configured_tables,
-                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir),
                 opts.resolved_grants.clone(),
             )
             .map(|s| s.reading_declared_text(opts.declared_text.clone()))
@@ -167,14 +163,13 @@ impl EngineInterface for MssqlEngine {
 
     fn cdc_baseline_reads(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         export: &str,
         tables: &[String],
         capture_instance: Option<&str>,
     ) -> Result<HashMap<String, String>> {
         match capture_instance {
-            Some(ci) => cdc::capture_instance_reads(url, tls, export, tables, ci),
+            Some(ci) => cdc::capture_instance_reads(source, export, tables, ci),
             None => Ok(HashMap::new()),
         }
     }
@@ -201,17 +196,6 @@ impl EngineInterface for MssqlEngine {
         _collection: &str,
     ) -> Result<Option<String>> {
         Ok(None)
-    }
-
-    fn split_key_ranges(
-        &self,
-        _url: &str,
-        _source: &SourceConfig,
-        _collection: &str,
-        _incarnation: Option<&str>,
-        _parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        Err(no_key_ranges(SourceType::Mssql))
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
@@ -262,9 +246,9 @@ mod load_probe_tests {
                 .readable_columns("sqlserver://u:p@127.0.0.1:1/app", None, &["t".to_string()])
                 .is_err()
         );
-        assert!(matches!(
-            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t"),
-            Some(Err(_))
-        ));
+        let relation =
+            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t");
+        let why = relation.unwrap().err().unwrap().why;
+        assert!(why.starts_with("could not read cdc.change_tables"), "{why}");
     }
 }

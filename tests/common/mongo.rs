@@ -691,3 +691,35 @@ impl MongoTest {
         self.delete_one(name, (round * 13) % SHARD_DOCS + 1);
     }
 }
+
+/// A document with a value of every BSON type, the numbers at their edges.
+pub fn document_of_every_bson_type(id: i64) -> Document {
+    use mongodb::bson::spec::BinarySubtype;
+    use mongodb::bson::{
+        Binary, DateTime, JavaScriptCodeWithScope, Regex, Timestamp, oid::ObjectId,
+    };
+    let decimals = ["1E+3", "0.10", "-1.5E-6143", "NaN", "Infinity"];
+    let decimals = decimals.map(|d| Bson::Decimal128(d.parse().expect("a Decimal128")));
+    let dates = [-62_135_596_800_000, -1, 0, 1_709_209_815_123, i64::MAX];
+    doc! {
+        "_id": id,
+        "oid": ObjectId::new(),
+        "flag": true,
+        "doubles": [0.1 + 0.2, -0.0, 5.0, 1e300, 5e-324, -4.524_553_524_882_604e-32],
+        "specials": [f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+        "ints": [i32::MIN, 0, i32::MAX],
+        "longs": [i64::MIN, 0_i64, 9_007_199_254_740_993_i64, i64::MAX],
+        "decimals": decimals.to_vec(),
+        "dates": dates.map(DateTime::from_millis).to_vec(),
+        "texts": ["", "a\"\\\u{0}\u{1F600}\u{2028}", "$date"],
+        "others": [Bson::Null, Bson::Undefined, Bson::MinKey, Bson::MaxKey],
+        "raw": Binary { subtype: BinarySubtype::Uuid, bytes: vec![9; 16] },
+        "regex": Regex { pattern: "a/b".into(), options: "xi".into() },
+        "code": Bson::JavaScriptCode("f()".into()),
+        "scoped": JavaScriptCodeWithScope { code: "g()".into(), scope: doc! { "n": 5_i64 } },
+        "symbol": Bson::Symbol("s".into()),
+        "at": Timestamp { time: u32::MAX, increment: 1 },
+        "nested": { "deep": [{ "n": 1_i64 }, []] },
+        "ref": { "$ref": "users", "$id": 5_i64 },
+    }
+}

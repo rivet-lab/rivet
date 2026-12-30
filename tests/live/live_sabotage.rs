@@ -1075,13 +1075,13 @@ fn cursor_of_another_type(engine: SqlEngine) {
 // takeaway_* and beside_*: a live run of each shape, met mid-export
 
 /// Rows of a table a slowed run reads for about three seconds.
-const LIVE_ROWS: i64 = 200;
+pub(crate) const LIVE_ROWS: i64 = 200;
 /// Documents of a MongoDB collection whose export stays alive long enough to be met.
 const MONGO_LIVE: i64 = 300_000;
 
 /// The batch shapes a live run is met in.
 #[derive(Clone, Copy, PartialEq)]
-enum Shape {
+pub(crate) enum Shape {
     Full,
     Incremental,
     Range,
@@ -1159,7 +1159,11 @@ pub(crate) fn stopped_mid_run(rig: Rig, also: &[Leftover]) -> Rig {
 }
 
 /// An export of a fresh `LIVE_ROWS`-row table in `shape`: the table, the rig and the drop guard.
-fn shaped(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn std::any::Any>) {
+pub(crate) fn shaped(
+    engine: SqlEngine,
+    tag: &str,
+    shape: Shape,
+) -> (String, Rig, Box<dyn std::any::Any>) {
     engine.alive();
     let (table, guard) = engine.range_table(tag);
     engine.insert(&table, 1..=LIVE_ROWS, 180, Some(10));
@@ -1171,7 +1175,11 @@ fn shaped(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn s
 }
 
 /// [`shaped`], slowed so its run can be met, and declared as a run a cell stops mid-export.
-fn live(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn std::any::Any>) {
+pub(crate) fn live(
+    engine: SqlEngine,
+    tag: &str,
+    shape: Shape,
+) -> (String, Rig, Box<dyn std::any::Any>) {
     let (table, rig, guard) = shaped(engine, tag, shape);
     let anchor: &[Leftover] = match shape {
         Shape::KeysetCheckpoint => &[Leftover::ResumePoint],
@@ -1187,7 +1195,7 @@ fn live(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn std
 }
 
 /// A resumable export of `MONGO_LIVE` documents of a fresh database on the standalone MongoDB.
-fn mongo_live(tag: &str) -> (Rig, MongoTest, MongoDbGuard) {
+pub(crate) fn mongo_live(tag: &str) -> (Rig, MongoTest, MongoDbGuard) {
     mongo_live_leaving(tag, &[])
 }
 
@@ -1213,7 +1221,7 @@ fn mongo_live_of(tag: &str, also: &[Leftover], docs: i64) -> (Rig, MongoTest, Mo
 }
 
 /// With the resource back, a plain run delivers the source and the export validates.
-fn recovers(rig: &Rig, envs: &[(&str, &str)]) {
+pub(crate) fn recovers(rig: &Rig, envs: &[(&str, &str)]) {
     ok(rig.run_with_envs(envs));
     ok(rig.cli_env(&["validate"], envs));
 }
@@ -1281,7 +1289,7 @@ fn destination_read_only_mongo() {
 }
 
 /// Whether this pass grades the shared Postgres state, where a cell on the SQLite state's own files (`what`) records a skip.
-fn not_sqlite_state(what: &str) -> bool {
+pub(crate) fn not_sqlite_state(what: &str) -> bool {
     let shared = state_url_under_test().is_some();
     if shared {
         skip_live(&format!(
@@ -1667,7 +1675,7 @@ fn runs_at_one_instant(engine: SqlEngine, shape: Shape) {
         );
         assert!(
             odd.is_empty(),
-            "round {round}: a part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, these are not: {odd:?}"
+            "round {round}: a part is named after the run that declares it, these are not: {odd:?}"
         );
         if round + 1 == ROUNDS {
             recovers(&rig, &[]);
@@ -1675,7 +1683,7 @@ fn runs_at_one_instant(engine: SqlEngine, shape: Shape) {
     }
 }
 
-/// One run of the MongoDB parallel reader, whose worker parts carry the single runner's stamp: every part is named after its run (two `full` runs started together are the concurrent_full_runs row).
+/// One parallel MongoDB run: every part is named after its run.
 fn parallel_parts_named_by_their_run_mongo() {
     let (rig, _guard) = mongo_rig("sab_name");
     let rig = rig.mongo("page_size: 10").export_line("parallel: 2");
@@ -1687,7 +1695,7 @@ fn parallel_parts_named_by_their_run_mongo() {
     let odd = rig.parts_not_named_by_their_run();
     assert!(
         odd.is_empty(),
-        "a part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, these are not: {odd:?}"
+        "a part is named after the run that declares it, these are not: {odd:?}"
     );
 }
 
@@ -1808,7 +1816,7 @@ fn repair_beside_a_live_run(engine: SqlEngine) {
 // kill_*: the process killed at a named point of each runner
 
 /// Crash `rig`'s run at `point` (a fault hook of crates/rivet-core/src/test_hook.rs: a panic, or a hard exit of a parallel worker).
-fn crashed_at(rig: &Rig, point: &str) {
+pub(crate) fn crashed_at(rig: &Rig, point: &str) {
     let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", point);
     assert!(
         matches!(crash.status.code(), Some(101 | 70)),
@@ -2401,10 +2409,10 @@ fn walks_out_of_a_cursor_destination_mismatch(
 }
 
 /// An export of the source `kind` that continues from its stored progress: its rig over ids `1..=N`, its source URL, how its source grows by ids, and its drop guard; MongoDB's is a `resume: true` export, which continues from a stored `_id`.
-struct Continuing {
-    rig: Rig,
+pub(crate) struct Continuing {
+    pub(crate) rig: Rig,
     url: String,
-    grow: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
+    pub(crate) grow: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
     /// Deletes the rows of these ids.
     cut: Box<dyn Fn(std::ops::RangeInclusive<i64>)>,
     _guard: Box<dyn std::any::Any>,
@@ -2419,7 +2427,7 @@ fn cut(engine: SqlEngine, table: &str, ids: std::ops::RangeInclusive<i64>) {
 }
 
 /// [`Continuing`] of the source `kind` under `tag`.
-fn continuing(kind: SourceType, tag: &str) -> Continuing {
+pub(crate) fn continuing(kind: SourceType, tag: &str) -> Continuing {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             let (table, guard) = seeded(engine, tag);
@@ -2726,7 +2734,7 @@ fn accepts_the_newest_row_left(
 }
 
 /// The state database file of `rig`.
-fn state_file(rig: &Rig) -> std::path::PathBuf {
+pub(crate) fn state_file(rig: &Rig) -> std::path::PathBuf {
     rig.config_path().with_file_name(".rivet_state.db")
 }
 

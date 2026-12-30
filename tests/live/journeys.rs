@@ -401,6 +401,7 @@ impl Walker {
             }
             Slot::Checkpoint => self.beside("stream.ckpt").display().to_string(),
             Slot::CaptureInstance => format!("dbo_{}", self.tables[0]),
+            Slot::Server => CLICKHOUSE_HTTP_URL.get().to_string(),
             Slot::Out => self.beside("asked-for").display().to_string(),
         }
     }
@@ -749,6 +750,10 @@ impl Walker {
                 self.says(&said, &["nothing to repair".to_string()]);
             }
             Leaf::StateMoveSlot => self.kept_its_parts(parts.as_ref()),
+            Leaf::StateMoveTarget => {
+                self.kept_its_parts(parts.as_ref());
+                self.says(&said, &["its loads are now recorded for".to_string()]);
+            }
             Leaf::StateVacuum => reads_only(),
             Leaf::StateCopy => {
                 reads_only();

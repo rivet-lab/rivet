@@ -1214,6 +1214,10 @@ impl crate::Source for MysqlSource {
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
+    fn key_sampler(&mut self) -> Option<&mut dyn crate::source::KeySampler> {
+        None
+    }
+
     fn renew(&mut self, _ask: bool) -> bool {
         self.limit_statements(crate::tuning::StatementLimits::default())
             .is_ok()

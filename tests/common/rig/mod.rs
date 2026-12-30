@@ -77,6 +77,11 @@ enum CloudDest {
         bucket: String,
         prefix: String,
     },
+    /// The fields of the destination as the cell writes them, its prefix aside.
+    Written {
+        fields: String,
+        prefix: String,
+    },
 }
 
 pub struct Rig {
@@ -85,6 +90,8 @@ pub struct Rig {
     name: String,
     tables: Vec<String>,
     query: Option<String>,
+    /// The file the export reads its SQL from, in place of `query`. See [`Rig::query_file`].
+    query_file: Option<String>,
     source_lines: Vec<String>,
     mode: String,
     format: &'static str,
@@ -98,6 +105,8 @@ pub struct Rig {
     /// When set, the source declares `url_env: <name>` INSTEAD of an inline
     /// `url:`. See [`Rig::source_url_env`].
     url_env: Option<String>,
+    /// The connection written as fields (`host:`, `user:`), in place of any URL. See [`Rig::source_fields`].
+    source_fields: Option<String>,
     /// When set, the source declares `url_file: <path>` as written. See [`Rig::source_url_file`].
     url_file: Option<String>,
     /// Additional exports rendered after the primary one. See [`Rig::also_export`].
@@ -118,6 +127,8 @@ pub struct Rig {
     cloud_dest: Option<CloudDest>,
     /// Render the cloud prefix as `<prefix>/<export>` with no trailing slash (see `Rig::dest_prefix_unslashed`).
     dest_prefix_unslashed: bool,
+    /// Further keys of the cloud `destination:` block, as YAML flow entries (see [`Rig::dest_settings`]).
+    dest_settings: String,
     /// `destination: { type: stdout }` — for dispatch tests whose subject is
     /// the stdout destination itself. See [`Rig::dest_stdout`].
     dest_stdout: bool,
@@ -203,6 +214,7 @@ impl Rig {
             name: process_unique(table),
             tables: vec![table.to_string()],
             query: None,
+            query_file: None,
             source_lines: Vec::new(),
             mode: "full".to_string(),
             format: "parquet",
@@ -211,6 +223,7 @@ impl Rig {
             dest_override: None,
             dest_precreate: true,
             url_env: None,
+            source_fields: None,
             url_file: None,
             extra_exports: Vec::new(),
             oracle_container_dir: None,
@@ -234,6 +247,7 @@ impl Rig {
             top_lines: Vec::new(),
             cloud_dest: None,
             dest_prefix_unslashed: false,
+            dest_settings: String::new(),
             materialized_copies: std::cell::RefCell::new(Vec::new()),
             past_renders: std::cell::RefCell::new(Vec::new()),
             dir: std::sync::Arc::new(tempfile::tempdir().expect("rig tempdir")),
@@ -356,6 +370,17 @@ impl Rig {
         self
     }
 
+    /// Take the `cdc:` block out of the export and return its lines, for a stage of another mode; `Rig::cdc` puts a line back.
+    pub fn take_cdc_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.cdc_lines)
+    }
+
+    /// The source without its `mongo:` options.
+    pub fn without_mongo_options(mut self) -> Self {
+        self.source_lines.retain(|l| !l.starts_with("mongo:"));
+        self
+    }
+
     /// Switch to another mode and export lines, keeping this rig's config dir and state DB.
     pub fn restage(mut self, mode: &str, lines: &[&str]) -> Self {
         self.mode = mode.to_string();
@@ -385,6 +410,12 @@ impl Rig {
     /// Query-based export (replaces the `table:` shortcut in the render).
     pub fn query(mut self, sql: &str) -> Self {
         self.query = Some(sql.to_string());
+        self
+    }
+
+    /// Query-based export whose SQL is in the file `path`, spelled as written.
+    pub fn query_file(mut self, path: &str) -> Self {
+        self.query_file = Some(path.to_string());
         self
     }
 
@@ -490,6 +521,12 @@ impl Rig {
     pub fn dest_stdout(mut self) -> Self {
         self.dest_stdout = true;
         self.dest_precreate = false;
+        self
+    }
+
+    /// Add `settings` (YAML flow entries, `key: value, ...`) to the cloud `destination:` block.
+    pub fn dest_settings(mut self, settings: &str) -> Self {
+        self.dest_settings = format!(", {settings}");
         self
     }
 
@@ -709,6 +746,21 @@ impl Rig {
     /// shape, which is why `live_plan_apply.rs` had its own config builder.
     pub fn source_url_env(mut self, var: &str) -> Self {
         self.url_env = Some(var.to_string());
+        self
+    }
+
+    /// Declare the connection by its fields (`host: h, user: u`) instead of a URL.
+    pub fn source_fields(mut self, fields: &str) -> Self {
+        self.source_fields = Some(fields.to_string());
+        self
+    }
+
+    /// Write into a store whose destination is `fields`, under `prefix`.
+    pub fn dest_fields(mut self, fields: &str, prefix: &str) -> Self {
+        self.cloud_dest = Some(CloudDest::Written {
+            fields: fields.to_string(),
+            prefix: prefix.to_string(),
+        });
         self
     }
 
@@ -952,7 +1004,7 @@ impl Stages {
     }
 }
 
-/// `(distinct ids, physical rows)` over `batches`: the `id` column found whatever its case, read as i64 whatever its width.
+/// `(distinct ids, physical rows)` over `batches`: the `id` (or MongoDB `_id`) column found whatever its case, read as i64 whatever its width.
 pub fn ids_and_rows(
     batches: &[arrow::record_batch::RecordBatch],
 ) -> (std::collections::BTreeSet<i64>, usize) {
@@ -963,7 +1015,7 @@ pub fn ids_and_rows(
             .schema()
             .fields()
             .iter()
-            .position(|f| f.name().eq_ignore_ascii_case("id"))
+            .position(|f| f.name().trim_start_matches('_').eq_ignore_ascii_case("id"))
             .expect("an id column");
         let col = arrow::compute::cast(b.column(at), &arrow::datatypes::DataType::Int64)
             .expect("an integer id");
@@ -1168,6 +1220,18 @@ impl CdcScenario {
         rows: i64,
         shape: &dyn Fn(Rig, &str) -> Rig,
     ) -> Self {
+        let scn = Self::seeded_unsettled(kind, label, rows, shape);
+        scn.settle();
+        scn
+    }
+
+    /// [`Self::seeded`] whose rows a stream may not be able to read yet, for a batch export that waits for no capture.
+    pub fn seeded_unsettled(
+        kind: rivet::config::SourceType,
+        label: &str,
+        rows: i64,
+        shape: &dyn Fn(Rig, &str) -> Rig,
+    ) -> Self {
         const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
         let by_id = |rig: Rig, _: &str| shape(rig, "id");
         let mut scn = match crate::common::LiveSource::of(kind) {
@@ -1192,7 +1256,6 @@ impl CdcScenario {
         for id in 1..=rows {
             scn.insert(id);
         }
-        scn.settle();
         scn
     }
 

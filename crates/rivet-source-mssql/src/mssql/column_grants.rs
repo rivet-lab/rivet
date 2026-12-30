@@ -4,12 +4,12 @@ use crate::mssql::errors::MSSQL;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::mssql::instance_catalog::{captured_names, read_again};
 use crate::mssql::{MssqlClient, MssqlSource};
 use crate::source::cdc::ReadableColumns;
 use crate::source::column_grants::{KeyCatalog, NamesMatch, projection_sql, require_readable_keys};
+use crate::source::engine_interface::SourceLink;
 use crate::sql::quote_ident;
 
 /// What `columns_from: grants` guarantees, said once to the operator at `rivet check` and at the start of a change-stream run.
@@ -316,13 +316,12 @@ impl KeyCatalog for MssqlKeys<'_> {
 
 /// The readable columns of every configured table, keyed by its configured name; each table's key must be readable and its capture instance must hold exactly its readable columns.
 pub(crate) fn resolve_grants(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     configured: &[String],
     capture_instance: Option<&str>,
     declared: &HashMap<String, Vec<String>>,
 ) -> Result<Arc<HashMap<String, ReadableColumns>>> {
-    let mut src = MssqlSource::connect_with_tls(url, tls)?;
+    let mut src = MssqlSource::lent(source)?;
     let capture = match capture_instance {
         Some(ci) => captured_columns(&mut src, ci)?,
         None => None,
@@ -357,6 +356,7 @@ pub(crate) fn resolve_grants(
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
         }
     }
+    src.leave(source);
     Ok(Arc::new(readable))
 }
 

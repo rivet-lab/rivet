@@ -11,7 +11,6 @@ use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_ch
 use crate::pipeline::finalize;
 use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::keyset;
-use crate::pipeline::mongo_parallel;
 use crate::pipeline::open_columns::TypesFrom;
 use crate::pipeline::retry;
 use crate::pipeline::retry::{RetryClass, classify_error};
@@ -269,11 +268,15 @@ pub(crate) fn run_export(
         BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
-        BatchRunner::MongoParallel => {
-            return mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
-        }
         BatchRunner::KeysetParallel => {
-            return keyset::run_keyset_parallel(engines, src, plan, summary, Some(state), progress);
+            return keyset::parallel::run_keyset_parallel(
+                engines,
+                src,
+                plan,
+                summary,
+                Some(state),
+                progress,
+            );
         }
         BatchRunner::KeysetSequential => {
             return keyset::run_keyset(src, plan, summary, Some(state), progress);

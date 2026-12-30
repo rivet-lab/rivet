@@ -809,6 +809,10 @@ impl ChangeStream for MysqlChangeStream {
         crate::config::SourceType::Mysql
     }
 
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+        None
+    }
+
     fn retention_warnings(&mut self) -> Vec<String> {
         vec![]
     }
@@ -1601,7 +1605,12 @@ mod tests {
             tls: None,
             opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
         };
-        let Err(err) = create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) else {
+        let Err(err) = create_change_stream(
+            &MysqlEngine,
+            &cfg,
+            &crate::source::engine_interface::NothingKept,
+            PeekBound::Unbounded,
+        ) else {
             panic!("a corrupt checkpoint must error, not open a stream");
         };
         let msg = format!("{err:#}");
@@ -1629,7 +1638,12 @@ mod tests {
                 tls: None,
                 opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
             };
-            let Err(err) = create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) else {
+            let Err(err) = create_change_stream(
+                &MysqlEngine,
+                &cfg,
+                &crate::source::engine_interface::NothingKept,
+                PeekBound::Unbounded,
+            ) else {
                 panic!("a hollow checkpoint must be refused, not open a stream");
             };
             let msg = format!("{err:#}");

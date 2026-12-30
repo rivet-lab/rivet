@@ -9,9 +9,9 @@ pub mod state {
         Loads, MetricRow, Metrics, NOTHING_DONE, OnLeaseLoss, PartLog, PendingBaselines, Progress,
         ProgressClaim, ProgressKey, Progression, RecordedRun, RunAggregate, RunAggregateEntry,
         RunScope, RunShape, Runs, RunsAt, SchemaChange, SchemaColumn, Schemas, StateRef,
-        StateStore, StrategySnapshot, arrow_schema_to_columns, file_token, incarnation_of_tables,
-        joins_capture, lock_wait_s, population_of, schema_change_between, schema_fingerprint,
-        set_lock_wait, shown_source, source_table_field, split_giant,
+        StateStore, StrategySnapshot, TargetTable, arrow_schema_to_columns, file_token,
+        incarnation_of_tables, joins_capture, lock_wait_s, population_of, schema_change_between,
+        schema_fingerprint, set_lock_wait, shown_source, source_table_field, split_giant,
     };
     pub mod copy {
         pub use crate::state::copy::{copy_sqlite_to_postgres, done_note, endpoints};

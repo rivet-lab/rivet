@@ -163,7 +163,8 @@ fn run_cdc_job(
         let summary = synthetic_failed_summary(&export.name, &e);
         return (Err(e), summary);
     }
-    let mut meta = opts.engines.create_source(&config.source).ok();
+    let asked = sessions.asked_by_a_stream();
+    let mut meta = sessions.open(&config.source).ok();
     let first_run = cdc_release::FirstRun::of(
         opts.engines,
         config,
@@ -177,6 +178,7 @@ fn run_cdc_job(
         config,
         export,
         config_path,
+        kept: &asked,
     };
     let asker = Asker::of_run(opts);
     let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
@@ -185,8 +187,7 @@ fn run_cdc_job(
         Ok(admitted) => admitted,
         Err(e) => return stop_around_baseline(stream, state, first_run, e),
     };
-    let meta = if pending.is_empty() { meta } else { None };
-    sessions.expect(pending.len());
+    let meta = sessions.lend_to_baselines(pending.len(), meta);
     let outcomes = run_snapshot_legs(
         config_path,
         config,
@@ -197,9 +198,10 @@ fn run_cdc_job(
         opts,
     );
     sessions.wait_no_more(pending.len().abs_diff(outcomes.len()));
-    sessions.close_kept();
+    sessions.close_surplus_of(pending.len());
     let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
     let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
+        let meta = meta.or_else(|| sessions.open(&config.source).ok());
         let outcome =
             cdc_job::run_cdc_export(config_path, config, export, state, opts, &admitted, meta);
         cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);

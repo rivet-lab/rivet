@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
@@ -13,7 +13,7 @@ use crate::source::cdc::{
     resolve_checkpoint, resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, RecordedKeyTypes,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, SourceLink,
     UnresolvedCapture,
 };
 use crate::source::mongo;
@@ -56,12 +56,12 @@ impl EngineInterface for MongoEngine {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         _declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
+        let SourceLink { url, tls, .. } = source;
         column_grants::resolve_for_tables(url, tls, tables).map(std::sync::Arc::new)
     }
 
@@ -71,13 +71,13 @@ impl EngineInterface for MongoEngine {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         _drain: DrainMode,
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
+        let SourceLink { url, tls, .. } = source;
         crate::source::mongo::cdc::refuse_an_unreadable_log(url, tls)?;
         if columns_from_grants {
             column_grants::resolve_for_tables(url, tls, tables).map(|_| ())
@@ -88,7 +88,7 @@ impl EngineInterface for MongoEngine {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::pin_checkpoint_at_current(anchor.url, anchor.tls, ckpt)
+            cdc::pin_checkpoint_at_current(anchor.source.url, anchor.source.tls, ckpt)
         })
     }
 
@@ -98,7 +98,7 @@ impl EngineInterface for MongoEngine {
             .map(|ckpt| resumes_from(SourceType::Mongo, ckpt, at.prior))
             .transpose()?
             .flatten();
-        cdc::refuse_absent_captures(at.url, at.tls, at.tables, resumed.as_ref())
+        cdc::refuse_absent_captures(at.source.url, at.source.tls, at.tables, resumed.as_ref())
     }
 
     fn logged_alters(
@@ -112,7 +112,7 @@ impl EngineInterface for MongoEngine {
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         let position = at.checkpoint.map(Position::load).transpose()?.flatten();
         position.map_or(Ok(()), |position| {
-            cdc::refuse_a_removed_capture(at.url, at.tls, &position, at.tables)
+            cdc::refuse_a_removed_capture(at.source.url, at.source.tls, &position, at.tables)
         })
     }
 
@@ -122,10 +122,11 @@ impl EngineInterface for MongoEngine {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        let url = source.url;
         let opts = &cfg.opts;
         if let Some(p) = cfg.checkpoint.as_deref() {
             Position::load(std::path::Path::new(p))?;
@@ -135,7 +136,10 @@ impl EngineInterface for MongoEngine {
                 url,
                 cfg.tls.as_ref(),
                 cfg.checkpoint.as_deref(),
-                opts.canonical_json,
+                mongo::DocumentText {
+                    canonical: opts.canonical_json,
+                    verify: opts.verify_json,
+                },
                 cfg.drain,
                 &opts.configured_tables,
                 &opts.keyed_tables,
@@ -162,8 +166,7 @@ impl EngineInterface for MongoEngine {
 
     fn cdc_baseline_reads(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _export: &str,
         _tables: &[String],
         _capture_instance: Option<&str>,
@@ -201,36 +204,6 @@ impl EngineInterface for MongoEngine {
         collection: &str,
     ) -> Result<Option<String>> {
         mongo::MongoSession::connect(url, tls)?.collection_incarnation(collection)
-    }
-
-    fn split_key_ranges(
-        &self,
-        url: &str,
-        source: &SourceConfig,
-        collection: &str,
-        incarnation: Option<&str>,
-        parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        let mut probe =
-            mongo::MongoSource::connect(url, source.tls.as_ref(), source.mongo.as_ref())?;
-        if let Some(incarnation) = incarnation {
-            probe.pin_incarnation(collection, incarnation);
-        }
-        probe.confirm_collection(collection)?;
-        let ranges = probe.sample_id_ranges(collection, parallel)?;
-        let pinned = probe.pinned();
-        Ok(ranges
-            .into_iter()
-            .map(|(lo, hi)| -> Box<dyn KeyRange> {
-                Box::new(IdRange {
-                    lo,
-                    hi,
-                    pinned: pinned.clone(),
-                    tls: source.tls.clone(),
-                    mongo: source.mongo.clone(),
-                })
-            })
-            .collect())
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {
@@ -278,27 +251,6 @@ impl RecordedKeyTypes for KnownIdTypes {
             id_types::id_span_on(&session, c)
         })
         .map(|_| ())
-    }
-}
-
-/// One `_id` range of a parallel read and the collection pins of the run that sampled it.
-struct IdRange {
-    lo: mongodb::bson::Bson,
-    hi: mongodb::bson::Bson,
-    pinned: HashMap<String, Vec<u8>>,
-    tls: Option<TlsConfig>,
-    mongo: Option<MongoConfig>,
-}
-
-impl KeyRange for IdRange {
-    fn open(self: Box<Self>, url: &str) -> Result<Box<dyn Source>> {
-        let src = mongo::MongoSource::connect(url, self.tls.as_ref(), self.mongo.as_ref())?
-            .with_id_range(self.lo, self.hi);
-        Ok(Box::new(seeded!(
-            "mongo-parallel-worker-pins-its-own-uuid",
-            src,
-            src.with_pinned(self.pinned)
-        )))
     }
 }
 

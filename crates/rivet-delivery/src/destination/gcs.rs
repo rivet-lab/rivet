@@ -66,6 +66,9 @@ fn load_budget() -> opendal::layers::ConcurrentLimitLayer {
         .clone()
 }
 
+/// Bytes a streamed object is read by.
+const STREAM_CHUNK: usize = 4 << 20;
+
 impl GcsStore {
     /// Build a blocking GCS store for `config`'s bucket.
     pub fn new(config: &DestinationConfig) -> Result<Self> {
@@ -124,6 +127,23 @@ impl GcsStore {
             .read(path)
             .or_code(&codes::DEST_REQUEST_FAILED)?
             .to_vec())
+    }
+
+    /// The object at the bucket-relative `path` as a stream, and its size.
+    pub fn stream(&self, path: &str) -> Result<(impl std::io::Read + Send + 'static, u64)> {
+        let size = self.stat_size(path)?;
+        let options = opendal::options::ReaderOptions {
+            chunk: Some(STREAM_CHUNK),
+            ..Default::default()
+        };
+        let reader = self
+            .op
+            .reader_options(path, options)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
+        let body = reader
+            .into_std_read(0..size)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
+        Ok((body, size))
     }
 
     /// `parse(path, body)` over each object in `paths`, in order, 16 in flight.
@@ -269,6 +289,7 @@ impl CloudBackend for GcsBackend {
 
         through_rivet_http(
             Operator::new(builder).or_code(&codes::DEST_REQUEST_FAILED)?,
+            config,
             identity,
         )
     }
@@ -382,6 +403,21 @@ mod tests {
             .read_each_within(&[], 10, |_, b| Ok(b.is_ok()))
             .unwrap();
         assert!(none.is_empty());
+    }
+
+    /// A streamed object arrives 4 MB at a time, so its reader never holds it whole.
+    #[test]
+    fn a_streamed_object_arrives_four_megabytes_at_a_time() {
+        use std::io::Read as _;
+        const MB: usize = 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("part"), vec![b'x'; 9 * MB]).unwrap();
+        let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
+        let (mut body, size) = store.stream("part").unwrap();
+        assert_eq!(size, 9 * 1024 * 1024);
+        let mut whole = vec![0_u8; 9 * MB];
+        let reads = std::iter::from_fn(|| Some(body.read(&mut whole).unwrap()).filter(|n| *n > 0));
+        assert_eq!(reads.collect::<Vec<_>>(), [4 * MB, 4 * MB, MB]);
     }
 
     #[test]
@@ -605,6 +641,7 @@ mod token_endpoint_tests {
                 .skip_signature();
             let op = through_rivet_http(
                 opendal::Operator::new(builder).unwrap(),
+                &crate::config::DestinationConfig::default(),
                 Some(GoogleIdentity::Adc(Box::new(loader))),
             )
             .unwrap()

@@ -1605,6 +1605,9 @@ fn state_commands() -> Vec<Vec<String>> {
         if usage.contains("--run-id <") {
             argv.extend(cmd(&["--run-id", "x"]));
         }
+        if usage.contains("--from <") {
+            argv.extend(cmd(&["--from", "a", "--to", "b"]));
+        }
         if text.contains("--to <URL>") {
             argv.extend(cmd(&["--to", COPY_TARGET]));
         }

@@ -33,7 +33,7 @@ three artefacts at the resolved prefix on a clean run:
 
 | File | Purpose |
 |---|---|
-| `<export>_<timestamp>[_partN].<fmt>` | Data parts, run-unique, named per runner: single runs use `<export>_<ms-timestamp>_<pid>_<16-hex-nonce>[_partN].<fmt>` (the run id's start millisecond and process id, then a random nonce); chunked runs use `<export>_<timestamp>_chunk<N>_<16-hex-nonce>.<fmt>` (second-granularity stamp; uniqueness comes from the random nonce); single-worker keyset runs use `<export>_<run_id>_keyset_<seek-tag>.<fmt>` (named by the seek cursor, so a crash re-read from the same seek overwrites its part idempotently; the run_id embeds a millisecond stamp); parallel keyset runs (`parallel > 1`) use `<export>_<run_id>_pk_w<worker>_<page>.<fmt>` (same run_id stamp); parallel Mongo runs use `<export>_<ms-timestamp>_<pid>_<16-hex-nonce>_w<worker>_keyset<page>.<fmt>` (the same stamp, one per run, shared by the workers). `<fmt>` is `parquet` or `csv`. |
+| `<export>_<timestamp>[_partN].<fmt>` | Data parts, run-unique, named per runner: single runs use `<export>_<ms-timestamp>_<pid>_<16-hex-nonce>[_partN].<fmt>` (the run id's start millisecond and process id, then a random nonce); chunked runs use `<export>_<timestamp>_chunk<N>_<16-hex-nonce>.<fmt>` (second-granularity stamp; uniqueness comes from the random nonce); single-worker keyset runs use `<export>_<run_id>_keyset_<seek-tag>.<fmt>` (named by the seek cursor, so a crash re-read from the same seek overwrites its part idempotently; the run_id embeds a millisecond stamp); parallel keyset runs (`parallel > 1`, MongoDB's included) use `<export>_<run_id>_pk_w<worker>_<page>.<fmt>` (same run_id stamp). `<fmt>` is `parquet` or `csv`. |
 | `manifest.json` | ADR-0012 trust contract: every committed part is listed with `size_bytes` and `content_fingerprint`. Schema fingerprint and run identity travel here. |
 | `_SUCCESS` | Single line `xxh3:<16-hex>` over the exact bytes of `manifest.json`. Presence implies M5 (every listed part exists at recorded size). |
 
@@ -87,13 +87,13 @@ at the output directory.
 
 `region:` is optional when the SDK can derive one from the profile or env
 vars; required otherwise.  `endpoint:` overrides the resolved S3 endpoint.
-Only a loopback endpoint (MinIO) is a supported custom-endpoint path; any
-non-loopback endpoint (AWS GovCloud, Cloudflare R2, Wasabi, custom domains)
-is rejected at config load as an exfiltration guard.  The one waiver is
-`allow_anonymous: true` — the anonymous-emulator escape, which sends no
-credentials at all; it is not an auth path for those services, which remain
-untested / not supported as Rivet destinations
-(see [cloud-auth.md](cloud-auth.md), "S3-compatible storage").
+A loopback endpoint (MinIO) works as it is.  Any other host needs
+`allow_remote_endpoint: true`, an `http://` one also `allow_plaintext: true`,
+and a certificate of a private CA `ca_file:`; without them the config is
+refused, because a custom endpoint redirects every upload.  The three
+settings work the same way for GCS and Azure
+(see [destinations/s3.md](destinations/s3.md), "Your own S3-compatible store
+at a DNS name").
 
 ### Google Cloud Storage
 
@@ -119,11 +119,11 @@ untested / not supported as Rivet destinations
 both is refused at config-load time with a message that names both
 fields.  `account_name` is the prefix in
 `<account>.blob.core.windows.net`; an explicit `endpoint:` takes
-precedence over the derived URL, but only a **loopback** emulator
-endpoint (Azurite) is accepted alongside credentials — a non-loopback
-endpoint is rejected at config load unless `allow_anonymous: true`, which
-itself cannot be combined with credentials, so sovereign clouds are not
-reachable.
+precedence over the derived URL. A **loopback** emulator endpoint
+(Azurite) is accepted as it is; any other host, such as a sovereign cloud
+or a private DNS name, needs `allow_remote_endpoint: true` beside it, and an
+`http://` one also `allow_plaintext: true`. Sovereign clouds have not been
+tested.
 
 The Azure SAS-token body may be pasted with or without the leading `?`
 — Rivet trims it transparently so `sv=…&sig=…` and `?sv=…&sig=…` are

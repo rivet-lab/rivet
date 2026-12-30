@@ -27,7 +27,7 @@ pub(in crate::source::oracle) fn logged_alters(
     let Some(saved) = Position::load(path)? else {
         return Ok(Vec::new());
     };
-    let conn = connect(at.url, at.tls)?;
+    let conn = connect(at.source.url, at.source.tls)?;
     let (owner, name) = crate::sql::oracle_catalog_preds(table);
     let owner = scalar(&conn, &format!("SELECT {owner} FROM dual"))?.unwrap_or_default();
     let (_, con_name, con_dbid) = container(&conn)?;

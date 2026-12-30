@@ -38,9 +38,9 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_EXPORT_SOURCE_INVALID` | usage | 1 | give the export exactly one of `query`, `query_file` (a relative path inside the config directory), `table` (`<name>` or `<schema>.<name>`) or `tables` |
 | `RIVET_CONFIG_MODE_SETTING_INVALID` | usage | 1 | add the setting the export's mode requires, or remove the setting the mode does not take, as the message names |
 | `RIVET_CONFIG_DESTINATION_AUTH_INVALID` | usage | 1 | configure one complete auth mode for the destination (keys, a credentials file, or `allow_anonymous`) and drop the others |
-| `RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE` | usage | 1 | drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true` |
+| `RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE` | usage | 1 | if the host is your own object store, write its full `https://` address and add `destination.allow_remote_endpoint: true`; otherwise drop `endpoint:` to use the provider default |
 | `RIVET_CONFIG_SOURCE_TLS_REQUIRED` | usage | 1 | add `source.tls: { mode: verify-full }` (with `ca_file:` for a private CA), or `source.tls: { mode: disable }` on a network path that is already trusted |
-| `RIVET_CONFIG_REMOTE_PLAINTEXT` | usage | 1 | use an `https://` URL, or point it at a loopback host; a ClickHouse `load.url` on a trusted network may opt in with `load.allow_plaintext: true` |
+| `RIVET_CONFIG_REMOTE_PLAINTEXT` | usage | 1 | use an `https://` URL, or point it at a loopback host; on a trusted network a ClickHouse `load.url` may opt in with `load.allow_plaintext: true`, a destination `endpoint` with `destination.allow_plaintext: true` |
 | `RIVET_CONFIG_VALUE_OUT_OF_RANGE` | usage | 1 | set the value in the range or form the message names, and set only one of two mutually exclusive sizing knobs |
 | `RIVET_CONFIG_CDC_SHAPE_INVALID` | usage | 1 | list each captured table once, in a shape this source and destination take, with at most one baseline per table |
 | `RIVET_CONFIG_CSV_COMPRESSION_UNSUPPORTED` | usage | 1 | use `format: parquet` for compression, or set `compression: none` / `compression_profile: none` |
@@ -112,7 +112,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |
 | `RIVET_LOAD_LEASE_LOST_DURING_WRITE` | integrity | 3 | compare the warehouse table with the source before relying on it: another load or compact may have written it at the same time; the next `rivet load` loads the same runs again |
 | `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` | refusal | 5 | add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside |
-| `RIVET_LOAD_TARGET_NOT_RIVETS` | refusal | 5 | the warehouse object exists and this state DB has no record of a successful rivet load: drop it, or rename it when it is a table, or load into another table |
+| `RIVET_LOAD_TARGET_NOT_RIVETS` | refusal | 5 | the warehouse object exists and this state DB has no record of a successful rivet load into it: run `rivet state move-target` when its server has a new address, else drop it, or rename it when it is a table, or load into another table |
 | `RIVET_LOAD_IDENTIFIER_UNSAFE` | usage | 1 | rename the column or table in the source, or alias it in the export's `query:`, to a plain identifier ([A-Za-z_][A-Za-z0-9_]*) |
 | `RIVET_LOAD_KEY_COLUMN_INVALID` | usage | 1 | name only columns the export delivers, in a type and number the target takes, under `pk:` / `cluster_by:` / `partition:` in the export's `load:` block (or add the column to the export's SELECT), as the message names |
 | `RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT` | refusal | 5 | declare the column under `columns:` with a type that keeps its order and every digit (`int64`, `decimal(p,s)`, `timestamp_ns`), or cast it in the export's `query:`, as the message names |
@@ -229,7 +229,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CLI_PREFLIGHT_FAILED` | usage | 1 | fix each check the output above names, then run the command again |
 | `RIVET_CLI_PREFLIGHT_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run `rivet doctor` again once the source or destination the output names answers |
 | `RIVET_CONFIG_TARGET_UNKNOWN` | usage | 1 | set `target:` (or `--target`) to one of the names the message lists |
-| `RIVET_CONFIG_TLS_CA_INVALID` | usage | 1 | point `tls.ca_file` at a readable PEM file holding the CA certificate |
+| `RIVET_CONFIG_TLS_CA_INVALID` | usage | 1 | point `tls.ca_file` (or `destination.ca_file`) at a readable PEM file holding the CA certificate |
 | `RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED` | usage | 1 | change `format:`, or cast or drop the column in the export's query |
 | `RIVET_CONFIG_META_COLUMN_COLLISION` | usage | 1 | alias the source column in a `query:`, or turn the colliding meta column off |
 | `RIVET_CONFIG_CANON_TYPE_UNSUPPORTED` | usage | 1 | leave the column out of the gate the message names, or cast it in the query |

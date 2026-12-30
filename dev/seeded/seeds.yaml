@@ -1,6 +1,40 @@
 
 seeds:
 
+  - name: batch-value-checksum-mismatch-delivered
+    class: "a batch whose built column holds another value than the source cells is delivered at exit 0: the value checksum is computed and its mismatch does not stop the run"
+    history: "2026-12-28 - values planted in the batch path (one flipped, one NULL, one stale) of main dc35893: PostgreSQL stopped with exit 6, Oracle and MongoDB delivered every one, since neither compared its source cells with the batch"
+    scope: source
+    switch: batch-value-checksum-mismatch-delivered
+    engines:
+      postgres:
+        cells: ["lib:verify_fails_on_mismatch_naming_the_column"]
+      mysql:
+        cells: ["lib:verify_fails_on_mismatch_naming_the_column"]
+      mssql:
+        cells: ["lib:a_corrupted_text_cell_fails_the_value_checksum"]
+      oracle:
+        cells: ["lib:a_column_of_numbers_or_instants_is_refused_beside_another_value", "lib:a_column_of_text_or_bytes_is_refused_beside_another_value"]
+      mongo:
+        cells: ["lib:a_batch_is_refused_beside_other_ids_or_texts"]
+
+  - name: mongo-document-text-altered
+    class: "a MongoDB document is rendered into JSON text that holds another value than the document, and is delivered at exit 0"
+    history: "2026-12-28 - a wrong rendering planted on main dc35893 passed run, --validate, --reconcile and validate --depth full; the checksum of the finished text cannot see it, `source.mongo.verify_json: true` does"
+    scope: source
+    switch: mongo-document-text-altered
+    engines:
+      mongo:
+        cells: ["lib:a_document_of_every_type_reads_back_in_both_forms", mongo_batch_type_fidelity_document_is_verbatim_extjson, mongo_cdc_delivers_values_as_batch_does]
+      postgres:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+      mysql:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+      mssql:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+      oracle:
+        na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
+
   - name: bare-table-name-read-in-a-fixed-schema
     class: "the planner reads the catalog of `public.<table>` / `dbo.<table>` for a `table:` written without a schema, while the login's own SELECT reads another schema's table: a chunk key that is no key there is accepted and rows are lost at exit 0"
     history: "2026-12-25 - the search for one decision written twice: `chunk_by_key` delivered 2,942 of 3,000 rows, exit 0, PostgreSQL and SQL Server, on main 86522bb52 and on 0.34.0"
@@ -467,7 +501,7 @@ seeds:
       oracle:
         cells: [a_refusal_in_a_checkpointed_chunk_exits_by_code_and_so_does_its_resume_oracle]
       mongo:
-        na: the range-chunk checkpoint runners (chunk_column + chunk_checkpoint) read SQL ranges; MongoDB fans out through mongo_parallel, which drains through FanIn (worker-error-loses-its-class)
+        na: the range-chunk checkpoint runners (chunk_column + chunk_checkpoint) read SQL ranges; MongoDB fans out over `_id` ranges, which drain through FanIn (worker-error-loses-its-class)
       lib:
         cells:
           - "lib:a_coded_chunk_failure_decides_the_runs_exit_under_the_resume_remedy"
@@ -745,7 +779,7 @@ seeds:
           - a_refused_parallel_keyset_checkpoint_run_keeps_refusing_oracle
           - a_refused_keyset_incremental_run_keeps_refusing_oracle
       mongo:
-        na: "no gate can refuse a Mongo keyset export after its data: the reader's fixed (_id, document) schema never drifts, _id is never duplicated and document is never null, so only row-count rules can fail, and those count adopted rows and refuse again; mongo_parallel persists no anchor at all. By reading (blob_schema() in MongoSource::export, mongo_parallel.rs); no Mongo stand ran on 2026-10-07"
+        na: "no gate can refuse a Mongo keyset export after its data: the reader's fixed (_id, document) schema never drifts, _id is never duplicated and document is never null, so only row-count rules can fail, and those count adopted rows and refuse again. By reading (blob_schema() in MongoSource::export); no Mongo stand ran on 2026-10-07"
       lib:
         cells:
           - "lib:a_refused_run_releases_its_keyset_anchor_so_the_next_run_is_graded_again"
@@ -1547,6 +1581,54 @@ seeds:
           - "lib:a_stale_buffer_over_rivets_own_base_is_journaled_as_a_refusal_on_every_cycle"
           - "lib:a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign"
           - "lib:a_failed_closing_write_after_a_foreign_refusal_leaves_the_table_foreign"
+  - name: load-ledger-forgets-the-server
+    class: "the load ledger names a warehouse table without the server it is on, so the runs loaded into one ClickHouse server count as loaded into another that holds a table of the same name: that server never gets them, exit 0"
+    history: "2026-12-26 - rows lost at exit 0 on main and on 0.34.0: an incremental or CDC load into a server that held an older copy served 40 of 60 rows, and one state feeding two servers left the second at 20 of 40"
+    scope: source
+    switch: load-ledger-forgets-the-server
+    engines:
+      postgres:
+        cells: [an_incremental_load_into_two_servers_postgres, an_incremental_load_over_an_older_copy_on_another_server_postgres]
+      mysql:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      mssql:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      oracle:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      mongo:
+        na: "the load driver never reads the source engine: one code path, graded by the lib cells and the postgres cell"
+      lib:
+        cells: ["lib:a_second_server_gets_every_staged_run_and_a_third_keeps_its_own_table"]
+  - name: unnamed-loads-never-adopted
+    class: "the loads a release up to 0.34.0 recorded name no server, and the first load after the upgrade does not write its own into them: every other server then reads them as its own and misses their runs, exit 0"
+    history: "2026-12-29 - planted with the schema v42 migration of the load ledger"
+    scope: state
+    switch: unnamed-loads-never-adopted
+    engines:
+      postgres-state:
+        cells: ["lib:postgres_state_keeps_the_loads_of_two_servers_apart"]
+      sqlite-state:
+        cells: ["lib:sqlite_state_keeps_the_loads_of_two_servers_apart"]
+  - name: unnamed-loads-taken-by-two-servers
+    class: "while the loads of a table name no server, loads into two servers run beside each other and both take those loads for their own"
+    history: "2026-12-29 - planted with the schema v42 migration of the load ledger"
+    scope: state
+    switch: unnamed-loads-taken-by-two-servers
+    engines:
+      postgres-state:
+        na: "one code path over both backends, graded on SQLite; the statement it stands on is graded on both by postgres_state_keeps_the_loads_of_two_servers_apart"
+      sqlite-state:
+        cells: ["lib:loads_that_name_no_server_are_leased_to_one_server_at_a_time"]
+  - name: move-target-merges-two-servers
+    class: "`rivet state move-target` onto a server the ledger already has loads of the table on puts both histories together, so runs only the old server got count as loaded on the new one"
+    history: "2026-12-29 - planted with the command"
+    scope: state
+    switch: move-target-merges-two-servers
+    engines:
+      postgres-state:
+        na: "one code path over both backends, graded on SQLite; the statement it stands on is graded on both by postgres_state_keeps_the_loads_of_two_servers_apart"
+      sqlite-state:
+        cells: ["lib:the_tables_of_a_server_move_unless_the_new_address_has_its_own"]
   - name: empty-staging-empties-the-table
     class: "a full load that finds no staged run goes on to its replace with no files, so a cleaned bucket empties the target table"
     history: "2026-12-22 - never seen in the product; planted because only a lib cell graded the empty selection and no cell loaded over an emptied bucket"
@@ -4408,6 +4490,22 @@ seeds:
         cells: [a_collection_created_again_before_the_workers_connect_is_refused_by_code_mongo]
       oracle:
         na: "a SQL table dropped and created again is read as the new table by its name: the engine records no incarnation the run pins, so the class is unguarded on SQL (reported as its own defect); the collection incarnation check is MongoDB's"
+  - name: mongo-client-per-session
+    class: "each session of a MongoDB run builds a driver client of its own, so every worker brings a pool and two monitoring connections and a parallel run opens several times the connections it reads on"
+    history: "2026-12-29 - `parallel: 4` over 12,000 documents opened 21 connections on main e8ca1c712 (serverStatus `totalCreated`), 6 with one client per process; this seed builds a client for each session"
+    scope: source
+    switch: mongo-client-per-session
+    engines:
+      postgres:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+      mysql:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+      mssql:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+      mongo:
+        cells: [keyset_parallel_fanout_mongo]
+      oracle:
+        na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
   - name: mongo-listing-failure-fails-open
     class: "a failed listCollections of a MongoDB collection is read as no listing, so the identity check is skipped and the run reads a collection it could not confirm"
     history: "2026-11-05 - the check treated any listing error as the role not being allowed to list; only the Unauthorized code (13) lifts the check, any other failure stops the run; this seed lifts the check on every error"
@@ -9213,7 +9311,7 @@ seeds:
       mssql:
         na: "SQL Server bit is read as ColumnData::Bit on both sides, so there is no second rule to disagree"
       oracle:
-        na: "an Oracle source has no value checksum cell source, and its boolean is read by the driver as bool"
+        na: "an Oracle boolean is read by the driver as bool on both sides, so there is no second rule to disagree"
       mongo:
         na: "a MongoDB value is a BSON bool and no integer is turned into a flag"
 
@@ -9595,7 +9693,7 @@ seeds:
       oracle:
         cells: ["lib:every_dialect_samples_by_seeks_to_the_same_boundaries"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-sampler-unbounded
     class: "the parallel keyset range sampler's reads (the row COUNT, the OFFSET skip, the catalog estimate, the MIN/MAX and snap seeks, the density probes) run with no statement timeout, so `tuning.statement_timeout_s` does not reach them: one COUNT over a large table runs for minutes while the run's own statements are cancelled at the budget"
@@ -9612,7 +9710,7 @@ seeds:
       oracle:
         cells: ["lib:every_sampler_read_runs_under_the_statement_timeout", "lib:a_seek_that_times_out_degrades_to_the_cuts_found_so_far", "lib:a_percentile_read_that_times_out_fails_with_the_statement_timeout_code"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: store-error-detail-unmasked
     class: "a destination error carried into a validate failure's detail (manifest, `_SUCCESS` or listing read) is printed as the store returned it, so a credential the store put in the error's request URI (an Azure SAS token in `?<token>`) reaches the validate output file and stderr"
@@ -9709,7 +9807,7 @@ seeds:
       mssql:
         na: "a SQL Server uniqueidentifier orders by its last bytes, so it has no key-space axis and keeps row percentiles by design (a_skewed_uniqueidentifier_keyset_keeps_row_percentiles_mssql, lib:a_sql_server_uuid_key_is_not_recut)"
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-snap-stacks-passed-cuts
     class: "the keyset sampler snaps a cut that the previous snapped boundary already passed to the next existing key, so several cuts inside an empty stretch become consecutive one-row ranges and one-row files"
@@ -9726,7 +9824,7 @@ seeds:
       oracle:
         cells: ["lib:a_uuid_key_with_a_gap_after_its_dense_block_is_recut_into_balanced_ranges"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-mssql-uuid-gets-an-axis
     class: "the keyset sampler gives a SQL Server uniqueidentifier key a uuid axis although SQL Server sorts uuids in its own byte order, so key-space cuts and the recut split the table at places that are not where the sort puts them"
@@ -9743,7 +9841,7 @@ seeds:
       oracle:
         na: "the guard is the SQL Server uniqueidentifier byte order; Oracle stores the uuid as text or RAW with the text order"
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-refine-span-never-splits
     class: "the keyset density recut never splits a span where its density changes, so a dense stretch before an empty one is spread across it and one worker reads most of the table"
@@ -9760,7 +9858,7 @@ seeds:
       oracle:
         cells: ["lib:a_skewed_key_keeps_every_row_once_in_balanced_ranges", "lib:uuid_v7_bursts_are_recut_into_balanced_ranges"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: keyset-recut-quits-early
     class: "the density recut gives up after two rounds that do not improve the estimate and keeps a cut whose heaviest range holds several bursts, so one worker reads a large share of the table"
@@ -9777,7 +9875,7 @@ seeds:
       oracle:
         cells: ["lib:uuid_v7_bursts_are_recut_into_balanced_ranges"]
       mongo:
-        na: "MongoDB parallel is the separate `_id`-range reader (mongo_parallel), not the SQL keyset range sampler"
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
   - name: check-skips-declared-columns
     class: "`check` and `doctor` say good over a `quality` or `row_hash` rule on a column the export does not deliver, and `run` refuses"
@@ -9995,7 +10093,7 @@ seeds:
         na: "no LogMiner: the reader takes the column by its position or its catalog name"
       oracle:
         cells:
-          - a_stream_over_an_underscored_column_is_delivered_oracle
+          - oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered
       mongo:
         na: "no LogMiner: the reader takes the column by its position or its catalog name"
 
@@ -12592,6 +12690,23 @@ seeds:
       mongo:
         cells:
           - "lib:a_batch_is_one_megabyte_of_rows_or_the_rows_asked_for"
+  - name: pg-peek-held-in-memory
+    class: "the whole answer of a PostgreSQL slot peek is kept in memory before its first change is decoded, so rivet's peak memory grows with the largest transaction"
+    history: "2026-12-24 heap profile: one transaction of 600,000 rows peaked at 1,858 MB through test_decoding, and at 83 MB once the answer waits on disk"
+    scope: source
+    switch: pg-peek-held-in-memory
+    engines:
+      postgres:
+        cells:
+          - pg_cdc_memory_does_not_grow_with_the_transaction
+      mysql:
+        na: "the reader takes the binlog event by event; its open transaction is graded by mysql_cdc_memory_does_not_grow_with_the_transaction"
+      mssql:
+        na: "a poll is held through read_settled, a path of its own; a slot peek is PostgreSQL only"
+      oracle:
+        na: "the reader takes LogMiner rows an array at a time; a slot peek is PostgreSQL only"
+      mongo:
+        na: "the reader takes one change event at a time from the stream's cursor"
   - name: row-group-held-past-the-writer-memory
     class: "an open Parquet row group is ended by its row count alone, so the writer holds the whole file of a table with many columns or poorly compressible values"
     history: "2026-12-29 profile of the peak: 100,000 rows of 120 columns peaked at 417 to 437 MB on four engines, and at 116 to 138 MB once the group ends at 64 MB of writer memory"
@@ -12865,6 +12980,23 @@ seeds:
       lib:
         cells: ["lib:a_connection_handed_back_opens_the_next_export_once"]
 
+  - name: cdc-question-on-a-connection-of-its-own
+    class: "each question a change stream asks before it reads opens a connection of its own, so a run logs in to the source many times for every table it captures"
+    history: "2026-12-27 - 150 SQL Server tables opened 1,200 connections in the first CDC run and 450 in each run after it"
+    scope: source
+    switch: cdc-question-on-a-connection-of-its-own
+    engines:
+      postgres:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+      mysql:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+      mssql:
+        cells: [a_sql_server_cdc_run_opens_at_most_two_source_connections]
+      oracle:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+      mongo:
+        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+
   - name: a-second-connection-for-the-rows
     class: "an export reads its rows over a second connection while the one that asked its questions lies idle"
     history: "2026-12-27 - every plain export held two source connections, 20 tables in turn opened 2 (6 on MongoDB) where 1 (3) is enough"
@@ -12880,7 +13012,7 @@ seeds:
       oracle:
         cells: [exports_in_turn_open_no_connection_of_their_own_oracle]
       mongo:
-        cells: [exports_in_turn_open_no_connection_of_their_own_mongo]
+        na: "every session of a process on one server shares one driver client (seed mongo-client-per-session), so a second session opens no connection"
       lib:
         cells: ["lib:the_rows_are_read_over_the_held_connection"]
 
@@ -12891,7 +13023,7 @@ seeds:
     switch: types-asked-before-a-read-that-tells-them
     engines:
       postgres:
-        na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
+        cells: [an_incremental_export_describes_its_table_once]
       mysql:
         na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
       mssql:
@@ -12901,7 +13033,7 @@ seeds:
       mongo:
         na: "one shared question decides it for every engine (crates/rivet-pipeline/src/pipeline/open_columns.rs), graded by the lib cell"
       lib:
-        cells: ["lib:only_a_read_of_the_own_statement_tells_its_types"]
+        cells: ["lib:only_a_read_of_the_own_statement_tells_its_types", "lib:a_window_over_one_cursor_column_tells_its_types_where_the_server_does"]
 
   - name: mssql-columns-judged-inside-the-runtime
     class: "a source tells its columns while its own runtime waits, so a listener that waits on a runtime of its own panics"
@@ -12919,6 +13051,23 @@ seeds:
         na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-oracle)"
       mongo:
         na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
+
+  - name: oracle-redo-text-cut-at-its-first-row
+    class: "a text the server hands over in several rows is read from the first row alone"
+    history: "2026-12-29 - LogMiner splits the SQL text of a change every 4,000 bytes (CSF = 1); found while the reader moved from three function calls a column to that text"
+    scope: source
+    switch: oracle-redo-text-cut-at-its-first-row
+    engines:
+      oracle:
+        cells: [oracle_cdc_a_change_printed_over_several_rows_is_read_whole]
+      postgres:
+        na: "the slot hands over one change in one message (crates/rivet-source-postgres)"
+      mysql:
+        na: "a binlog row event is one event, the driver joins its packets (crates/rivet-source-mysql)"
+      mssql:
+        na: "a change table holds one change in one row (crates/rivet-source-mssql)"
+      mongo:
+        na: "a change event comes in one document, rivet does not ask for split ones (crates/rivet-source-mongo)"
 
   - name: mongo-dollar-keys-read-as-types
     class: "a stored MongoDB sub-document whose key names an extended JSON type is delivered as that typed value, loses the fields beside the key, or stops the read when it does not parse"

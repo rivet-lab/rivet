@@ -339,6 +339,11 @@
           "$ref": "#/$defs/MongoJsonMode",
           "default": "relaxed"
         },
+        "verify_json": {
+          "description": "Read every `document` text back and compare it with the document it was\nwritten from, in batch and in `mode: cdc`: a text that reads back as\nanother value stops the run instead of being delivered. Costs time (a\nlocal export of a million small documents took 1.8 times as long), so it is off\nby default. The checksum of the finished text against the built column is\nalways on and does not need it.",
+          "type": "boolean",
+          "default": false
+        },
         "read_concern": {
           "description": "Read concern for the collection scan. `snapshot` gives a **point-in-time\nconsistent** full export (no doc missed/double-read under concurrent\nwrites) — requires MongoDB 5.0+ on a replica set; a standalone rejects it.\nDefault (`server`) uses the server's default read concern.",
           "$ref": "#/$defs/MongoReadConcern",
@@ -1049,6 +1054,7 @@
           ]
         },
         "endpoint": {
+          "description": "Address of an S3-compatible, GCS-compatible or Azure Blob service to use instead of the\nprovider's own, e.g. `https://s3.corp.example.com`. A loopback address needs nothing\nelse; any other host also needs `allow_remote_endpoint: true`.",
           "type": [
             "string",
             "null"
@@ -1118,6 +1124,21 @@
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "allow_remote_endpoint": {
+          "description": "Allow `endpoint` to name a host other than this machine: every exported file goes to\nthat host, in requests signed with this destination's credential. Off by default.",
+          "type": "boolean"
+        },
+        "allow_plaintext": {
+          "description": "Allow a remote `endpoint` to be `http://`: every exported row, and a SAS or OAuth token,\nthen crosses the network unencrypted. Only for a network path that is already trusted.\nNeeds `allow_remote_endpoint: true` too. Off by default.",
+          "type": "boolean"
+        },
+        "ca_file": {
+          "description": "PEM file of the private CA that signed the certificate of `endpoint`, trusted beside the\nbuilt-in public roots. A relative path is read beside the config file.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

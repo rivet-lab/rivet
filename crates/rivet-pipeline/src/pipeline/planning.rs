@@ -281,7 +281,7 @@ pub fn plan_and_admit(
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
-            crate::pipeline::keyset::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
+            crate::pipeline::keyset::boundaries::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }
@@ -428,12 +428,7 @@ pub fn plan_run(
             continue;
         }
         let shared = src.as_deref_mut().ok();
-        let stream = Stream {
-            engines,
-            config,
-            export,
-            config_path,
-        };
+        let stream = Stream::alone(engines, config, export, config_path);
         if let Some(Err(e)) = state
             .as_ref()
             .filter(|_| seeded!("check-skips-the-state-write", false, true))

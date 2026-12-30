@@ -491,6 +491,24 @@ const MIGRATIONS: &[(i64, &str)] = &[
         "ALTER TABLE file_log ADD COLUMN content_fingerprint TEXT;
         ALTER TABLE file_log ADD COLUMN content_md5 TEXT;",
     ),
+    (
+        42,
+        "ALTER TABLE load_run ADD COLUMN target_server TEXT NOT NULL DEFAULT '';
+        ALTER TABLE loaded_source_run RENAME TO loaded_source_run_v41;
+        CREATE TABLE loaded_source_run (
+            target_server TEXT NOT NULL DEFAULT '',
+            target_table TEXT NOT NULL,
+            source_run_id TEXT NOT NULL,
+            load_id TEXT NOT NULL,
+            loaded_at TEXT NOT NULL,
+            source_ident TEXT,
+            PRIMARY KEY (target_server, target_table, source_run_id)
+        );
+        INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at, source_ident)
+            SELECT target_table, source_run_id, load_id, loaded_at, source_ident
+            FROM loaded_source_run_v41;
+        DROP TABLE loaded_source_run_v41;",
+    ),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -942,6 +960,13 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         41,
         "ALTER TABLE file_log ADD COLUMN IF NOT EXISTS content_fingerprint TEXT;
         ALTER TABLE file_log ADD COLUMN IF NOT EXISTS content_md5 TEXT;",
+    ),
+    (
+        42,
+        "ALTER TABLE load_run ADD COLUMN IF NOT EXISTS target_server TEXT NOT NULL DEFAULT '';
+        ALTER TABLE loaded_source_run ADD COLUMN IF NOT EXISTS target_server TEXT NOT NULL DEFAULT '';
+        ALTER TABLE loaded_source_run DROP CONSTRAINT IF EXISTS loaded_source_run_pkey;
+        ALTER TABLE loaded_source_run ADD PRIMARY KEY (target_server, target_table, source_run_id);",
     ),
 ];
 
@@ -1790,6 +1815,7 @@ mod tests {
             (32, "export_load_spec_run"),
             (34, "keyset_range"),
             (38, "export_load_spec"),
+            (42, "loaded_source_run"),
         ];
         for &(v, sql) in MIGRATIONS {
             if let Some(pg_tables) = pg.get(&v) {
@@ -2350,6 +2376,59 @@ mod tests {
         assert_eq!(n, 2);
         conn.execute("SELECT key_column FROM keyset_range", [])
             .unwrap();
+    }
+
+    /// v42 keeps every row of the load ledger, naming no server, and keys the loaded runs by server.
+    #[test]
+    fn v42_keeps_the_load_ledger_and_keys_it_by_server() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_schema_version_table(&conn).unwrap();
+        for &(ver, sql) in MIGRATIONS {
+            if ver <= 41 {
+                conn.execute_batch(&format!(
+                    "BEGIN;\n{sql}\nINSERT INTO schema_version (version) VALUES ({ver});\nCOMMIT;"
+                ))
+                .unwrap();
+            }
+        }
+        conn.execute_batch(
+            "INSERT INTO load_run VALUES ('L1', 'orders', 'db.orders', 'clickhouse', 'cdc', '[\"r1\"]', 5, 'success', '2026-01-01');
+             INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at, source_ident)
+             VALUES ('db.orders', 'r1', 'L1', '2026-01-01', 'pg:orders'), ('db.orders', 'r0', 'L0', '2025-01-01', NULL);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let rows: Vec<String> = conn
+            .prepare(
+                "SELECT target_server || '|' || target_table || '|' || source_run_id || '|' || load_id \
+                 || '|' || loaded_at || '|' || COALESCE(source_ident, 'NULL') \
+                 FROM loaded_source_run ORDER BY source_run_id",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(std::result::Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "|db.orders|r0|L0|2025-01-01|NULL",
+                "|db.orders|r1|L1|2026-01-01|pg:orders"
+            ]
+        );
+        let server: String = conn
+            .query_row("SELECT target_server FROM load_run", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(server, "");
+        let again = |server: &str| {
+            conn.execute(
+                "INSERT INTO loaded_source_run (target_server, target_table, source_run_id, load_id, loaded_at) \
+                 VALUES (?1, 'db.orders', 'r1', 'L2', '2026-01-02')",
+                [server],
+            )
+        };
+        again("ch-b").expect("the same run on another server is its own row");
+        assert!(again("ch-b").is_err(), "one row per server, table and run");
     }
 
     #[test]

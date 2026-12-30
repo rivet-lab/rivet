@@ -1,5 +1,6 @@
 //! The HTTP transport every cloud operator sends through.
 
+use crate::config::DestinationConfig;
 use crate::error::codes;
 use anyhow::OrCode as _;
 use http::header::{AUTHORIZATION, HOST};
@@ -117,18 +118,26 @@ impl HttpTransport for CloudTransport {
     }
 }
 
-/// `op` sending through the process's client and waiting on Tokio, signed by `identity` when one is given; the cloud services sign with the crypto chosen here.
+/// `op` sending through the process's client and waiting on Tokio, signed by `identity` when one is given; the cloud services sign with the crypto chosen here, over TLS that also trusts the `ca_file` of `config`.
 pub(super) fn through_rivet_http(
     op: Operator,
+    config: &DestinationConfig,
     identity: Option<GoogleIdentity>,
 ) -> Result<Operator> {
     if reqsign::crypto::install_default(RustCryptoProvider::new()).is_err() {
         log::trace!("the cloud signer already has a crypto provider");
     }
+    let client = match &config.ca_file {
+        Some(path) => crate::http::client_trusting(crate::http::ca_certificates(
+            "destination",
+            "destination.ca_file",
+            path,
+            &codes::CONFIG_TLS_CA_INVALID,
+        )?),
+        None => crate::http::shared_client(),
+    };
     let transport = HttpTransporter::new(CloudTransport {
-        inner: ReqwestTransport::new(
-            crate::http::shared_client().or_code(&codes::DEST_REQUEST_FAILED)?,
-        ),
+        inner: ReqwestTransport::new(client.or_code(&codes::DEST_REQUEST_FAILED)?),
         identity,
     });
     let ctx = op
@@ -136,4 +145,35 @@ pub(super) fn through_rivet_http(
         .with_http_transport(transport)
         .with_executor(Executor::with(TokioExecutor::default()));
     Ok(op.with_context(ctx))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::{DestinationConfig, DestinationType};
+
+    /// Every cloud store reads `ca_file` when it is opened: a missing file is refused by code before any request.
+    #[test]
+    fn a_missing_ca_file_is_refused_when_the_store_is_opened() {
+        for destination_type in [
+            DestinationType::S3,
+            DestinationType::Gcs,
+            DestinationType::Azure,
+        ] {
+            let open = |ca_file: Option<&str>| {
+                crate::destination::create_destination(&DestinationConfig {
+                    destination_type,
+                    bucket: Some("b".into()),
+                    region: Some("us-east-1".into()),
+                    endpoint: Some("http://127.0.0.1:1/a".into()),
+                    allow_anonymous: true,
+                    ca_file: ca_file.map(Into::into),
+                    ..Default::default()
+                })
+                .map(drop)
+            };
+            open(None).unwrap();
+            let err = open(Some("/nonexistent/rivet-ca.pem")).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CONFIG_TLS_CA_INVALID", 1);
+        }
+    }
 }

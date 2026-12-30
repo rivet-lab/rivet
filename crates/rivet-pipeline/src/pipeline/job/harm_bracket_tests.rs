@@ -4,7 +4,7 @@ use crate::config::{MongoConfig, SourceType, TlsConfig};
 use crate::pipeline::run::{HarmWindow, RunHarmBracket};
 use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound, ReadableColumns};
 use crate::source::engine_interface::{
-    CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing, UnresolvedCapture,
+    CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing, SourceLink, UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
@@ -51,13 +51,12 @@ impl EngineInterface for Spilling {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         declared: &HashMap<String, Vec<String>>,
         capture_instance: Option<&str>,
     ) -> crate::error::Result<ColumnGrants> {
-        NOTHING.resolve_column_grants(url, tls, tables, declared, capture_instance)
+        NOTHING.resolve_column_grants(source, tables, declared, capture_instance)
     }
 
     fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
@@ -66,16 +65,14 @@ impl EngineInterface for Spilling {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         drain: DrainMode,
         capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> crate::error::Result<()> {
         NOTHING.refuse_unmet_cdc_prerequisites(
-            url,
-            tls,
+            source,
             tables,
             drain,
             capture_instance,
@@ -109,11 +106,11 @@ impl EngineInterface for Spilling {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> crate::error::Result<Box<dyn ChangeStream>> {
-        NOTHING.open_change_stream(url, cfg, peek)
+        NOTHING.open_change_stream(source, cfg, peek)
     }
 
     fn refuse_unloadable_checkpoint_keys(
@@ -127,13 +124,12 @@ impl EngineInterface for Spilling {
 
     fn cdc_baseline_reads(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         export: &str,
         tables: &[String],
         capture_instance: Option<&str>,
     ) -> crate::error::Result<HashMap<String, String>> {
-        NOTHING.cdc_baseline_reads(url, tls, export, tables, capture_instance)
+        NOTHING.cdc_baseline_reads(source, export, tables, capture_instance)
     }
 
     fn cdc_slots(&self) -> Option<&'static dyn crate::source::engine_interface::CdcSlots> {
@@ -163,17 +159,6 @@ impl EngineInterface for Spilling {
         collection: &str,
     ) -> crate::error::Result<Option<String>> {
         NOTHING.collection_incarnation(url, tls, collection)
-    }
-
-    fn split_key_ranges(
-        &self,
-        url: &str,
-        source: &crate::config::SourceConfig,
-        collection: &str,
-        incarnation: Option<&str>,
-        parallel: usize,
-    ) -> crate::error::Result<Vec<Box<dyn crate::source::engine_interface::KeyRange>>> {
-        NOTHING.split_key_ranges(url, source, collection, incarnation, parallel)
     }
 
     fn open_export_probe<'a>(

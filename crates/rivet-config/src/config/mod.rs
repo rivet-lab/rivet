@@ -23,6 +23,7 @@ mod text;
 pub(crate) mod url;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::http::ca_certificates;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
@@ -287,7 +288,7 @@ impl Config {
         Ok(config)
     }
 
-    /// Anchor every relative file a config names (`url_file`, `tls.ca_file`, the load target's key and CA, each export's `credentials_file`) to the config file's directory through the one `Anchor`.
+    /// Anchor every relative file a config names (`url_file`, `tls.ca_file`, the load target's key and CA, each export's `ca_file` and `credentials_file`) to the config file's directory through the one `Anchor`.
     fn anchor_files(
         &mut self,
         config_path: &str,
@@ -324,6 +325,16 @@ impl Config {
             }
         }
         for export in &mut self.exports {
+            if let Some(ca_file) = &mut export.destination.ca_file {
+                let export = format!("export '{}'", export.name);
+                *ca_file = anchor.file(&format!("{export}: destination.ca_file"), ca_file)?;
+                ca_certificates(
+                    &export,
+                    "destination.ca_file",
+                    ca_file,
+                    &crate::error::codes::CONFIG_TLS_CA_INVALID,
+                )?;
+            }
             let Some(written) = export.destination.credentials_file.clone() else {
                 continue;
             };
@@ -576,17 +587,6 @@ impl Config {
                 && let Some(r) = engine.refusal(Capability::PartitionBy)
             {
                 return Err(r.raise_in_export(&e.name));
-            }
-            if parallel_fans_out(e.parallel) && mongo.is_some_and(|m| m.resume) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                    "export '{}': `source.mongo.resume: true` cannot be combined with \
-                     `parallel: {}` — the parallel `_id`-range fan-out keeps no keyset \
-                     checkpoint, so resume would be silently ignored. Drop `parallel` \
-                     to keep cross-run resume, or drop `resume` to keep the fan-out.",
-                    e.name,
-                    e.parallel
-                );
             }
         }
         if let Some(page) = mongo.and_then(|m| m.page_size) {
@@ -965,29 +965,15 @@ impl Config {
 
     /// Destination endpoint, path and credentials are safe and complete.
     fn validate_export_destination(export: &ExportConfig) -> crate::error::Result<()> {
+        let subject = format!("export '{}'", export.name);
         if matches!(
             export.destination.destination_type,
             DestinationType::S3 | DestinationType::Gcs | DestinationType::Azure
         ) && let Some(endpoint) = &export.destination.endpoint
         {
-            let loopback = url::request_host(endpoint).is_some_and(|host| is_loopback_host(&host));
-            if !loopback && !export.destination.allow_anonymous {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
-                    "export '{}': destination.endpoint '{}' points at a non-loopback host. \
-                     A custom endpoint redirects every upload there — committing one is a \
-                     data-exfiltration / cleartext-credential risk.\n  \
-                     Hint: drop `endpoint:` to use the provider default, point it at a \
-                     loopback emulator (e.g. http://127.0.0.1:9000 with allow_anonymous: true \
-                     for Minio/Azurite), or set `allow_anonymous: true` for an anonymous \
-                     emulator.",
-                    export.name,
-                    endpoint,
-                );
-            }
+            url::require_allowed_endpoint(endpoint, &export.destination, &subject)?;
         }
 
-        let subject = format!("export '{}'", export.name);
         if seeded!(
             "config-admits-a-bucketless-store",
             false,

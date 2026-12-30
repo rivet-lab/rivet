@@ -80,12 +80,12 @@ scenarios:
     oracle: { test: composite_key_parallel_resume_after_a_crash_is_exact_oracle }
 
   - id: keyset_parallel_fanout
-    what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers."
-    needs: [mode_chunked]
+    what: "`chunk_by_key` with `parallel:` (on MongoDB `page_size` with `parallel:`) delivers every key exactly once over several key ranges on at most two connections more than its workers."
     postgres: { test: keyset_parallel_fanout_postgres }
     mysql: { test: keyset_parallel_fanout_mysql }
     mssql: { test: keyset_parallel_fanout_mssql }
     oracle: { test: keyset_parallel_fanout_oracle }
+    mongo: { test: keyset_parallel_fanout_mongo }
 
   - id: pause_after_the_read
     what: "`tuning.throttle_ms` with `chunk_by_key` or `chunk_column`: the pause falls between chunks, so a chunk whose pauses add up past the source's limit on an open read still delivers every row."
