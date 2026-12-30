@@ -4,7 +4,7 @@ use crate::config::TlsConfig;
 use crate::config::dial::postgres::Pg;
 use crate::error::Result;
 use crate::source::cdc::{Position, PriorRun};
-use crate::source::engine_interface::SlotPosition;
+use crate::source::engine_interface::{CdcAnchor, SlotPosition};
 use crate::source::postgres::cdc::slot::{
     SlotAction, SlotPlugin, refuse_a_foreign_slot_plugin, slot_action, slot_plugin_on,
 };
@@ -45,6 +45,16 @@ impl<'a> From<Option<&'a std::path::Path>> for Confirmed<'a> {
         Self {
             checkpoint,
             position: None,
+        }
+    }
+}
+
+impl<'a> From<&CdcAnchor<'a>> for Confirmed<'a> {
+    /// Where the stream of `at` keeps the position it confirmed.
+    fn from(at: &CdcAnchor<'a>) -> Self {
+        Self {
+            checkpoint: at.checkpoint,
+            position: at.position,
         }
     }
 }
@@ -393,7 +403,17 @@ mod tests {
 
     /// The state's record of a slot, in memory.
     #[derive(Default)]
-    struct Recorded(std::cell::RefCell<Option<String>>);
+    struct Recorded(std::cell::RefCell<Option<String>>, std::cell::Cell<usize>);
+
+    impl Recorded {
+        /// A record that holds `own` and was written by nobody yet.
+        fn holding(own: Option<&str>) -> Self {
+            Self(
+                std::cell::RefCell::new(own.map(str::to_string)),
+                std::cell::Cell::new(0),
+            )
+        }
+    }
 
     impl SlotPosition for Recorded {
         fn confirmed(&self) -> crate::error::Result<Option<String>> {
@@ -402,6 +422,7 @@ mod tests {
 
         fn record(&self, lsn: &str) -> crate::error::Result<()> {
             *self.0.borrow_mut() = Some(lsn.to_string());
+            self.1.set(self.1.get() + 1);
             Ok(())
         }
     }
@@ -428,7 +449,7 @@ mod tests {
             ..SlotRef::from("s")
         };
         let verdict = |own: Option<&str>, args, checkpoint| {
-            let position = Recorded(std::cell::RefCell::new(own.map(str::to_string)));
+            let position = Recorded::holding(own);
             let kept = Confirmed {
                 checkpoint,
                 position: Some(&position),
@@ -458,13 +479,43 @@ mod tests {
         verdict(Some("0/10"), None, Some(&file)).unwrap();
     }
 
-    /// The open records where the slot stands, behind or ahead of the record it finds.
+    /// The checkpoint and the state's record of an anchor are both asked; a stream that keeps no state has its checkpoint alone.
+    #[test]
+    fn a_stream_asks_its_checkpoint_and_the_record_of_its_anchor() {
+        use crate::source::engine_interface::{CdcAnchor, NothingKept, SourceLink};
+        let file = std::path::Path::new("cp.json");
+        let position = Recorded::holding(Some("0/10"));
+        let anchored = Confirmed::from(&CdcAnchor {
+            source: SourceLink {
+                url: "",
+                tls: None,
+                kept: &NothingKept,
+            },
+            slot: "s",
+            publication: None,
+            tables: &[],
+            capture_instance: None,
+            checkpoint: Some(file),
+            position: Some(&position),
+            prior: Default::default(),
+            export_args: None,
+        });
+        assert_eq!(anchored.checkpoint, Some(file));
+        let read = anchored.position.unwrap().confirmed().unwrap();
+        assert_eq!(read.as_deref(), Some("0/10"));
+        let alone = Confirmed::from(Some(file));
+        assert_eq!(alone.checkpoint, Some(file));
+        assert!(alone.position.is_none());
+    }
+
+    /// The open records where the slot stands, behind or ahead of the record it finds, and writes nothing where they agree.
     #[test]
     fn an_opened_stream_records_where_its_slot_stands() {
-        for own in [None, Some("0/20"), Some("0/30")] {
-            let position = Recorded(std::cell::RefCell::new(own.map(str::to_string)));
+        for (own, writes) in [(None, 1), (Some("0/20"), 0), (Some("0/30"), 1)] {
+            let position = Recorded::holding(own);
             settle_the_position(&mut confirmed_at("0/20"), "s", Some(&position)).unwrap();
             assert_eq!(position.0.borrow().as_deref(), Some("0/20"), "{own:?}");
+            assert_eq!(position.1.get(), writes, "{own:?}");
         }
         settle_the_position(&mut confirmed_at("0/20"), "s", None).unwrap();
     }

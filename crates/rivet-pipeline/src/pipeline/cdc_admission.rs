@@ -443,3 +443,64 @@ fn mark_an_unmarked_baseline(
         finalize::mark_unmarked_runs_of(state, &leg.export_name, &target.dcfg, &family).stop()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::TEST_ENGINES as ENGINES;
+
+    /// The recorded position the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
+    fn position_handed_over(cdc: &str, taken: bool) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: \"postgres://u:p@localhost/app\"\nexports:\n  - name: o\n    \
+             table: public.orders\n    mode: cdc\n    format: parquet\n    cdc: {{ slot: s_o{cdc} }}\n    \
+             destination: {{ type: local, path: \"{}\" }}\n",
+            dir.path().display()
+        ))
+        .unwrap();
+        let export = &config.exports[0];
+        let state = StateStore::open_in_memory().unwrap();
+        let kept = StatePosition::of(ENGINES, &config, export, &state, false).unwrap();
+        kept.record("0/10").unwrap();
+        let path = dir.path().join("rivet.yaml").display().to_string();
+        let admitted = AdmittedStream {
+            stream: Stream::alone(ENGINES, &config, export, &path),
+            baselines: Baselines::default(),
+            pending: Vec::new(),
+            prior: PriorRun {
+                checkpoint: false,
+                snapshot: taken,
+            },
+            grants: None,
+            captured: None,
+            opens_at_once: false,
+        };
+        let mut handed = None;
+        admitted
+            .at_its_anchor(Some(&state), |_, at| {
+                handed = at.position.expect("a slot keeps a position").confirmed()?;
+                Ok(())
+            })
+            .unwrap();
+        let refused = admitted.at_its_anchor(Some(&state), |_, _| Err(test_anyhow!("lost")));
+        assert_eq!(refused.unwrap_err().to_string(), "lost");
+        handed
+    }
+
+    /// The engine is handed the recorded position, except by a run that takes every baseline again; what it refuses is refused.
+    #[test]
+    fn the_recorded_position_reaches_the_engine_unless_every_baseline_is_taken_again() {
+        for (cdc, taken, want) in [
+            ("", false, Some("0/10")),
+            (", initial: snapshot", true, Some("0/10")),
+            (", initial: snapshot", false, None),
+        ] {
+            assert_eq!(
+                position_handed_over(cdc, taken).as_deref(),
+                want,
+                "{cdc:?}, taken {taken}"
+            );
+        }
+    }
+}

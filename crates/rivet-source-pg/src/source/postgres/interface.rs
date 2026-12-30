@@ -30,14 +30,6 @@ use crate::source::preflight::{ExportProbe, ProbedSource};
 /// The PostgreSQL engine, as the shared source code asks it.
 pub struct PostgresEngine;
 
-/// Where the stream at `at` keeps the position it confirmed.
-fn confirmed_of<'a>(at: &CdcAnchor<'a>) -> Confirmed<'a> {
-    Confirmed {
-        checkpoint: at.checkpoint,
-        position: at.position,
-    }
-}
-
 /// The slot and publication a stream reads through.
 pub(super) fn slot_of<'a>(at: &CdcAnchor<'a>) -> pgoutput_stream::SlotRef<'a> {
     pgoutput_stream::SlotRef {
@@ -119,7 +111,7 @@ impl EngineInterface for PostgresEngine {
             DrainMode::Continuous,
             &[],
             None,
-            confirmed_of(anchor),
+            Confirmed::from(anchor),
             None,
         )?);
         Ok(())
@@ -131,7 +123,7 @@ impl EngineInterface for PostgresEngine {
             at.source.tls,
             slot_of(at),
             at.prior,
-            confirmed_of(at),
+            Confirmed::from(at),
         )
     }
 

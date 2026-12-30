@@ -569,6 +569,18 @@ impl SharedSlot {
         assert_eq!(files_under(&rig.out_dir()), before, "nothing is delivered");
     }
 
+    /// Where the server has the shared slot confirmed.
+    fn confirmed_flush_lsn(&self) -> String {
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+            .expect("pg")
+            .query_one(
+                "SELECT confirmed_flush_lsn::text FROM pg_replication_slots WHERE slot_name = $1",
+                &[&self.source.rig.slot()],
+            )
+            .expect("the shared slot")
+            .get(0)
+    }
+
     /// The ids the first stream delivered.
     fn delivered(&self) -> Vec<i64> {
         let (ids, _) = ids_and_rows(&self.source.rig.read_declared_parts());
@@ -588,7 +600,9 @@ fn a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stre
             false => rig,
         });
         slot.the_second_takes_a_row();
+        let held = slot.confirmed_flush_lsn();
         slot.the_first_is_refused();
+        assert_eq!(slot.confirmed_flush_lsn(), held, "a refusal reads nothing");
         follow_rebaseline_remedy(&mut slot.source.rig, baseline);
         slot.source.insert(4);
         slot.source.rig.run_ok();
@@ -610,7 +624,9 @@ fn a_state_reset_accepts_the_rows_another_reader_took_from_a_slot_without_a_chec
     for state in [String::new(), kept.url()] {
         let mut slot = SharedSlot::new(|rig| rig.on_state(state.clone()));
         slot.the_second_takes_a_row();
+        let held = slot.confirmed_flush_lsn();
         slot.the_first_is_refused();
+        assert_eq!(slot.confirmed_flush_lsn(), held, "a refusal reads nothing");
         let rig = &slot.source.rig;
         let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
         assert!(reset.status.success(), "{}", printed(&reset));
