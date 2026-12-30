@@ -729,6 +729,10 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
                     f"N{_lit(spec['capture_instance'])}"
                 ) + ")"
             )
+            if hit and hit[0][0] is None and spec.get("owner_url"):
+                # The login may not see the table's definition: the stand's own login names it.
+                ora.db.sql(f"DETACH ms; ATTACH {_lit(_attach({**spec, 'url': spec['owner_url']})['mssql'])} AS ms (TYPE mssql, READ_ONLY)")
+                return _source(ora, {**spec, "owner_url": None}, renders)
             if hit and hit[0][0] is None:
                 raise Unreachable(f"capture instance `{spec['capture_instance']}`: its source table was dropped, the change table remains")
             if hit:
@@ -1761,11 +1765,14 @@ def grade(spec: dict) -> dict:
                     src = (f"(SELECT * FROM {src} WHERE ({c} IS NOT NULL AND {_bound(c, '>', low, native.get(col))}) "
                            f"OR {ident} IN (SELECT {ident} FROM got))")
                 if spec.get("settle") and windows:
-                    # `settle:` holds young rows back by rivet's own clock: the upper edge is rivet's cursor_high, a named partial.
+                    # `settle:` holds young rows back: what lies below rivet's cursor_high is graded, and the row it stopped at must be a young one.
                     w = windows[-1]
                     c = spec["cursor_expr"] if w["cursor_column"] == "_rivet_coalesced_cursor" and spec.get("cursor_expr") else _qi(w["cursor_column"])
-                    src = f"(SELECT * FROM {src} WHERE {_bound(c, '<=', w['cursor_high'], native.get(w['cursor_column']))})"
-                    partial.append("`settle:` holds young rows back by rivet's clock: rows past rivet's cursor_high are not graded")
+                    delivered = _bound(c, "<=", w["cursor_high"], native.get(w["cursor_column"]))
+                    low_edge = _bound(c, ">", w["cursor_low"], native.get(w["cursor_column"])) if w.get("cursor_low") is not None else "TRUE"
+                    this_run = f"{delivered} AND {low_edge}" if spec["new_manifests"] else "FALSE"
+                    extra += settle_findings(ora, src, c, _qi(spec["settle"]["column"]) if spec["settle"].get("column") else c, delivered, this_run, spec)
+                    src = f"(SELECT * FROM {src} WHERE {delivered})"
             legs = [
                 f"SELECT *, {i} AS __mseq FROM {_parts(ora, ps, fmt)}"
                 for i, ps in enumerate(declared_parts(out_dir, [m]) for m in graded) if ps
@@ -1799,8 +1806,9 @@ def grade(spec: dict) -> dict:
         f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"), were)
         if spec.get("nothing_new") and not cumulative:
             if f["src_count"] == 0:
-                raise Unreachable("the run wrote no new Success manifest, and the source holds no row")
-            extra.append(f"DELIVERY: the run exited 0 and wrote no new Success manifest while the source holds {f['src_count']} row(s)")
+                notes.append("the source holds no row, and the run declared none")
+            else:
+                extra.append(f"DELIVERY: the run exited 0 and wrote no new Success manifest while the source holds {f['src_count']} row(s)")
         first = (_load(out_dir, graded[0]).get("source") or {}).get("extraction") or {} if graded and cumulative and not cdc else {}
         if first.get("cursor_low") is not None and f["only_src"] and low is None:
             extra.append(f"DELTA: the first run in this destination resumed from cursor_low {first['cursor_low']!r}, a cursor no graded run of this stream ended at")
@@ -1824,6 +1832,19 @@ def grade(spec: dict) -> dict:
     if partial:
         out["partial"] = "; ".join(partial)
     return out
+
+
+def settle_findings(ora, rel: str, cursor: str, column: str, delivered: str, this_run: str, spec: dict) -> list[str]:
+    """What a `settle:` run got wrong about its window: a row past `delivered` that was old enough when the run began and has no young row at or before it, or a row `this_run` delivered that is young even now."""
+    aged_since = f"CAST({_lit(spec['since'])} AS TIMESTAMPTZ) - to_seconds({int(spec['settle']['after_secs'])})"
+    held = ora.scalar(
+        f"WITH held_back AS (SELECT {cursor} AS c, coalesce(CAST({column} AS TIMESTAMPTZ) < {aged_since}, TRUE) AS aged "
+        f"FROM {rel} WHERE {cursor} IS NOT NULL AND NOT ({delivered})) "
+        "SELECT count(*) FROM held_back h WHERE aged AND NOT EXISTS (SELECT 1 FROM held_back y WHERE NOT y.aged AND y.c <= h.c)"
+    )
+    early = ora.scalar(f"SELECT count(*) FROM {rel} WHERE {this_run} AND CAST({column} AS TIMESTAMPTZ) > now() - to_seconds({int(spec['settle']['after_secs'])})")
+    out = [f"SETTLE: {held} row(s) older than the window, with no young row before them, were held back"] if held else []
+    return out + ([f"SETTLE: {early} row(s) younger than the window were delivered"] if early else [])
 
 
 def duplicate_deliveries(ora, rel: str, key: list[str], graded: list[str]) -> list[str]:
@@ -2118,7 +2139,7 @@ def grade_load(spec: dict) -> dict:
             stale = ora.scalar(f"SELECT count(*) FROM wh w WHERE NOT EXISTS (SELECT 1 FROM source_rows s WHERE {on})")
             if stale:
                 ora.db.sql(f"DELETE FROM wh w WHERE NOT EXISTS (SELECT 1 FROM source_rows s WHERE {on})")
-                partial.append(f"{stale} warehouse key(s) the source no longer holds are not graded: a delta load cannot express a delete")
+                notes.append(f"{stale} warehouse key(s) the source no longer holds stay: a delta load cannot express a delete")
         if (cdc or "__pos" in have) and key:
             on = key_match(ora, "source_rows", "s", "wh_all", "w", key)
             if not spec.get("snapshot"):
@@ -2610,6 +2631,7 @@ def _self_test() -> None:
     _mongo_document_self_test()
     _range_window_self_test()
     _window_clause_self_test()
+    _settle_self_test()
     _standing_delivery_self_test()
     _zone_less_self_test()
     _absent_table_self_test()
@@ -3076,6 +3098,25 @@ def _window_clause_self_test() -> None:
         for kind in ("BIGINT", "VARCHAR"):
             rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES (1772841599), (1772841600)) v(x))"
             assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
+
+
+def _settle_self_test() -> None:
+    """An aged row held back is a finding unless a young row lies at or before it; so is a delivered row that is young even now, but only this run's."""
+    spec = {"since": dt.datetime.now(dt.timezone.utc).isoformat(), "settle": {"after_secs": 3600}}
+
+    def said(ages: str, delivered: str, this_run: str) -> list[str]:
+        rel = f"(SELECT id, now() - to_minutes(age) AS t FROM (VALUES {ages}) v(id, age))"
+        return settle_findings(ora, rel, '"id"', '"t"', delivered, this_run, spec)
+
+    with _Mem() as ora:
+        ora.db.sql("SET TimeZone = 'UTC'")
+        assert said("(1, 120), (2, 5), (3, 120)", "id <= 1", "id <= 1") == [], "a young row holds back what follows it"
+        for ages in ("(1, 120), (2, 120), (3, 5)", "(1, 120), (2, NULL), (3, 5)"):
+            held = said(ages, "id <= 1", "id <= 1")
+            assert len(held) == 1 and "1 row(s) older" in held[0], (ages, held)
+        early = said("(1, 120), (2, 5)", "id <= 2", "id <= 2")
+        assert len(early) == 1 and "1 row(s) younger" in early[0], early
+        assert said("(1, 5), (2, 120)", "id <= 2", "id > 1 AND id <= 2") == [], "a row an earlier run delivered may have changed since"
 
 
 def _standing_delivery_self_test() -> None:
