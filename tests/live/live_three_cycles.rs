@@ -976,6 +976,7 @@ fn chunked_into_duckdb_three_cycles_oracle() {
     )
 }
 
+/// A keyset export under `base_buffer` lands its first pass as the base, and every later delta reaches it. Fix cell of #1806.
 #[test]
 #[ignore = "live: needs Postgres + BigQuery creds"]
 fn chunked_into_bigquery_three_cycles_postgres() {

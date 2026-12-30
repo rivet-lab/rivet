@@ -2682,8 +2682,8 @@ def _usable_port(port: int) -> int:
     return port
 
 
-#: Seconds a slow image gets to answer after its first start (90 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27.
-READY_SECONDS = {"mssql": 600.0, "oracle": 900.0}
+#: Seconds a slow image gets to answer after its first start (90 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27, and MySQL 8.0 over 90 s on 2026-12-30.
+READY_SECONDS = {"mysql": 300.0, "mssql": 600.0, "oracle": 900.0}
 #: The image's own init-finished marker (healthcheck.sh exits non-zero while its user scripts run), then the app user's session.
 ORACLE_READY_PROBE = ("healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L "
                       "rivet/rivet@localhost/FREEPDB1 | grep -q rivet-ready")

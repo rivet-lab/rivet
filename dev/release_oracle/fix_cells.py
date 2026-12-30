@@ -14,7 +14,8 @@ GREEN_ON_PREV names it with a reason. `open_defect_*` cells are known_red's.
 The cells run on the SQLite state only: the previous binary must neither migrate
 nor be refused by the gate's Postgres state. A cell that needs one self-skips
 there; it then runs once more with that state and a `rivet` that only fails. Green there, it never starts the binary,
-so no release can turn it red: it is no fix cell and its commit needs another. Red there, it stays SKIP with its reason.
+so no release can turn it red: it is no fix cell and its commit needs another. Red there, it runs on the previous
+release over an empty state database made for it; where none can be made, it stays SKIP with its reason.
 
 A `fix` commit touching `src/` that credits no live cell (its test is a lib test, or the cell changed only
 through a helper) proves nothing on the previous release: it is NOT PROVEN and fails the stage unless NO_LIVE_CELL
@@ -54,7 +55,7 @@ from typing import TypeVar
 from dev.pytools.workspace import is_product, product_src
 
 from . import stand_health
-from .core import HOSTED, ROOT, Ledger, SkipCause, run
+from .core import HOSTED, ROOT, Ledger, SkipCause, isolate_state_db, run
 
 __all__ = ["verify_fix_cells", "GREEN_ON_PREV", "FIX_SCOPE", "NO_LIVE_CELL"]
 
@@ -359,6 +360,9 @@ FIX_SCOPE: dict[str, tuple[str, str]] = {
     "fe515c68": (r"^(?!source_)", "2026-12-27: #1951 the source_* conformance cells run a trait method in process, never the baseline binary, so their verdict says nothing of the release; closes when the baseline moves past 0.34.0"),
     "0409a825": (r"^mongo_cdc_refuses_a_configured_collection_that_does_not_exist$", "2026-12-27: #1975 makes a stream refuse a missing collection, so its commit swaps drop_collection for create_empty_collection in the fixture of every other MongoDB stream cell; 35 of those pass on 0.34.0 with nothing else changed; closes when the baseline moves past 0.34.0"),
     "df612fd9": (r"^(a_source_whose_newest_rows_are_gone_|mssql_incremental_on_)", "2026-12-27: #1800 adds a field to ExportRequest, so its commit edits every cell that builds one; those call the source in process, never the baseline binary; closes when the baseline moves past 0.34.0"),
+    "664086ee": (r"^(?!a_file_spanning_the_whole_history_|a_wide_history_read_by_keyset_)", "2026-12-31: #1770 renames the staging table to `__rivet_staging`, so its commit edits that name in two cells of the partition budget, which 0.34.0 holds too; closes when the baseline moves past 0.34.0"),
+    "33c22cc9": (r"_into_bigquery_three_cycles_", "2026-12-31: #1806 moves the DROP of one compact cell behind its load, and 0.34.0 refuses that compaction too; the fix is a keyset pass that builds the base; closes when the baseline moves past 0.34.0"),
+    "bf79cef9": (r"^(?!rebaseline_remedy_after_a_truncate_)", "2026-12-31: #2075 declares the slot position a failed flush leaves in one cell of the TRUNCATE remedy, which 0.34.0 holds too; closes when the baseline moves past 0.34.0"),
 }
 #: Fix commit (short sha) → (a test that sees its defect, reason) for a fix that credits no live cell. Shrink-only.
 NO_LIVE_CELL: dict[str, tuple[str, str]] = {
@@ -663,6 +667,16 @@ def in_process(skipped: dict[str, str], leg: Callable[[str], tuple[dict, dict, d
     return {n for n in owed if verdicts.get(n) in ("PASS", "LEAK") and n not in skips}
 
 
+def with_own_state(first: tuple[dict, dict, dict], inside: set[str], leg: Callable[[str], tuple[dict, dict, dict]]) -> tuple[dict, dict, dict]:
+    """(verdicts, self-skips, panics) of `first`, with each cell that skipped for want of a Postgres state, and is not `inside`, taken from a second `leg`."""
+    verdicts, skipped, panics = first
+    owed = sorted(n for n, why in skipped.items() if "RIVET_TEST_STATE_URL" in why and n not in inside)
+    if not owed:
+        return first
+    v2, s2, p2 = leg(" | ".join(f"test(={n})" for n in owed))
+    return ({n: v for n, v in verdicts.items() if n not in owed} | v2, {n: w for n, w in skipped.items() if n not in owed} | s2, panics | p2)
+
+
 def failing_rivet(at: Path) -> Path:
     """A `rivet` in the directory `at` that exits 97 whatever it is asked."""
     at.mkdir(parents=True, exist_ok=True)
@@ -717,6 +731,9 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None, part: str | Non
         stub = str(failing_rivet(work_dir() / "fix_cells_no_rivet"))
         inside = in_process(skipped if state else {}, lambda expr: leg(
             "fix_cells_in_process.log", expr, {"RIVET_BIN": stub, "RIVET_BIN_OVERRIDE": stub, "RIVET_TEST_STATE_URL": state}, None))
+        if own := state and isolate_state_db(state, f"fix_cells_{os.getpid()}"):
+            verdicts, skipped, panics = with_own_state((verdicts, skipped, panics), inside, lambda expr: leg(
+                "fix_cells_own_state.log", expr, {"RIVET_TEST_STATE_URL": own}, None))
 
     def bare(d: dict[str, str]) -> dict[str, str]:
         """`d` keyed by the bare cell name."""
@@ -813,6 +830,9 @@ def _self_test() -> None:
     stubbed = {"test(=m::a) | test(=m::b) | test(=m::c)": ({"m::a": "PASS", "m::b": "FAIL", "m::c": "PASS"}, {"m::c": "no server"}, {})}
     assert in_process(owing, stubbed.__getitem__) == {"m::a"}, "only a cell green beside a failing rivet runs in the test process"
     assert in_process({"m::d": "no server"}, stubbed.__getitem__) == set(), "no cell owes the state, so no leg runs"
+    first = ({"m::a": "PASS", "m::b": "PASS", "m::d": "PASS"}, {n: w for n, w in owing.items() if n != "m::c"}, {})
+    again = with_own_state(first, {"m::a"}, {"test(=m::b)": ({"m::b": "FAIL"}, {}, {"m::b": "q"})}.__getitem__)
+    assert again == ({"m::a": "PASS", "m::d": "PASS", "m::b": "FAIL"}, {"m::a": owing["m::a"], "m::d": "no server"}, {"m::b": "q"}), again
     for text in live_texts():
         read = sum(len(MARK.findall(doc)) for doc, _ in DOCUMENTED.findall(text))
         assert text.count("Fix cell of #") == read, f"{text.count('Fix cell of #')} markers are written and {read} are read"
