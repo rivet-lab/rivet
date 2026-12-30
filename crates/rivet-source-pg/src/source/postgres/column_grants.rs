@@ -2,13 +2,13 @@
 
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
+use crate::source::engine_interface::SourceLink;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use postgres::Client;
 use postgres::error::SqlState;
 
-use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::RivetValue;
@@ -193,8 +193,7 @@ pub(crate) fn resolve_grants_on(
 
 /// The grants of a `columns_from: grants` run, read once on a connection of their own before the anchor.
 pub(crate) fn resolve_grants(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     configured: &[String],
     declared: &HashMap<String, Vec<String>>,
 ) -> Result<Arc<HashMap<String, ReadableColumns>>> {
@@ -204,8 +203,9 @@ pub(crate) fn resolve_grants(
             "postgres cdc: `columns_from: grants` needs the captured tables named"
         );
     }
-    let mut client = crate::source::postgres::connect_client(url, tls)?;
-    resolve_grants_on(&mut client, configured, declared).map(Arc::new)
+    crate::source::postgres::PostgresSource::asked(source, |client| {
+        resolve_grants_on(client, configured, declared).map(Arc::new)
+    })
 }
 
 /// The columns the run may deliver of the captured table `schema.table`: the entry of the first configured name that routes to it.

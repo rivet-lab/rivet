@@ -12987,15 +12987,15 @@ seeds:
     switch: cdc-question-on-a-connection-of-its-own
     engines:
       postgres:
-        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+        cells: [the_baselines_of_a_postgres_stream_share_their_connections]
       mysql:
-        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+        cells: [the_first_run_of_a_mysql_stream_asks_over_one_connection]
       mssql:
         cells: [a_sql_server_cdc_run_opens_at_most_two_source_connections]
       oracle:
-        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+        na: "the questions before an Oracle stream move their session to the root container, so none of them hands its connection on"
       mongo:
-        na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question"
+        na: "the switch sits in the readers that take a kept connection for a CDC question, and the MongoDB reader takes none"
 
   - name: a-second-connection-for-the-rows
     class: "an export reads its rows over a second connection while the one that asked its questions lies idle"

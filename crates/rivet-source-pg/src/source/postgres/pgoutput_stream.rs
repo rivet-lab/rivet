@@ -1802,8 +1802,11 @@ mod tests {
                 export_args: None,
             };
             LOOKUPS.set((0, 0));
-            crate::source::postgres::cdc::slot::refuse_an_unpublished_table(&p.url, None, at)
-                .unwrap();
+            crate::source::postgres::cdc::slot::refuse_an_unpublished_table(
+                crate::source::engine_interface::SourceLink::alone(&p.url, None),
+                at,
+            )
+            .unwrap();
             assert_eq!(LOOKUPS.replace((0, 0)), (2, 1), "{side}: the check");
             drop(
                 open_at(

@@ -1,11 +1,10 @@
 //! The column grants of the run's account, and what moves them while the log is read.
 
-use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::mysql::MysqlSource;
 use crate::mysql::cdc::ddl::{is_transaction_control, statement_frame};
 use crate::mysql::cdc::rows_event::CachedTableMap;
-use crate::mysql::cdc::session::{Dial, connect_conn};
+use crate::mysql::cdc::session::Dial;
 use crate::mysql::cdc_names::{bare_name_databases, own_db_on};
 use crate::mysql::column_grants::NAMES_MATCH;
 use crate::source::column_grants as grants;
@@ -163,8 +162,7 @@ pub(crate) fn readable_for_batch(
 
 /// The grants of a `columns_from: grants` run, read once on one connection before the anchor.
 pub(crate) fn resolve_grants(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     configured: &[String],
     declared: &HashMap<String, Vec<String>>,
 ) -> Result<std::sync::Arc<HashMap<String, crate::source::cdc::ReadableColumns>>> {
@@ -174,11 +172,12 @@ pub(crate) fn resolve_grants(
             "mysql cdc: `columns_from: grants` needs the captured tables named"
         );
     }
-    let mut conn = connect_conn(url, tls)?;
-    let own_db = own_db_on(&mut conn)?;
-    let bare_db = bare_name_databases(&mut conn, &own_db, configured)?;
-    crate::mysql::column_grants::resolve_grants(&mut conn, configured, &own_db, &bare_db, declared)
-        .map(std::sync::Arc::new)
+    MysqlSource::asked(source, |conn| {
+        let own_db = own_db_on(conn)?;
+        let bare_db = bare_name_databases(conn, &own_db, configured)?;
+        crate::mysql::column_grants::resolve_grants(conn, configured, &own_db, &bare_db, declared)
+            .map(std::sync::Arc::new)
+    })
 }
 
 /// Refuse when the grants the stream opens under are not the ones this run resolved before its anchor.
@@ -217,9 +216,7 @@ pub(crate) fn readable_columns_at(
     source: SourceLink<'_>,
     tables: &[String],
 ) -> Result<HashMap<String, crate::source::cdc::ReadableColumns>> {
-    let src = MysqlSource::lent(source)?;
-    let readable = src.ask(|conn| readable_on(conn.as_mut(), tables, true))?;
-    source.kept.give(Box::new(src));
+    let readable = MysqlSource::asked(source, |conn| readable_on(conn, tables, true))?;
     Ok(readable.unwrap_or_default())
 }
 

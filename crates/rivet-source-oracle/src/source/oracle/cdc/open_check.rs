@@ -101,6 +101,7 @@ pub(crate) fn pin_checkpoint_at_current(
 #[cfg(test)]
 mod tests {
     use crate::source::cdc::assert_names_refused_port;
+    use crate::source::engine_interface::SourceLink;
     use crate::source::oracle::cdc::open_check::{
         pin_checkpoint_at_current, refuse_unmet_prerequisites,
     };
@@ -115,7 +116,12 @@ mod tests {
         for asked in [
             refuse_unmet_prerequisites(url, None, &tables),
             pin_checkpoint_at_current(url, None, &ckpt),
-            column_grants::resolve_grants(url, None, &tables, &Default::default()).map(drop),
+            column_grants::resolve_grants(
+                SourceLink::alone(url, None),
+                &tables,
+                &Default::default(),
+            )
+            .map(drop),
         ] {
             assert_names_refused_port(asked, ORACLE_CDC_HINT);
         }

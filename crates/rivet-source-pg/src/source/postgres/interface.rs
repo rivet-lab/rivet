@@ -74,8 +74,7 @@ impl EngineInterface for PostgresEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        let SourceLink { url, tls, .. } = source;
-        column_grants::resolve_grants(url, tls, tables, declared)
+        column_grants::resolve_grants(source, tables, declared)
     }
 
     fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
@@ -90,14 +89,7 @@ impl EngineInterface for PostgresEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        let SourceLink { url, tls, .. } = source;
-        cdc::PgChangeStream::refuse_unmet_prerequisites(
-            url,
-            tls,
-            tables,
-            drain,
-            columns_from_grants,
-        )
+        cdc::PgChangeStream::refuse_unmet_prerequisites(source, tables, drain, columns_from_grants)
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
@@ -117,13 +109,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::checkpoint::refuse_a_lost_position(
-            at.source.url,
-            at.source.tls,
-            slot_of(at),
-            at.prior,
-            at.checkpoint,
-        )
+        cdc::checkpoint::refuse_a_lost_position(at.source, slot_of(at), at.prior, at.checkpoint)
     }
 
     fn logged_alters(
@@ -135,7 +121,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::slot::refuse_an_unpublished_table(at.source.url, at.source.tls, slot_of(at))
+        cdc::slot::refuse_an_unpublished_table(at.source, slot_of(at))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
@@ -233,10 +219,9 @@ impl EngineInterface for PostgresEngine {
         source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut src = postgres::PostgresSource::lent(source)?;
-        let readable = column_grants::readable_columns_of(&mut src.client, tables)?;
-        source.kept.give(Box::new(src));
-        Ok(readable)
+        postgres::PostgresSource::asked(source, |client| {
+            column_grants::readable_columns_of(client, tables)
+        })
     }
 
     fn capture_instance_relation(

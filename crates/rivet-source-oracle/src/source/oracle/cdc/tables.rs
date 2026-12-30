@@ -253,15 +253,14 @@ fn catalog_of(
 
 /// Refuse, by the code a run raises, a configured table LogMiner cannot capture whole; `check` asks it before any run.
 pub fn refuse_uncapturable_tables(source: SourceLink<'_>, tables: &[String]) -> Result<()> {
-    let src = OracleSource::lent(source)?;
-    let conn = &src.conn;
-    let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
-    refuse_unmineable_tables(tables, major, |cfg| {
-        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
-        rows(conn, &catalog_columns_sql(&owner, &table))
-    })?;
-    source.kept.give(Box::new(src));
-    Ok(())
+    OracleSource::asked(source, |src| {
+        let major = major_of(scalar(&src.conn, MAJOR_VERSION_SQL)?);
+        refuse_unmineable_tables(tables, major, |cfg| {
+            let (owner, table) =
+                crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
+            rows(&src.conn, &catalog_columns_sql(&owner, &table))
+        })
+    })
 }
 
 /// The first of `tables` whose catalog rows, read by `read`, are empty or LogMiner cannot mine is refused by code; later tables are not read.

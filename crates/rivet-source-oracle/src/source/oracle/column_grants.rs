@@ -1,9 +1,9 @@
 //! `source.columns_from: grants` on Oracle: the columns an account may `SELECT`, asked of the server column by column.
 
+use crate::source::engine_interface::SourceLink;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::oracle::{Ora as _, OracleSource};
@@ -138,29 +138,29 @@ fn refuse_unreadable_key(
 
 /// The readable columns of every configured table, keyed by its configured name; each table's key must be readable.
 pub(crate) fn resolve_grants(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     configured: &[String],
     declared: &HashMap<String, Vec<String>>,
 ) -> Result<Arc<HashMap<String, ReadableColumns>>> {
-    let mut src = OracleSource::connect_with_tls(url, tls)?;
-    let mut out = HashMap::with_capacity(configured.len());
-    for cfg in configured {
-        let (owner, table, readable) = readable_relation(&mut src, cfg)?;
-        let (key, from) = match declared.get(cfg) {
-            Some(k) => (k.clone(), "the `load.pk` of this export"),
-            None => (
-                crate::source::catalog::primary_key_or_empty(
-                    &mut src,
-                    crate::sql::TableName::written(cfg),
-                )?,
-                "the primary key",
-            ),
-        };
-        refuse_unreadable_key(&owner, &table, &readable.columns, &key, from)?;
-        out.insert(cfg.clone(), readable);
-    }
-    Ok(Arc::new(out))
+    OracleSource::asked(source, |src| {
+        let mut out = HashMap::with_capacity(configured.len());
+        for cfg in configured {
+            let (owner, table, readable) = readable_relation(src, cfg)?;
+            let (key, from) = match declared.get(cfg) {
+                Some(k) => (k.clone(), "the `load.pk` of this export"),
+                None => (
+                    crate::source::catalog::primary_key_or_empty(
+                        src,
+                        crate::sql::TableName::written(cfg),
+                    )?,
+                    "the primary key",
+                ),
+            };
+            refuse_unreadable_key(&owner, &table, &readable.columns, &key, from)?;
+            out.insert(cfg.clone(), readable);
+        }
+        Ok(Arc::new(out))
+    })
 }
 
 #[cfg(test)]
