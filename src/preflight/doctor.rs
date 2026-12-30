@@ -392,15 +392,14 @@ fn destination_checks(
             Err(e) => {
                 all_ok = false;
                 keep_first_transient(transient, &e);
-                let category = categorize_dest_error(&e, &expanded_dest);
-                let hint = destination_error_hint(category, &expanded_dest).map(|h| h.to_string());
+                let (category, detail, hint) = failed_store(&e, &expanded_dest);
                 emit_check(
                     checks,
                     json,
                     DoctorCheck {
                         name: format!("Destination {} -- {}", label, category),
                         ok: false,
-                        detail: Some(trim_probe_error(&e)),
+                        detail: Some(detail),
                         hint,
                     },
                 );
@@ -534,6 +533,20 @@ fn failed_source_check(err: &anyhow::Error) -> DoctorCheck {
         detail: Some(detail),
         hint,
     }
+}
+
+/// The category, the detail and the hint of a failed probe of `dest`: a failed connect tells its own, any other error is read by its category.
+fn failed_store(
+    err: &anyhow::Error,
+    dest: &crate::config::DestinationConfig,
+) -> (String, String, Option<String>) {
+    if let Some(failed) = crate::error::store_connect_failure(err) {
+        let hint = Some(failed.advice().to_string());
+        return (failed.category(), failed.verdict(), hint);
+    }
+    let category = categorize_dest_error(err, dest);
+    let hint = destination_error_hint(category, dest).map(str::to_string);
+    (category.to_string(), trim_probe_error(err), hint)
 }
 
 /// The lower-cased text of `err` without the words that hold a `/`: they are the operator's own paths and URLs.
@@ -1033,6 +1046,31 @@ exports:
             "no actionable hint produced for 'connection refused' (category {:?})",
             cat
         );
+    }
+
+    /// A store host that does not resolve is said so, with the setting to correct as the hint; a port nobody listens on keeps the endpoint hint.
+    #[test]
+    fn a_store_host_that_does_not_resolve_is_said_so() {
+        for ty in [DestinationType::S3, DestinationType::Gcs] {
+            let probe = |endpoint: &str| {
+                let dest = crate::config::DestinationConfig {
+                    bucket: Some("b".into()),
+                    region: Some("us-east-1".into()),
+                    endpoint: Some(endpoint.into()),
+                    allow_anonymous: true,
+                    ..dest_of(ty)
+                };
+                failed_store(&check_destination_auth(&dest).unwrap_err(), &dest)
+            };
+            let (category, detail, hint) = probe("http://rivet-no-such-host.invalid:9000");
+            assert_eq!(category, "connectivity error");
+            assert_eq!(detail, "cannot resolve host `rivet-no-such-host.invalid`");
+            assert!(hint.unwrap().contains("host name in `endpoint:`"));
+            let (category, detail, hint) = probe("http://127.0.0.1:1");
+            assert_eq!(category, "connectivity error");
+            assert!(!detail.contains("resolve"), "{detail}");
+            assert!(hint.unwrap().contains("host and port in `endpoint:`"));
+        }
     }
 
     /// A store that does not answer at the `endpoint:` of the config is named by that setting, never by the provider's own host or as a setting still to be made.

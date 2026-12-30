@@ -63,7 +63,12 @@ impl opendal::layers::RetryInterceptor for RivetRetryNotify {
 /// Count one absorbed retry; only the first of the process warns.
 fn note_retry(err: &opendal::Error, dur: Duration) {
     let n = TRANSIENT_RETRIES.fetch_add(1, Ordering::Relaxed);
-    if n == 0 {
+    if n == 0
+        && let Some(failed) = crate::error::failed_connect_of(err)
+    {
+        log::warn!(target: "rivet::destination::cloud",
+            "destination: {}; retrying (the run summary reports the total)", failed.told());
+    } else if n == 0 {
         log::warn!(target: "rivet::destination::cloud",
             "destination: transient error, retrying in {:.1}s (further retries log at \
              DEBUG; the run summary reports the total): {err}",

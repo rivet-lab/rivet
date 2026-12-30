@@ -322,15 +322,20 @@ impl NamedStoreCase {
         self.rig(table, settings).run_args_env(&[], &self.envs())
     }
 
-    /// What `rivet doctor` prints for the same config, both streams together.
-    fn doctor(&self, table: &str, settings: &str) -> String {
-        let out = self.rig(table, settings).cli_env(&["doctor"], &self.envs());
+    /// What a failing `rivet doctor` prints for the same config under `env`, both streams together.
+    fn doctor(&self, table: &str, settings: &str, env: &[(&str, &str)]) -> String {
+        let out = self.rig(table, settings).cli_env(&["doctor"], env);
         assert!(!out.status.success(), "{}", self.label);
         format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             stderr_of(&out)
         )
+    }
+
+    /// The credential of the store, without the proxy that knows its name.
+    fn credential(&self) -> Vec<(&str, &str)> {
+        self.env.iter().map(|(k, v)| (*k, v.as_str())).collect()
     }
 
     fn rig(&self, table: &str, settings: &str) -> Rig {
@@ -424,9 +429,17 @@ fn a_store_at_a_remote_name_is_written_only_where_the_config_allows_it() {
         let allowed = format!("{at}allow_remote_endpoint: true");
         let untrusted = case.run(table.name(), &allowed);
         assert!(!untrusted.status.success(), "{label}: the private CA");
-        let said = case.doctor(table.name(), &allowed);
+        let said = case.doctor(table.name(), &allowed, &case.envs());
         assert!(
             said.contains("name that CA in `ca_file:`") && !said.contains("set `endpoint:`"),
+            "{label}: {said}"
+        );
+        let mut no_proxy = case.credential();
+        no_proxy.push(("NO_PROXY", host));
+        let said = case.doctor(table.name(), &allowed, &no_proxy);
+        let unknown = format!("connectivity error: cannot resolve host `{host}`\n");
+        assert!(
+            said.contains(&unknown) && said.contains("check the host name in `endpoint:`"),
             "{label}: {said}"
         );
         let pulled = tempfile::tempdir().expect("a temp dir");
