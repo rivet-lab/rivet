@@ -13,7 +13,7 @@ use crate::source::cdc::{
     with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
     UnresolvedCapture,
 };
 use crate::source::postgres;
@@ -69,12 +69,12 @@ impl EngineInterface for PostgresEngine {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
+        let SourceLink { url, tls, .. } = source;
         column_grants::resolve_grants(url, tls, tables, declared)
     }
 
@@ -84,13 +84,13 @@ impl EngineInterface for PostgresEngine {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         drain: DrainMode,
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
+        let SourceLink { url, tls, .. } = source;
         cdc::PgChangeStream::refuse_unmet_prerequisites(
             url,
             tls,
@@ -102,10 +102,10 @@ impl EngineInterface for PostgresEngine {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         drop(cdc::PgChangeStream::open(
-            anchor.url,
+            anchor.source.url,
             slot_of(anchor),
             anchor.prior,
-            anchor.tls,
+            anchor.source.tls,
             PeekBound::Unbounded,
             DrainMode::Continuous,
             &[],
@@ -118,8 +118,8 @@ impl EngineInterface for PostgresEngine {
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         cdc::checkpoint::refuse_a_lost_position(
-            at.url,
-            at.tls,
+            at.source.url,
+            at.source.tls,
             slot_of(at),
             at.prior,
             at.checkpoint,
@@ -135,7 +135,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::slot::refuse_an_unpublished_table(at.url, at.tls, slot_of(at))
+        cdc::slot::refuse_an_unpublished_table(at.source.url, at.source.tls, slot_of(at))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
@@ -144,10 +144,11 @@ impl EngineInterface for PostgresEngine {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        let url = source.url;
         let opts = &cfg.opts;
         let prior = prior_run(cfg)?;
         Ok(Box::new(
@@ -183,8 +184,7 @@ impl EngineInterface for PostgresEngine {
 
     fn cdc_baseline_reads(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _export: &str,
         _tables: &[String],
         _capture_instance: Option<&str>,

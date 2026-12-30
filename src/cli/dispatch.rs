@@ -244,6 +244,18 @@ fn dispatch_schema(what: SchemaKind) -> Result<()> {
 }
 
 /// `rivet cdc`: build the engine's change stream via `create_change_stream` (dispatch by URL scheme), then either emit NDJSON (default) or, with `--output`, write typed Parquet/CSV files through the commit seam.
+/// The file format `rivet cdc --format` names.
+fn cdc_file_format(name: &str) -> Result<crate::config::FormatType> {
+    match name {
+        "parquet" => Ok(crate::config::FormatType::Parquet),
+        "csv" => Ok(crate::config::FormatType::Csv),
+        other => crate::rivet_bail!(
+            crate::error::codes::CLI_VALUE_INVALID,
+            "--format must be 'parquet' or 'csv', got {other:?}"
+        ),
+    }
+}
+
 fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let rollover = seeded!(
         "cdc-rollover-flag-unrouted",
@@ -286,6 +298,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         let mut stream = crate::source::cdc::create_change_stream(
             crate::engines::of(cdc_cfg.opts.engine),
             &cdc_cfg,
+            &crate::source::engine_interface::NothingKept,
             crate::source::cdc::PeekBound::Unbounded,
         )?;
         return crate::source::cdc::run(stream.as_mut(), ckpt, a.table, a.max_events);
@@ -298,14 +311,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             "rivet cdc --output requires exactly one --table (its schema is resolved from the source)"
         ),
     };
-    let fmt = match a.format.as_str() {
-        "parquet" => crate::config::FormatType::Parquet,
-        "csv" => crate::config::FormatType::Csv,
-        other => crate::rivet_bail!(
-            crate::error::codes::CLI_VALUE_INVALID,
-            "--format must be 'parquet' or 'csv', got {other:?}"
-        ),
-    };
+    let format = cdc_file_format(&a.format)?;
     let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
         destination_type: crate::config::DestinationType::Local,
         path: Some(dir.clone()),
@@ -318,6 +324,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         crate::pipeline::cdc::CdcCapture {
             export_name: a.table.join("+"),
             cdc_cfg,
+            kept: &crate::source::engine_interface::NothingKept,
             outputs: vec![crate::pipeline::cdc::CaptureOutput {
                 table: tbl,
                 dest: dest.as_ref(),
@@ -328,7 +335,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
                 key: None,
                 row_hash: crate::config::RowHash::All(false),
             }],
-            format: fmt,
+            format,
             max_events: a.max_events,
             rollover,
             rollover_memory_bytes: crate::pipeline::cdc_job::cdc_rollover_memory_bytes(None),
