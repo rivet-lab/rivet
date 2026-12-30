@@ -963,7 +963,7 @@ impl Stages {
     }
 }
 
-/// `(distinct ids, physical rows)` over `batches`: the `id` column found whatever its case, read as i64 whatever its width.
+/// `(distinct ids, physical rows)` over `batches`: the `id` (or MongoDB `_id`) column found whatever its case, read as i64 whatever its width.
 pub fn ids_and_rows(
     batches: &[arrow::record_batch::RecordBatch],
 ) -> (std::collections::BTreeSet<i64>, usize) {
@@ -974,7 +974,7 @@ pub fn ids_and_rows(
             .schema()
             .fields()
             .iter()
-            .position(|f| f.name().eq_ignore_ascii_case("id"))
+            .position(|f| f.name().trim_start_matches('_').eq_ignore_ascii_case("id"))
             .expect("an id column");
         let col = arrow::compute::cast(b.column(at), &arrow::datatypes::DataType::Int64)
             .expect("an integer id");

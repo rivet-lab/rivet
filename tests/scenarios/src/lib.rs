@@ -18,6 +18,7 @@ pub mod leftover;
 pub mod partition;
 pub mod phase;
 pub mod runner;
+pub mod sabotage;
 pub mod side;
 pub mod source_method;
 pub mod transition;
