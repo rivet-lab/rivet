@@ -165,6 +165,7 @@ fn a_sql_server_cdc_run_opens_at_most_two_source_connections() {
                 rig.also_cdc_export(&t.table, &t.table, &["initial: snapshot", &instance])
             },
         )
+        .census_key("id")
         .behind_a_forward();
     rig.run_ok();
     assert_eq!(forward.accepted(), 2, "the first run with its baselines");

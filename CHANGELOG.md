@@ -1423,6 +1423,8 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 
 ### Tests and release tooling
 
+- **What was wrong.** Inside the test harness only: the full nightly run compared the number of live runs its oracle did not grade in full with ceilings kept by hand, so every new test could move a number someone had to update. **Now** there are no numbers: every such run fails the nightly by name, and the oracle grades the cases it used to pass over (an empty source, `settle:`, a load of a multi-table capture). **What to do:** nothing.
+
 - **Harness: the GitHub half of the release gate stopped before its first test.** The live tests had grown past the
   70-minute plan of a slice, and the self-test that should have said so planned the wrong number of slices. **Now** the
   live tests run in nine slices instead of seven, and the self-test plans the declared ones. **What to do:** nothing.
