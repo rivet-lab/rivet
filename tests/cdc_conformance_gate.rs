@@ -971,7 +971,8 @@ const PIN_INDEPENDENT: usize = 145; // ratchet-pin: cdc-census-independent (revi
 // 161 -> 159 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body; the PG crash before the ack also reads its parts with DuckDB.
 // 159 -> 162 (2026-12-27): the MongoDB cell of cursors left open and the Oracle cells of a garbled number and of the key statement read the delivered changes with arrow; the rig oracle grades each run.
 // 162 -> 164 (2026-12-30): the Oracle cells of a change printed over several rows and in an unknown shape read the delivered changes with arrow; the rig oracle grades the values of each run.
-const PIN_SHARED_CODEC: usize = 164; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 164 -> 167 (2026-12-30): the Oracle cells of a transaction past the memory cap, of a crash in its spilled tail and of memory against its size read the delivered parts with arrow against the rows the test wrote; the rig oracle grades the runs it can.
+const PIN_SHARED_CODEC: usize = 167; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.
