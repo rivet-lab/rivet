@@ -10,7 +10,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
-    resumes_from, with_setup_hint,
+    resumes_from, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
@@ -144,7 +144,13 @@ impl EngineInterface for OracleEngine {
                 &opts.configured_tables,
                 opts.resolved_grants.clone(),
             )
-            .map(|s| s.reading_declared_text(&opts.declared_text))
+            .map(|s| {
+                s.reading_declared_text(&opts.declared_text)
+                    .spilling_to(spill_dir_unless_off(
+                        cfg.checkpoint.as_deref(),
+                        &cfg.config_dir,
+                    ))
+            })
             .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
         ))
     }

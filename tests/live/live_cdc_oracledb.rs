@@ -4,6 +4,9 @@ use std::path::Path;
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc::{
+    SPILL_CRASH_ROWS, assert_spilled_transaction_whole_once, crash_with_a_spilled_tail,
+};
 use rivet::config::SourceType;
 
 /// A `RIVET` table the capture user can read, logged with ALL columns (a whole row per change).
@@ -1676,8 +1679,10 @@ fn oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops() {
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
     ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
 
-    let refused =
-        rig(&t, &ckpt, &d.path().join("refused")).run_with_envs(&[("RIVET_CDC_MAX_TX_BYTES", "1")]);
+    let refused = rig(&t, &ckpt, &d.path().join("refused")).run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_BYTES", "1"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(
         !refused.status.success()
@@ -1693,6 +1698,114 @@ fn oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops() {
         cdc_id_ops(&out),
         ops(&[(1, "insert")]),
         "the refused transaction is re-read on the next run, never skipped"
+    );
+}
+
+/// Insert `rows` rows into `table (id, v)` in one transaction, `id` counted by the expression `id` over LEVEL.
+fn add_rows(table: &str, id: &str, rows: i64) {
+    let select = format!("SELECT {id}, LEVEL FROM dual CONNECT BY LEVEL <= {rows}");
+    SqlEngine::Oracle.insert_select(table, "id, v", &select);
+}
+
+/// An Oracle transaction past the memory cap goes to disk with no setting that asks for it, and delivers the rows a transaction under the cap delivers, in the same order, with the next one behind it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_cspill", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let stream = |leg: &str| {
+        let ckpt = d.path().join(leg).join("cdc.ckpt");
+        (rig(&t, &ckpt, &d.path().join(leg).join("out")), ckpt)
+    };
+    let ((spilling, ckpt), (whole, _)) = (stream("spilling"), stream("whole"));
+    spilling.run_ok();
+    whole.run_ok();
+    add_rows(t.name(), "MOD(LEVEL + 199, 400) + 1", 400);
+    add_rows(t.name(), "400 + LEVEL", 3);
+
+    let said = spilling.run_with_envs(&[("RIVET_CDC_MAX_TX_ROWS", "50")]);
+    let log = String::from_utf8_lossy(&said.stderr);
+    assert!(
+        said.status.success()
+            && log.contains("oracle cdc: commit SCN at ")
+            && log.contains("passed the in-memory cap at 51 rows")
+            && log.contains("delivered 0 rows from memory and 400 from disk"),
+        "{log}"
+    );
+    whole.run_ok();
+    let ids: Vec<i64> = (201..=400).chain(1..=200).chain(401..=403).collect();
+    let delivered = |leg: &Rig| -> Vec<(i64, i64)> {
+        let changes = read_cdc_changes(&leg.out_dir());
+        changes.iter().map(|c| (c.id, c.seq)).collect()
+    };
+    let spilled = delivered(&spilling);
+    assert_eq!(spilled.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
+    assert_eq!(
+        spilled,
+        delivered(&whole),
+        "the same rows, numbers and order"
+    );
+    let spill = ckpt.with_file_name(".rivet-spill");
+    assert_eq!(
+        std::fs::read_dir(&spill).unwrap().count(),
+        0,
+        "nothing is left in {}",
+        spill.display()
+    );
+}
+
+/// A crash while a transaction is read back from disk loses none of it on resume.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn roast_oracle_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_cspcrash", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let out = d.path().join("out");
+    let rig = rig(&t, &d.path().join("cdc.ckpt"), &out).cdc("rollover: 5");
+    rig.run_ok();
+    add_rows(t.name(), "LEVEL - 1", SPILL_CRASH_ROWS);
+    crash_with_a_spilled_tail(&rig);
+    let resumed = rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "4");
+    let log = String::from_utf8_lossy(&resumed.stderr);
+    assert!(
+        resumed.status.success() && !log.contains("from disk"),
+        "the first acknowledgement follows the whole transaction: {log}"
+    );
+    let ids: Vec<i64> = cdc_id_ops(&out).into_iter().map(|(id, _)| id).collect();
+    assert_spilled_transaction_whole_once(&ids);
+}
+
+/// An Oracle transaction twelve times larger costs the run next to no more memory, and is delivered whole in one part.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_memory_does_not_grow_with_the_transaction() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let peak = |rows: i64| {
+        let s = CdcScenario::oracle_cols_with(
+            "ora_cmem",
+            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), pad VARCHAR2(1000)",
+            |rig, _| rig.measure_peak_memory(),
+        );
+        s.rig.run_ok();
+        let select = format!(
+            "SELECT LEVEL, LEVEL, RPAD('x', 1000, 'x') FROM dual CONNECT BY LEVEL <= {rows}"
+        );
+        SqlEngine::Oracle.insert_select(&s.table, "id, v, pad", &select);
+        s.rig.run_ok();
+        let parts = declared_parquet_parts(&s.rig.out_dir());
+        assert_eq!(parts.len(), 1, "one transaction, one part");
+        assert_eq!(
+            i64::try_from(total_parquet_rows(&s.rig.out_dir())).unwrap(),
+            rows
+        );
+        s.rig.peak_child_rss_bytes() >> 20
+    };
+    let (small, large) = (peak(5_000), peak(60_000));
+    assert!(
+        large < small + 48,
+        "the peak grew from {small} MiB at 5,000 rows to {large} MiB at 60,000"
     );
 }
 

@@ -3920,7 +3920,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudOracle => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_oracle",
-        what: "Oracle: a one-row transaction past the byte cap (RIVET_CDC_MAX_TX_BYTES) is refused, and the next run reads it again, never skipped.",
+        what: "Oracle: a one-row transaction past the byte cap (RIVET_CDC_MAX_TX_BYTES) is refused when spilling is off (RIVET_CDC_SPILL_DIR=0), and the next run reads it again, never skipped.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_oracledb.rs",
