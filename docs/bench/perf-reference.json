@@ -1,0 +1,177 @@
+{
+ "measured": "2026-12-30 on GitHub's ubuntu-latest runner, main 50d0ec428: hosted gate run 52704374921",
+ "engines": {
+  "postgres": {
+   "full": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 22,
+    "pg_tup_returned": 201242,
+    "pg_tup_fetched": 1033,
+    "pg_temp_files": 0,
+    "peak_rss_mb": 93
+   },
+   "full-20-tables": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 227,
+    "pg_tup_returned": 47132,
+    "pg_tup_fetched": 1876,
+    "pg_temp_files": 0,
+    "peak_rss_mb": 40
+   },
+   "keyset": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 51,
+    "pg_tup_returned": 201131,
+    "pg_tup_fetched": 201126,
+    "pg_temp_files": 0,
+    "peak_rss_mb": 69
+   },
+   "cdc": {
+    "connections": 2,
+    "at_once": 2,
+    "requests": 48,
+    "pg_tup_returned": 4261,
+    "pg_tup_fetched": 3589,
+    "pg_temp_files": 0,
+    "peak_rss_mb": 43
+   }
+  },
+  "mysql": {
+   "full": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 22,
+    "mysql_innodb_rows_read": 200000,
+    "mysql_handler_read_rnd_next": 200048,
+    "mysql_created_tmp_disk_tables": 0,
+    "peak_rss_mb": 96
+   },
+   "full-20-tables": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 174,
+    "mysql_innodb_rows_read": 40000,
+    "mysql_handler_read_rnd_next": 40637,
+    "mysql_created_tmp_disk_tables": 0,
+    "peak_rss_mb": 41
+   },
+   "keyset": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 46,
+    "mysql_innodb_rows_read": 200000,
+    "mysql_handler_read_rnd_next": 47,
+    "mysql_created_tmp_disk_tables": 0,
+    "peak_rss_mb": 76
+   },
+   "cdc": {
+    "connections": 2,
+    "at_once": 2,
+    "requests": 56,
+    "mysql_innodb_rows_read": 0,
+    "mysql_handler_read_rnd_next": 43,
+    "mysql_created_tmp_disk_tables": 0,
+    "peak_rss_mb": 41
+   }
+  },
+  "mssql": {
+   "full": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 19,
+    "mssql_logical_reads": 15483,
+    "mssql_worktables_created": 0,
+    "mssql_workfiles_created": 0,
+    "peak_rss_mb": 92
+   },
+   "full-20-tables": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 171,
+    "mssql_logical_reads": 4009,
+    "mssql_worktables_created": 0,
+    "mssql_workfiles_created": 0,
+    "peak_rss_mb": 43
+   },
+   "keyset": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 34,
+    "mssql_logical_reads": 15625,
+    "mssql_worktables_created": 0,
+    "mssql_workfiles_created": 0,
+    "peak_rss_mb": 73
+   },
+   "cdc": {
+    "connections": 2,
+    "at_once": 2,
+    "requests": 39,
+    "mssql_logical_reads": 1197,
+    "mssql_worktables_created": 0,
+    "mssql_workfiles_created": 0,
+    "peak_rss_mb": 62
+   }
+  },
+  "oracle": {
+   "full": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 35,
+    "oracle_logical_reads": 18134,
+    "oracle_rows_processed": 200014,
+    "peak_rss_mb": 94
+   },
+   "full-20-tables": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 168,
+    "oracle_rows_processed": 40261,
+    "peak_rss_mb": 42
+   },
+   "keyset": {
+    "connections": 1,
+    "at_once": 1,
+    "requests": 66,
+    "oracle_logical_reads": 19311,
+    "oracle_rows_processed": 200038,
+    "peak_rss_mb": 75
+   },
+   "cdc": {
+    "connections": 2,
+    "at_once": 2,
+    "requests": 289,
+    "oracle_rows_processed": 23503,
+    "peak_rss_mb": 58
+   }
+  },
+  "mongo": {
+   "full": {
+    "connections": 3,
+    "at_once": 3,
+    "requests": 23,
+    "mongo_docs_scanned": 200000,
+    "mongo_keys_scanned": 2,
+    "peak_rss_mb": 93
+   },
+   "full-20-tables": {
+    "connections": 3,
+    "at_once": 3,
+    "requests": 148,
+    "mongo_docs_scanned": 40000,
+    "mongo_keys_scanned": 40,
+    "peak_rss_mb": 41
+   },
+   "cdc": {
+    "connections": 3,
+    "at_once": 3,
+    "requests": 22,
+    "mongo_docs_scanned": 22119,
+    "mongo_keys_scanned": 2,
+    "peak_rss_mb": 62
+   }
+  }
+ }
+}
