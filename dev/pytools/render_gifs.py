@@ -1013,8 +1013,6 @@ def fixture_cdc(work: Path) -> None:
         FLUSH PRIVILEGES;
     """).check("grant the binlog privileges")
 
-    mysql(sql="UPDATE content_items SET status = 'draft' WHERE id = 2;").check("reset the row the backlog publishes")
-
     # Read the position AS THE TAPE'S USER, so a grant that did not take effect
     # surfaces here rather than as ERROR 1227 halfway through the recording.
     status = mysql("-N", "-B", sql="SHOW MASTER STATUS")
@@ -1036,7 +1034,7 @@ def fixture_cdc(work: Path) -> None:
 
     mysql(sql="""
         UPDATE content_items SET view_count = view_count + 1 WHERE id = 1;
-        UPDATE content_items SET status = 'published'        WHERE id = 2;
+        UPDATE content_items SET status = IF(status = 'published', 'draft', 'published') WHERE id = 2;
         UPDATE content_items SET view_count = view_count + 1 WHERE id = 3;
     """).check("seed the CDC backlog (3 UPDATEs)")
 
