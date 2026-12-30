@@ -46,7 +46,7 @@ fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig)) {
     }
 }
 
-/// Every row of the state table `table` lost at the stage its row names: the next run delivers, or is refused by code twice until the state is put back.
+/// Every row of the state table `table` lost at the stage its row names: the next run delivers, or is refused by code twice until the state is put back, as the table says.
 fn a_state_table_loses_its_rows(kind: SourceType, table: StateTable) {
     let Some(Lost::After(stage)) = table.lost() else {
         panic!("{table:?} has no derived row")
@@ -64,7 +64,9 @@ fn a_state_table_loses_its_rows(kind: SourceType, table: StateTable) {
         rig.edit_state(&format!("DELETE FROM {name}"), held.unsigned_abs());
         let out = rig.delivers_or_refuses(&["run"], &[]);
         eprintln!("sabotage: {kind:?} without {name}: {out:?}");
-        if out != Survived::Delivered {
+        let refused = out != Survived::Delivered;
+        assert_eq!(refused, table.stops_the_run(), "without {name}: {out:?}");
+        if refused {
             std::fs::copy(&kept, state_file(rig)).expect("put the state back");
         }
         recovers(rig, &[]);

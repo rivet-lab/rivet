@@ -115,21 +115,29 @@ impl StateTable {
             "chunk_run" => Lost::Row(Scenario::SabotageCorruptChunkRunDeleted),
             "chunk_task" => Lost::Row(Scenario::SabotageCorruptChunkTasksDeleted),
             "load_run" | "loaded_source_run" => Lost::Row(Scenario::SabotageFirstLedgerRowLostFull),
-            "strategy_snapshot" => {
-                Lost::NoRows("`rivet init` writes it and no command reads it")
-            }
+            "strategy_snapshot" => Lost::NoRows("`rivet init` writes it and no command reads it"),
             "state_lease" => Lost::NoRows("the leases of a SQLite state are lock files"),
             "rivet_schema_version" => Lost::NoRows("the version table of a Postgres state"),
             _ => return None,
         })
     }
 
+    /// Whether the next run is refused until the state is put back; over every other table it delivers.
+    pub fn stops_the_run(self) -> bool {
+        self.0 == "schema_version"
+    }
+
     /// The table's row and what it promises after `stage`.
     pub fn row(self, stage: Stage) -> (String, String) {
+        let ends = if self.stops_the_run() {
+            "every run is refused by code until the state is put back, and then delivers the source"
+        } else {
+            "the next run delivers the source"
+        };
         (
             format!("lost_{}", self.0),
             format!(
-                "every row of the state table `{}` lost {}: the next run delivers the source, or is refused by code until the state is put back, and then delivers it",
+                "every row of the state table `{}` lost {}: {ends}",
                 self.0,
                 stage.what()
             ),

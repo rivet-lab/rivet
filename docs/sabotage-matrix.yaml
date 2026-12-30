@@ -31,7 +31,7 @@ engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
   - id: lost_export_metrics
-    what: "every row of the state table `export_metrics` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_metrics` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_metrics_postgres }
     mysql: { test: lost_export_metrics_mysql }
     mssql: { test: lost_export_metrics_mssql }
@@ -39,7 +39,7 @@ scenarios:
     mongo: { test: lost_export_metrics_mongo }
 
   - id: lost_run_status
-    what: "every row of the state table `run_status` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `run_status` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_run_status_postgres }
     mysql: { test: lost_run_status_mysql }
     mssql: { test: lost_run_status_mssql }
@@ -47,7 +47,7 @@ scenarios:
     mongo: { test: lost_run_status_mongo }
 
   - id: lost_run_journal
-    what: "every row of the state table `run_journal` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `run_journal` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_run_journal_postgres }
     mysql: { test: lost_run_journal_mysql }
     mssql: { test: lost_run_journal_mssql }
@@ -55,7 +55,7 @@ scenarios:
     mongo: { test: lost_run_journal_mongo }
 
   - id: lost_run_aggregate
-    what: "every row of the state table `run_aggregate` lost between two runs of a config of two exports: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `run_aggregate` lost between two runs of a config of two exports: the next run delivers the source"
     postgres: { test: lost_run_aggregate_postgres }
     mysql: { test: lost_run_aggregate_mysql }
     mssql: { test: lost_run_aggregate_mssql }
@@ -63,7 +63,7 @@ scenarios:
     mongo: { test: lost_run_aggregate_mongo }
 
   - id: lost_export_harm
-    what: "every row of the state table `export_harm` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_harm` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_harm_postgres }
     mysql: { test: lost_export_harm_mysql }
     mssql: { test: lost_export_harm_mssql }
@@ -71,7 +71,7 @@ scenarios:
     mongo: { test: lost_export_harm_mongo }
 
   - id: lost_export_shape
-    what: "every row of the state table `export_shape` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_shape` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_shape_postgres }
     mysql: { test: lost_export_shape_mysql }
     mssql: { test: lost_export_shape_mssql }
@@ -79,7 +79,7 @@ scenarios:
     mongo: { test: lost_export_shape_mongo }
 
   - id: lost_schema_version
-    what: "every row of the state table `schema_version` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `schema_version` lost between two runs of an export with a cursor: every run is refused by code until the state is put back, and then delivers the source"
     postgres: { test: lost_schema_version_postgres }
     mysql: { test: lost_schema_version_mysql }
     mssql: { test: lost_schema_version_mssql }
@@ -87,7 +87,7 @@ scenarios:
     mongo: { test: lost_schema_version_mongo }
 
   - id: lost_file_log
-    what: "every row of the state table `file_log` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `file_log` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_file_log_postgres }
     mysql: { test: lost_file_log_mysql }
     mssql: { test: lost_file_log_mssql }
@@ -95,7 +95,7 @@ scenarios:
     mongo: { test: lost_file_log_mongo }
 
   - id: lost_export_schema
-    what: "every row of the state table `export_schema` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_schema` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_schema_postgres }
     mysql: { test: lost_export_schema_mysql }
     mssql: { test: lost_export_schema_mssql }
@@ -103,7 +103,7 @@ scenarios:
     mongo: { test: lost_export_schema_mongo }
 
   - id: lost_keyset_range
-    what: "every row of the state table `keyset_range` lost after the kill of a parallel keyset run: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `keyset_range` lost after the kill of a parallel keyset run: the next run delivers the source"
     needs: [mode_chunked]
     postgres: { test: lost_keyset_range_postgres }
     mysql: { test: lost_keyset_range_mysql }
@@ -111,7 +111,7 @@ scenarios:
     oracle: { test: lost_keyset_range_oracle }
 
   - id: lost_run_shape
-    what: "every row of the state table `run_shape` lost after the kill of a range-chunked run with a checkpoint: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `run_shape` lost after the kill of a range-chunked run with a checkpoint: the next run delivers the source"
     needs: [mode_chunked]
     postgres: { test: lost_run_shape_postgres }
     mysql: { test: lost_run_shape_mysql }
@@ -119,7 +119,7 @@ scenarios:
     oracle: { test: lost_run_shape_oracle }
 
   - id: lost_export_state
-    what: "every row of the state table `export_state` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_state` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_state_postgres }
     mysql: { test: lost_export_state_mysql }
     mssql: { test: lost_export_state_mssql }
@@ -127,7 +127,7 @@ scenarios:
     mongo: { test: lost_export_state_mongo }
 
   - id: lost_export_progression
-    what: "every row of the state table `export_progression` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_progression` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_progression_postgres }
     mysql: { test: lost_export_progression_mysql }
     mssql: { test: lost_export_progression_mssql }
@@ -135,7 +135,7 @@ scenarios:
     mongo: { test: lost_export_progression_mongo }
 
   - id: lost_cdc_snapshot
-    what: "every row of the state table `cdc_snapshot` lost between two runs of a change stream with a baseline: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `cdc_snapshot` lost between two runs of a change stream with a baseline: the next run delivers the source"
     postgres: { test: lost_cdc_snapshot_postgres }
     mysql: { test: lost_cdc_snapshot_mysql }
     mssql: { test: lost_cdc_snapshot_mssql }
@@ -143,7 +143,7 @@ scenarios:
     mongo: { test: lost_cdc_snapshot_mongo }
 
   - id: lost_export_load_spec
-    what: "every row of the state table `export_load_spec` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_load_spec` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_load_spec_postgres }
     mysql: { test: lost_export_load_spec_mysql }
     mssql: { test: lost_export_load_spec_mssql }
@@ -151,7 +151,7 @@ scenarios:
     mongo: { test: lost_export_load_spec_mongo }
 
   - id: lost_export_load_spec_run
-    what: "every row of the state table `export_load_spec_run` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `export_load_spec_run` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_load_spec_run_postgres }
     mysql: { test: lost_export_load_spec_run_mysql }
     mssql: { test: lost_export_load_spec_run_mssql }
@@ -159,7 +159,7 @@ scenarios:
     mongo: { test: lost_export_load_spec_run_mongo }
 
   - id: lost_load_spec_version
-    what: "every row of the state table `load_spec_version` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    what: "every row of the state table `load_spec_version` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_load_spec_version_postgres }
     mysql: { test: lost_load_spec_version_mysql }
     mssql: { test: lost_load_spec_version_mssql }
