@@ -342,6 +342,7 @@ fn a_check_opens_no_connection_for_each_export(kind: SourceType) {
         (1..=most).contains(&opened),
         "a check of three exports opened {opened} connections; it needs {most}"
     );
+    rig.run_ok();
 }
 
 /// The first run of a change stream over three tables opens the eight connections a run over one opens: the baselines share theirs.
