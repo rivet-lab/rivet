@@ -15,13 +15,13 @@ use crate::mssql::arrow_convert::{
 };
 use crate::mssql::capture_lag::{Column, STEP, STEPS, Types, types_sql};
 use crate::mssql::computed_columns::{self, Captured};
-use crate::mssql::instance_catalog::{all_rows, captured_names, first_rows, literal};
+use crate::mssql::instance_catalog::{all_rows, captured_names, each_row, first_rows, literal};
 use crate::mssql::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
 use crate::mssql::{MssqlClient, MssqlSource};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
-use crate::source::cdc::tx_buffer::Committed;
+use crate::source::cdc::tx_buffer::{Committed, TxBuffer};
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, with_setup_hint,
@@ -40,7 +40,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "poll batch",
         label: "mssql-batch",
         repeats: "",
-        head: (usize::MAX, usize::MAX),
+        head: crate::source::cdc::PORTION,
     };
 
 /// The query for the table's columns the capture instance carries by name vs all it must carry, as `name:got/all`; `all` is the table's column count, or the readable count under `columns_from: grants`.
@@ -229,10 +229,13 @@ fn refuse_uncomputable(session: &mut MssqlSource, relation: &Relation) -> Result
     if types.captured.computed().is_empty() {
         return Ok(());
     }
-    read_computed(session, relation, &types.captured, |columns| {
-        computed_columns::rehearsal_sql(ci, columns)
-    })
-    .map(drop)
+    read_computed(
+        session,
+        relation,
+        &types.captured,
+        |columns| computed_columns::rehearsal_sql(ci, columns),
+        drop,
+    )
 }
 
 /// Refuse a table with computed columns when the login may not read which columns are captured.
@@ -388,19 +391,22 @@ fn formula_at_fault(
     !computed.is_empty() && !crate::error::retry::is_transient(failure) && reads_without()
 }
 
-/// The rows of the read `sql_of` gives for a select list, with the computed columns of `captured` in it; when only that list fails, the formulas are refused with the server's words.
+/// Hand `each` the rows of the read `sql_of` gives for a select list, with the computed columns of `captured` in it; when only that list fails, the formulas are refused with the server's words.
 fn read_computed(
     session: &mut MssqlSource,
     relation: &Relation,
     captured: &Captured,
     sql_of: impl Fn(&str) -> String,
-) -> Result<Vec<Row>> {
-    let (server, failure) = match session.rows(&sql_of(&captured.select_list())) {
-        Ok(rows) => return Ok(rows),
+    each: impl FnMut(Option<Row>),
+) -> Result<()> {
+    let (server, failure) = match session.stream(&sql_of(&captured.select_list()), each) {
+        Ok(()) => return Ok(()),
         Err(e) => (e.to_string(), poll_failure(e)),
     };
     let computed = captured.computed();
-    if !formula_at_fault(&computed, &failure, || session.rows(&sql_of("*")).is_ok()) {
+    if !formula_at_fault(&computed, &failure, || {
+        session.stream(&sql_of("*"), drop).is_ok()
+    }) {
         return Err(failure);
     }
     let Relation { schema, table, .. } = relation;
@@ -843,6 +849,12 @@ impl MssqlSource {
         first_rows(rt, client, sql)
     }
 
+    /// Hand `each` the rows of `sql` as they arrive, after a `None` that begins the answer; the answer begins anew when the server ended it as a deadlock victim.
+    fn stream(&mut self, sql: &str, each: impl FnMut(Option<Row>)) -> tiberius::Result<()> {
+        let (rt, client) = self.wire()?;
+        each_row(rt, client, sql, each)
+    }
+
     /// The rows of every answer of the batch `sql`.
     fn sets(&mut self, sql: &str) -> std::result::Result<Vec<Vec<Row>>, tiberius::error::Error> {
         let (rt, client) = self.wire()?;
@@ -1171,6 +1183,134 @@ impl ImageColumns {
     }
 }
 
+/// How the rows of a poll become changes.
+struct Images<'a> {
+    relation: &'a Relation,
+    /// The columns `columns:` declares text.
+    declared_text: Option<&'a std::collections::BTreeSet<String>>,
+    /// Whether each change carries its columns' types: an unbounded run outlives the types it began with.
+    typed: bool,
+}
+
+impl Images<'_> {
+    /// The LSN of change-table row `r`, whose captured columns are `image`, and the change it holds; no change for an update's old image.
+    fn change_of(&self, r: &Row, image: &ImageColumns) -> Result<(String, Option<ChangeEvent>)> {
+        let Relation { schema, table, .. } = self.relation;
+        let mut op_code = 0i32;
+        let mut lsn = String::new();
+        let mut values: Vec<RivetValue> = Vec::new();
+        for (idx, (col, data)) in r.cells().enumerate() {
+            match col.name() {
+                "__$operation" => {
+                    if let ColumnData::I32(Some(v)) = data {
+                        op_code = *v;
+                    }
+                }
+                "__$start_lsn" => {
+                    if let ColumnData::Binary(Some(b)) = data {
+                        lsn = hex_bytes(b);
+                    }
+                }
+                n if n.starts_with("__$") => {}
+                n => {
+                    values.push(if reads_as_text(col.column_type(), n, self.declared_text) {
+                        match cell_text(data) {
+                            Some(t) => RivetValue::Bytes(t.into_bytes()),
+                            None => cell_fallthrough(data)?,
+                        }
+                    } else {
+                        cell_to_rivet(r, idx, data)?
+                    });
+                }
+            }
+        }
+        let Some(op) = map_op(op_code) else {
+            return Ok((lsn, None));
+        };
+        refuse_legacy_lob_delete(op, r, schema, table)?;
+        let (before, after) = if op.values_live_in_before() {
+            (Some(values), None)
+        } else {
+            (None, Some(values))
+        };
+        let change = ChangeEvent {
+            op,
+            schema: schema.clone(),
+            table: table.clone(),
+            before,
+            after,
+            position: Position::new(json!({ "lsn": lsn })),
+            committed: false,
+            image_types: self.typed.then(|| image.types.clone()),
+            image_names: Some(image.names.clone()),
+            seq: 0,
+            poison: None,
+            row_id: None,
+            before_names: None,
+            before_poison: None,
+            image_labels: None,
+        };
+        Ok((lsn, Some(change)))
+    }
+}
+
+/// The changes of one poll, buffered as its rows arrive.
+struct Polled {
+    batch: TxBuffer,
+    /// The columns of its rows; `None` while no row came.
+    image: Option<ImageColumns>,
+    /// The highest LSN of its rows.
+    last: Option<String>,
+    /// Why a row could not be taken; the rest of the answer is then read and dropped.
+    refused: Option<anyhow::Error>,
+}
+
+impl Polled {
+    /// A poll no row of which came yet, whose tail goes to `spill_dir`.
+    fn new(spill_dir: Option<std::path::PathBuf>) -> Self {
+        Self {
+            batch: TxBuffer::new(&TX_TERMS, spill_dir),
+            image: None,
+            last: None,
+            refused: None,
+        }
+    }
+
+    /// Buffer the change of `row`, or keep why it could not be.
+    fn take(&mut self, row: Row, images: &Images<'_>) {
+        if self.refused.is_none() {
+            self.refused = self.buffer(&row, images).err();
+        }
+        seeded!(
+            "mssql-cdc-converted-rows-held",
+            {
+                let _held = Box::leak(Box::new(row));
+            },
+            drop(row)
+        );
+    }
+
+    /// Convert `row` and buffer its change.
+    fn buffer(&mut self, row: &Row, images: &Images<'_>) -> Result<()> {
+        let image = self.image.get_or_insert_with(|| ImageColumns::of(row));
+        let (lsn, change) = images.change_of(row, image)?;
+        if let Some(ev) = change {
+            self.batch
+                .push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
+        }
+        self.last = last_position(self.last.take(), lsn);
+        Ok(())
+    }
+
+    /// The buffered changes and the highest LSN of the poll, or why a row of it was refused.
+    fn accepted(self) -> Result<(TxBuffer, Option<String>)> {
+        match self.refused {
+            Some(why) => Err(why),
+            None => Ok((self.batch, self.last)),
+        }
+    }
+}
+
 impl MssqlChangeStream {
     /// Connect and bind to a capture instance.
     pub(crate) fn open(
@@ -1307,8 +1447,8 @@ impl MssqlChangeStream {
         }
     }
 
-    /// The rows of one poll, read again until the change table holds them under the columns' types now.
-    fn read_settled(&mut self) -> Result<Vec<tiberius::Row>> {
+    /// The changes of one poll, read again until the change table holds them under the columns' types now.
+    fn read_settled(&mut self) -> Result<Polled> {
         if self.types.seen.is_none() {
             self.types.seen = self.captured_types()?;
         }
@@ -1318,18 +1458,31 @@ impl MssqlChangeStream {
                 .seen
                 .as_ref()
                 .map_or_else(Captured::default, |t| t.captured.clone());
-            let ci = &self.relation.capture_instance;
+            let relation = &self.relation;
             let window = &self.window;
-            let rows = read_computed(&mut self.session, &self.relation, &captured, |columns| {
-                window.poll_sql(ci, columns)
-            })?;
-            if rows.is_empty() {
-                return Ok(rows);
+            let images = Images {
+                relation,
+                declared_text: self.declared_text.columns(&relation.table),
+                typed: window.bound.is_none(),
+            };
+            let mut polled = Polled::new(None);
+            read_computed(
+                &mut self.session,
+                relation,
+                &captured,
+                |columns| window.poll_sql(&relation.capture_instance, columns),
+                |row| match row {
+                    None => polled = Polled::new(self.spill_dir.clone()),
+                    Some(row) => polled.take(row, &images),
+                },
+            )?;
+            if polled.image.is_none() {
+                return Ok(polled);
             }
             let now = self.captured_types()?;
             let (behind, settled) = self.types.compare(now);
             if settled || seeded!("cdc-retyped-cell-lands-as-written", true, false) {
-                return Ok(rows);
+                return Ok(polled);
             }
             if behind {
                 std::thread::sleep(STEP);
@@ -1369,26 +1522,9 @@ impl MssqlChangeStream {
         if self.window.bound.is_none() {
             self.window.head = log_end(&mut self.session)?;
         }
-        let rows = self.read_settled()?;
+        let polled = self.read_settled()?;
         self.refuse_a_partition_switch()?;
-        let mut max_lsn: Option<String> = None;
-        let mut batch =
-            crate::source::cdc::tx_buffer::TxBuffer::new(&TX_TERMS, self.spill_dir.clone());
-        let image = rows.first().map(ImageColumns::of).unwrap_or_default();
-        for r in rows {
-            let (lsn, change) = self.change_of(&r, &image)?;
-            if let Some(ev) = change {
-                batch.push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
-            }
-            max_lsn = last_position(max_lsn, lsn);
-            seeded!(
-                "mssql-cdc-converted-rows-held",
-                {
-                    let _held = Box::leak(Box::new(r));
-                },
-                drop(r)
-            );
-        }
+        let (mut batch, max_lsn) = polled.accepted()?;
         let (evs, spooled) = batch.close_groups(
             crate::source::cdc::spill::decode_event,
             &max_lsn.as_deref().unwrap_or(""),
@@ -1406,68 +1542,6 @@ impl MssqlChangeStream {
         self.held.hold(evs, spooled);
         self.window.advance(max_lsn);
         Ok(())
-    }
-
-    /// The LSN of change-table row `r`, whose captured columns are `image`, and the change it holds; no change for an update's old image.
-    fn change_of(&self, r: &Row, image: &ImageColumns) -> Result<(String, Option<ChangeEvent>)> {
-        let Relation { schema, table, .. } = &self.relation;
-        let declared_text = self.declared_text.columns(table);
-        let typed = self.window.bound.is_none();
-        let mut op_code = 0i32;
-        let mut lsn = String::new();
-        let mut values: Vec<RivetValue> = Vec::new();
-        for (idx, (col, data)) in r.cells().enumerate() {
-            match col.name() {
-                "__$operation" => {
-                    if let ColumnData::I32(Some(v)) = data {
-                        op_code = *v;
-                    }
-                }
-                "__$start_lsn" => {
-                    if let ColumnData::Binary(Some(b)) = data {
-                        lsn = hex_bytes(b);
-                    }
-                }
-                n if n.starts_with("__$") => {}
-                n => {
-                    values.push(if reads_as_text(col.column_type(), n, declared_text) {
-                        match cell_text(data) {
-                            Some(t) => RivetValue::Bytes(t.into_bytes()),
-                            None => cell_fallthrough(data)?,
-                        }
-                    } else {
-                        cell_to_rivet(r, idx, data)?
-                    });
-                }
-            }
-        }
-        let Some(op) = map_op(op_code) else {
-            return Ok((lsn, None));
-        };
-        refuse_legacy_lob_delete(op, r, schema, table)?;
-        let (before, after) = if op.values_live_in_before() {
-            (Some(values), None)
-        } else {
-            (None, Some(values))
-        };
-        let change = ChangeEvent {
-            op,
-            schema: schema.clone(),
-            table: table.clone(),
-            before,
-            after,
-            position: Position::new(json!({ "lsn": lsn })),
-            committed: false,
-            image_types: typed.then(|| image.types.clone()),
-            image_names: Some(image.names.clone()),
-            seq: 0,
-            poison: None,
-            row_id: None,
-            before_names: None,
-            before_poison: None,
-            image_labels: None,
-        };
-        Ok((lsn, Some(change)))
     }
 
     /// The number of columns the run may deliver of this stream's table; `None` without `columns_from: grants`.

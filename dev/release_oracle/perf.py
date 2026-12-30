@@ -28,6 +28,9 @@ probe).
 a loopback proxy the harness owns (a server counter also counts the stand's healthchecks):
 at most CONN_CEILING[engine], and never more than the previous release.
 
+`cdc-conns-tables` counts them over one table and over four, each with a binary column: a
+further table opens no more connections than it did in the previous release.
+
 `cdc-snapshot`: a first CDC run with `initial: snapshot` over a pre-populated table, each
 repetition on a fresh stream; complete when it holds the source's own row count. On MySQL and
 Oracle the table is over a second old first (FRESH_TABLE_WAIT): since #1966 a run waits out the
@@ -76,7 +79,7 @@ from .regression import (
     _require_prev_binary,
     _tolerance,
 )
-from . import perf_matrix
+from . import perf_matrix, perf_table
 from .engines import rows, sql as _sql
 from .upgrade import _declared, _seed
 from .upgrade_cdc_load import isolated
@@ -442,7 +445,7 @@ def _batch_path(binary: Path, d: Path, url: str, engine: str, table: str, path: 
                 _fresh(d)
                 run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=d, timeout=None)
             base = ROWS + i * DELTA
-            _sql(engine, url, _grow_sql(engine, table, base + 1, base + DELTA))
+            perf_table.append(engine, url, table, base, base + DELTA)
         else:
             _fresh(d)
             if path == "resume":
@@ -459,20 +462,6 @@ def _batch_path(binary: Path, d: Path, url: str, engine: str, table: str, path: 
     if not got or got[0][0] != want:
         return None
     return _best(samples)
-
-
-def _grow_sql(engine: str, table: str, lo: int, hi: int) -> str:
-    """Insert ids lo..hi with a newer cursor than any existing row."""
-    if engine == "postgres":
-        return (f"INSERT INTO {table} SELECT g, g, TIMESTAMPTZ '2027-01-01' + g * INTERVAL '1 second' "
-                f"FROM generate_series({lo}, {hi}) g;")
-    if engine == "mysql":
-        return ("SET SESSION cte_max_recursion_depth = 1000000; "
-                f"INSERT INTO {table} WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
-                f"WHERE n < {hi}) SELECT n, n, TIMESTAMP('2027-01-01') + INTERVAL n SECOND FROM g;")
-    return (f"INSERT INTO {table} SELECT n, n, DATEADD(SECOND, n, CAST('2027-01-01' AS DATETIME2)) FROM "
-            f"(SELECT TOP ({hi - lo + 1}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} AS n "
-            "FROM sys.all_objects a CROSS JOIN sys.all_objects b) q;")
 
 
 def _cells(led: Ledger, stage: str, matrix: dict[str, dict[str, perf_matrix.Cell]] | None = None):
@@ -498,11 +487,12 @@ def _batch(led: Ledger, prev: Path, root: Path) -> None:
     for engine, url in _cells(led, "batch"):
         for path, mode in (("full", "full"), ("keyset", "chunked"), ("incremental", "incremental"),
                            ("resume", "chunked")):
-            table = f"perf_{engine[:2]}_{path}_{os.getpid()}"
-            if not _seed(engine, url, table, ROWS, with_cursor=True):
-                led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: seed failed", "seed")
+            if reason := perf_matrix.MODES_NA.get((engine, mode)):
+                led.not_applicable(engine, "-", SCEN, path, reason)
                 continue
+            table = f"perf_{engine[:2]}_{path}_{os.getpid()}"
             try:
+                perf_table.create(engine, url, table, ROWS)
                 d_prev = _init_dir(prev, root, f"{engine}_{path}_prev", url, table, mode)
                 if d_prev is None:
                     led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: previous init failed", "init")
@@ -510,13 +500,16 @@ def _batch(led: Ledger, prev: Path, root: Path) -> None:
                 d_cur = root / f"{engine}_{path}_cur"
                 d_cur.mkdir()
                 shutil.copy(d_prev / "c.yaml", d_cur / "c.yaml")
-                p = _batch_path(prev, d_prev, url, engine, table, path)
+                idc = "CAST(_id AS BIGINT)" if engine == "mongo" else "id"
+                p = _batch_path(prev, d_prev, url, engine, table, path, idc=idc)
                 if path == "incremental":
-                    _seed(engine, url, table, ROWS, with_cursor=True)
-                c = _batch_path(rivet_bin(), d_cur, url, engine, table, path)
+                    perf_table.create(engine, url, table, ROWS)
+                c = _batch_path(rivet_bin(), d_cur, url, engine, table, path, idc=idc)
                 _grade(led, engine, path, p, c)
+            except RuntimeError as e:
+                led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: seed failed: {e}", "seed")
             finally:
-                _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
+                perf_table.drop(engine, url, table)
 
 
 def _pair(led: Ledger, prev: Path, root: Path, engine: str, url: str, table: str, mode: str,
@@ -642,7 +635,7 @@ def _load(led: Ledger, prev: Path, root: Path) -> None:
 
 
 def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
-    """A 50 ms link, a table ten times larger, and a document store — the paths a lab never sees."""
+    """A 50 ms link and a table ten times larger: the paths a lab never sees."""
     from .failure import PG_TOXI_UPSTREAM, PG_TOXI_URL, TOXI_PROXY, _toxi, _toxi_lock
 
     url = os.environ.get("RIVET_ORACLE_POSTGRES_URL", "")
@@ -676,17 +669,6 @@ def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
                 _pair(led, prev, root, "postgres", url, big, "chunked", "keyset-2M", rows=BIG_ROWS)
             finally:
                 _sql("postgres", url, f"DROP TABLE IF EXISTS {big};")
-    murl = os.environ.get("RIVET_ORACLE_MONGO_URL", "")
-    if murl:
-        from .cdc import _mongosh
-
-        coll = f"perf_mg_{os.getpid()}"
-        _mongosh(murl, f"db.{coll}.drop(); db.{coll}.insertMany(Array.from({{length: {ROWS}}}, "
-                       f"(_, i) => ({{_id: i + 1, v: i, meta: {{k: i}}}})));")
-        try:
-            _pair(led, prev, root, "mongo", murl, coll, "full", "full", idc="CAST(_id AS BIGINT)")
-        finally:
-            _mongosh(murl, f"db.{coll}.drop();")
 
 
 PERF_PROBE = {"oracle": "ORC_PERF_PROBE"}
@@ -728,14 +710,62 @@ def _cdc_changes(engine: str, url: str, lo: int) -> None:
                        f"db.orc_cdc_probe.deleteMany({{_id: {{$gte: {lo}, $lte: {hi}}}, amount: {{$mod: [17, 0]}}}});"))
 
 
-class _CountingProxy:
-    """A loopback TCP forwarder to `target` that counts the connections it accepts."""
+class _Turns:
+    """Counts requests on any protocol: client bytes that follow the server's are one."""
 
-    def __init__(self, target: tuple[str, int]) -> None:
+    def __init__(self) -> None:
+        self.asking = False
+
+    def client(self, data: bytes) -> int:
+        """The requests `data` begins."""
+        begun = not self.asking
+        self.asking = True
+        return int(begun)
+
+    def server(self) -> None:
+        """The server answered."""
+        self.asking = False
+
+
+class _PgRequests:
+    """Counts requests on an unencrypted PostgreSQL connection by its own messages, whose number does not depend on timing."""
+
+    def __init__(self) -> None:
+        self.rest, self.started, self.last = b"", False, b""
+
+    def client(self, data: bytes) -> int:
+        """The startup packets and the Query, Sync and password messages that `data` completes; a Sync after a Close is not one, the client does not wait for it."""
+        self.rest += data
+        asked = 0
+        while len(self.rest) >= (head := 5 if self.started else 4):
+            size = int.from_bytes(self.rest[head - 4:head], "big") + head - 4
+            if len(self.rest) < size:
+                break
+            message, self.rest = self.rest[:size], self.rest[size:]
+            if self.started:
+                asked += message[:1] in (b"Q", b"p") or message[:1] == b"S" and self.last != b"C"
+                self.last = message[:1]
+            else:
+                asked += 1
+                self.started = message[4:8] == b"\x00\x03\x00\x00"
+        return asked
+
+    def server(self) -> None:
+        """The server's bytes do not matter here."""
+
+
+class _CountingProxy:
+    """A loopback TCP forwarder to `target` that counts the connections it accepts and the requests they send."""
+
+    def __init__(self, target: tuple[str, int], counter: type[_Turns] | type[_PgRequests] = _Turns) -> None:
         import socket
         import threading
 
+        self._counter = counter
         self.accepted = 0
+        self.requests = 0
+        self.alive = self.peak = 0
+        self._lock = threading.Lock()
         self._target = target
         self._srv = socket.create_server(("127.0.0.1", 0))
         self.port = self._srv.getsockname()[1]
@@ -757,19 +787,32 @@ class _CountingProxy:
             except OSError:
                 down.close()
                 continue
-            for a, b in ((down, up), (up, down)):
-                threading.Thread(target=self._pipe, args=(a, b), daemon=True).start()
+            for sock in (down, up):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            counter = self._counter()
+            with self._lock:
+                self.alive += 1
+                self.peak = max(self.peak, self.alive)
+            for a, b, client in ((down, up, True), (up, down, False)):
+                threading.Thread(target=self._pipe, args=(a, b, client, counter), daemon=True).start()
 
-    @staticmethod
-    def _pipe(a, b) -> None:
-        """Copy `a` to `b`; when either side ends, end both."""
+    def _pipe(self, a, b, client: bool, counter) -> None:
+        """Copy `a` to `b`; `counter` reads the requests out of the client's bytes; when either side ends, end both."""
         import socket
 
         try:
             while data := a.recv(65536):
+                if client:
+                    with self._lock:
+                        self.requests += counter.client(data)
+                else:
+                    counter.server()
                 b.sendall(data)
         except OSError:
             pass
+        if client:
+            with self._lock:
+                self.alive -= 1
         for sock in (a, b):
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -874,6 +917,8 @@ def _conns(led: Ledger, prev: Path) -> None:
 BATCH_CONN_CEILING = {  # ratchet-pin: batch-connection-ceiling (review 2027-02-01) sum
     "full": 2, "chunked": 2,
 }  # ratchet-pin: end
+# The MongoDB driver opens two monitoring connections beside the one that reads.
+CONNS_PER_SESSION = {"mongo": 3}
 
 
 def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: str, mode: str,
@@ -883,14 +928,13 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
     import urllib.parse
 
     table = f"perf_bc_{engine[:2]}_{mode[:2]}_{os.getpid()}_{tag}"
-    if not _seed(engine, url, table, ROWS, with_cursor=True):
-        return None
     u = urllib.parse.urlsplit(url)
     proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0))
     host = u.netloc.rsplit("@", 1)
     via = urllib.parse.urlunsplit(u._replace(netloc=(host[0] + "@" if len(host) == 2 else "")
                                              + f"127.0.0.1:{proxy.port}"))
     try:
+        perf_table.create(engine, url, table, ROWS)
         d = _init_dir(prev, root, f"bconns_{engine}_{mode}_{tag}", via, table, mode)
         if d is None:
             return None
@@ -902,16 +946,22 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
         if run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=d, timeout=None).returncode:
             return None
         return proxy.accepted - before
+    except RuntimeError as e:
+        print(f"{engine}: {table}: {e}")
+        return None
     finally:
         proxy.close()
-        _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
+        perf_table.drop(engine, url, table)
 
 
 def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
     """Source connections per batch run, per engine and mode: ceiling, and never above prev."""
     for engine, url in _cells(led, "batch-conns"):
-        for mode, ceiling in BATCH_CONN_CEILING.items():
-            label = f"batch-conns-{mode}"
+        for mode, sessions in BATCH_CONN_CEILING.items():
+            label, ceiling = f"batch-conns-{mode}", sessions * CONNS_PER_SESSION.get(engine, 1)
+            if reason := perf_matrix.MODES_NA.get((engine, mode)):
+                led.not_applicable(engine, "-", SCEN, label, reason)
+                continue
             p = _batch_conns_side(prev, prev, root, engine, url, mode, "prev")
             c = _batch_conns_side(rivet_bin(), prev, root, engine, url, mode, "cur")
             if p is None or c is None:
@@ -1172,13 +1222,16 @@ def verify_perf_regression(led: Ledger) -> None:
         return
     led.phase("Perf regression vs prev — batch paths and CDC drains: wall, CPU, RSS, source harm")
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-perf-"))
+    from . import perf_conns
+
     for engine, stage, what in perf_matrix.problems():
         if what != perf_matrix.MISSING:
             led.failed(engine, "-", SCEN, stage, f"perf[{engine}/{stage}]: {what}", what)
     sections = {
         "aa": lambda: _aa(led, prev, root), "batch": lambda: _batch(led, prev, root),
         "off happy path": lambda: _off_happy_path(led, prev, root), "cdc": lambda: _cdc(led, prev),
-        "conns": lambda: _conns(led, prev), "batch conns": lambda: _batch_conns(led, prev, root),
+        "conns": lambda: _conns(led, prev), "conns tables": lambda: perf_conns.verify(led, prev),
+        "batch conns": lambda: _batch_conns(led, prev, root),
         "load": lambda: _load(led, prev, root), "ch load": lambda: _ch_load(led, prev, root),
         "cdc20": lambda: _cdc20(led, prev, root),
     }
