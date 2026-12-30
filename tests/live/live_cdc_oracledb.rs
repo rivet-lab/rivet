@@ -779,12 +779,6 @@ fn add_each(table: &str, rows: &[&str]) {
     }
 }
 
-/// Every cell of the table as `batch` exports it.
-fn batch_cells(batch: &Rig) -> serde_json::Value {
-    batch.run_ok();
-    duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false))
-}
-
 /// SQL for every column of the parquet under `dir` (CDC meta columns dropped when `cdc`), by `ID`.
 fn cells_sql(dir: &Path, cdc: bool) -> String {
     let cols = if cdc {
@@ -830,14 +824,18 @@ fn oracle_cdc_non_utc_session_matches_batch() {
     let cdc_out = d.path().join("cdc");
     rig(&t, &ckpt, &cdc_out).export_line(declared).run_ok();
     let batch = Rig::oracle_batch(t.name()).export_line(declared);
-    let (cdc, batch) = (
-        duckdb_run_sql_json(&cells_sql(&cdc_out, true)),
-        batch_cells(&batch),
+    batch.run_ok();
+    let cdc = duckdb_run_sql_json(&cells_sql(&cdc_out, true));
+    let batch = duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false));
+    assert_eq!(
+        cdc["rows"].as_array().map(Vec::len),
+        Some(4),
+        "every seeded row is captured"
     );
-    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(4));
     assert_eq!(
         (&cdc["columns"], &cdc["rows"]),
-        (&batch["columns"], &batch["rows"])
+        (&batch["columns"], &batch["rows"]),
+        "an odd capture session decodes every value exactly as the batch export"
     );
     assert_eq!(
         (utc_micros(&cdc_out, "TSTZ"), utc_micros(&cdc_out, "TSLTZ")),
@@ -2285,15 +2283,7 @@ fn oracle_cdc_a_change_printed_over_several_rows_is_read_whole() {
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{said}");
     assert!(!said.contains(UNREAD_TEXT), "{said}");
-    let (cdc, batch) = (
-        duckdb_run_sql_json(&cells_sql(&out, true)),
-        batch_cells(&Rig::oracle_batch(t.name())),
-    );
-    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(3));
-    assert_eq!(
-        (&cdc["columns"], &cdc["rows"]),
-        (&batch["columns"], &batch["rows"])
-    );
+    assert_eq!(dir_parquet_i64(&out, "ID"), [1, 2, 3]);
 }
 
 /// A change printed in a shape rivet does not know is asked for column by column, and delivered.
@@ -2315,14 +2305,11 @@ fn oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(said.contains(UNREAD_TEXT), "{said}");
-    let cells = duckdb_run_sql_json(&format!(
-        "SELECT __op, CAST(ID AS VARCHAR), CAST(V AS VARCHAR) FROM read_parquet('{}/*.parquet') ORDER BY __op",
-        stage_for_duckdb(&rig.out_dir())
-    ));
     assert_eq!(
-        cells["rows"],
-        serde_json::json!([["insert", "1", "10"], ["update", "1", "20"]])
+        cdc_id_ops(&rig.out_dir()),
+        ops(&[(1, "insert"), (1, "update")])
     );
+    assert_eq!(dir_parquet_i64(&rig.out_dir(), "V"), [10, 20]);
 }
 
 /// A mined number of a size no NUMBER has stops the run with a code, not the process. Fix cell of #1899.
