@@ -368,6 +368,7 @@ mod without_oracle_tests {
             tables: &[],
             capture_instance: None,
             checkpoint: None,
+            position: None,
             prior: crate::source::cdc::PriorRun::default(),
             export_args: None,
         };
@@ -810,6 +811,7 @@ mod pipeline_answer_tests {
                     tables: &tables,
                     capture_instance: None,
                     checkpoint: None,
+                    position: None,
                     prior: Default::default(),
                     export_args: None,
                 };
@@ -863,6 +865,7 @@ mod pipeline_answer_tests {
                 tables: &tables,
                 capture_instance: None,
                 checkpoint: None,
+                position: None,
                 prior: Default::default(),
                 export_args: None,
             };
@@ -910,6 +913,7 @@ mod pipeline_answer_tests {
                 tables: &tables,
                 capture_instance: Some("dbo_orders"),
                 checkpoint: Some(&checkpoint),
+                position: None,
                 prior: Default::default(),
                 export_args: None,
             });
