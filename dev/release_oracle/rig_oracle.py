@@ -876,15 +876,17 @@ def _proj(col: str, st: str, dt: str, own: str) -> str:
 
 
 def key_match(ora, left: str, la: str, right: str, ra: str, key: list[str]) -> str:
-    """`la.k = ra.k` per key column: by value when either side is numeric (an Oracle NUMBER reaches DuckDB as text from the source and as DECIMAL(38,9) from BigQuery), else as text."""
+    """`la.k = ra.k` per key column: by value when either side is numeric (an Oracle NUMBER reaches DuckDB as text from the source and as DECIMAL(38,9) from BigQuery), else as text. Each side is one text of its own column, so DuckDB joins by hash and not row by row."""
     lt, rt = dict(_columns(ora, left)), dict(_columns(ora, right))
+
+    def by_value(c: str) -> str:
+        return f"coalesce(CAST(TRY_CAST({c} AS DECIMAL(38,9)) AS VARCHAR), CAST({c} AS VARCHAR))"
 
     def one(k: str) -> str:
         a, b = f"{la}.{_qi(k)}", f"{ra}.{_qi(k)}"
-        text = f"CAST({a} AS VARCHAR) = CAST({b} AS VARCHAR)"
         if not (_is_num(lt.get(k, "")) or _is_num(rt.get(k, ""))):
-            return text
-        return f"coalesce(TRY_CAST({a} AS DECIMAL(38,9)) = TRY_CAST({b} AS DECIMAL(38,9)), {text})"
+            return f"CAST({a} AS VARCHAR) = CAST({b} AS VARCHAR)"
+        return f"{by_value(a)} = {by_value(b)}"
 
     return " AND ".join(one(k) for k in key)
 

@@ -1345,14 +1345,14 @@ struct StoppedCapture;
 
 impl StoppedCapture {
     fn now() -> Self {
-        mssql_cdc_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
+        stop_capture_job();
         StoppedCapture
     }
 }
 
 impl Drop for StoppedCapture {
     fn drop(&mut self) {
-        mssql_cdc_try_exec("EXEC sys.sp_cdc_start_job @job_type = N'capture'");
+        resume_capture_job();
     }
 }
 

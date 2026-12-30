@@ -7,6 +7,7 @@ use rivet::cli_for_tests::Leaf;
 use rivet::config::SourceType;
 use rivet_scenarios::sabotage::{Lost, Stage, StateTable};
 use std::ops::RangeInclusive;
+use std::time::{Duration, Instant};
 
 /// Take an export of `kind` to `stage` and hand it to `act` with the ids its destination must then declare, a stream's baseline aside.
 fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig, RangeInclusive<i64>)) {
@@ -138,6 +139,9 @@ const ANSWERS: [Leaf; 12] = [
     Leaf::Journal,
 ];
 
+/// The commands that read the source's catalog before they answer: the run beside them reads its 20 batches slower, so that it outlives them on a busy server.
+const ASKS_THE_SOURCE: [Leaf; 4] = [Leaf::Check, Leaf::Doctor, Leaf::Plan, Leaf::Init];
+
 /// The variable the live exports read their source from, so that a plan can be applied.
 const URL: &str = "RIVET_SAB_URL";
 
@@ -145,7 +149,13 @@ const URL: &str = "RIVET_SAB_URL";
 fn a_command_meets_a_live_run(kind: SourceType, leaf: Leaf) {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
-            let (_table, rig, _guard) = live(engine, "sab_beside", Shape::RangeCheckpoint);
+            let (_table, rig, _guard) = shaped(engine, "sab_beside", Shape::RangeCheckpoint);
+            let pause_ms = if ASKS_THE_SOURCE.contains(&leaf) {
+                600
+            } else {
+                150
+            };
+            let rig = stopped_mid_run(rig, &[]).slowed(pause_ms);
             met_by(rig, engine.url(), leaf);
         }
         LiveSource::Mongo => {
@@ -183,6 +193,32 @@ fn met_by(rig: Rig, url: &str, leaf: Leaf) {
     }
     Rig::delivered_or_refused("the live run a command met", &run);
     recovers(&rig, &envs);
+}
+
+/// `doctor`, `check` and `plan` over an interrupted run wait for the state another writer holds, and answer once it lets go. Fix cell of #2099.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_command_waits_for_a_state_another_writer_holds() {
+    if not_sqlite_state("the write lock of a SQLite state") {
+        return;
+    }
+    at(SourceType::Postgres, Stage::KilledChunks, |rig, _| {
+        for command in ["doctor", "check", "plan"] {
+            let writer = rusqlite::Connection::open(state_file(rig)).expect("open the state");
+            writer.execute_batch("BEGIN IMMEDIATE").expect("hold it");
+            let (hold, asked) = (Duration::from_secs(4), Instant::now());
+            let held = std::thread::spawn(move || {
+                std::thread::sleep(hold);
+                writer.execute_batch("ROLLBACK").expect("let it go");
+            });
+            let out = rig.cli(&[command]);
+            let waited = asked.elapsed();
+            held.join().expect("the writer");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "`rivet {command}`: {said}");
+            assert!(waited >= hold, "`rivet {command}` answered in {waited:?}");
+        }
+    });
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
