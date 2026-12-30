@@ -359,6 +359,8 @@ mod live_rig_seams;
 mod live_sabotage;
 #[path = "live/live_sabotage_ops.rs"]
 mod live_sabotage_ops;
+#[path = "live/live_sabotage_walks.rs"]
+mod live_sabotage_walks;
 #[path = "live/live_schema_drift.rs"]
 mod live_schema_drift;
 #[path = "live/live_shape_drift.rs"]

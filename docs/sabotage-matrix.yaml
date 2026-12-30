@@ -1,6 +1,6 @@
 # Sabotage matrix: a deliberate failure, after which a run delivers the source or stops loudly and its named remedy leads there, mapped to the test that grades it.
 # GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
-# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
+# (dev/pytools/scenario_matrix.py over `TABLE_ROLES`, `Leaf::ALL` and `Scenario::ALL` of tests/scenarios/src).
 #
 # After every scenario the only acceptable outcomes are (a) exit 0 with the destination equal to the source, graded by the default oracle at the rig's seam, or (b) a refusal that repeats and whose
 # named remedy leads to (a). Exit 0 over wrong data and a refusal nothing leads out of are findings.
@@ -19,15 +19,313 @@
 #   edit_<what>     a config edited between two runs with no reset.
 #   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.
 #   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.
+#   lost_<table>    derived from `TABLE_ROLES`: every row of one state table gone between two runs (tests/scenarios/src/sabotage.rs).
+#   beside_<command>  derived from `Leaf::ALL` for each command no other `beside_*` row walks.
 #   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).
 #
 # Elsewhere: a crash at each phase is docs/resilience-matrix.yaml and docs/cdc-matrix.yaml; an edited mode, key, table, schema or source URL is docs/mode-transition-matrix.yaml.
-# Every pair of a phase and a runner as kill rows is ADR-0042's target and still owed.
+# Every pair of a phase and a runner is a `batch_crash_*` row of docs/resilience-matrix.yaml.
 
 axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: lost_export_metrics
+    what: "every row of the state table `export_metrics` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_metrics_postgres }
+    mysql: { test: lost_export_metrics_mysql }
+    mssql: { test: lost_export_metrics_mssql }
+    oracle: { test: lost_export_metrics_oracle }
+    mongo: { test: lost_export_metrics_mongo }
+
+  - id: lost_run_status
+    what: "every row of the state table `run_status` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_run_status_postgres }
+    mysql: { test: lost_run_status_mysql }
+    mssql: { test: lost_run_status_mssql }
+    oracle: { test: lost_run_status_oracle }
+    mongo: { test: lost_run_status_mongo }
+
+  - id: lost_run_journal
+    what: "every row of the state table `run_journal` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_run_journal_postgres }
+    mysql: { test: lost_run_journal_mysql }
+    mssql: { test: lost_run_journal_mssql }
+    oracle: { test: lost_run_journal_oracle }
+    mongo: { test: lost_run_journal_mongo }
+
+  - id: lost_run_aggregate
+    what: "every row of the state table `run_aggregate` lost between two runs of a config of two exports: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_run_aggregate_postgres }
+    mysql: { test: lost_run_aggregate_mysql }
+    mssql: { test: lost_run_aggregate_mssql }
+    oracle: { test: lost_run_aggregate_oracle }
+    mongo: { test: lost_run_aggregate_mongo }
+
+  - id: lost_export_harm
+    what: "every row of the state table `export_harm` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_harm_postgres }
+    mysql: { test: lost_export_harm_mysql }
+    mssql: { test: lost_export_harm_mssql }
+    oracle: { test: lost_export_harm_oracle }
+    mongo: { test: lost_export_harm_mongo }
+
+  - id: lost_export_shape
+    what: "every row of the state table `export_shape` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_shape_postgres }
+    mysql: { test: lost_export_shape_mysql }
+    mssql: { test: lost_export_shape_mssql }
+    oracle: { test: lost_export_shape_oracle }
+    mongo: { test: lost_export_shape_mongo }
+
+  - id: lost_schema_version
+    what: "every row of the state table `schema_version` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_schema_version_postgres }
+    mysql: { test: lost_schema_version_mysql }
+    mssql: { test: lost_schema_version_mssql }
+    oracle: { test: lost_schema_version_oracle }
+    mongo: { test: lost_schema_version_mongo }
+
+  - id: lost_file_log
+    what: "every row of the state table `file_log` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_file_log_postgres }
+    mysql: { test: lost_file_log_mysql }
+    mssql: { test: lost_file_log_mssql }
+    oracle: { test: lost_file_log_oracle }
+    mongo: { test: lost_file_log_mongo }
+
+  - id: lost_export_schema
+    what: "every row of the state table `export_schema` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_schema_postgres }
+    mysql: { test: lost_export_schema_mysql }
+    mssql: { test: lost_export_schema_mssql }
+    oracle: { test: lost_export_schema_oracle }
+    mongo: { test: lost_export_schema_mongo }
+
+  - id: lost_keyset_range
+    what: "every row of the state table `keyset_range` lost after the kill of a parallel keyset run: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    needs: [mode_chunked]
+    postgres: { test: lost_keyset_range_postgres }
+    mysql: { test: lost_keyset_range_mysql }
+    mssql: { test: lost_keyset_range_mssql }
+    oracle: { test: lost_keyset_range_oracle }
+
+  - id: lost_run_shape
+    what: "every row of the state table `run_shape` lost after the kill of a range-chunked run with a checkpoint: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    needs: [mode_chunked]
+    postgres: { test: lost_run_shape_postgres }
+    mysql: { test: lost_run_shape_mysql }
+    mssql: { test: lost_run_shape_mssql }
+    oracle: { test: lost_run_shape_oracle }
+
+  - id: lost_export_state
+    what: "every row of the state table `export_state` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_state_postgres }
+    mysql: { test: lost_export_state_mysql }
+    mssql: { test: lost_export_state_mssql }
+    oracle: { test: lost_export_state_oracle }
+    mongo: { test: lost_export_state_mongo }
+
+  - id: lost_export_progression
+    what: "every row of the state table `export_progression` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_progression_postgres }
+    mysql: { test: lost_export_progression_mysql }
+    mssql: { test: lost_export_progression_mssql }
+    oracle: { test: lost_export_progression_oracle }
+    mongo: { test: lost_export_progression_mongo }
+
+  - id: lost_cdc_snapshot
+    what: "every row of the state table `cdc_snapshot` lost between two runs of a change stream with a baseline: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_cdc_snapshot_postgres }
+    mysql: { test: lost_cdc_snapshot_mysql }
+    mssql: { test: lost_cdc_snapshot_mssql }
+    oracle: { test: lost_cdc_snapshot_oracle }
+    mongo: { test: lost_cdc_snapshot_mongo }
+
+  - id: lost_export_load_spec
+    what: "every row of the state table `export_load_spec` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_load_spec_postgres }
+    mysql: { test: lost_export_load_spec_mysql }
+    mssql: { test: lost_export_load_spec_mssql }
+    oracle: { test: lost_export_load_spec_oracle }
+    mongo: { test: lost_export_load_spec_mongo }
+
+  - id: lost_export_load_spec_run
+    what: "every row of the state table `export_load_spec_run` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_export_load_spec_run_postgres }
+    mysql: { test: lost_export_load_spec_run_mysql }
+    mssql: { test: lost_export_load_spec_run_mssql }
+    oracle: { test: lost_export_load_spec_run_oracle }
+    mongo: { test: lost_export_load_spec_run_mongo }
+
+  - id: lost_load_spec_version
+    what: "every row of the state table `load_spec_version` lost between two runs of an export with a cursor: the next run delivers the source, or is refused by code until the state is put back, and then delivers it"
+    postgres: { test: lost_load_spec_version_postgres }
+    mysql: { test: lost_load_spec_version_mysql }
+    mssql: { test: lost_load_spec_version_mssql }
+    oracle: { test: lost_load_spec_version_oracle }
+    mongo: { test: lost_load_spec_version_mongo }
+
+  - id: beside_check
+    what: "`rivet check` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_check_postgres }
+    mysql: { test: beside_check_mysql }
+    mssql: { test: beside_check_mssql }
+    oracle: { test: beside_check_oracle }
+    mongo: { test: beside_check_mongo }
+
+  - id: beside_doctor
+    what: "`rivet doctor` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_doctor_postgres }
+    mysql: { test: beside_doctor_mysql }
+    mssql: { test: beside_doctor_mssql }
+    oracle: { test: beside_doctor_oracle }
+    mongo: { test: beside_doctor_mongo }
+
+  - id: beside_compact
+    what: "`rivet compact` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_compact_postgres }
+    mysql: { test: beside_compact_mysql }
+    mssql: { test: beside_compact_mssql }
+    oracle: { test: beside_compact_oracle }
+    mongo: { test: beside_compact_mongo }
+
+  - id: beside_state_show
+    what: "`rivet state show` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_show_postgres }
+    mysql: { test: beside_state_show_mysql }
+    mssql: { test: beside_state_show_mssql }
+    oracle: { test: beside_state_show_oracle }
+    mongo: { test: beside_state_show_mongo }
+
+  - id: beside_state_accept
+    what: "`rivet state accept` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_accept_postgres }
+    mysql: { test: beside_state_accept_mysql }
+    mssql: { test: beside_state_accept_mssql }
+    oracle: { test: beside_state_accept_oracle }
+    mongo: { test: beside_state_accept_mongo }
+
+  - id: beside_state_move_slot
+    what: "`rivet state move-slot` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_move_slot_postgres }
+    mysql: { test: beside_state_move_slot_mysql }
+    mssql: { test: beside_state_move_slot_mssql }
+    oracle: { test: beside_state_move_slot_oracle }
+    mongo: { test: beside_state_move_slot_mongo }
+
+  - id: beside_state_move_target
+    what: "`rivet state move-target` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_move_target_postgres }
+    mysql: { test: beside_state_move_target_mysql }
+    mssql: { test: beside_state_move_target_mssql }
+    oracle: { test: beside_state_move_target_oracle }
+    mongo: { test: beside_state_move_target_mongo }
+
+  - id: beside_state_files
+    what: "`rivet state files` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_files_postgres }
+    mysql: { test: beside_state_files_mysql }
+    mssql: { test: beside_state_files_mssql }
+    oracle: { test: beside_state_files_oracle }
+    mongo: { test: beside_state_files_mongo }
+
+  - id: beside_state_chunks
+    what: "`rivet state chunks` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_chunks_postgres }
+    mysql: { test: beside_state_chunks_mysql }
+    mssql: { test: beside_state_chunks_mssql }
+    oracle: { test: beside_state_chunks_oracle }
+    mongo: { test: beside_state_chunks_mongo }
+
+  - id: beside_state_progression
+    what: "`rivet state progression` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_progression_postgres }
+    mysql: { test: beside_state_progression_mysql }
+    mssql: { test: beside_state_progression_mssql }
+    oracle: { test: beside_state_progression_oracle }
+    mongo: { test: beside_state_progression_mongo }
+
+  - id: beside_state_runs
+    what: "`rivet state runs` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_runs_postgres }
+    mysql: { test: beside_state_runs_mysql }
+    mssql: { test: beside_state_runs_mssql }
+    oracle: { test: beside_state_runs_oracle }
+    mongo: { test: beside_state_runs_mongo }
+
+  - id: beside_state_finish_run
+    what: "`rivet state finish-run` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_finish_run_postgres }
+    mysql: { test: beside_state_finish_run_mysql }
+    mssql: { test: beside_state_finish_run_mssql }
+    oracle: { test: beside_state_finish_run_oracle }
+    mongo: { test: beside_state_finish_run_mongo }
+
+  - id: beside_state_copy
+    what: "`rivet state copy` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_copy_postgres }
+    mysql: { test: beside_state_copy_mysql }
+    mssql: { test: beside_state_copy_mssql }
+    oracle: { test: beside_state_copy_oracle }
+    mongo: { test: beside_state_copy_mongo }
+
+  - id: beside_state_vacuum
+    what: "`rivet state vacuum` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_vacuum_postgres }
+    mysql: { test: beside_state_vacuum_mysql }
+    mssql: { test: beside_state_vacuum_mssql }
+    oracle: { test: beside_state_vacuum_oracle }
+    mongo: { test: beside_state_vacuum_mongo }
+
+  - id: beside_state_loads
+    what: "`rivet state loads` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_state_loads_postgres }
+    mysql: { test: beside_state_loads_mysql }
+    mssql: { test: beside_state_loads_mssql }
+    oracle: { test: beside_state_loads_oracle }
+    mongo: { test: beside_state_loads_mongo }
+
+  - id: beside_init
+    what: "`rivet init` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_init_postgres }
+    mysql: { test: beside_init_mysql }
+    mssql: { test: beside_init_mssql }
+    oracle: { test: beside_init_oracle }
+    mongo: { test: beside_init_mongo }
+
+  - id: beside_plan
+    what: "`rivet plan` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_plan_postgres }
+    mysql: { test: beside_plan_mysql }
+    mssql: { test: beside_plan_mssql }
+    oracle: { test: beside_plan_oracle }
+    mongo: { test: beside_plan_mongo }
+
+  - id: beside_apply
+    what: "`rivet apply` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_apply_postgres }
+    mysql: { test: beside_apply_mysql }
+    mssql: { test: beside_apply_mssql }
+    oracle: { test: beside_apply_oracle }
+    mongo: { test: beside_apply_mongo }
+
+  - id: beside_metrics
+    what: "`rivet metrics` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_metrics_postgres }
+    mysql: { test: beside_metrics_mysql }
+    mssql: { test: beside_metrics_mssql }
+    oracle: { test: beside_metrics_oracle }
+    mongo: { test: beside_metrics_mongo }
+
+  - id: beside_journal
+    what: "`rivet journal` beside a live checkpointed run: a command that only reads answers, any other delivers or is refused by code; the run delivers or is refused by code, and a run then delivers the source and `validate` passes"
+    postgres: { test: beside_journal_postgres }
+    mysql: { test: beside_journal_mysql }
+    mssql: { test: beside_journal_mssql }
+    oracle: { test: beside_journal_oracle }
+    mongo: { test: beside_journal_mongo }
+
   - id: cdc_added_column_the_server_fills
     what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. On PostgreSQL a renamed column holds its values in those rows too, between runs and under an open one, and a column dropped and added again under its name, or rewritten by ALTER TYPE ... USING under one type, stops the same three commands; MySQL and Oracle go on after these without a word. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills."
     code: [RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED]
