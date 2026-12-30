@@ -1,0 +1,1 @@
+- **`rivet check` on MongoDB opened new connections for every question about every collection.** A check of one collection opened 12 connections, a check of three opened 30. **Now** the questions about all exports share one session: 6 connections, whatever the number of collections (see #1476). **What to do:** nothing.

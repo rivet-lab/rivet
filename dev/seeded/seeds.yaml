@@ -4506,6 +4506,22 @@ seeds:
         cells: [keyset_parallel_fanout_mongo]
       oracle:
         na: "a SQL engine opens a session per source and its parallel runs hand idle ones on; the client that pools connections is the MongoDB driver's"
+  - name: mongo-check-session-per-export
+    class: "`rivet check` of a MongoDB config opens a session for every export it asks about, so a check of many collections opens three connections for each"
+    history: "2026-12-30 - #1476: a check of one collection opened 12 connections and of three 30, a session for each question; this seed opens one for each export"
+    scope: source
+    switch: mongo-check-session-per-export
+    engines:
+      postgres:
+        na: "a SQL engine's probe holds one connection from its construction; only the MongoDB probe connects by itself"
+      mysql:
+        na: "a SQL engine's probe holds one connection from its construction; only the MongoDB probe connects by itself"
+      mssql:
+        na: "a SQL engine's probe holds one connection from its construction; only the MongoDB probe connects by itself"
+      mongo:
+        cells: [a_check_opens_no_connection_for_each_export_mongo]
+      oracle:
+        na: "a SQL engine's probe holds one connection from its construction; only the MongoDB probe connects by itself"
   - name: mongo-listing-failure-fails-open
     class: "a failed listCollections of a MongoDB collection is read as no listing, so the identity check is skipped and the run reads a collection it could not confirm"
     history: "2026-11-05 - the check treated any listing error as the role not being allowed to list; only the Unauthorized code (13) lifts the check, any other failure stops the run; this seed lifts the check on every error"

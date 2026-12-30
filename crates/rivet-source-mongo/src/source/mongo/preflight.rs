@@ -2,15 +2,35 @@
 
 use crate::config::ExportConfig;
 use crate::error::Result;
-use crate::source::mongo;
+use crate::source::mongo::MongoSession;
 use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
 
-/// MongoDB's preflight probe: each export is read over connections of its own.
-struct MongoProbe<'a>(ProbedSource<'a>);
+/// MongoDB's preflight probe: every export is asked about over one session.
+struct MongoProbe<'a> {
+    source: ProbedSource<'a>,
+    session: Option<MongoSession>,
+}
+
+impl MongoProbe<'_> {
+    /// The session of this probe, opened by the first question.
+    fn session(&mut self) -> Result<&MongoSession> {
+        if seeded!("mongo-check-session-per-export", true, false) {
+            self.session = None;
+        }
+        let session = match self.session.take() {
+            Some(session) => session,
+            None => MongoSession::connect(self.source.url, self.source.tls)?,
+        };
+        Ok(self.session.insert(session))
+    }
+}
 
 /// The probe of `source`, which connects at the first export.
 pub(super) fn open(source: ProbedSource<'_>) -> Box<dyn ExportProbe + '_> {
-    Box::new(MongoProbe(source))
+    Box::new(MongoProbe {
+        source,
+        session: None,
+    })
 }
 
 /// The collection a batch export reads; `None` for a CDC stream, whose collections its admission asks for.
@@ -23,17 +43,16 @@ fn batch_collection(export: &ExportConfig) -> Option<&str> {
 
 impl ExportProbe for MongoProbe<'_> {
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
-        let ProbedSource {
-            url, tls, mongo, ..
-        } = self.0;
-        if let Some(collection) = batch_collection(export) {
-            mongo::MongoSession::connect(url, tls)?.require_collection(collection)?;
-        }
-        let row_estimate = export
-            .table
-            .as_deref()
-            .and_then(|coll| mongo::estimated_count(url, tls, coll));
-        let page_size = mongo.and_then(|m| m.page_size);
+        let page_size = self.source.mongo.and_then(|m| m.page_size);
+        let session = match batch_collection(export) {
+            Some(collection) => {
+                let session = self.session()?;
+                session.require_collection(collection)?;
+                Some(session)
+            }
+            None => self.session().ok(),
+        };
+        let row_estimate = session.and_then(|s| s.estimated_count(export.table.as_deref()?));
         Ok(ProbeFacts {
             reading: Reading::WholeCollection { page_size },
             auto_pk: None,
@@ -44,7 +63,7 @@ impl ExportProbe for MongoProbe<'_> {
             scan_type: Some("collection scan (full)".to_string()),
             plan_uses_index: page_size.is_some(),
             catalog_index: None,
-            db_max_connections: mongo::max_connections(url, tls),
+            db_max_connections: session.and_then(MongoSession::available_connections),
         })
     }
 }
