@@ -10143,14 +10143,14 @@ define_scenarios! {
     SabotageSigkillFullFirstPartStaged => {
         matrix: Sabotage,
         id: "sigkill_full_first_part_staged",
-        what: "SIGKILL of a `mode: full` run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        what: "SIGKILL of a `mode: full` run parked with its first part staged and none committed: the stop is not a success, `validate` exits 3 (RIVET_VERIFY_DELIVERY_UNFINISHED) and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
     };
     SabotageSigkillIncrementalFirstPartStaged => {
         matrix: Sabotage,
         id: "sigkill_incremental_first_part_staged",
-        what: "SIGKILL of a `mode: incremental` run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        what: "SIGKILL of a `mode: incremental` run parked with its first part staged and none committed: the stop is not a success, `validate` exits 3 (RIVET_VERIFY_DELIVERY_UNFINISHED) and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
@@ -10158,7 +10158,7 @@ define_scenarios! {
     SabotageSigkillRangeFirstPartStaged => {
         matrix: Sabotage,
         id: "sigkill_range_first_part_staged",
-        what: "SIGKILL of a checkpointed range-chunk run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        what: "SIGKILL of a checkpointed range-chunk run parked with its first part staged and none committed: the stop is not a success, `validate` exits 3 (RIVET_VERIFY_DELIVERY_UNFINISHED) and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
@@ -10166,7 +10166,7 @@ define_scenarios! {
     SabotageSigkillRangeAPartCommitted => {
         matrix: Sabotage,
         id: "sigkill_range_a_part_committed",
-        what: "SIGKILL of a checkpointed range-chunk run parked with one part committed and the next staged: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        what: "SIGKILL of a checkpointed range-chunk run parked with one part committed and the next staged: the stop is not a success, `validate` exits 3 (RIVET_VERIFY_DELIVERY_UNFINISHED) and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run", stem: "a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run" }),
@@ -10174,7 +10174,7 @@ define_scenarios! {
     SabotageSigkillKeysetFirstPartStaged => {
         matrix: Sabotage,
         id: "sigkill_keyset_first_part_staged",
-        what: "SIGKILL of a checkpointed keyset run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        what: "SIGKILL of a checkpointed keyset run parked with its first part staged and none committed: the stop is not a success, `validate` exits 3 (RIVET_VERIFY_DELIVERY_UNFINISHED) and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run", stem: "a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run" }),
@@ -10182,7 +10182,7 @@ define_scenarios! {
     SabotageSigkillKeysetAPartCommitted => {
         matrix: Sabotage,
         id: "sigkill_keyset_a_part_committed",
-        what: "SIGKILL of a checkpointed keyset run parked with one part committed and the next staged: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
+        what: "SIGKILL of a checkpointed keyset run parked with one part committed and the next staged: the stop is not a success, `validate` exits 3 (RIVET_VERIFY_DELIVERY_UNFINISHED) and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage_ops.rs", body: "a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run", stem: "a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run" }),

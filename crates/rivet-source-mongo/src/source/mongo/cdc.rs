@@ -625,7 +625,13 @@ pub(crate) fn until_current_bound(
     operation_time: Option<mongodb::bson::Timestamp>,
     probe_error: Option<String>,
 ) -> Result<Option<mongodb::bson::Timestamp>> {
-    if !until_current {
+    if !until_current
+        || seeded!(
+            "mongo-cdc-bounded-run-without-a-bound",
+            operation_time.is_none(),
+            false
+        )
+    {
         return Ok(None);
     }
     operation_time.map(Some).ok_or_else(|| {
@@ -1133,7 +1139,9 @@ fn to_change_event(
         .unwrap_or_default();
     let id_val = RivetValue::Bytes(id_str.into_bytes());
 
-    let doc_source = if op.values_live_in_before() {
+    let doc_source = if op.values_live_in_before()
+        && seeded!("mongo-cdc-delete-without-its-pre-image", false, true)
+    {
         cse.full_document_before_change.as_ref()
     } else {
         cse.full_document.as_ref()

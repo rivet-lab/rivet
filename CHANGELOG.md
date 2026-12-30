@@ -123,6 +123,10 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
   database cannot tell that changes are missing. The state schema moves to v43, so rivet 0.34.0 and
   older no longer open the state; the copy the upgrade writes is described in docs/reference/state.md.
 
+- **MySQL and MariaDB CDC described every column again for each changed row.** **Now** it does so
+  once for a table, and 200,000 changes are read in 1.7 s instead of 2.1 s. Values are the same.
+  **What to do:** nothing.
+
 - **CDC on Oracle held every change of a commit SCN, and so every change of a transaction, in memory.** One transaction
   of 600,000 rows took 970 MB and one of 1,200,000 rows took 1,925 MB. **Now** the first 5,000 rows or 16 MiB stay in
   memory and more goes to a file under `.rivet-spill` beside the checkpoint, as on MySQL and PostgreSQL: 73 and 75 MB,
@@ -915,6 +919,8 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 
 ### `check`, `doctor`, `plan` and `validate` say what `run` says
 
+- **`rivet validate` passed an export whose first run was cut off.** Behaviour change. A run killed before it wrote its manifest leaves parts and no `manifest.json`, and `validate` reported `legacy_run`, exit 0, at every depth, although the state records the run as unfinished. The same held for the baseline of a CDC export, and a table that `apply --pool --split` read as range units was reported `PASSED` when one unit had finished and another was killed. **Now** `validate` exits 3 with the new code `RIVET_VERIFY_DELIVERY_UNFINISHED`, naming the run, when the state records at that destination that the newest run of the export (or of its CDC baseline), or a `--split` unit of an export whose `_SUCCESS` is not there yet, is still open, was cut off, or failed and left files. A `validate` beside a first run that is still going gets the same answer. A prefix the state records no run at stays `legacy_run`, exit 0 (ADR-0041, owner decision 5). **What to do:** run the export again, or wait for the run, then validate.
+
 - **Behaviour change: `rivet check` refuses a `load:` block that `rivet load` would refuse after the run.** It
   said "Looks good" over a `partition` on a column the warehouse cannot partition by (for one, a config an earlier
   `rivet init` wrote over a SQL Server `datetime2(7)`), a `partition`, `cluster_by` or `pk` column the export does
@@ -1405,6 +1411,10 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 - **Windows is not a supported platform; the docs no longer suggest installing on it.** Pre-built binaries are published for macOS and Linux only; nothing in rivet changes. **What to do:** nothing.
 
 ### Tests and release tooling
+
+- **Harness: the GitHub half of the release gate stopped before its first test.** The live tests had grown past the
+  70-minute plan of a slice, and the self-test that should have said so planned the wrong number of slices. **Now** the
+  live tests run in nine slices instead of seven, and the self-test plans the declared ones. **What to do:** nothing.
 
 - **Harness: a live test of two loads of one table missed the lease it waits for.** Since the table
   lease names the server, the test found no holder and failed on every run. **Now** it reads the
