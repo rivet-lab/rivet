@@ -747,7 +747,7 @@ impl Runs<'_> {
 mod tests {
     use crate::state::StateStore;
     use crate::state::run_status_store::{
-        FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, live_on_prefix, prefix_overlaps,
+        FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix, prefix_overlaps,
     };
     use std::collections::HashSet;
 

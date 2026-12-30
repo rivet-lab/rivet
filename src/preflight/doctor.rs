@@ -695,7 +695,8 @@ mod tests {
     use crate::preflight::doctor::{
         Transient, categorize_dest_error, check_destination_auth, check_source_auth,
         destination_error_hint, doctor, doctor_failure_error, emit_check, failed_source_check,
-        note_harm_permission, remove_destination_probe, run_plan_checks, write_destination_probe,
+        failed_store, note_harm_permission, remove_destination_probe, run_plan_checks,
+        write_destination_probe,
     };
     use crate::source::preflight::{DoctorCheck, HarmNote};
 

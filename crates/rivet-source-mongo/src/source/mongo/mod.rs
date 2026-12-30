@@ -1345,7 +1345,7 @@ mod tests {
         refuse_a_missing_collection, sample_size, tls_to_mongo, uuid_of_listing,
     };
     use crate::types::{ColumnOverrides, RivetType};
-    use mongodb::bson::{Bson, doc};
+    use mongodb::bson::{Bson, RawDocumentBuf, doc};
     use mongodb::options::ClientOptions;
     use std::sync::Arc;
 

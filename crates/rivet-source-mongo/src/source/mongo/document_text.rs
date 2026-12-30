@@ -329,6 +329,8 @@ impl CellSource for MongoCellSource<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::mongo::stored::document_of;
+    use mongodb::bson::RawDocumentBuf;
     use std::sync::Arc;
 
     use arrow::array::{ArrayRef, StringArray};

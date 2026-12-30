@@ -892,7 +892,7 @@ mod tests {
         ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
         nothing_to_validate, render_pretty, report_unexpanded_partitions,
         resolved_prefix_for_display, run_validate_command, settle_recorded_deliveries,
-        verdict_fails_exit, verify_one_prefix,
+        verdict_fails_exit, verify_export,
     };
     use crate::pipeline::validate_manifest::{ManifestVerification, ValidateDepth};
     use chrono::NaiveDate;

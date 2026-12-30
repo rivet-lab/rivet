@@ -373,11 +373,11 @@ fn not_released_message(export: &str, what: &str, cause: &anyhow::Error, remedy:
 mod tests {
     use crate::config::{Config, ExportConfig, SourceType};
     use crate::error::Result;
-    use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::cdc_release::{
         EngineSlots, FirstRun, NewSlot, SlotProbe, SlotServer, not_released_message, remove_file,
     };
     use crate::pipeline::summary::RunSummary;
+    use crate::pipeline::{TEST_ENGINES as ENGINES, cdc_position};
     use crate::source::cdc::Position;
     use crate::source::engine_interface::CdcSlots;
     use crate::state::{ProgressKey, StateStore};

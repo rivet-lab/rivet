@@ -74,8 +74,8 @@ pub fn test_client() -> reqwest::blocking::Client {
 #[cfg(test)]
 mod tests {
     use crate::http::{
-        blocking_client, client_trusting, install_crypto_provider, roots, shared_client,
-        test_client,
+        CONNECT_WAIT, blocking_client, client_connecting_within, client_trusting,
+        install_crypto_provider, roots, shared_client, test_client,
     };
     use reqwest::Certificate;
 
