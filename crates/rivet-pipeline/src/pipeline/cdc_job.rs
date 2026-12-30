@@ -814,6 +814,7 @@ fn cdc_opts(
             .mongo
             .as_ref()
             .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
+        verify_json: config.source.mongo.as_ref().is_some_and(|m| m.verify_json),
         keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
         resolved_grants,
         declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),

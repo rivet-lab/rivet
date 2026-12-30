@@ -612,7 +612,7 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
     );
 }
 
-/// Audit blind cell (Mongo CDC per-type value fidelity).
+/// Audit blind cell (Mongo CDC per-type value fidelity), each text read back by `verify_json`.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_cdc_delivers_values_as_batch_does() {
@@ -623,7 +623,7 @@ fn mongo_cdc_delivers_values_as_batch_does() {
     m.create_empty_collection("t");
     m.create_empty_collection("unrelated");
 
-    let rig = cdc(&db, "t");
+    let rig = cdc(&db, "t").mongo("verify_json: true");
     rig.run_ok();
 
     let typed = doc! {
@@ -633,18 +633,27 @@ fn mongo_cdc_delivers_values_as_batch_does() {
         "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
     };
     let dollar_keys = doc! {
-        "_id": 2_i64,
+        "_id": 3_i64,
         "beside": { "$numberLong": "5", "extra": "kept" },
         "broken": { "$date": "no" },
         "listed": [{ "$oid": "zz" }],
     };
     for collection in ["unrelated", "t"] {
-        m.insert_many(collection, vec![typed.clone(), dollar_keys.clone()]);
+        m.insert_many(
+            collection,
+            vec![
+                document_of_every_bson_type(2),
+                typed.clone(),
+                dollar_keys.clone(),
+            ],
+        );
     }
     m.upsert_set("t", 1, "note", "changed");
     rig.run_ok();
 
     let changes = read_mongo_cdc_changes(&rig.out_dir());
+    let every_type = |c: &MongoCdcChange| c.document.contains(r#""flag":true"#);
+    assert!(changes.iter().any(every_type), "the document of every type");
     let with_doc: Vec<&MongoCdcChange> = changes
         .iter()
         .filter(|c| c.document.contains("i64_big"))
@@ -680,15 +689,17 @@ fn mongo_cdc_delivers_values_as_batch_does() {
         );
     }
 
-    let as_stored = r#"{"_id":2,"beside":{"$numberLong":"5","extra":"kept"},"broken":{"$date":"no"},"listed":[{"$oid":"zz"}]}"#;
-    let second = |c: &&MongoCdcChange| c.document.starts_with(r#"{"_id":2,"#);
+    let as_stored = r#"{"_id":3,"beside":{"$numberLong":"5","extra":"kept"},"broken":{"$date":"no"},"listed":[{"$oid":"zz"}]}"#;
+    let of_dollar_keys = |c: &&MongoCdcChange| c.document.starts_with(r#"{"_id":3,"#);
     let changed: Vec<&str> = changes
         .iter()
-        .filter(second)
+        .filter(of_dollar_keys)
         .map(|c| c.document.as_str())
         .collect();
     assert_eq!(changed, [as_stored]);
-    let batch = Rig::mongo_batch("t").source_url(&MongoTest::url(mongo_rs_port(), &db));
+    let batch = Rig::mongo_batch("t")
+        .source_url(&MongoTest::url(mongo_rs_port(), &db))
+        .mongo("verify_json: true");
     batch.run_ok();
     let read = dir_parquet_display(&batch.out_dir(), "document");
     assert_eq!(read.last(), Some(&Some(as_stored.to_string())));

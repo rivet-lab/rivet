@@ -20,6 +20,8 @@ macro_rules! source_methods {
                     => fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
                 PinIncarnation: "pin_incarnation makes a read of a MongoDB collection under another UUID stop with RIVET_SOURCE_COLLECTION_NOT_FOUND, and changes nothing on an engine that keeps no incarnation"
                     => fn pin_incarnation(&mut self, collection: &str, incarnation: &str) -> ();
+                KeySampler: "key_sampler gives MongoDB's own sampler: the highest `_id` past an anchor, ordered cuts below a ceiling and the UUID it read; an engine SQL seeks sample gives none"
+                    => fn key_sampler(&mut self) -> Option<&mut dyn KeySampler>;
                 QueryScalar: "query_scalar returns a number as text and a NULL as none (MongoDB: the reconcile count, and none for any other scalar)"
                     => fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
                 QueryScalarWithin: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value (MongoDB: the reconcile count, which is no timed statement)"

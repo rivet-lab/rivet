@@ -9,6 +9,7 @@ finalize telltale panics; a runner's feed removed → the telltale names the
 runner-bypass class in its message. The retry boundary (`run_with_reconnect`)
 resets the ledger so a failed attempt's partial feed never double-merges into
 the retry's.
+**Amended 2026-12-29**: `mongo_parallel` is gone; MongoDB reads through the keyset loops (ADR-0042 step 6).
 **Date**: 2026-08
 **Relates to**: ADR-0012 (manifest durability ordering), ADR-0021 (chunked drift pre-chunk), `docs/runner-coverage-matrix.yaml` (the ledger this ADR aims to shrink)
 
@@ -86,7 +87,7 @@ Two contract shapes were designed (design-it-twice):
   leave `drift_schema = None` and the gate quietly no-ops.
 * **Option B — the sink/commit path owns the tail (CHOSEN).**
   `commit::record_part` is already the single drain point every runner —
-  including parallel workers (`mongo_parallel.rs`) — must call to write.
+  including parallel workers (`keyset.rs`) — must call to write.
   Extend it to accumulate, per part, the drift schema, the checksum XOR, the
   cursor high-water, and shape bytes into a `CommitLedger`. The tail input is
   then captured **by construction of committing**, exactly the mechanism that
