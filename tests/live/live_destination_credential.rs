@@ -3,7 +3,7 @@
 //!     docker compose up -d postgres fake-gcs minio
 //!     cargo test --test live_suite destination_credential -- --ignored
 
-use crate::common::need::{Azurite, DuckDb, FakeGcs, Minio, Postgres, needs};
+use crate::common::need::{Azurite, DuckDb, FakeGcs, Held, Minio, Postgres, needs};
 use crate::common::*;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -328,8 +328,12 @@ impl NamedStoreCase {
 }
 
 /// MinIO, fake-gcs and Azurite behind one DNS name each, with the credential each store signs by.
-fn named_stores(token_stand: &Stand, keys: &std::path::Path, export: &str) -> Vec<NamedStoreCase> {
-    let (minio, gcs, _azurite) = needs::<(Minio, FakeGcs, Azurite)>();
+fn named_stores(
+    (minio, gcs): (&Held<Minio>, &Held<FakeGcs>),
+    token_stand: &Stand,
+    keys: &std::path::Path,
+    export: &str,
+) -> Vec<NamedStoreCase> {
     ensure_minio_bucket(S3_BUCKET);
     ensure_gcs_bucket(GCS_BUCKET);
     ensure_azure_container(AZURE_CONTAINER);
@@ -383,11 +387,12 @@ fn named_stores(token_stand: &Stand, keys: &std::path::Path, export: &str) -> Ve
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_store_at_a_remote_name_is_written_only_where_the_config_allows_it() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let ((_pg, _duckdb), (minio, gcs, _azurite)) =
+        needs::<((Postgres, DuckDb), (Minio, FakeGcs, Azurite))>();
     let tokens = Stand::start();
     let keys = tempfile::tempdir().expect("a temp dir");
     let table = seed_pg_numeric_table(20);
-    for case in named_stores(&tokens, keys.path(), table.name()) {
+    for case in named_stores((&minio, &gcs), &tokens, keys.path(), table.name()) {
         let (label, host) = (case.label, case.host);
         let at = if label == "gcs" {
             format!("endpoint: \"https://{host}\", ")
