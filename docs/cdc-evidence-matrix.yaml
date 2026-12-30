@@ -385,6 +385,30 @@ defects:
     oracle: { na: "LogMiner reads archived logs no reader consumes; the position is the config's checkpoint" }
     mongo: { na: "a MongoDB change stream is not consumed by a reader; its resume token is the config's checkpoint" }
 
+  - id: pg-foreign-advance-unseen-without-a-checkpoint
+    what: "a PostgreSQL CDC export without a checkpoint continues from a slot another config consumed past the last position rivet confirmed, so the changes in between are missing with exit 0"
+    postgres: { caught_by: ["a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined", "two_postgres_streams_on_one_slot_reach_clickhouse_whole_once_each_has_its_own", "lib:a_slot_past_the_position_in_the_state_is_refused_where_no_checkpoint_file_answers"] }
+    mysql: { na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+    mssql: { na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint" }
+    oracle: { na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load" }
+    mongo: { na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+
+  - id: pg-slot-advanced-before-its-record
+    what: "rivet advances a PostgreSQL slot before it records the position, so a stop in between leaves its own advance looking like another reader's and the stream is refused"
+    postgres: { caught_by: ["lib:a_slot_is_recorded_before_it_is_advanced"] }
+    mysql: { na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+    mssql: { na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint" }
+    oracle: { na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load" }
+    mongo: { na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+
+  - id: pg-rebaseline-refused-for-the-old-position
+    what: "a run that takes every baseline anew is refused for the position the state DB kept, so the printed remedy never ends the refusal"
+    postgres: { caught_by: ["a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined"] }
+    mysql: { na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+    mssql: { na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint" }
+    oracle: { na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load" }
+    mongo: { na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+
   - id: cdc-anchor-written-before-the-refusal
     what: "a CDC open writes its durable anchor (a replication slot, a first-run checkpoint) before it asks the prerequisites it refuses by, and the first-run release (crates/rivet-pipeline/src/pipeline/cdc_release.rs) does not remove it"
     postgres: { caught_by: ["a_first_cdc_run_refused_after_its_anchor_releases_it_postgres"] }
