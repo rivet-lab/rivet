@@ -1693,7 +1693,7 @@ define_scenarios! {
         what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)",
         codes: &[codes::SOURCE_KEYSET_KEY_COARSE],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset/pages.rs",
             test: "a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code",
         }),
     };
@@ -2578,7 +2578,7 @@ define_scenarios! {
         what: "Offline, over `SqlEngine::ALL`: the range sampler reads by first-row seeks alone and lands on the same boundaries for number and text keys.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset/boundaries.rs",
             test: "every_dialect_samples_by_seeks_to_the_same_boundaries",
         }),
     };
@@ -2618,7 +2618,7 @@ define_scenarios! {
         what: "Offline, over a fake source and every dialect of `SqlEngine::ALL`: every read on the percentile, seek and recut paths carries the run's statement timeout, and 0 changes no boundary.",
         codes: &[],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/keyset.rs",
+            file: "crates/rivet-pipeline/src/pipeline/keyset/boundaries.rs",
             test: "every_sampler_read_runs_under_the_statement_timeout",
         }),
     };

@@ -269,7 +269,14 @@ pub(crate) fn run_export(
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::KeysetParallel => {
-            return keyset::run_keyset_parallel(engines, src, plan, summary, Some(state), progress);
+            return keyset::parallel::run_keyset_parallel(
+                engines,
+                src,
+                plan,
+                summary,
+                Some(state),
+                progress,
+            );
         }
         BatchRunner::KeysetSequential => {
             return keyset::run_keyset(src, plan, summary, Some(state), progress);
