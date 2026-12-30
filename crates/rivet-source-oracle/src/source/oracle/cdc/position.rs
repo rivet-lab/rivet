@@ -115,7 +115,8 @@ impl Scns {
                 .and_then(|v| v.as_str())
                 .and_then(|s| s.parse::<u64>().ok())
         };
-        match (get("low_water"), get("commit_scn")) {
+        let hollow = seeded!("cdc-hollow-checkpoint-read-as-absent", Some(1), None);
+        match (get("low_water").or(hollow), get("commit_scn").or(hollow)) {
             (Some(0), Some(_)) => Err(crate::source::cdc::checkpoint_identity::checkpoint_invalid(
                 format!(
                     "oracle cdc: checkpoint '{path}' records a low-water SCN of 0. A rivet release \

@@ -261,6 +261,8 @@ impl OracleChangeStream {
                     moved.filter(|m| m.truncate),
                     moved
                 );
+                let moved =
+                    moved.filter(|m| !m.truncate || seeded!("cdc-truncate-read-past", false, true));
                 if let Some((moved, hit)) = moved.and_then(|m| {
                     moved_table(&self.tables, &m, (&owner, &table), &user).map(|t| (m, t))
                 }) && self.committed_after_start(&row)?

@@ -215,7 +215,14 @@ impl PgChangeStream {
         let mut unresolved = None;
         for cfg in configured {
             match names.of(client, cfg) {
-                Ok(named) => resolved.push((cfg.as_str(), named.elected.clone())),
+                Ok(named) => resolved.push((
+                    cfg.as_str(),
+                    seeded!(
+                        "cdc-table-name-read-as-written",
+                        None,
+                        named.elected.clone()
+                    ),
+                )),
                 Err(e) => {
                     unresolved = Some(e);
                     break;
@@ -230,6 +237,8 @@ impl PgChangeStream {
             }
             match classify_routing(&rel) {
                 RoutingVerdict::Routable => {}
+                RoutingVerdict::Never(_)
+                    if seeded!("cdc-table-not-checked-at-open", true, false) => {}
                 RoutingVerdict::Partial(why) => {
                     if say_note {
                         log::warn!(target: "rivet::source::postgres::cdc", "{why}");
@@ -526,6 +535,7 @@ impl PgChangeStream {
         if let Some((schema, table)) = truncate_targets(data)
             .into_iter()
             .find(|(sc, tb)| self.scope.routes(sc, tb))
+            .filter(|_| seeded!("cdc-truncate-read-past", false, true))
         {
             let past = peek
                 .commit_ahead(wire_text, |line| line.starts_with("COMMIT"))?
