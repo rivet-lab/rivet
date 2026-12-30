@@ -8,17 +8,17 @@ pub(super) fn wire_budget(peek: crate::source::cdc::PeekBound) -> i32 {
     i32::try_from(peek.rows_capped()).unwrap_or(i32::MAX)
 }
 
-/// Frame one raw `test_decoding` wire row — `(lsn, data)` — as spill bytes.
-pub(super) fn encode_wire_row(lsn: &str, data: &str) -> Vec<u8> {
+/// Frame one raw wire row — `(lsn, data)` — as spill bytes.
+pub(super) fn encode_wire_row(lsn: &str, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + lsn.len() + data.len());
     out.extend_from_slice(&to_u32(lsn.len()).to_be_bytes());
     out.extend_from_slice(lsn.as_bytes());
-    out.extend_from_slice(data.as_bytes());
+    out.extend_from_slice(data);
     out
 }
 
 /// Inverse of [`encode_wire_row`].
-pub(super) fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
+pub(super) fn wire_frame(rec: &[u8]) -> Result<(String, &[u8])> {
     let Some((width, body)) = rec.split_first_chunk() else {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SPILL,
@@ -43,13 +43,24 @@ pub(super) fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
             format!("pg cdc spill: the lsn is not utf-8: {e}"),
         )
     })?;
-    let data = std::str::from_utf8(data).map_err(|e| {
+    Ok((lsn.to_string(), data))
+}
+
+/// The text of a `test_decoding` row's payload.
+pub(super) fn wire_text(data: &[u8]) -> Result<String> {
+    let text = std::str::from_utf8(data).map_err(|e| {
         crate::error::coded(
             crate::error::codes::INTERNAL_SPILL,
             format!("pg cdc spill: the row is not utf-8: {e}"),
         )
     })?;
-    Ok((lsn.to_string(), data.to_string()))
+    Ok(text.to_string())
+}
+
+/// A framed `test_decoding` row.
+pub(super) fn decode_wire_row(rec: &[u8]) -> Result<(String, String)> {
+    let (lsn, data) = wire_frame(rec)?;
+    Ok((lsn, wire_text(data)?))
 }
 
 #[cfg(test)]
@@ -77,7 +88,7 @@ mod tests {
             ("0/1", ""),
         ];
         for (lsn, data) in cases {
-            let back = decode_wire_row(&encode_wire_row(lsn, data)).expect("decode");
+            let back = decode_wire_row(&encode_wire_row(lsn, data.as_bytes())).expect("decode");
             assert_eq!(
                 (back.0.as_str(), back.1.as_str()),
                 (*lsn, *data),

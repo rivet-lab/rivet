@@ -9,7 +9,7 @@ use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_for,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_unless_off,
     with_setup_hint,
 };
 use crate::source::engine_interface::{
@@ -164,7 +164,7 @@ impl EngineInterface for PostgresEngine {
                 peek,
                 cfg.drain,
                 &opts.configured_tables,
-                spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
+                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
                 cfg.checkpoint.as_deref(),
                 opts.resolved_grants.clone(),
             )

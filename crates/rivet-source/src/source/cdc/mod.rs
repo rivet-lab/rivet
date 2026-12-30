@@ -13,6 +13,7 @@ pub(crate) mod partition_guard;
 pub(crate) mod sink {
     pub(crate) use crate::source::cdc::identity::table_matches;
 }
+pub(crate) mod row_log;
 pub(crate) mod spill;
 pub(crate) mod tx_buffer;
 pub(crate) mod value;
