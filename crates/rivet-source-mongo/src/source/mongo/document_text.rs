@@ -98,7 +98,6 @@ impl DocumentText {
 
     /// Appends the text of `value` to `out`; a type JSON has no form for is written as the driver writes it.
     fn write_value(self, value: RawBsonRef<'_>, out: &mut Vec<u8>) -> Result<bool> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match value {
             RawBsonRef::Document(doc) => return self.write_document(doc, out),
             RawBsonRef::Array(items) => {
@@ -120,7 +119,22 @@ impl DocumentText {
             RawBsonRef::Int32(n) if !self.canonical => json(&n, out)?,
             RawBsonRef::Int64(n) if !self.canonical => json(&n, out)?,
             RawBsonRef::Double(n) if !self.canonical && n.is_finite() => json(&n, out)?,
-            other => json(&self.driver_form(bson_of(other)?), out)?,
+            other @ (RawBsonRef::Int32(_)
+            | RawBsonRef::Int64(_)
+            | RawBsonRef::Double(_)
+            | RawBsonRef::Decimal128(_)
+            | RawBsonRef::ObjectId(_)
+            | RawBsonRef::DateTime(_)
+            | RawBsonRef::Timestamp(_)
+            | RawBsonRef::Binary(_)
+            | RawBsonRef::RegularExpression(_)
+            | RawBsonRef::JavaScriptCode(_)
+            | RawBsonRef::JavaScriptCodeWithScope(_)
+            | RawBsonRef::Symbol(_)
+            | RawBsonRef::DbPointer(_)
+            | RawBsonRef::Undefined
+            | RawBsonRef::MinKey
+            | RawBsonRef::MaxKey) => json(&self.driver_form(bson_of(other)?), out)?,
         }
         Ok(true)
     }
