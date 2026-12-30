@@ -11,10 +11,11 @@ impl Rig {
     }
 
     pub(crate) fn render(&self) -> String {
-        let tables = match &self.query {
-            Some(q) => format!("query: \"{}\"", yaml_quoted(q)),
-            None if self.tables.len() == 1 => format!("table: {}", self.tables[0]),
-            None => format!("tables: [{}]", self.tables.join(", ")),
+        let tables = match (&self.query_file, &self.query) {
+            (Some(path), _) => format!("query_file: {path}"),
+            (None, Some(q)) => format!("query: \"{}\"", yaml_quoted(q)),
+            (None, None) if self.tables.len() == 1 => format!("table: {}", self.tables[0]),
+            (None, None) => format!("tables: [{}]", self.tables.join(", ")),
         };
         let cdc_lines: Vec<String> = self
             .cdc_lines
@@ -37,39 +38,19 @@ impl Rig {
             .iter()
             .map(|l| format!("    {l}\n"))
             .collect();
+        let conn = match (&self.source_fields, &self.url_env, &self.url_file) {
+            (Some(fields), _, _) => fields.clone(),
+            (None, Some(v), _) => format!("url_env: {v}"),
+            (None, None, Some(f)) => format!("url_file: {f}"),
+            (None, None, None) => format!("url: \"{}\"", self.source_url),
+        };
         let source = if self.source_lines.is_empty() {
-            match (&self.url_env, &self.url_file) {
-                (Some(v), _) => format!("source: {{ type: {}, url_env: {v} }}", self.source_type),
-                (None, Some(f)) => {
-                    format!("source: {{ type: {}, url_file: {f} }}", self.source_type)
-                }
-                (None, None) => format!(
-                    "source: {{ type: {}, url: \"{}\" }}",
-                    self.source_type, self.source_url
-                ),
-            }
+            format!("source: {{ type: {}, {conn} }}", self.source_type)
         } else {
-            let extra: String = self
-                .source_lines
-                .iter()
-                .map(|l| format!("  {l}\n"))
-                .collect();
-            match (&self.url_env, &self.url_file) {
-                (Some(v), _) => format!(
-                    "source:\n  type: {}\n  url_env: {v}\n{extra}",
-                    self.source_type
-                ),
-                (None, Some(f)) => format!(
-                    "source:\n  type: {}\n  url_file: {f}\n{extra}",
-                    self.source_type
-                ),
-                (None, None) => format!(
-                    "source:\n  type: {}\n  url: \"{}\"\n{extra}",
-                    self.source_type, self.source_url
-                ),
-            }
-            .trim_end()
-            .to_string()
+            let conn = conn.replace(", ", "\n  ");
+            let extra = self.source_lines.join("\n  ");
+            let block = format!("source:\n  type: {}\n  {conn}\n  {extra}", self.source_type);
+            block.trim_end().to_string()
         };
         // Secondary exports (see `Rig::also_export`) each get their OWN
         // destination, which is what the multi-export configs under test
@@ -159,6 +140,9 @@ impl Rig {
                     "{{ type: s3, bucket: {bucket}, prefix: \"{prefix}/{export}{slash}\", region: us-east-1, \
                      endpoint: \"{endpoint}\", {keys}aws_profile: {profile}{more} }}"
                 )
+            }
+            Some(CloudDest::Written { fields, prefix }) => {
+                format!("{{ {fields}, prefix: \"{prefix}/{export}{slash}\" }}")
             }
             Some(CloudDest::GcsLive { bucket, prefix }) => {
                 format!(

@@ -285,7 +285,7 @@ fn mssql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 }
 
 /// Accept one HTTP POST on a loopback port; its body arrives on the channel.
-fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
+pub(crate) fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/hook", listener.local_addr().unwrap());
