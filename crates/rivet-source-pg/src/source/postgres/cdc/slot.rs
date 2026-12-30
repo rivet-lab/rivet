@@ -75,16 +75,30 @@ pub(crate) trait CatalogRows {
     fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>>;
 }
 
+/// A slot that is there: its plugin and the position it is confirmed at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoundSlot {
+    pub(crate) plugin: SlotPlugin,
+    pub(crate) confirmed: Option<String>,
+}
+
+/// The logical slot `slot` on `client`, read in one question, or `None` when it does not exist.
+pub(crate) fn slot_on<C: CatalogRows>(client: &mut C, slot: &str) -> Result<Option<FoundSlot>> {
+    let rows = client.text_rows(
+        "SELECT plugin::pg_catalog.text, confirmed_flush_lsn::pg_catalog.text \
+         FROM pg_replication_slots WHERE slot_name = $1",
+        slot,
+    )?;
+    let confirmed = rows.first().and_then(|r| r.get(1).cloned().flatten());
+    Ok(slot_plugin_from_rows(&rows).map(|plugin| FoundSlot { plugin, confirmed }))
+}
+
 /// The plugin of the logical slot `slot` on `client`, or `None` when the slot does not exist.
 pub(crate) fn slot_plugin_on<C: CatalogRows>(
     client: &mut C,
     slot: &str,
 ) -> Result<Option<SlotPlugin>> {
-    let rows = client.text_rows(
-        "SELECT plugin::pg_catalog.text FROM pg_replication_slots WHERE slot_name = $1",
-        slot,
-    )?;
-    Ok(slot_plugin_from_rows(&rows))
+    Ok(slot_on(client, slot)?.map(|found| found.plugin))
 }
 
 /// The plugin the first `pg_replication_slots` row names; a NULL plugin reads as the empty name.
@@ -219,9 +233,9 @@ mod tests {
     use crate::error::Result;
     use crate::source::postgres::cdc;
     use crate::source::postgres::cdc::slot::{
-        CatalogRows, DROP_SLOT_RETRIES, SlotPlugin, drop_slot, pg_slot_missing_refusal,
+        CatalogRows, DROP_SLOT_RETRIES, FoundSlot, SlotPlugin, drop_slot, pg_slot_missing_refusal,
         refuse_a_foreign_slot_plugin, refuse_an_unpublished_table, retry_drop,
-        slot_created_warning, slot_plugin_from_rows, slot_plugin_on, slot_plugin_refusal,
+        slot_created_warning, slot_on, slot_plugin_from_rows, slot_plugin_on, slot_plugin_refusal,
     };
     use crate::source::postgres::cdc::test_support::{CONN, row};
     use postgres::{Client, NoTls};
@@ -393,6 +407,21 @@ mod tests {
         assert!(format!("{err:#}").contains("catalog down"));
     }
 
+    /// One question answers for the plugin and the confirmed position; a slot with no position has none.
+    #[test]
+    fn a_slot_and_its_position_are_read_in_one_question() {
+        for confirmed in [Some("0/20"), None] {
+            let mut c = fake(vec![row(&[Some("pgoutput"), confirmed])]);
+            let found = FoundSlot {
+                plugin: SlotPlugin::Pgoutput,
+                confirmed: confirmed.map(str::to_string),
+            };
+            assert_eq!(slot_on(&mut c, "s_orders").unwrap(), Some(found));
+            assert_eq!(c.seen.len(), 1);
+        }
+        assert_eq!(slot_on(&mut fake(vec![]), "s_orders").unwrap(), None);
+    }
+
     /// Live: `text_rows` on a real client returns the server's rows, text cells and NULLs; the slot and relation lookups read them.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
@@ -553,10 +582,10 @@ mod tests {
             let relation = ["t", "public", "t", "r", "p"].map(text);
             let (url, _queries) = answering_server(Answer::Scripted(vec![
                 Script {
-                    statement: "SELECT plugin::pg_catalog.text FROM pg_replication_slots",
+                    statement: "FROM pg_replication_slots",
                     params: vec![Type::NAME.oid()],
-                    columns: vec![Type::TEXT.oid()],
-                    rows: vec![vec![text("pgoutput")]],
+                    columns: vec![Type::TEXT.oid(); 2],
+                    rows: vec![vec![text("pgoutput"), text("0/20")]],
                 },
                 Script {
                     statement: "AS on_search_path",
