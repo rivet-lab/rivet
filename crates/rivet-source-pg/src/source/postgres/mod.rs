@@ -40,6 +40,7 @@ use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
+    text_row_within, text_rows,
 };
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
@@ -138,6 +139,8 @@ pub struct PostgresSource {
     database_of_login: bool,
     /// Whether the server hands a session's counters over when asked to, once it was asked.
     tells_counters: Option<bool>,
+    /// An export read on this session and the server was not told what since.
+    read_untold: bool,
 }
 
 /// Hands what this session read to the server's counters now, so the harm of an export is counted in its own window.
@@ -233,6 +236,7 @@ impl PostgresSource {
             transaction_pooler,
             database_of_login: names_no_database(url),
             tells_counters: None,
+            read_untold: false,
         })
     }
 
@@ -257,6 +261,16 @@ impl PostgresSource {
         let out = read(guard.client_mut()).map_err(|e| timed_out(e, limits.statement_timeout_s))?;
         guard.commit().pg()?;
         Ok(out)
+    }
+
+    /// The text cells of `sql`'s first row, asked in one round trip under the lock limit and no statement limit.
+    fn text_row(&mut self, sql: &str) -> Result<Vec<Option<String>>> {
+        let limits = StatementLimits {
+            statement_timeout_s: 0,
+            ..self.limits
+        };
+        text_row_within(&mut self.client, limits, sql)
+            .map_err(|e| anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e))
     }
 
     /// The first cell of `sql`'s first row, read in a transaction of its own under `statement_timeout_s` (0 = no limit).
@@ -406,7 +420,10 @@ pub fn type_mappings_on(
 ) -> Result<Vec<TypeMapping>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
     let stmt = prepare_fresh(client, &wrapped).pg()?;
-    let hints = pg_numeric_catalog_hints_opt(client, query);
+    let hints = match reads_a_whole_relation(query) {
+        true => described_digits(stmt.columns()),
+        false => pg_numeric_catalog_hints_opt(client, query),
+    };
     mappings_of(stmt.columns(), column_overrides, hints.as_ref())
 }
 
@@ -458,36 +475,54 @@ fn nullable_through_views(
     let (Some(table), Some(attnum)) = (col.table_oid(), col.column_id()) else {
         return Ok(None);
     };
-    let Some(row) = client
-        .query_opt(
-            "SELECT a.attnotnull, c.relkind::pg_catalog.text, a.attname::pg_catalog.text, \
-         CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
-         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
-         WHERE a.attrelid = $1 AND a.attnum = $2",
-            &[&table, &attnum],
-        )
-        .pg()?
+    let sql = format!("{ATTRIBUTE_SQL} a.attrelid = $1 AND a.attnum = $2");
+    let Some(row) = client.query_opt(&sql, &[&table, &attnum]).pg()? else {
+        return Ok(None);
+    };
+    nullable_as_cataloged(client, (0..4).map(|i| row.get(i)).collect(), depth)
+}
+
+/// What the catalog holds of an attribute, as text: whether it is NOT NULL, the kind of its relation, its name, and the definition of a view.
+const ATTRIBUTE_SQL: &str = "SELECT a.attnotnull::pg_catalog.text, c.relkind::pg_catalog.text, \
+     a.attname::pg_catalog.text, CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
+     FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE";
+
+/// [`ATTRIBUTE_SQL`] for `column` of the relation the regclass text `relation` names.
+fn attribute_named_sql(relation: &str, column: &str) -> String {
+    let quoted = |text: &str| text.replace('\'', "''");
+    format!(
+        "{ATTRIBUTE_SQL} a.attrelid = '{}'::pg_catalog.regclass AND a.attname = '{}' AND a.attnum > 0",
+        quoted(relation),
+        quoted(column)
+    )
+}
+
+/// Whether the attribute an answer of [`ATTRIBUTE_SQL`] tells of may hold NULL, a view column followed through the view's definition.
+fn nullable_as_cataloged(
+    client: &mut Client,
+    attribute: Vec<Option<String>>,
+    depth: usize,
+) -> Result<Option<bool>> {
+    let Ok([Some(not_null), Some(kind), Some(name), definition]) =
+        <[Option<String>; 4]>::try_from(attribute)
     else {
         return Ok(None);
     };
-    let kind: String = row.get(1);
     if seeded!(
         "cursor-nullability-claimed-without-the-table-catalog",
         true,
         matches!(kind.as_str(), "r" | "p")
     ) {
-        return Ok(Some(column_may_be_null(row.get::<_, bool>(0))));
+        return Ok(Some(column_may_be_null(not_null == "true")));
     }
     let traced = seeded!(
         "cursor-nullability-not-traced-to-its-source-column",
         false,
         true
     );
-    let definition: Option<String> = row.get(3);
     let Some(sql) = view_to_follow(definition, traced, depth) else {
         return Ok(None);
     };
-    let name: String = row.get(2);
     nullable_through_views(
         client,
         sql.trim_end().trim_end_matches(';'),
@@ -716,10 +751,15 @@ fn prepare_read(
     txn: &mut Transaction<'_>,
     built_sql: &str,
     request: &crate::source::ExportRequest<'_>,
-    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
-) -> Result<(postgres::Statement, postgres::Statement)> {
+    digits: Digits,
+) -> Result<(postgres::Statement, postgres::Statement, NumericDigits)> {
     let one = one_statement(built_sql);
     let described = prepare_fresh(txn, &read_in_portions(one)).pg()?;
+    let hints = match digits {
+        Digits::Described => described_digits(described.columns()),
+        Digits::Asked(hints) => hints,
+    };
+    let numeric_hints = hints.as_ref();
     request.tell(
         &|declared| mappings_of(described.columns(), declared, numeric_hints),
         Some(crate::source::Finer::default()),
@@ -730,11 +770,11 @@ fn prepare_read(
         numeric_hints,
     );
     let Some(text_sql) = pg_server_text_query(one, &columns) else {
-        return Ok((described.clone(), described));
+        return Ok((described.clone(), described, hints));
     };
     txn.batch_execute(SERVER_TEXT_SESSION).pg()?;
     let read = prepare_fresh(txn, &read_in_portions(&text_sql)).pg()?;
-    Ok((read, described))
+    Ok((read, described, hints))
 }
 
 /// Where the rows of a read go: decoded under one schema, declared to the sink before the first batch.
@@ -775,7 +815,7 @@ fn pg_run_export(
     built_sql: &str,
     request: &crate::source::ExportRequest<'_>,
     sink: &mut dyn crate::source::BatchSink,
-    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+    digits: Digits,
 ) -> Result<(usize, bool)> {
     let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
@@ -795,7 +835,8 @@ fn pg_run_export(
     let cap = CapRule::for_engine(SqlEngine::Postgres, Some(tuning.batch_budget_mb()));
     let mut held = Held::default();
 
-    let (read, described) = prepare_read(&mut txn, built_sql, request, numeric_hints)?;
+    let (read, described, numeric_hints) = prepare_read(&mut txn, built_sql, request, digits)?;
+    let numeric_hints = numeric_hints.as_ref();
     let mut out = Batches {
         columns: read
             .columns()
@@ -878,8 +919,10 @@ impl Catalog for PostgresSource {
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
-        let joined = crate::source::Source::query_scalar(self, &primary_key_sql(table))?;
-        Ok(crate::source::split_key_list(joined))
+        let row = self.text_row(&primary_key_sql(table))?;
+        Ok(crate::source::split_key_list(
+            row.into_iter().next().flatten(),
+        ))
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
@@ -889,7 +932,11 @@ impl Catalog for PostgresSource {
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        self.within_limits(|client| column_nullable_on(client, query, column))
+        let Some(relation) = whole_relation(query) else {
+            return self.within_limits(|client| column_nullable_on(client, query, column));
+        };
+        let attribute = self.text_row(&attribute_named_sql(&relation, column))?;
+        nullable_as_cataloged(&mut self.client, attribute, 0)
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -976,7 +1023,12 @@ impl Catalog for PostgresSource {
         let Some(sql) = schemas_of_sql(relations, self.database_of_login) else {
             return Ok(Vec::new());
         };
-        let found = self.scalar_within(&sql, 0)?.unwrap_or_default();
+        let found = self
+            .text_row(&sql)?
+            .into_iter()
+            .next()
+            .flatten()
+            .unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
     }
 
@@ -1003,6 +1055,10 @@ impl Catalog for PostgresSource {
 
 impl crate::source::Source for PostgresSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn key_sampler(&mut self) -> Option<&mut dyn crate::source::KeySampler> {
+        None
+    }
 
     fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
@@ -1045,16 +1101,15 @@ impl crate::source::Source for PostgresSource {
         );
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
-        let numeric_hints = pg_numeric_catalog_hints_opt(&mut self.client, hint_query);
+        let digits = match reads_a_whole_relation(hint_query) {
+            true => Digits::Described,
+            false => Digits::Asked(pg_numeric_catalog_hints_opt(&mut self.client, hint_query)),
+        };
+        self.read_untold = true;
 
-        let (total_rows, had_schema) = pg_run_export(
-            &mut self.client,
-            &built.sql,
-            request,
-            sink,
-            numeric_hints.as_ref(),
-        )
-        .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
+        let (total_rows, had_schema) =
+            pg_run_export(&mut self.client, &built.sql, request, sink, digits)
+                .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
 
         if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
@@ -1069,9 +1124,12 @@ impl crate::source::Source for PostgresSource {
         Ok(())
     }
 
-    fn renew(&mut self, _ask: bool) -> bool {
+    fn renew(&mut self, ask: bool) -> bool {
         self.limits = StatementLimits::default();
-        self.tells_counters_on_request() && self.client.simple_query(TELL_COUNTERS).is_ok()
+        if self.tells_counters_on_request() && (ask || self.read_untold) {
+            self.read_untold = self.client.simple_query(TELL_COUNTERS).is_err();
+        }
+        self.tells_counters_on_request() && !self.read_untold
     }
 
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {
@@ -1092,49 +1150,12 @@ impl crate::source::Source for PostgresSource {
 
     /// Snapshot the source-harm counters from `pg_stat_database` for the current database.
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
-        let client = &mut self.client;
-        let row = client
-            .query_typed_one(
-                "SELECT blks_read::pg_catalog.int8, blks_hit::pg_catalog.int8, tup_returned::pg_catalog.int8, \
-             tup_fetched::pg_catalog.int8, temp_files::pg_catalog.int8, deadlocks::pg_catalog.int8, temp_bytes::pg_catalog.int8 \
-             FROM pg_stat_database WHERE datname = current_database()",
-                &[],
-            )
+        let answer = self
+            .client
+            .simple_query(&format!("{DATABASE_COUNTERS_SQL}; {SLOT_COUNTERS_SQL}"))
+            .or_else(|_| self.client.simple_query(DATABASE_COUNTERS_SQL))
             .ok()?;
-        let names = [
-            "pg_blks_read",
-            "pg_blks_hit",
-            "pg_tup_returned",
-            "pg_tup_fetched",
-            "pg_temp_files",
-            "pg_deadlocks",
-            crate::source::PG_TEMP_BYTES_KEY,
-        ];
-        let mut out = Vec::with_capacity(names.len() + 3);
-        for (i, name) in names.iter().enumerate() {
-            if let Ok(v) = row.try_get::<_, i64>(i) {
-                out.push(((*name).to_string(), v));
-            }
-        }
-        if let Ok(slots) = client.query_typed_one(
-            "SELECT COALESCE(SUM(spill_txns), 0)::pg_catalog.int8, COALESCE(SUM(spill_bytes), 0)::pg_catalog.int8, \
-             COALESCE(SUM(total_bytes), 0)::pg_catalog.int8 FROM pg_stat_replication_slots",
-            &[],
-        ) {
-            for (i, name) in [
-                "pg_slot_spill_txns",
-                "pg_slot_spill_bytes",
-                "pg_slot_decoded_bytes",
-            ]
-            .iter()
-            .enumerate()
-            {
-                if let Ok(v) = slots.try_get::<_, i64>(i) {
-                    out.push(((*name).to_string(), v));
-                }
-            }
-        }
-        Some(out)
+        Some(counters_of(&answer))
     }
 
     /// Governor pressure proxy: `checkpoints_req` — WAL volume forcing checkpoints.
@@ -1143,27 +1164,96 @@ impl crate::source::Source for PostgresSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let limits = StatementLimits {
-            statement_timeout_s: 0,
-            ..self.limits
-        };
-        let row = read_pinned_within(&mut self.client, limits, |client| {
-            client.query_typed_one(SERVER_CONTEXT_SQL, &[])
-        })
-        .ok();
-        let cell = |i: usize| -> Option<String> { row.as_ref()?.try_get(i).ok()? };
+        let mut told = self
+            .text_row(SERVER_CONTEXT_SQL)
+            .unwrap_or_default()
+            .into_iter();
+        let mut next = || told.next().flatten();
+        let (version, stmt_timeout, idle_timeout, time_zone, max_conns) =
+            (next(), next(), next(), next(), next());
         Some(
             serde_json::json!({
                 "engine": "postgres",
-                "version": cell(0),
-                "statement_timeout": cell(1),
-                "idle_in_transaction_session_timeout": cell(2),
-                "time_zone": cell(3),
-                "max_connections": cell(4),
+                "version": version,
+                "statement_timeout": stmt_timeout,
+                "idle_in_transaction_session_timeout": idle_timeout,
+                "time_zone": time_zone,
+                "max_connections": max_conns,
             })
             .to_string(),
         )
     }
+}
+
+/// The precision and scale of each NUMERIC column that has them.
+type NumericDigits = Option<HashMap<String, (u8, i8)>>;
+
+/// Where an export has the digits of its NUMERIC columns from.
+enum Digits {
+    /// The description of a read of a whole relation, which carries what the catalog holds.
+    Described,
+    /// The catalog, asked by the relation the query names.
+    Asked(NumericDigits),
+}
+
+/// The relation of a `query` that is `SELECT * FROM <relation>` and nothing more, so its columns are the relation's own.
+fn whole_relation(query: &str) -> Option<String> {
+    let from = query.trim().strip_prefix("SELECT * FROM ")?.trim();
+    try_parse_pg_simple_from_regclass_literal(query).filter(|relation| relation == from)
+}
+
+/// Whether [`whole_relation`] finds one.
+fn reads_a_whole_relation(query: &str) -> bool {
+    whole_relation(query).is_some()
+}
+
+/// The digits a statement's description tells for its NUMERIC columns.
+fn described_digits(columns: &[postgres::Column]) -> NumericDigits {
+    let told: HashMap<_, _> = columns
+        .iter()
+        .filter(|c| *c.type_() == Type::NUMERIC)
+        .filter_map(|c| Some((c.name().to_string(), digits_of_modifier(c.type_modifier())?)))
+        .collect();
+    (!told.is_empty()).then_some(told)
+}
+
+/// The precision and scale packed in a NUMERIC type modifier, as `numeric.h` packs them.
+fn digits_of_modifier(modifier: i32) -> Option<(u8, i8)> {
+    let packed = modifier.checked_sub(4).filter(|m| *m >= 0)?;
+    let scale = ((packed & 0x7ff) ^ 1024) - 1024;
+    catalog_numeric_to_decimal_params((packed >> 16) & 0xffff, scale)
+}
+
+/// What the harm record keeps of the database's counters.
+const DATABASE_COUNTERS_SQL: &str = "SELECT blks_read, blks_hit, tup_returned, tup_fetched, \
+     temp_files, deadlocks, temp_bytes FROM pg_stat_database WHERE datname = current_database()";
+
+/// What it keeps of the replication slots' counters, which a server has since PostgreSQL 14.
+const SLOT_COUNTERS_SQL: &str = "SELECT COALESCE(SUM(spill_txns), 0), COALESCE(SUM(spill_bytes), 0), \
+     COALESCE(SUM(total_bytes), 0) FROM pg_stat_replication_slots";
+
+/// The names of the counters, in the order the two questions answer them.
+const COUNTER_NAMES: [&str; 10] = [
+    "pg_blks_read",
+    "pg_blks_hit",
+    "pg_tup_returned",
+    "pg_tup_fetched",
+    "pg_temp_files",
+    "pg_deadlocks",
+    crate::source::PG_TEMP_BYTES_KEY,
+    "pg_slot_spill_txns",
+    "pg_slot_spill_bytes",
+    "pg_slot_decoded_bytes",
+];
+
+/// The counters in the rows of `answer`, by name.
+fn counters_of(answer: &[postgres::SimpleQueryMessage]) -> Vec<(String, i64)> {
+    let cells = text_rows(answer).flatten();
+    COUNTER_NAMES
+        .iter()
+        .zip(cells)
+        .filter_map(|(name, value)| Some(((*name).to_string(), value?.parse().ok()?)))
+        .collect()
 }
 
 /// When the query is a single-table `SELECT … FROM rel` (no joins, no subquery in `FROM`), PostgreSQL result metadata does not carry `NUMERIC` typmod.
@@ -1298,6 +1388,34 @@ mod tests {
         assert_eq!(format!("{:?}", read.get_hosts()), "[Tcp(\"::1\")]");
     }
 
+    /// A read of a whole relation has its digits from its own description; a query that names columns keeps asking the catalog by their names.
+    #[test]
+    fn only_a_read_of_a_whole_relation_is_described_by_its_header() {
+        for (query, whole) in [
+            ("SELECT * FROM public.orders", true),
+            ("SELECT * FROM \"My T\"", true),
+            ("SELECT id, amount FROM public.orders", false),
+            ("SELECT * FROM public.orders WHERE id > 1", false),
+            ("SELECT * FROM a JOIN b USING (id)", false),
+            ("SELECT * FROM (SELECT * FROM a) x", false),
+            ("SELECT *, amount * 2 AS amount FROM a", false),
+        ] {
+            assert_eq!(postgres::reads_a_whole_relation(query), whole, "{query}");
+        }
+    }
+
+    /// A NUMERIC modifier unpacks to what the catalog tells: none without digits, a negative scale kept, none past the limits.
+    #[test]
+    fn a_numeric_modifier_unpacks_to_the_declared_digits() {
+        let packed = |p: i32, s: i32| ((p << 16) | (s & 0x7ff)) + 4;
+        assert_eq!(postgres::digits_of_modifier(-1), None);
+        assert_eq!(postgres::digits_of_modifier(packed(12, 3)), Some((12, 3)));
+        assert_eq!(postgres::digits_of_modifier(packed(5, -2)), Some((5, -2)));
+        assert_eq!(postgres::digits_of_modifier(packed(76, 0)), Some((76, 0)));
+        assert_eq!(postgres::digits_of_modifier(packed(77, 0)), None);
+        assert_eq!(postgres::digits_of_modifier(packed(3, 5)), None);
+    }
+
     /// A read is refused ahead by the server's own answer to `EXPLAIN` over the wrapped query, and passes when it plans.
     #[test]
     fn a_read_the_server_refuses_to_start_is_refused_by_explain() {
@@ -1351,6 +1469,58 @@ mod tests {
         (typed, begun.map_or(Vec::new(), |at| sent[at..].to_vec()))
     }
 
+    /// The key and the server's settings are asked without the export's statement limit, which the record of the settings would name as the server's own.
+    #[test]
+    fn a_catalog_question_is_not_asked_under_the_statement_limit_of_the_export() {
+        use crate::source::Source;
+        use crate::source::catalog::Catalog;
+        let (url, queries) = answering_server(Answer::Rows(
+            5,
+            vec![vec![Some("16"), Some("0"), None, None, None]],
+        ));
+        let mut source = postgres::PostgresSource::connect(&url).unwrap();
+        source.limits = crate::tuning::StatementLimits {
+            statement_timeout_s: 7,
+            lock_timeout_s: 2,
+        };
+        let context = source.server_context().unwrap();
+        assert!(
+            context.contains("\"version\":\"16\",\"statement_timeout\":\"0\""),
+            "{context}"
+        );
+        let table = crate::sql::TableName::written("t");
+        assert_eq!(source.primary_key(table).unwrap(), Some(vec!["16".into()]));
+        drop(source);
+        let asked: Vec<_> = sent(queries)
+            .into_iter()
+            .filter(|q| q.starts_with("BEGIN"))
+            .collect();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        for question in asked {
+            assert!(question.contains("lock_timeout = '2s'"), "{question}");
+            assert!(
+                !question.contains("SET LOCAL statement_timeout"),
+                "{question}"
+            );
+        }
+    }
+
+    /// A counter is recorded under the name of its place, and one the server does not tell is left out.
+    #[test]
+    fn counters_are_named_by_their_place_and_an_untold_one_is_left_out() {
+        use crate::source::Source;
+        let (url, _queries) = answering_server(Answer::Rows(
+            10,
+            vec![(0..10).map(|i| (i != 2).then_some("5")).collect()],
+        ));
+        let mut source = postgres::PostgresSource::connect(&url).unwrap();
+        let told = source.harm_counters().unwrap();
+        assert_eq!(told.first(), Some(&("pg_blks_read".to_string(), 5)));
+        assert_eq!(told.last(), Some(&("pg_slot_decoded_bytes".to_string(), 5)));
+        assert_eq!(told.len(), 9, "{told:?}");
+        assert!(told.iter().all(|(name, _)| name != "pg_tup_returned"));
+    }
+
     /// A cancelled read is the typed timeout only when it ran under a statement limit, and any other refusal keeps its own error.
     #[test]
     fn a_cancelled_read_is_a_timeout_only_under_a_limit_of_its_own() {
@@ -1392,7 +1562,7 @@ mod tests {
                     &crate::types::ColumnOverrides::new(),
                 ),
                 &mut Seen::default(),
-                None,
+                postgres::Digits::Asked(None),
             )
             .map_err(|e| postgres::timed_out(e, seconds))
             .unwrap_err();
@@ -1427,9 +1597,9 @@ mod tests {
         };
         source.server_context();
         drop(source);
-        let begin = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'");
+        let asked = format!("{BEGIN_PINNED}; SET LOCAL lock_timeout = '2s'; SELECT version()");
         let sent = sent(queries);
-        assert!(sent.contains(&begin), "{sent:?}");
+        assert!(sent.iter().any(|q| q.starts_with(&asked)), "{sent:?}");
     }
 
     /// The primary key is asked of the server under the name as written, and only a lone integer column is taken.
@@ -1543,7 +1713,7 @@ mod tests {
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
-            None,
+            postgres::Digits::Asked(None),
         )
         .unwrap();
         drop(client);
@@ -1628,7 +1798,7 @@ mod tests {
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
-            None,
+            postgres::Digits::Asked(None),
         );
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);
@@ -1661,6 +1831,26 @@ mod tests {
     fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
         assert!(!postgres::column_may_be_null(true));
         assert!(postgres::column_may_be_null(false));
+    }
+
+    /// The column of a whole relation is asked for by name, with a quote in either name doubled.
+    #[test]
+    fn a_column_of_a_whole_relation_is_asked_for_by_name() {
+        assert_eq!(
+            postgres::whole_relation(" SELECT * FROM public.t ").as_deref(),
+            Some("public.t")
+        );
+        assert_eq!(
+            postgres::whole_relation("SELECT * FROM t WHERE a = 1"),
+            None
+        );
+        let sql = postgres::attribute_named_sql("s.\"o'k\"", "it's");
+        assert!(
+            sql.ends_with(
+                "a.attrelid = 's.\"o''k\"'::pg_catalog.regclass AND a.attname = 'it''s' AND a.attnum > 0"
+            ),
+            "{sql}"
+        );
     }
 
     /// A view definition is followed only while tracing is on and fewer than VIEW_DEPTH views were crossed.

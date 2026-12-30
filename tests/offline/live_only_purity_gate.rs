@@ -10,7 +10,7 @@
 //! whose mutant is now excluded too, and no unit test is asked for it.
 //!
 //! Measured this session, and the reason this gate exists: five decisions were
-//! pulled out of `execute_resolved_plan` (`crates/rivet-pipeline/src/pipeline/job.rs`) BY HAND —
+//! pulled out of `execute_resolved_plan` (`crates/rivet-pipeline/src/pipeline/job/execute.rs`) BY HAND —
 //! `should_reconcile`, `plan_rejection_error`, `resume_success_gate_applies`,
 //! `rerun_warning_applies`, `dispatches_to_cdc_runner` — each time only because
 //! the mutation gate pointed at that exact operator and someone had to argue it
@@ -719,7 +719,7 @@ fn comparisons_in_conditions(b: &[char]) -> usize {
         let mut k = 0usize;
         while k < cond.len() {
             let two = (cond[k], cond.get(k + 1).copied().unwrap_or(' '));
-            if matches!(two, ('=', '=') | ('!', '=') | ('<', '=') | ('>', '=')) {
+            if matches!(two, ('=' | '!' | '<' | '>', '=')) {
                 n += 1;
                 k += 2;
                 continue;

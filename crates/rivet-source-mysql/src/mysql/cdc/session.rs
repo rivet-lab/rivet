@@ -129,7 +129,7 @@ pub(crate) fn table_probe_refusal(table: &str, code: Option<u16>, said: &str) ->
 
 /// A replica whose binlog omits replicated changes would capture nothing and report success.
 fn replica_relog_refusal(replicating: bool, relog: Option<&str>) -> Result<()> {
-    let relogs = matches!(relog, Some("1") | Some("ON") | Some("on") | None);
+    let relogs = matches!(relog, Some("1" | "ON" | "on") | None);
     if !replicating || relogs {
         return Ok(());
     }
@@ -169,7 +169,7 @@ fn compression_refusal(raw: Option<&str>) -> Result<()> {
 fn binlog_compression_is_on(raw: Option<&str>) -> bool {
     matches!(
         raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("1") | Some("on") | Some("true")
+        Some("1" | "on" | "true")
     )
 }
 
@@ -553,8 +553,7 @@ mod tests {
         ]);
         let refused = crate::mysql::MysqlEngine
             .refuse_unmet_cdc_prerequisites(
-                &denied,
-                None,
+                crate::source::engine_interface::SourceLink::alone(&denied, None),
                 &[],
                 DrainMode::BoundedAtOpen,
                 None,

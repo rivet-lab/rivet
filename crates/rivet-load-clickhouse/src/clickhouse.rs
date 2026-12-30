@@ -19,8 +19,7 @@ use crate::clickhouse::ddl::{
     table_engine, unsafe_column,
 };
 use crate::clickhouse::parts::{
-    Part, PartRead, PartRole, checked_parts, parquet_footer, pull_source, pullable,
-    refuse_unholdable_temporals,
+    Part, PartRead, PartRole, checked_parts, pull_source, pullable, refuse_unholdable_temporals,
 };
 use crate::clickhouse::server::{Repeat, Server, parse_pair};
 use crate::clickhouse::types::{DEFAULT, column_type, default_clause};
@@ -185,35 +184,29 @@ impl ClickhouseLoader {
             .named_collection
             .as_ref()
             .filter(|_| pullable(bucket, key));
-        let (query, body) = match pull {
-            Some(nc) => (
-                match read {
-                    Some(r) => r.insert_sql(
-                        target,
-                        &pull_source(
-                            nc,
-                            crate::load::scheme_of(uri),
-                            bucket,
-                            key,
-                            Some(&r.structure(part)),
-                        ),
-                        part,
+        let query = match pull {
+            Some(nc) => match read {
+                Some(r) => r.insert_sql(
+                    target,
+                    &pull_source(
+                        nc,
+                        crate::load::scheme_of(uri),
+                        bucket,
+                        key,
+                        Some(&r.structure(part)),
                     ),
-                    None => format!(
-                        "INSERT INTO {target} SELECT * FROM {}",
-                        pull_source(nc, crate::load::scheme_of(uri), bucket, key, None)
-                    ),
-                },
-                bytes::Bytes::new(),
-            ),
+                    part,
+                ),
+                None => format!(
+                    "INSERT INTO {target} SELECT * FROM {}",
+                    pull_source(nc, crate::load::scheme_of(uri), bucket, key, None)
+                ),
+            },
             None => {
-                let bytes = self
-                    .store()?
-                    .read(key)
+                let meta = crate::load::partition_budget::read_footer(self.store()?, key)
                     .with_context(|| format!("reading {uri} for the ClickHouse load"))?;
-                let meta = parquet_footer(&bytes).with_context(|| format!("reading {uri}"))?;
                 refuse_unholdable_temporals(&meta, uri)?;
-                let insert = match read {
+                match read {
                     Some(r) => format!(
                         "{} FORMAT Parquet",
                         r.insert_sql(
@@ -223,8 +216,7 @@ impl ClickhouseLoader {
                         )
                     ),
                     None => format!("INSERT INTO {target} FORMAT Parquet"),
-                };
-                (insert, bytes::Bytes::from(bytes))
+                }
             }
         };
         let params = [
@@ -233,9 +225,14 @@ impl ClickhouseLoader {
             ("async_insert", "0"),
             ("use_structure_from_insertion_table_in_table_functions", "1"),
         ];
-        self.server
-            .post(&params, body, repeat)
-            .with_context(|| format!("inserting {uri} into {target}"))?;
+        match pull {
+            Some(_) => self.server.post(&params, bytes::Bytes::new(), repeat),
+            None => {
+                let open = || self.store()?.stream(key);
+                self.server.post_stream(&params, open, repeat)
+            }
+        }
+        .with_context(|| format!("inserting {uri} into {target}"))?;
         Ok(part.rows)
     }
 

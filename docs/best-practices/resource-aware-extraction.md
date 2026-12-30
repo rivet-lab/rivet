@@ -10,7 +10,7 @@ setting bounds which part.
 | What | Bounded by | Default |
 |---|---|---|
 | One batch of rows | nothing to set: a batch ends at 1 MB of rows, or at one row when it is larger | 1 MB |
-| One Parquet row group per open file | `parquet.target_row_group_mb` | 128 MB |
+| One Parquet row group per open file | `parquet.target_row_group_mb` | 64 MB in the file writer |
 | One value (text, JSON, blob) | `tuning.max_value_mb` | 256 MB |
 | Upload buffers | `destination.oneshot_budget_mb` (cloud only) | 64 MB |
 | Everything above except the last, once per worker | `parallel` | 1 |

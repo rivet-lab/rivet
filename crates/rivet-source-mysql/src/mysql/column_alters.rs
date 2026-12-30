@@ -128,7 +128,7 @@ impl Gathered {
             return;
         }
         let Some(((table, at), alter)) = altered_table(&toks)
-            .and_then(&named)
+            .and_then(named)
             .and_then(|(table, at)| Some(((table, at), alter_of(toks.get(at..)?))))
         else {
             return;
@@ -408,7 +408,7 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
     else {
         return Ok(Vec::new());
     };
-    let mut conn = connect_conn(at.url, at.tls)?;
+    let mut conn = connect_conn(at.source.url, at.source.tls)?;
     let (schema, name) = table.schema_and_name();
     let mut gathered = Gathered::new(Watched {
         schema: match schema {

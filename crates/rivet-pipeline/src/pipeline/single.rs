@@ -9,9 +9,8 @@ use crate::pipeline::RunSummary;
 use crate::pipeline::chunked;
 use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use crate::pipeline::finalize;
-use crate::pipeline::job::MetaConn;
+use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::keyset;
-use crate::pipeline::mongo_parallel;
 use crate::pipeline::open_columns::TypesFrom;
 use crate::pipeline::retry;
 use crate::pipeline::retry::{RetryClass, classify_error};
@@ -141,10 +140,7 @@ pub(crate) fn run_with_reconnect(
                 &plan.export_name,
                 &e,
             ) {
-                ExportRetry::Retry => {
-                    last_err = Some(e);
-                    continue;
-                }
+                ExportRetry::Retry => last_err = Some(e),
                 ExportRetry::BailDuplicateGuard(err) => return Err(err),
                 ExportRetry::BailOriginal => return Err(e),
             },
@@ -271,9 +267,6 @@ pub(crate) fn run_export(
         }
         BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
-        }
-        BatchRunner::MongoParallel => {
-            return mongo_parallel::run_mongo_parallel(engines, plan, summary, state);
         }
         BatchRunner::KeysetParallel => {
             return keyset::run_keyset_parallel(engines, src, plan, summary, Some(state), progress);

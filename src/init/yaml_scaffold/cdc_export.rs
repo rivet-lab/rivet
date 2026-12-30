@@ -598,7 +598,7 @@ mod tests {
         let pairs = crate::config::resolve_backfill(stream, &cfg.exports)
             .expect("every captured table pairs with exactly one recipe");
         let mut paired: Vec<&str> = pairs.iter().map(|(t, _)| t.as_str()).collect();
-        paired.sort();
+        paired.sort_unstable();
         assert_eq!(paired, vec!["audit", "orders"]);
         let recipe = |t: &str| crate::config::backfill_recipe_for(&pairs, t).expect("paired above");
         assert_eq!(

@@ -360,9 +360,7 @@ fn every_cdc_engine_covers_every_conformance_case() {
         ] {
             match expect {
                 Test(needle) => {
-                    if !hay.contains(needle) {
-                        missing.push(format!("{engine} × {case}: no test matching `{needle}`"));
-                    } else {
+                    if hay.contains(needle) {
                         // Strength floor (M4): existence is not coverage — a
                         // hollowed-out test (name kept, asserts removed) must
                         // not satisfy the gate. Count assert tokens in the fn
@@ -380,6 +378,8 @@ fn every_cdc_engine_covers_every_conformance_case() {
                                  tokens — hollowed out?"
                             ));
                         }
+                    } else {
+                        missing.push(format!("{engine} × {case}: no test matching `{needle}`"));
                     }
                 }
                 NA(reason) => {
@@ -921,7 +921,8 @@ fn oracle_class_census_is_pinned() {
 // 140 -> 141 (2026-12-25): the PostgreSQL cell of a stream that grows by a table counts the published tables on the server.
 // 141 -> 142 (2026-12-26): the MongoDB cell of a transaction cut by a crash reads the delivered ids with DuckDB.
 // 142 -> 143 (2026-12-27): the Oracle cell of an update of an invisible column reads the delivered rows with DuckDB.
-const PIN_INDEPENDENT: usize = 143; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 143 -> 145 (2026-12-29): the PostgreSQL cells of memory against the transaction's size (`row_census`) and of a peek longer than a portion (DuckDB).
+const PIN_INDEPENDENT: usize = 145; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

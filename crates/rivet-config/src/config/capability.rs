@@ -77,15 +77,6 @@ pub(crate) struct UrlForm {
     pub(crate) sets_search_path: bool,
 }
 
-/// How an engine cuts one keyset export for `parallel` workers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeysetFanOut {
-    /// Ranges of the key column, sampled with SQL.
-    KeyRanges,
-    /// Ranges of a collection's `_id`.
-    IdRanges,
-}
-
 /// The remedy a keyset key refusal ends with on a source where no timestamp is finer than a microsecond.
 const KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column, \
      range-chunk an integer `chunk_column:`, or use `mode: full`.";
@@ -331,9 +322,6 @@ pub trait EngineCapabilities {
     /// Whether an export can be split by the values of `partition_by:`.
     fn partition_by(self) -> Answer;
 
-    /// How a keyset export fans out across `parallel` workers.
-    fn keyset_fan_out(self) -> KeysetFanOut;
-
     /// What keyset paging asks of a key on this engine.
     fn keyset_rules(self) -> KeysetRules;
 
@@ -360,6 +348,9 @@ pub trait EngineCapabilities {
 
     /// Whether the server retains the change log for a reader, in a slot that also holds its resume position.
     fn pins_log_for_reader(self) -> bool;
+
+    /// Whether the server describes the columns of a statement wrapped in a cursor window as it describes those of the statement itself.
+    fn window_keeps_column_types(self) -> bool;
 
     /// Whether an earlier release loaded this engine's times at microseconds where this one delivers nanoseconds.
     fn gained_nanoseconds(self) -> bool;
@@ -491,15 +482,6 @@ impl EngineCapabilities for SourceType {
                      export the collection whole."
                 ),
             )),
-        }
-    }
-
-    fn keyset_fan_out(self) -> KeysetFanOut {
-        match self {
-            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
-                KeysetFanOut::KeyRanges
-            }
-            SourceType::Mongo => KeysetFanOut::IdRanges,
         }
     }
 
@@ -671,6 +653,13 @@ impl EngineCapabilities for SourceType {
         }
     }
 
+    fn window_keeps_column_types(self) -> bool {
+        match self {
+            SourceType::Postgres => true,
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => false,
+        }
+    }
+
     fn gained_nanoseconds(self) -> bool {
         match self {
             SourceType::Mssql => true,
@@ -830,8 +819,8 @@ impl EngineCapabilities for SourceType {
 
 /// What a batch runner needs of the engine it runs on, and the phases a config mode takes it through.
 pub trait RunnerCapabilities {
-    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
-    fn needs(self) -> Option<Capability>;
+    /// The capability the runner's mode needs.
+    fn needs(self) -> Capability;
 
     /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
     fn runs_on(self, source: SourceType) -> bool;
@@ -841,32 +830,20 @@ pub trait RunnerCapabilities {
 }
 
 impl RunnerCapabilities for BatchRunner {
-    fn needs(self) -> Option<Capability> {
+    fn needs(self) -> Capability {
         match self {
-            BatchRunner::Single | BatchRunner::KeysetSequential => {
-                Some(Capability::Mode(ExportMode::Full))
+            BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => {
+                Capability::Mode(ExportMode::Full)
             }
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
-            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
+            | BatchRunner::ChunkedParallelCheckpoint => Capability::Mode(ExportMode::Chunked),
         }
     }
 
     fn runs_on(self, source: SourceType) -> bool {
-        match self {
-            BatchRunner::KeysetParallel => source.keyset_fan_out() == KeysetFanOut::KeyRanges,
-            BatchRunner::MongoParallel => source.keyset_fan_out() == KeysetFanOut::IdRanges,
-            BatchRunner::Single
-            | BatchRunner::KeysetSequential
-            | BatchRunner::ChunkedSequential
-            | BatchRunner::ChunkedParallel
-            | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => self
-                .needs()
-                .is_some_and(|capability| source.refusal(capability).is_none()),
-        }
+        source.refusal(self.needs()).is_none()
     }
 
     fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool {
@@ -890,8 +867,7 @@ fn commits_cursor(runner: BatchRunner, mode: ExportMode) -> bool {
         BatchRunner::ChunkedSequential
         | BatchRunner::ChunkedParallel
         | BatchRunner::ChunkedSequentialCheckpoint
-        | BatchRunner::ChunkedParallelCheckpoint
-        | BatchRunner::MongoParallel => false,
+        | BatchRunner::ChunkedParallelCheckpoint => false,
     }
 }
 
@@ -908,17 +884,13 @@ mod tests {
             SourceType::Oracle,
         ] {
             for &runner in BatchRunner::ALL {
-                assert_eq!(
-                    runner.runs_on(kind),
-                    runner != BatchRunner::MongoParallel,
-                    "{kind:?} {runner:?}"
-                );
+                assert!(runner.runs_on(kind), "{kind:?} {runner:?}");
             }
         }
         for &runner in BatchRunner::ALL {
             let on_mongo = matches!(
                 runner,
-                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::KeysetParallel
             );
             assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
         }

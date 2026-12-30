@@ -40,6 +40,11 @@ consume 10–50 GB of writer memory before it is flushed.
 Rivet's `parquet.row_group_strategy: auto` uses the Arrow schema to estimate
 row width and choose a row count that targets a configurable memory budget.
 
+The estimate can be wrong, so rivet also ends a row group by the memory the file
+writer really holds: at 64 MB, with or without a `parquet:` block. That memory is
+encoded pages and dictionaries, much smaller than the same rows in Arrow, so an
+ordinary table reaches its row count first and its files do not change.
+
 ---
 
 ## Strategies
@@ -65,7 +70,9 @@ pathologically wide schemas). The result is computed once from the schema in
 
 **Accuracy note:** schema-based estimation assumes average-width values. For
 columns with high variance (`TEXT`, `JSONB`) the actual group size may be larger
-or smaller than the target. This is an advisory target, not a hard guarantee.
+or smaller than the target. The group ends earlier once the file writer holds
+64 MB for it. A target below 64 lowers that bound to the target; a target above
+128 raises it to the target.
 
 ### `fixed_rows`
 
@@ -115,8 +122,9 @@ parquet:
   max_row_group_mb: 128
 ```
 
-`max_row_group_mb` caps the computed group size even if the schema estimate
-underestimates actual row width.
+`max_row_group_mb` caps the group under every strategy, `fixed_rows` too: the
+computed row count is lowered to fit it, and the group ends once the file writer
+holds that much, whatever the schema estimate said. It never raises the bound.
 
 ### Low-memory environment (≤ 512 MB RAM)
 

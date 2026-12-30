@@ -57,6 +57,8 @@ pub(crate) struct KnownDefect<'a> {
 pub(crate) struct Opts<'a> {
     pub xfail: Option<KnownDefect<'a>>,
     pub key: Option<&'a str>,
+    /// The collection that holds the documents as they were before they changed under the run.
+    pub documents_were: Option<&'a str>,
     /// What the caller declared a failed run may leave (refusal.rs).
     pub leaves: &'a [Leftover],
     /// The pinned release binary this invocation ran, when it is not this tree's build.
@@ -949,11 +951,6 @@ impl Case {
         envs: &[(&str, &str)],
         opts: &Opts<'_>,
     ) -> Result<(serde_json::Value, &'static str), String> {
-        if self.is_backfill_recipe(e) {
-            return Err(
-                "load: a `cdc.backfill` recipe is a read recipe, never a load target".into(),
-            );
-        }
         if e.get("tables").is_some() {
             return Err(
                 "load: a multi-table capture loads one table per source table, not graded yet"
@@ -981,12 +978,27 @@ impl Case {
                 "upper": with_ext(&self.image(e, "prev"), "parquet"),
                 "anchor_keys": with_ext(&self.image(e, "anchor-keys"), "parquet"),
                 "released_by": self.released_by(e, opts.release),
+                "unfinished": self.unfinished(e),
+                "recipe": self.is_backfill_recipe(e),
+                "since": self.began,
             })
             .as_object()
             .expect("an object")
             .clone(),
         );
         Ok((spec, "grade-load"))
+    }
+
+    /// Whether the fake GCS prefix of `e` holds manifests and none of them is Success.
+    fn unfinished(&self, e: &Value) -> bool {
+        let store = e.get("destination").filter(|d| s(d, "type") == Some("gcs"));
+        if store.is_none_or(|d| s(d, "endpoint").is_none()) {
+            return false;
+        }
+        self.local_out(e).is_ok_and(|out| {
+            !parquet::declared_manifests(&out).is_empty()
+                && Self::manifests_of(e, &out).iter().all(BTreeSet::is_empty)
+        })
     }
 
     /// The pinned release binaries that have loaded `e`, `now` among them, kept beside the stream's images so every handle on the rig sees the same list.
@@ -1057,12 +1069,14 @@ impl Case {
         });
         Ok(serde_json::json!({
             "engine": s(src, "type"),
+            "columns_from": s(src, "columns_from"),
             "export": s(e, "name"),
             "url": url,
             "database": url.rsplit('/').next().and_then(|d| d.split('?').next()).unwrap_or(""),
             "table": s(e, "table"),
             "query": query,
             "mode": if s(e, "mode") == Some("cdc") { "cdc" } else { "batch" },
+            "documents_were": opts.documents_were,
             "key": opts.key.into_iter().collect::<Vec<_>>(),
             "overrides": overrides,
             "cursor_expr": cursor_expr,
@@ -1110,7 +1124,7 @@ impl Case {
         }
         let dest = e.get("destination").ok_or("no destination")?;
         match s(dest, "type") {
-            Some("local") | Some("gcs") | Some("azure") => {}
+            Some("local" | "gcs" | "azure") => {}
             Some("stdout") if self.stdout_exports().len() == 1 => {}
             Some("stdout") => {
                 return Err(
@@ -1118,7 +1132,8 @@ impl Case {
                         .into(),
                 );
             }
-            Some("s3") if s(dest, "endpoint").is_some_and(|u| u.contains(":9000")) => {}
+            Some("s3")
+                if s(dest, "endpoint").is_some_and(|u| forward::behind(u).contains(":9000")) => {}
             other => {
                 return Err(format!(
                     "{} destination: no whole-prefix pull exists yet",

@@ -244,7 +244,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        got.sort();
+        got.sort_unstable();
         assert_eq!(
             got,
             [

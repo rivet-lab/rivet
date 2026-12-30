@@ -339,6 +339,11 @@
           "$ref": "#/$defs/MongoJsonMode",
           "default": "relaxed"
         },
+        "verify_json": {
+          "description": "Read every `document` text back and compare it with the document it was\nwritten from, in batch and in `mode: cdc`: a text that reads back as\nanother value stops the run instead of being delivered. Costs time (a\nlocal export of a million small documents took 1.8 times as long), so it is off\nby default. The checksum of the finished text against the built column is\nalways on and does not need it.",
+          "type": "boolean",
+          "default": false
+        },
         "read_concern": {
           "description": "Read concern for the collection scan. `snapshot` gives a **point-in-time\nconsistent** full export (no doc missed/double-read under concurrent\nwrites) — requires MongoDB 5.0+ on a replica set; a standalone rejects it.\nDefault (`server`) uses the server's default read concern.",
           "$ref": "#/$defs/MongoReadConcern",
@@ -1511,7 +1516,7 @@
           "minimum": 0
         },
         "target_row_group_mb": {
-          "description": "Target Arrow buffer memory per row group in MB (`auto` and `fixed_memory`). Default: 128.",
+          "description": "Target Arrow buffer memory per row group in MB (`auto` and `fixed_memory`). Default: 128. The group also ends once the file writer holds 64 MB for it, or the target when that is below 64 or above 128.",
           "type": [
             "integer",
             "null"
@@ -1520,7 +1525,7 @@
           "minimum": 0
         },
         "max_row_group_mb": {
-          "description": "Hard upper bound on row group memory in MB. When set, further reduces computed row count.",
+          "description": "Hard upper bound on row group memory in MB, for every strategy: it reduces the computed row count, and the group ends once the file writer holds this much.",
           "type": [
             "integer",
             "null"

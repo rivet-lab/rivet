@@ -1,13 +1,15 @@
 //! One ClickHouse server over HTTP: how it is reached, what is sent again, and what it answered.
 
 use crate::error::codes;
+use crate::scalar::to_u64;
 use anyhow::{Context as _, OrCode as _, Result};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 /// HTTP timeout for one ClickHouse call (20 min); one part's INSERT is seconds on a LAN.
-const HTTP_TIMEOUT: Duration = Duration::from_secs(1200);
+const HTTP_TIMEOUT: Duration = Duration::from_mins(20);
 
 /// Attempts per statement, the first included; retries back off 250 ms, 500 ms, 1 s, 2 s.
 const MAX_ATTEMPTS: u32 = 5;
@@ -23,11 +25,25 @@ pub(super) enum Repeat {
     Undelivered,
 }
 
+/// A body read as it is sent, which counts the bytes not handed to the connection yet.
+struct Counted<R> {
+    inner: R,
+    left: Arc<AtomicU64>,
+}
+
+impl<R: std::io::Read> std::io::Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.left.fetch_sub(to_u64(n), Ordering::SeqCst);
+        Ok(n)
+    }
+}
+
 /// How one HTTP attempt failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    /// No connection was made, so the server never saw the statement.
-    Connect,
+    /// The server never had the whole statement: no connection was made, or it broke before the end of the body.
+    Unsent,
     /// The connection broke or timed out after the statement was sent.
     Transport,
     /// The server answered with this status and `X-ClickHouse-Exception-Code`.
@@ -100,26 +116,35 @@ impl Server {
     ) -> Result<String> {
         let pass = self.password()?;
         let client = self.client()?;
-        let mut attempt = 1_u32;
-        loop {
-            let (failure, err) = match self.send_once(client, &pass, params, body.clone()) {
-                Ok(text) => return Ok(text),
-                Err(e) => e,
+        attempts(repeat, || {
+            Ok(self.send_once(client, &pass, params, body.clone().into()))
+        })
+    }
+
+    /// [`Self::post`] of the body `open` gives with its size, opened again for every attempt and never held whole.
+    pub(super) fn post_stream<R: std::io::Read + Send + 'static>(
+        &self,
+        params: &[(&str, &str)],
+        open: impl Fn() -> Result<(R, u64)>,
+        repeat: Repeat,
+    ) -> Result<String> {
+        let pass = self.password()?;
+        let client = self.client()?;
+        attempts(repeat, || {
+            let (inner, size) = open()?;
+            let left = Arc::new(AtomicU64::new(size));
+            let body = Counted {
+                inner,
+                left: Arc::clone(&left),
             };
-            if retry_after(failure, repeat, attempt) {
-                log::warn!(target: "rivet::load::clickhouse", "ClickHouse attempt {attempt} failed, retrying: {err:#}");
-                std::thread::sleep(Duration::from_millis(crate::tuning::retry_backoff_ms(
-                    RETRY_BASE_MS,
-                    attempt,
-                    0,
-                )));
-                attempt += 1;
-                continue;
-            }
-            return Err(err.context(format!(
-                "ClickHouse statement failed on attempt {attempt} of {MAX_ATTEMPTS}"
-            )));
-        }
+            let body = reqwest::blocking::Body::sized(body, size);
+            let sent = self.send_once(client, &pass, params, body);
+            let unsent = left.load(Ordering::SeqCst) > 0;
+            Ok(sent.map_err(|(failure, err)| match failure {
+                Failure::Transport if unsent => (Failure::Unsent, err),
+                Failure::Unsent | Failure::Transport | Failure::Status(..) => (failure, err),
+            }))
+        })
     }
 
     /// One HTTP attempt: the response text, or how it failed and why.
@@ -128,7 +153,7 @@ impl Server {
         client: &reqwest::blocking::Client,
         pass: &crate::secret::Secret,
         params: &[(&str, &str)],
-        body: bytes::Bytes,
+        body: reqwest::blocking::Body,
     ) -> std::result::Result<String, (Failure, anyhow::Error)> {
         let resp = client
             .post(self.url.expose())
@@ -140,7 +165,7 @@ impl Server {
             .send()
             .map_err(|e| {
                 let failure = if e.is_connect() {
-                    Failure::Connect
+                    Failure::Unsent
                 } else {
                     Failure::Transport
                 };
@@ -203,7 +228,7 @@ impl Server {
     /// One statement sent once: its output, or the refusal the server answered it with.
     pub(super) fn ask_once(&self, sql: &str) -> Result<std::result::Result<String, ServerRefusal>> {
         let body = bytes::Bytes::copy_from_slice(sql.as_bytes());
-        match self.send_once(self.client()?, &self.password()?, &[], body) {
+        match self.send_once(self.client()?, &self.password()?, &[], body.into()) {
             Ok(text) => Ok(Ok(text)),
             Err((Failure::Status(status, exception), error)) => Ok(Err(ServerRefusal {
                 status,
@@ -232,10 +257,36 @@ impl Server {
     }
 }
 
+/// Calls `send` until it succeeds or fails in a way `repeat` does not allow another attempt after.
+fn attempts(
+    repeat: Repeat,
+    mut send: impl FnMut() -> Result<std::result::Result<String, (Failure, anyhow::Error)>>,
+) -> Result<String> {
+    let mut attempt = 1_u32;
+    loop {
+        let (failure, err) = match send()? {
+            Ok(text) => return Ok(text),
+            Err(e) => e,
+        };
+        if !retry_after(failure, repeat, attempt) {
+            return Err(err.context(format!(
+                "ClickHouse statement failed on attempt {attempt} of {MAX_ATTEMPTS}"
+            )));
+        }
+        log::warn!(target: "rivet::load::clickhouse", "ClickHouse attempt {attempt} failed, retrying: {err:#}");
+        std::thread::sleep(Duration::from_millis(crate::tuning::retry_backoff_ms(
+            RETRY_BASE_MS,
+            attempt,
+            0,
+        )));
+        attempt += 1;
+    }
+}
+
 /// Whether attempt `attempt` failing with `failure` earns another for a `repeat` statement.
 fn retry_after(failure: Failure, repeat: Repeat, attempt: u32) -> bool {
     let transient = match failure {
-        Failure::Connect => true,
+        Failure::Unsent => true,
         Failure::Transport => repeat == Repeat::Safe,
         Failure::Status(status, code) => {
             repeat == Repeat::Safe
@@ -318,9 +369,10 @@ fn trim_ch_error(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::clickhouse::server::{
-        MAX_ATTEMPTS, Server, http_client, never_a_duplicate, parse_pair, query_id, retry_after,
-        trim_ch_error,
+        MAX_ATTEMPTS, Repeat, Server, http_client, never_a_duplicate, parse_pair, query_id,
+        retry_after, trim_ch_error,
     };
+    use crate::scalar::to_u64;
 
     /// Two requests ask for no deduplication and carry different tokens.
     #[test]
@@ -486,9 +538,9 @@ mod tests {
         use crate::clickhouse::server::Failure::*;
         use crate::clickhouse::server::Repeat::*;
         for repeat in [Safe, Undelivered] {
-            assert!(retry_after(Connect, repeat, 1), "{repeat:?}");
-            assert!(retry_after(Connect, repeat, MAX_ATTEMPTS - 1), "{repeat:?}");
-            assert!(!retry_after(Connect, repeat, MAX_ATTEMPTS), "{repeat:?}");
+            assert!(retry_after(Unsent, repeat, 1), "{repeat:?}");
+            assert!(retry_after(Unsent, repeat, MAX_ATTEMPTS - 1), "{repeat:?}");
+            assert!(!retry_after(Unsent, repeat, MAX_ATTEMPTS), "{repeat:?}");
             assert!(
                 !retry_after(Status(500, Some(349)), repeat, 1),
                 "a NULL key"
@@ -572,5 +624,56 @@ J10BsZgn5wxFlM4=
         let trimmed = trim_ch_error(&long);
         assert_eq!(trimmed.lines().count(), 6, "the head, not the stack trace");
         assert!(trimmed.starts_with("Code: 60."));
+    }
+
+    /// A server that breaks the first `broken` connections after `after` bytes of the request and answers the rest; its URL and the bytes of every connection.
+    fn breaking_server(broken: usize, after: usize) -> (String, std::sync::mpsc::Receiver<usize>) {
+        use std::io::{Read as _, Write as _};
+        let listener = crate::test_stub::bind();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (seen, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (i, conn) in listener.incoming().enumerate() {
+                let mut conn = conn.unwrap();
+                let (mut read, mut buf) = (0, vec![0_u8; 64 * 1024]);
+                let most = if i < broken { after } else { BODY };
+                while read < most {
+                    read += conn.read(&mut buf).unwrap();
+                }
+                seen.send(read).unwrap();
+                if i >= broken {
+                    conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .unwrap();
+                }
+            }
+        });
+        (url, got)
+    }
+
+    /// The bytes of a streamed body.
+    const BODY: usize = 32 << 20;
+
+    /// An insert that must not run twice is sent again from the start when its connection broke before the end of the body, and not when the answer was lost.
+    #[test]
+    fn a_streamed_insert_broken_midway_is_sent_again_whole() {
+        let opened = std::cell::Cell::new(0);
+        let send = |url: &str| {
+            opened.set(0);
+            let server = Server::new(url, "u", "PATH");
+            let open = || {
+                opened.set(opened.get() + 1);
+                let body = std::io::Read::take(std::io::repeat(7), to_u64(BODY));
+                Ok((body, to_u64(BODY)))
+            };
+            server.post_stream(&[], open, Repeat::Undelivered)
+        };
+        let (url, got) = breaking_server(1, 1);
+        assert_eq!(send(&url).unwrap(), "ok");
+        assert_eq!(opened.get(), 2);
+        assert!(got.recv().unwrap() < BODY && got.recv().unwrap() >= BODY);
+
+        let (url, _got) = breaking_server(usize::MAX, BODY);
+        assert!(send(&url).is_err(), "the answer was lost");
+        assert_eq!(opened.get(), 1);
     }
 }

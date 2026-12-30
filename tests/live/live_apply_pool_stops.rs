@@ -200,7 +200,7 @@ fn a_split_run_with_parallel_units_is_resumed_and_loaded_whole(kind: SourceType)
             "fixture: no split:\n{text}"
         );
         assert!(!failed.status.success(), "{key}: a unit failed:\n{text}");
-        let envs = w.load_envs();
+        let envs = [&[(SOURCE, t.url.as_str())], &w.load_envs()[..]].concat();
         let early = t.rig.load_args_env(&["--pool", "2"], &envs);
         let whole = served(w.database(), &t.names[0], &t.key);
         assert!(
@@ -209,6 +209,7 @@ fn a_split_run_with_parallel_units_is_resumed_and_loaded_whole(kind: SourceType)
             said(&early)
         );
         t.applied(&["--pool", "2", "--split", "--resume"]);
+        let envs = [&[(SOURCE, t.url.as_str())], &w.load_envs()[..]].concat();
         exited_0("load", &t.rig.load_args_env(&["--pool", "2"], &envs));
         for (name, rows) in t.held() {
             assert_eq!(
@@ -293,7 +294,8 @@ fn a_pooled_load_of_several_tables_serves_each_or_fails_it_alone(kind: SourceTyp
     t.rig = w.shape(t.rig, &t.key);
     let env = [(SOURCE, t.url.as_str())];
     let run = || exited_0("run", &t.rig.run_args_env(&[], &env));
-    let load = || t.rig.load_args_env(&["--pool", "3"], &w.load_envs());
+    let envs = [&env[..], &w.load_envs()].concat();
+    let load = || t.rig.load_args_env(&["--pool", "3"], &envs);
     run();
     let staged = t.rig.fake_gcs_destination_names();
     let gone = staged

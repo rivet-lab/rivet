@@ -41,7 +41,7 @@ impl CdcSlots for PgSlots {
 
     fn move_to_new_plugin(&self, at: &CdcAnchor<'_>) -> Result<SlotMove> {
         slot_move::move_slot(
-            &mut postgres::connect_client(at.url, at.tls)?,
+            &mut postgres::connect_client(at.source.url, at.source.tls)?,
             interface::slot_of(at),
         )
     }

@@ -2,13 +2,17 @@
 
 use std::cell::RefCell;
 
+use crate::config::IncrementalCursorMode;
+use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
-use crate::pipeline::job::warn_then_check_settle;
-use crate::pipeline::job::{open_probe_failure, plan_open_columns, strategy_key_column};
+use crate::pipeline::job::open_columns_check::{
+    open_probe_failure, plan_open_columns, strategy_key_column,
+};
+use crate::pipeline::job::settle::warn_then_check_settle;
 use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunSummary, schema_drift};
-use crate::plan::ResolvedRunPlan;
 use crate::plan::type_probe::{ReadAs, described_mappings};
+use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::{Described, ExportRequest};
 use crate::state::StateStore;
 use crate::types::TypeMapping;
@@ -29,10 +33,26 @@ pub(crate) enum TypesFrom<'a> {
     Read(Judging<'a>),
 }
 
-/// Whether the read of `plan` sends the statement a type question would ask about, so its own description answers it.
+/// Whether the read of `plan` is a window over one cursor column, described by the server as the statement under it is.
+fn window_tells_types(plan: &ResolvedRunPlan) -> bool {
+    match &plan.strategy {
+        ExtractionStrategy::Incremental(cursor) => {
+            plan.catalog_query.is_none()
+                && cursor.settle.is_none()
+                && cursor.mode == IncrementalCursorMode::SingleColumn
+                && plan.source.source_type.window_keeps_column_types()
+        }
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::Keyset(_)
+        | ExtractionStrategy::TimeWindow { .. } => false,
+    }
+}
+
+/// Whether the read of `plan` sends the statement a type question would ask about, or one described alike, so its own description answers it.
 pub(super) fn read_tells_types(plan: &ResolvedRunPlan) -> bool {
     !seeded!("types-asked-before-a-read-that-tells-them", true, false)
-        && ReadAs::by(plan) == ReadAs::Statement
+        && (ReadAs::by(plan) == ReadAs::Statement || window_tells_types(plan))
         && runner_of(plan) == BatchRunner::Single
 }
 
@@ -157,10 +177,12 @@ impl Judging<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::{IncrementalCursorMode, SourceType};
     use crate::pipeline::RunSummary;
     use crate::pipeline::open_columns::{TypesFrom, read_tells_types};
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, KeysetPlan, ResolvedRunPlan};
+    use crate::source::cursor_plan::{IncrementalCursorPlan, SettlePlan};
     use crate::source::{ExportRequest, Finer};
     use crate::state::StateStore;
     use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
@@ -251,6 +273,46 @@ mod tests {
     fn a_read_that_describes_nothing_is_refused() {
         let refused = read(&test_plan(), false, false).0.unwrap_err();
         crate::error::assert_coded(&refused, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
+    }
+
+    /// A window over one cursor column tells the types where the server describes it as the statement itself; an added column, a clock bound or another engine does not.
+    #[test]
+    fn a_window_over_one_cursor_column_tells_its_types_where_the_server_does() {
+        let mut plan = test_plan();
+        let cursor = |mode, settle| {
+            ExtractionStrategy::Incremental(IncrementalCursorPlan {
+                primary_column: "id".into(),
+                fallback_column: None,
+                mode,
+                settle,
+            })
+        };
+        let settle = SettlePlan {
+            column: None,
+            after_secs: 1,
+        };
+        let single = IncrementalCursorMode::SingleColumn;
+        for (source, mode, settle, tells) in [
+            (SourceType::Postgres, single, None, true),
+            (SourceType::Postgres, single, Some(settle), false),
+            (
+                SourceType::Postgres,
+                IncrementalCursorMode::Coalesce,
+                None,
+                false,
+            ),
+            (SourceType::Mysql, single, None, false),
+            (SourceType::Mssql, single, None, false),
+            (SourceType::Oracle, single, None, false),
+        ] {
+            plan.source.source_type = source;
+            plan.strategy = cursor(mode, settle);
+            assert_eq!(read_tells_types(&plan), tells, "{source:?} {mode:?}");
+        }
+        plan.source.source_type = SourceType::Postgres;
+        plan.strategy = cursor(single, None);
+        plan.catalog_query = Some("own".into());
+        assert!(!read_tells_types(&plan), "a window over a window");
     }
 
     /// Only a full read of the export's own statement tells its types; a window over it and a paged read are asked about before.

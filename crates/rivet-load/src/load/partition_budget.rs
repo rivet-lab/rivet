@@ -336,8 +336,7 @@ fn stored_unit(logical: Option<&LogicalType>, physical: PhysicalType) -> Option<
             TimeUnit::MICROS => Unit::Micros,
             TimeUnit::NANOS => Unit::Nanos,
         }),
-        (None, PhysicalType::INT64 | PhysicalType::INT32)
-        | (Some(LogicalType::Integer { .. }), PhysicalType::INT64 | PhysicalType::INT32) => {
+        (None | Some(LogicalType::Integer { .. }), PhysicalType::INT64 | PhysicalType::INT32) => {
             Some(Unit::Plain)
         }
         _ => None,

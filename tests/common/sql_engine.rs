@@ -994,7 +994,9 @@ impl Reader {
             match &seen {
                 Some((prev, since)) if !now.is_empty() && *prev == now => {
                     if since.elapsed() >= std::time::Duration::from_millis(300) {
-                        now.iter().for_each(|s| self.kill_session(s));
+                        for s in &now {
+                            self.kill_session(s);
+                        }
                         killed = now.len();
                     }
                 }
@@ -1382,7 +1384,7 @@ fn sorted_ids(
             col.values().to_vec()
         })
         .collect();
-    ids.sort();
+    ids.sort_unstable();
     ids
 }
 

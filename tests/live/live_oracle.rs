@@ -1024,6 +1024,56 @@ fn a_query_with_a_trailing_semicolon_or_comment_still_exports() {
     }
 }
 
+/// A table with a JSON or LOB column is read in as few requests as one without: 3,000 rows take under twenty more than one row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn rows_with_a_json_or_lob_column_are_fetched_by_the_batch_size() {
+    let _oracle = needs::<Oracle>();
+    for (column, value) in [
+        ("JSON", "JSON_OBJECT('n' VALUE LEVEL)"),
+        ("CLOB", "TO_CLOB('n' || LEVEL)"),
+        ("BLOB", "TO_BLOB(HEXTORAW('AB'))"),
+        ("VARCHAR2(40)", "'n' || LEVEL"),
+    ] {
+        let requests_for = |rows: usize| {
+            let t = OracleTable::create("ora_few", &format!("id NUMBER PRIMARY KEY, doc {column}"));
+            let filled = format!("SELECT LEVEL, {value} FROM dual CONNECT BY LEVEL <= {rows}");
+            SqlEngine::Oracle.insert_select(t.name(), "id, doc", &filled);
+            let (rig, forward) = Rig::oracle_batch(t.name()).behind_a_forward();
+            assert_ok(&rig.run_args(&[]), column);
+            forward.requests()
+        };
+        let (one, many) = (requests_for(1), requests_for(3_000));
+        assert!(one > 0, "{column}: the read went past the forwarder");
+        assert!(
+            many < one + 20,
+            "{column}: one row takes {one} requests, 3,000 take {many}"
+        );
+    }
+}
+
+/// Long values after short ones do not pile up in one fetch: every row arrives, and the run stays under 140 MB.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn long_lob_values_after_short_ones_do_not_pile_up() {
+    let _oracle = needs::<Oracle>();
+    let (short, long) = (12_000, 9_000);
+    let t = OracleTable::create("ora_late", "id NUMBER PRIMARY KEY, doc CLOB");
+    let level = "FROM dual CONNECT BY LEVEL <=";
+    for rows in [
+        format!("SELECT LEVEL, TO_CLOB('n') {level} {short}"),
+        format!("SELECT {short} + LEVEL, RPAD(TO_CLOB(LEVEL), 30000, 'w') {level} {long}"),
+    ] {
+        SqlEngine::Oracle.insert_select(t.name(), "id, doc", &rows);
+    }
+    let export = unique_name("ora_late");
+    let rig = Rig::oracle_batch(t.name()).export_named(&export);
+    assert_ok(&rig.run_args(&[]), "long after short");
+    let state = StateDb::next_to_config(&rig.config_path());
+    let peak = state.metrics_row(&state.latest_run_id(&export)).peak_rss_mb;
+    assert!(peak.is_some_and(|mb| mb < 140), "peak RSS {peak:?} MB");
+}
+
 /// The first `sid,serial#` of a `RIVET` session running (or last running) SQL that names `table`,
 /// the describe probe excluded.
 fn rivet_sessions_on(conn: &oracledb::Connection, table: &str) -> Vec<String> {

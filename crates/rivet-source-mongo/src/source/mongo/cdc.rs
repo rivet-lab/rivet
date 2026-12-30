@@ -9,7 +9,7 @@ use anyhow::OrCode as _;
 use mongodb::action::Action;
 use mongodb::bson::{Document, doc};
 use mongodb::change_stream::ChangeStream as DriverStream;
-use mongodb::change_stream::event::{ChangeStreamEvent, OperationType};
+use mongodb::change_stream::event::OperationType;
 use mongodb::options::{FullDocumentBeforeChangeType, FullDocumentType};
 
 use crate::config::TlsConfig;
@@ -18,7 +18,8 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
-use crate::source::mongo::{MongoSession, document_to_json, id_to_string};
+use crate::source::mongo::stored::StoredEvent;
+use crate::source::mongo::{DocumentText, MongoSession, id_to_string};
 use std::collections::HashMap;
 
 /// What a MongoDB change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
@@ -32,7 +33,7 @@ static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
 
 pub(crate) struct MongoChangeStream {
     /// Before `session`: fields drop in order, and the session waits for its cursors.
-    stream: DriverStream<ChangeStreamEvent<Document>>,
+    stream: DriverStream<StoredEvent>,
     session: MongoSession,
     capture: Capture,
     /// The end of the oplog when the run opened.
@@ -71,8 +72,8 @@ impl Reading {
 
 /// What a stream captures and how it renders it.
 struct Capture {
-    /// Render `document` as canonical (type-tagged) extended JSON when set.
-    canonical: bool,
+    /// How `document` is written.
+    text: DocumentText,
     /// The watched database — the `schema` field of every emitted change.
     db_name: String,
     /// The collections this export captures, so a DDL event can be told apart from one on another collection.
@@ -83,7 +84,7 @@ struct Capture {
 
 impl Capture {
     /// The change `cse` carries under `stamp`: a marker without a row when it touches only fields the policy hides.
-    fn deliver(&self, cse: ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Result<ChangeEvent> {
+    fn deliver(&self, cse: StoredEvent, stamp: (u64, u64)) -> Result<ChangeEvent> {
         let hidden_only = seeded!(
             "mongo-cdc-hidden-only-update-delivered",
             false,
@@ -97,7 +98,7 @@ impl Capture {
         if hidden_only {
             boundary_marker(&cse, stamp)
         } else {
-            to_change_event(cse, self.canonical, &self.db_name, stamp)
+            to_change_event(cse, self.text, &self.db_name, stamp)
         }
     }
 }
@@ -163,7 +164,7 @@ struct IdWatch {
 
 impl IdWatch {
     /// Record the `_id` of `cse`, refused when a keyed collection already delivered another type; the first mix is warned of.
-    fn admit(&mut self, cse: &ChangeStreamEvent<Document>) -> Result<()> {
+    fn admit(&mut self, cse: &StoredEvent) -> Result<()> {
         id_types::admit_change(
             &mut self.delivered,
             &self.keyed_tables,
@@ -287,11 +288,7 @@ fn invalidated() -> anyhow::Error {
 }
 
 /// Refuse the DDL event `cse` when it removes or replaces a captured collection.
-fn refuse_a_ddl_event(
-    cse: &ChangeStreamEvent<Document>,
-    db: &str,
-    configured: &[String],
-) -> Result<()> {
+fn refuse_a_ddl_event(cse: &StoredEvent, db: &str, configured: &[String]) -> Result<()> {
     let coll = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
     let to = cse.to.as_ref();
     let to = to.and_then(|n| Some((n.db.as_str(), n.coll.as_deref()?)));
@@ -341,6 +338,7 @@ pub(crate) fn refuse_a_removed_capture(
             Some(at) => watch.start_at_operation_time(at).await,
             None => watch.resume_after(token).await,
         }
+        .map(DriverStream::with_type::<StoredEvent>)
         .map_err(diagnose_stream_error)
     })?;
     let since = std::time::Instant::now();
@@ -716,7 +714,7 @@ impl MongoChangeStream {
         url: &str,
         tls: Option<&TlsConfig>,
         checkpoint: Option<&std::path::Path>,
-        canonical: bool,
+        text: DocumentText,
         mode: DrainMode,
         configured_tables: &[String],
         keyed_tables: &[String],
@@ -766,6 +764,7 @@ impl MongoChangeStream {
                     .max_await_time(std::time::Duration::from_millis(500))
                     .resume_after(resume)
                     .await
+                    .map(DriverStream::with_type)
             })
             .map_err(diagnose_stream_error)?;
         refuse_absent_collections(&session, (url, tls), configured_tables, loaded.as_ref())?;
@@ -774,7 +773,7 @@ impl MongoChangeStream {
             session,
             stream,
             capture: Capture {
-                canonical,
+                text,
                 db_name,
                 tables: configured_tables.to_vec(),
                 projected: column_grants::projected_collections(grants),
@@ -832,7 +831,7 @@ impl MongoChangeStream {
     fn next_event(
         &mut self,
         waiting: &mut Option<std::time::Instant>,
-    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+    ) -> Option<Result<StoredEvent>> {
         match self.reading {
             Reading::ToTheEnd => self.next_to_the_end(waiting),
             Reading::On { caught_up, woke } => self.next_on(caught_up, woke),
@@ -841,11 +840,7 @@ impl MongoChangeStream {
     }
 
     /// The next event of a stream that reads on, `None` when it pauses: before each event but the first, and at an empty batch.
-    fn next_on(
-        &mut self,
-        caught_up: bool,
-        woke: bool,
-    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+    fn next_on(&mut self, caught_up: bool, woke: bool) -> Option<Result<StoredEvent>> {
         if woke {
             self.reading = Reading::On {
                 caught_up,
@@ -869,7 +864,7 @@ impl MongoChangeStream {
     fn next_to_the_end(
         &mut self,
         waiting: &mut Option<std::time::Instant>,
-    ) -> Option<Result<ChangeStreamEvent<Document>>> {
+    ) -> Option<Result<StoredEvent>> {
         let (stream, bound) = (&mut self.stream, &self.end);
         loop {
             match self.session.block_on(async { stream.next_if_any().await }) {
@@ -886,7 +881,7 @@ impl MongoChangeStream {
 }
 
 /// The `_data` of the resume token `stream` read up to.
-fn read_to(stream: &DriverStream<ChangeStreamEvent<Document>>) -> Option<String> {
+fn read_to(stream: &DriverStream<StoredEvent>) -> Option<String> {
     stream
         .resume_token()
         .and_then(|t| serde_json::to_value(&t).ok())
@@ -924,7 +919,7 @@ pub(crate) fn pin_checkpoint_at_current(
         url,
         tls,
         Some(checkpoint),
-        false,
+        DocumentText::default(),
         DrainMode::Continuous,
         &[],
         &[],
@@ -1109,8 +1104,8 @@ pub(crate) fn probe_capability(url: &str, tls: Option<&TlsConfig>) -> Result<Mon
 
 /// Map one driver change event to the canonical [`ChangeEvent`] (JSON-blob image).
 fn to_change_event(
-    cse: ChangeStreamEvent<Document>,
-    canonical: bool,
+    cse: StoredEvent,
+    text: DocumentText,
     db_name: &str,
     stamp: (u64, u64),
 ) -> Result<ChangeEvent> {
@@ -1144,7 +1139,7 @@ fn to_change_event(
         cse.full_document.as_ref()
     };
     let doc_val = match doc_source {
-        Some(d) => RivetValue::Bytes(document_to_json(d, canonical)?.into_bytes()),
+        Some(d) => RivetValue::Bytes(text.render(d)?.into_bytes()),
         None => RivetValue::Null,
     };
 
@@ -1265,7 +1260,7 @@ fn hetero_should_warn(first: &mut Option<Option<u8>>, warned: bool, bracket: Opt
 }
 
 /// An event that routes to no table and carries no row, whose position moves the checkpoint past `cse`.
-fn boundary_marker(cse: &ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Result<ChangeEvent> {
+fn boundary_marker(cse: &StoredEvent, stamp: (u64, u64)) -> Result<ChangeEvent> {
     let mut ev = ChangeEvent {
         op: ChangeOp::Update,
         schema: String::new(),
@@ -1313,6 +1308,10 @@ impl ChangeStream for MongoChangeStream {
 
     fn engine(&self) -> crate::config::SourceType {
         crate::config::SourceType::Mongo
+    }
+
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+        None
     }
 
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
@@ -2060,10 +2059,7 @@ mod vanished_document_tests {
     use super::*;
 
     /// One driver change event of `op` on `shop.orders` with `_id` 7 and the given post-image.
-    fn change(
-        op: &str,
-        full_document: Option<mongodb::bson::Document>,
-    ) -> ChangeStreamEvent<Document> {
+    fn change(op: &str, full_document: Option<mongodb::bson::Document>) -> StoredEvent {
         use mongodb::bson::{Bson, doc};
         let mut raw = doc! {
             "_id": { "_data": "8200000001000000012B" },
@@ -2075,7 +2071,8 @@ mod vanished_document_tests {
             "fullDocument",
             full_document.map_or(Bson::Null, Bson::Document),
         );
-        mongodb::bson::from_document(raw).expect("a well-formed change event")
+        let bytes = mongodb::bson::to_vec(&raw).expect("its bytes");
+        mongodb::bson::from_slice(&bytes).expect("a well-formed change event")
     }
 
     fn document_cell(ev: &ChangeEvent) -> RivetValue {
@@ -2087,7 +2084,7 @@ mod vanished_document_tests {
     #[test]
     fn the_document_cell_of_an_event_is_the_post_image_or_null() {
         use mongodb::bson::doc;
-        let to = |cse| to_change_event(cse, false, "shop", (1, 0)).unwrap();
+        let to = |cse| to_change_event(cse, DocumentText::default(), "shop", (1, 0)).unwrap();
         let gone = to(change("update", None));
         assert_eq!(gone.op, ChangeOp::Update);
         assert_eq!(document_cell(&gone), RivetValue::Null);
@@ -2231,8 +2228,7 @@ mod engine_interface_tests {
         for grants in [false, true] {
             let said = MongoEngine
                 .refuse_unmet_cdc_prerequisites(
-                    &fake.url("app"),
-                    None,
+                    crate::source::engine_interface::SourceLink::alone(&fake.url("app"), None),
                     &["t".to_string()],
                     DrainMode::BoundedAtOpen,
                     None,
@@ -2250,8 +2246,7 @@ mod engine_interface_tests {
         let tables = vec!["orders".to_string()];
         let said = MongoEngine
             .refuse_unmet_cdc_prerequisites(
-                url,
-                None,
+                crate::source::engine_interface::SourceLink::alone(url, None),
                 &tables,
                 DrainMode::BoundedAtOpen,
                 None,
@@ -2270,6 +2265,7 @@ mod engine_interface_tests {
 #[cfg(test)]
 mod stream_answer_tests {
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
+    use crate::source::mongo::DocumentText;
     use crate::source::mongo::cdc::{
         MongoChangeStream, OpenBound, Reading, read_to, refuse_absent_captures,
     };
@@ -2283,7 +2279,7 @@ mod stream_answer_tests {
             &fake.url("shop"),
             None,
             None,
-            false,
+            DocumentText::default(),
             DrainMode::Continuous,
             &[],
             &[],
@@ -2309,9 +2305,18 @@ mod stream_answer_tests {
         fake.shelf.lock().unwrap().stream_cursor = 7;
         for _ in 0..20 {
             let mode = DrainMode::Continuous;
-            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
-                .map(drop)
-                .expect("a stream opens on the fake server");
+            MongoChangeStream::open(
+                &fake.url("shop"),
+                None,
+                None,
+                DocumentText::default(),
+                mode,
+                &[],
+                &[],
+                None,
+            )
+            .map(drop)
+            .expect("a stream opens on the fake server");
         }
         assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 20);
     }
@@ -2322,9 +2327,17 @@ mod stream_answer_tests {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
         fake.shelf.lock().unwrap().stream_cursor = 7;
         let mode = DrainMode::Continuous;
-        let opened =
-            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
-                .expect("a stream opens on the fake server");
+        let opened = MongoChangeStream::open(
+            &fake.url("shop"),
+            None,
+            None,
+            DocumentText::default(),
+            mode,
+            &[],
+            &[],
+            None,
+        )
+        .expect("a stream opens on the fake server");
         assert_eq!(read_to(&opened.stream).as_deref(), Some("00"));
     }
 
@@ -2339,7 +2352,7 @@ mod stream_answer_tests {
                 &url,
                 None,
                 None,
-                false,
+                DocumentText::default(),
                 DrainMode::Continuous,
                 &tables,
                 &[],
@@ -2367,8 +2380,17 @@ mod stream_answer_tests {
     fn a_stream_that_reads_on_pauses_and_stops_at_its_token() {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
         let open = |mode| {
-            MongoChangeStream::open(&fake.url("shop"), None, None, false, mode, &[], &[], None)
-                .expect("a stream opens on the fake server")
+            MongoChangeStream::open(
+                &fake.url("shop"),
+                None,
+                None,
+                DocumentText::default(),
+                mode,
+                &[],
+                &[],
+                None,
+            )
+            .expect("a stream opens on the fake server")
         };
         let mut stream = open(DrainMode::Continuous);
         assert!(!stream.waiting().expect("it stays up").caught_up());

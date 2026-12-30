@@ -29,6 +29,7 @@ pub struct TcpForward {
     stop: Arc<AtomicBool>,
     accepted: Arc<AtomicUsize>,
     sent: Arc<Mutex<Vec<u8>>>,
+    requests: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
     answers: Arc<Answers>,
     reworded: Arc<Mutex<Vec<Reworded>>>,
@@ -51,6 +52,7 @@ struct Answers {
 #[derive(Clone)]
 struct Tap {
     sent: Arc<Mutex<Vec<u8>>>,
+    requests: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
     reworded: Arc<Mutex<Vec<Reworded>>>,
 }
@@ -58,6 +60,7 @@ struct Tap {
 impl Tap {
     /// Put the changed statements into `bytes`, record them, and answer how many of them go upstream.
     fn take(&self, bytes: &mut [u8]) -> usize {
+        self.requests.fetch_add(1, SeqCst);
         for (said, instead) in self
             .reworded
             .lock()
@@ -132,10 +135,12 @@ impl TcpForward {
         let accepted = Arc::new(AtomicUsize::new(0));
         let counted = accepted.clone();
         let sent = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::new(AtomicUsize::new(0));
         let most = Arc::new(AtomicUsize::new(usize::MAX));
         let reworded = Arc::new(Mutex::new(Vec::new()));
         let tap = Tap {
             sent: sent.clone(),
+            requests: requests.clone(),
             most: most.clone(),
             reworded: reworded.clone(),
         };
@@ -169,6 +174,7 @@ impl TcpForward {
             stop,
             accepted,
             sent,
+            requests,
             most,
             answers,
             reworded,
@@ -193,6 +199,11 @@ impl TcpForward {
     /// The bytes sent upstream so far.
     pub fn sent_bytes(&self) -> usize {
         self.sent.lock().expect("sent bytes").len()
+    }
+
+    /// The pieces clients sent upstream so far, one for each short request.
+    pub fn requests(&self) -> usize {
+        self.requests.load(SeqCst)
     }
 
     /// Relay without a limit over all connections again.

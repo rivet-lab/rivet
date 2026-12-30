@@ -6,7 +6,7 @@ use crate::sql::TableName;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::config::capability::{Capability, KeysetFanOut};
+use crate::config::capability::Capability;
 use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::sql::dialect::{SqlEngine, default_batch_rows};
@@ -256,7 +256,7 @@ pub fn build_plan_on(
     let bounded = |q: String| bound_query(config, export, q);
     let query_template = written
         .filter(|w| *w != resolved)
-        .map(&bounded)
+        .map(bounded)
         .transpose()?;
     let catalog_query =
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
@@ -380,7 +380,9 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
             key_rest: Vec::new(),
         });
     }
-    if source_type.keyset_fan_out() == KeysetFanOut::IdRanges
+    if source_type
+        .refusal(Capability::Mode(ExportMode::Chunked))
+        .is_some()
         && crate::config::parallel_fans_out(export.parallel)
     {
         log::warn!(target: "rivet::plan::build",

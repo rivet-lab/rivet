@@ -65,7 +65,8 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 1000 -> 996 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
 // 996 -> 992 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 992 -> 991 (2026-12-26): the cells of the removed batch memory policies are gone.
-const CREATE_TABLE_PIN: usize = 990; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 990 -> 989 (2026-12-29): the oracle reads MongoDB documents by pymongo and spells no table for them.
+const CREATE_TABLE_PIN: usize = 988; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -79,8 +80,8 @@ const CREATE_TABLE_PIN: usize = 990; // ratchet-pin: statement-create-table (rev
 // 1458 -> 1455 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
 // 1455 -> 1448 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 1448 -> 1447 (2026-12-26): the cells of the removed batch memory policies are gone.
-// 1446 -> 1442 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
-const INSERT_PIN: usize = 1442; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1445 -> 1441 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
+const INSERT_PIN: usize = 1441; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -95,8 +96,8 @@ const INSERT_PIN: usize = 1442; // ratchet-pin: statement-insert (review 2027-02
 // 793 -> 791 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
 // 791 -> 785 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 785 -> 784 (2026-12-26): the cells of the removed batch memory policies are gone.
-// 783 -> 781 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
-const DROP_PIN: usize = 781; // ratchet-pin: statement-drop (review 2027-02-01)
+// 782 -> 780 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
+const DROP_PIN: usize = 780; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

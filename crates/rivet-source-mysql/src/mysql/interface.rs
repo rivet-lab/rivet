@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{Config, ExportConfig, MongoConfig, SourceConfig, SourceType, TlsConfig};
+use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mysql::cdc;
 use crate::mysql::cdc::session::MYSQL_CDC_HINT;
@@ -18,8 +18,8 @@ use crate::source::cdc::{
     resumes_from, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, KeyRange, NoKeyTypes, RecordedKeyTypes,
-    UnresolvedCapture, no_key_ranges,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
+    UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
@@ -56,12 +56,12 @@ impl EngineInterface for MysqlEngine {
 
     fn resolve_column_grants(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
+        let SourceLink { url, tls, .. } = source;
         cdc::account_grants::resolve_grants(url, tls, tables, declared)
     }
 
@@ -71,13 +71,13 @@ impl EngineInterface for MysqlEngine {
 
     fn refuse_unmet_cdc_prerequisites(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
         drain: DrainMode,
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
+        let SourceLink { url, tls, .. } = source;
         crate::mysql::cdc_server::refuse_unmet_prerequisites(
             url,
             tls,
@@ -89,17 +89,26 @@ impl EngineInterface for MysqlEngine {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mysql, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::MysqlChangeStream::pin_checkpoint_at_current(anchor.url, ckpt, anchor.tls)
+            cdc::MysqlChangeStream::pin_checkpoint_at_current(
+                anchor.source.url,
+                ckpt,
+                anchor.source.tls,
+            )
         })
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
             match resumes_from(SourceType::Mysql, ckpt, at.prior)? {
-                Some(pos) => {
-                    cdc::MysqlChangeStream::refuse_a_lost_position(at.url, at.tls, &pos, ckpt)
+                Some(pos) => cdc::MysqlChangeStream::refuse_a_lost_position(
+                    at.source.url,
+                    at.source.tls,
+                    &pos,
+                    ckpt,
+                ),
+                None => {
+                    crate::mysql::cdc_server::refuse_an_unknown_start(at.source.url, at.source.tls)
                 }
-                None => crate::mysql::cdc_server::refuse_an_unknown_start(at.url, at.tls),
             }
         })
     }
@@ -114,7 +123,12 @@ impl EngineInterface for MysqlEngine {
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
         at.checkpoint.map_or(Ok(()), |ckpt| {
-            cdc::MysqlChangeStream::refuse_a_removed_capture(at.url, at.tls, ckpt, at.tables)
+            cdc::MysqlChangeStream::refuse_a_removed_capture(
+                at.source.url,
+                at.source.tls,
+                ckpt,
+                at.tables,
+            )
         })
     }
 
@@ -124,10 +138,11 @@ impl EngineInterface for MysqlEngine {
 
     fn open_change_stream(
         &self,
-        url: &str,
+        source: SourceLink<'_>,
         cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        let url = source.url;
         let opts = &cfg.opts;
         if let Some(p) = cfg.checkpoint.as_deref() {
             let pos = Position::load(std::path::Path::new(p))?;
@@ -158,12 +173,12 @@ impl EngineInterface for MysqlEngine {
 
     fn cdc_baseline_reads(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         _export: &str,
         tables: &[String],
         _capture_instance: Option<&str>,
     ) -> Result<HashMap<String, String>> {
+        let SourceLink { url, tls, .. } = source;
         crate::mysql::cdc_names::baseline_reads(url, tls, tables)
     }
 
@@ -189,17 +204,6 @@ impl EngineInterface for MysqlEngine {
         _collection: &str,
     ) -> Result<Option<String>> {
         Ok(None)
-    }
-
-    fn split_key_ranges(
-        &self,
-        _url: &str,
-        _source: &SourceConfig,
-        _collection: &str,
-        _incarnation: Option<&str>,
-        _parallel: usize,
-    ) -> Result<Vec<Box<dyn KeyRange>>> {
-        Err(no_key_ranges(SourceType::Mysql))
     }
 
     fn open_export_probe<'a>(&self, source: ProbedSource<'a>) -> Result<Box<dyn ExportProbe + 'a>> {

@@ -85,10 +85,8 @@ define_batch_runner! {
     ChunkedParallelCheckpoint => "chunked_parallel_checkpoint";
     /// Keyset (seek) pages, one after another.
     KeysetSequential => "keyset_sequential";
-    /// Keyset pages across `parallel` key-range workers on a SQL engine.
+    /// Keyset pages across `parallel` key-range workers.
     KeysetParallel => "keyset_parallel";
-    /// Keyset pages across `parallel` `_id`-range workers on MongoDB.
-    MongoParallel => "mongo_parallel";
 }
 
 impl BatchRunner {
@@ -101,8 +99,7 @@ impl BatchRunner {
             | BatchRunner::KeysetSequential => true,
             BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::KeysetParallel
-            | BatchRunner::MongoParallel => false,
+            | BatchRunner::KeysetParallel => false,
         }
     }
 }

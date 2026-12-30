@@ -13,6 +13,7 @@ pub(crate) mod partition_guard;
 pub(crate) mod sink {
     pub(crate) use crate::source::cdc::identity::table_matches;
 }
+pub(crate) mod row_log;
 pub(crate) mod spill;
 pub(crate) mod tx_buffer;
 pub(crate) mod value;
@@ -448,6 +449,9 @@ pub trait ChangeStream {
 
     /// Which engine this stream speaks — required, never defaulted.
     fn engine(&self) -> SourceType;
+
+    /// The connection a stream read to its end leaves for the next question of the run; `None` for one nothing else can be asked on.
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>>;
 }
 
 /// A stream that waits for more log, asked outside a transaction and with nothing left to hand out.
@@ -641,6 +645,8 @@ pub struct CdcOpts {
     pub capture_instance: Option<String>,
     /// Whether a MongoDB document is written as canonical Extended JSON.
     pub canonical_json: bool,
+    /// Whether a MongoDB document is read back from its text and compared.
+    pub verify_json: bool,
     /// The `table:` values the CONFIG asked for.
     pub configured_tables: Vec<String>,
     /// The MongoDB collections a keyed `load:` merges by `_id`.
@@ -663,6 +669,7 @@ impl CdcOpts {
             publication: None,
             capture_instance: None,
             canonical_json: false,
+            verify_json: false,
             configured_tables: tables,
             keyed_tables: Vec::new(),
             resolved_grants: None,
@@ -919,6 +926,7 @@ fn own_spill_dir(
 pub fn create_change_stream(
     engine: &dyn crate::source::engine_interface::EngineInterface,
     cfg: &CdcConfig,
+    kept: &dyn crate::source::engine_interface::KeptConnections,
     peek: PeekBound,
 ) -> Result<Box<dyn ChangeStream>> {
     let url = cfg.url.expose();
@@ -942,7 +950,9 @@ pub fn create_change_stream(
             ),
         ));
     }
-    engine.open_change_stream(url, cfg, peek)
+    let tls = cfg.tls.as_ref();
+    let source = crate::source::engine_interface::SourceLink { url, tls, kept };
+    engine.open_change_stream(source, cfg, peek)
 }
 
 /// Asserts a CDC open against a refused loopback port leads with the port, not the setup hint.
@@ -1928,6 +1938,10 @@ mod mod_decisions {
                 SourceType::Mongo
             }
 
+            fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+                None
+            }
+
             fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
                 Ok(RowImage::Whole)
             }
@@ -2344,6 +2358,7 @@ mod engine_identity {
         let got = create_change_stream(
             &ReadsNothing(crate::types::UnreadTypes(engine)),
             &cfg,
+            &crate::source::engine_interface::NothingKept,
             PeekBound::Unbounded,
         );
         let err = got.err().expect("the test engine opens nothing");
@@ -2426,6 +2441,10 @@ mod tests {
         impl ChangeStream for Fake {
             fn engine(&self) -> SourceType {
                 SourceType::Postgres
+            }
+
+            fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+                None
             }
 
             fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
@@ -2770,6 +2789,10 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
+
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
         }
@@ -2845,6 +2868,10 @@ mod tests {
     impl cdc::ChangeStream for Acked {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
+        }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
         }
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
@@ -3004,6 +3031,10 @@ mod tests {
             crate::config::SourceType::Mysql
         }
 
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
+
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
         }
@@ -3045,6 +3076,10 @@ mod tests {
     impl cdc::ChangeStream for Imaged {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Mysql
+        }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
         }
 
         fn row_image(&mut self, _tables: &[String]) -> Result<cdc::RowImage> {
@@ -3425,6 +3460,10 @@ mod tests {
     impl cdc::ChangeStream for Forbidden {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
+        }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
         }
 
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {

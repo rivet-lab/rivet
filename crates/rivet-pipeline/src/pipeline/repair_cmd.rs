@@ -230,17 +230,14 @@ pub fn execute_repair(
     let mut repaired: Vec<(i64, Vec<ManifestPart>)> = Vec::new();
 
     for a in &repair_plan.actions {
-        let (start, end) = match (a.start_key.parse::<i64>(), a.end_key.parse::<i64>()) {
-            (Ok(s), Ok(e)) => (s, e),
-            _ => {
-                results.push((
-                    a.clone(),
-                    RepairOutcome::Skipped {
-                        reason: format!("unparseable chunk keys [{}..{}]", a.start_key, a.end_key),
-                    },
-                ));
-                continue;
-            }
+        let (Ok(start), Ok(end)) = (a.start_key.parse::<i64>(), a.end_key.parse::<i64>()) else {
+            results.push((
+                a.clone(),
+                RepairOutcome::Skipped {
+                    reason: format!("unparseable chunk keys [{}..{}]", a.start_key, a.end_key),
+                },
+            ));
+            continue;
         };
 
         let rows_before = summary.total_rows;

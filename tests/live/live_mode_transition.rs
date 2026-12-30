@@ -245,7 +245,7 @@ fn keyset_checkpoint_then_incremental_same_key(e: SqlEngine) {
 fn parallel_keyset_then_incremental_same_key(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Mongo => {
-            mongo_switch_to_resume(kind, Some("page_size: 4"), true, Expect::FullPass)
+            mongo_switch_to_resume(kind, Some("page_size: 4"), true, Expect::Continues)
         }
         LiveSource::Sql(e) => transition(e, PARALLEL_KEYSET, INCREMENTAL_ID, Expect::Continues),
     }
@@ -1316,7 +1316,7 @@ pub(crate) fn delivered_ids(engine: SqlEngine, out: &Path) -> Vec<i64> {
         let ids = ids.as_any().downcast_ref::<Int64Array>().unwrap();
         v.extend((0..ids.len()).map(|i| ids.value(i)));
     }
-    v.sort();
+    v.sort_unstable();
     v
 }
 
@@ -1446,7 +1446,7 @@ fn stream_query_repoint(engine: SqlEngine) {
     assert_eq!(ids(other_out.path()), (1..=10).collect::<Vec<_>>());
 }
 
-/// MongoDB's parallel reader stores no position: repointed at another collection, the same export reads it whole.
+/// MongoDB parallel pages without `resume`: repointed at another collection, the same export reads it whole.
 fn mongo_parallel_repoint(kind: SourceType) {
     let _mongo = needs::<Mongo>();
     let (m, db) = mongo_database("mt_parallel");
@@ -1644,7 +1644,7 @@ fn delivered_spent(engine: SqlEngine, out: &Path) -> Vec<(i64, i64)> {
         };
         rows.extend(ints("id").into_iter().zip(ints("time_spent")));
     }
-    rows.sort();
+    rows.sort_unstable();
     rows
 }
 

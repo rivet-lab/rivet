@@ -356,6 +356,7 @@ impl Rig {
             dest_prefix_unslashed: self.dest_prefix_unslashed,
             dest_stdout: self.dest_stdout,
             census_key: self.census_key.clone(),
+            documents_were: self.documents_were.clone(),
             bin: self.bin.clone(),
             open_files: self.open_files,
             under: self.under.clone(),

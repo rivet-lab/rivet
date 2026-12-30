@@ -193,7 +193,7 @@ fn run_stamp_head(run_id: &str, export_name: &str) -> String {
     }
 }
 
-/// The run-unique stamp of a single-runner or Mongo-parallel part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
+/// The run-unique stamp of a single-runner part name, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>_<nonce>`.
 pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
     use rand::RngExt;
     format!(
@@ -203,7 +203,7 @@ pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
     )
 }
 
-/// What every part file name a single-runner or Mongo-parallel run wrote starts with: `<export>_<stamp head>_`.
+/// What every part file name a single-runner run wrote starts with: `<export>_<stamp head>_`.
 pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
     format!("{export_name}_{}_", run_stamp_head(run_id, export_name))
 }
@@ -213,7 +213,7 @@ impl RunSummary {
     pub(crate) fn error_class(&self) -> Option<&'static str> {
         let said = self.error_message.as_deref();
         self.connect_class
-            .or_else(|| said.and_then(crate::pipeline::job::classify_error_message))
+            .or_else(|| said.and_then(crate::pipeline::job::error_class::classify_error_message))
     }
 
     /// Record the key a keyset run starts after, and whether that is the table's first page.

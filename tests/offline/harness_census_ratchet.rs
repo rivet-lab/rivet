@@ -18,8 +18,9 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 188 -> 187 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the typed runner list of its live cells and the MongoDB branch of the two-run keyset row are gone, the engines of one row's gaps are a list.
 // 187 -> 186 (2026-12-24): the CDC differential names the engines of its liveness probe once.
 // 185 -> 183 (2026-12-25): the hand cdc-axis ledger and its sweep script are deleted; the generated cells take the engines from the product.
-// 180 -> 175 (2026-12-28): the performance matrix takes its engines from SOURCE_ENGINES.
-const ENGINE_LIST_CEILING: u64 = 175; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 180 -> 178 (2026-12-29): MongoDB left the hand lists of the runner that is gone.
+// 178 -> 173 (2026-12-28): the performance matrix takes its engines from SOURCE_ENGINES.
+const ENGINE_LIST_CEILING: u64 = 173; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 // 14 -> 13 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.

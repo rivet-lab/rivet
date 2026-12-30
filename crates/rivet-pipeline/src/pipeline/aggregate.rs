@@ -626,8 +626,8 @@ pub(super) fn collect_child_entries(
             if let Some((run_id, mode)) = report.and_then(|r| r.run.as_ref())
                 && entry.run_id.is_empty()
             {
-                entry.run_id = run_id.clone();
-                entry.mode = mode.clone();
+                entry.run_id.clone_from(run_id);
+                entry.mode.clone_from(mode);
             }
             with_snapshot_legs(entry, report.map_or(&[][..], |r| r.legs.as_slice()))
         })

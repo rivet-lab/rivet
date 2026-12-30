@@ -278,32 +278,6 @@ pub(super) fn refuse_unholdable_temporals(
     )
 }
 
-/// A Parquet file's footer metadata.
-pub(super) fn parquet_footer(file: &[u8]) -> Result<parquet::file::metadata::ParquetMetaData> {
-    use parquet::file::metadata::{FooterTail, ParquetMetaDataReader};
-    const TAIL: usize = 8;
-    let tail = file.last_chunk::<TAIL>().ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
-            "too short to be a Parquet file",
-        )
-    })?;
-    let len = FooterTail::try_new(tail)
-        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?
-        .metadata_length();
-    let footer = file
-        .len()
-        .checked_sub(TAIL + len)
-        .and_then(|start| file.get(start..file.len() - TAIL))
-        .ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
-                "the Parquet footer is longer than the file",
-            )
-        })?;
-    ParquetMetaDataReader::decode_metadata(footer).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
-}
-
 /// The row count a Parquet footer declares.
 fn footer_rows(meta: &parquet::file::metadata::ParquetMetaData) -> Result<u64> {
     u64::try_from(meta.file_metadata().num_rows())
@@ -315,7 +289,7 @@ fn footer_rows(meta: &parquet::file::metadata::ParquetMetaData) -> Result<u64> {
 mod tests {
     use crate::clickhouse::ddl::{alter_add_columns_sql, columns_ddl};
     use crate::clickhouse::parts::{
-        PartRead, PartRole, checked_parts, footer_rows, parquet_footer, pull_source, pullable,
+        PartRead, PartRole, checked_parts, footer_rows, pull_source, pullable,
         refuse_unholdable_temporals,
     };
     use crate::clickhouse::test_support::{part, spec};
@@ -336,6 +310,14 @@ mod tests {
     ) -> Result<Vec<u64>> {
         let parts = checked_parts(store, uris, role)?;
         Ok(parts.iter().map(|p| p.rows).collect())
+    }
+
+    /// The footer of a Parquet file held in memory.
+    fn parquet_footer(file: &[u8]) -> parquet::file::metadata::ParquetMetaData {
+        let file = bytes::Bytes::copy_from_slice(file);
+        parquet::file::metadata::ParquetMetaDataReader::new()
+            .parse_and_finish(&file)
+            .unwrap()
     }
 
     /// A column whose earlier rows hold a known value is declared with it, and a part without the column leaves it to the table; once the source has the column no more, such a part gets NULL.
@@ -681,7 +663,7 @@ mod tests {
                 parquet::arrow::ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
             w.write(&batch).unwrap();
             w.close().unwrap();
-            parquet_footer(&buf).unwrap()
+            parquet_footer(&buf)
         };
         for ok in [DATETIME64_MIN_SECS, 0, DATETIME64_MAX_SECS] {
             assert!(
@@ -713,7 +695,7 @@ mod tests {
                 parquet::arrow::ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
             w.write(&batch).unwrap();
             w.close().unwrap();
-            parquet_footer(&buf).unwrap()
+            parquet_footer(&buf)
         };
         let (lo, hi) = (-25_567, 120_529);
         for ok in [lo, 0, hi] {
@@ -771,7 +753,7 @@ mod tests {
                 w.flush().unwrap();
             }
             w.close().unwrap();
-            parquet_footer(&buf).unwrap()
+            parquet_footer(&buf)
         };
         let late = Some(DATETIME64_MAX_SECS + 1);
         let hidden = part(&[vec![None], vec![late]], EnabledStatistics::Chunk);
@@ -811,11 +793,7 @@ mod tests {
         w.write(&batch).unwrap();
         w.write(&batch).unwrap();
         w.close().unwrap();
-        assert_eq!(footer_rows(&parquet_footer(&buf).unwrap()).unwrap(), 6);
-        assert!(
-            parquet_footer(&buf[..4]).is_err(),
-            "a truncated file is refused"
-        );
+        assert_eq!(footer_rows(&parquet_footer(&buf)).unwrap(), 6);
     }
 
     #[test]

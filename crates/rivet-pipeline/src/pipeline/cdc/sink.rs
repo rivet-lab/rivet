@@ -309,7 +309,7 @@ impl RolloverPolicy {
 }
 
 /// The most memory an open part's writer may hold before its rows go to the part's temp file.
-const WRITER_MEMORY: usize = 64 << 20;
+const WRITER_MEMORY: usize = crate::config::ParquetConfig::OPEN_GROUP_MB << 20;
 
 /// A part whose rows go to its temp file as they arrive; it reaches the destination only in a roll.
 struct OpenPart {
@@ -1686,6 +1686,24 @@ mod partition_budget_tests {
         assert_eq!(format!("{other:#}"), "invalid digit found in string");
     }
 
+    /// Small slices of changes share one row group: the part's writer lets go only past its memory limit.
+    #[test]
+    fn small_slices_of_changes_stay_in_one_row_group() {
+        use arrow::array::{ArrayRef, Int64Array};
+        let ids: ArrayRef = std::sync::Arc::new(Int64Array::from(vec![1, 2, 3]));
+        let rows = arrow::record_batch::RecordBatch::try_from_iter([("id", ids)]).unwrap();
+        let mut part =
+            sink::OpenPart::create(&rows.schema(), crate::config::FormatType::Parquet).unwrap();
+        for _ in 0..3 {
+            part.write(&rows, &[]).unwrap();
+        }
+        let file = part.close(None).unwrap().tmp.reopen().unwrap();
+        let read =
+            parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+        let groups = read.metadata().row_groups().iter();
+        assert_eq!(groups.map(|g| g.num_rows()).collect::<Vec<_>>(), [9]);
+    }
+
     #[test]
     fn each_part_checksum_is_read_from_its_own_source_column_past_the_meta_columns() {
         use crate::source::value_checksum::array_checksum;
@@ -1869,6 +1887,10 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
+
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
         }
@@ -1917,6 +1939,10 @@ mod tests {
     impl ChangeStream for FrontierStream {
         fn engine(&self) -> SourceType {
             SourceType::Mssql
+        }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
         }
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
@@ -2152,6 +2178,10 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
+
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
         }
@@ -2252,6 +2282,10 @@ mod tests {
         impl ChangeStream for FailAfter {
             fn engine(&self) -> SourceType {
                 SourceType::Postgres
+            }
+
+            fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+                None
             }
 
             fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
@@ -5813,6 +5847,10 @@ mod tests {
         fn engine(&self) -> SourceType {
             SourceType::Postgres
         }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
         }
@@ -6043,7 +6081,7 @@ mod tests {
         assert_eq!(result.is_err(), stop, "{result:?}");
         let lsn = |p: &Position| p.0.get("lsn").and_then(|v| v.as_str()).unwrap().to_string();
         let mut delivered: Vec<i64> = part_rows(dir.path()).into_iter().map(|r| r.1).collect();
-        delivered.sort();
+        delivered.sort_unstable();
         (
             source,
             delivered,

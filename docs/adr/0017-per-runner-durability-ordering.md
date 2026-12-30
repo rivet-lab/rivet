@@ -17,9 +17,8 @@ journal event) on the destination + state-store boundary:
 - `pipeline::chunked::sequential_checkpoint::run_chunked_sequential_checkpoint` (Checkpoint, single thread)
 - `pipeline::chunked::parallel_checkpoint::run_chunked_parallel_checkpoint` (Checkpoint, worker pool)
 - `pipeline::keyset::run_keyset_parallel` (Keyset, worker pool — added 2026-07)
-- `pipeline::mongo_parallel::run_mongo_parallel` (Mongo, worker pool)
 
-All eight share `pipeline::commit::record_part` for the ordered tail
+All seven share `pipeline::commit::record_part` for the ordered tail
 (I2/M1 manifest + I7 file-log + counters + journal), introduced by
 the commit_part seam work. The cursor + progression writes that follow
 share `pipeline::run_store::RunStore` (ADR-0018).
@@ -48,13 +47,12 @@ each variant satisfies.
 | `sequential_checkpoint` | inline, per-chunk | inline, per-chunk | inline, per-chunk |
 | **`parallel_checkpoint`** | **per-chunk in worker (sync)** | **post-scope drain (`state=None`)** | **post-scope drain** |
 | **`keyset_parallel`** | **per-RANGE in worker (sync, txn)** | **post-scope drain (`state=None`)** | **post-scope drain** |
-| **`mongo_parallel`** | **post-scope drain** | **post-scope drain** | **post-scope drain** |
 
-The odd rows are `chunked_parallel`, `parallel_checkpoint`,
-`keyset_parallel` (feat/parallel-keyset), and `mongo_parallel` (whose
-main-thread drain calls `record_part(Some(state))` post-scope — the
-`chunked_parallel` shape; `src/pipeline/mongo_parallel.rs`). They are
-odd for **different** reasons.
+The odd rows are `chunked_parallel`, `parallel_checkpoint` and
+`keyset_parallel` (feat/parallel-keyset). They are odd for **different**
+reasons. MongoDB's parallel reader was an eighth runner of the
+`chunked_parallel` shape until 2026-12-29; it is `keyset_parallel` now
+(ADR-0042 step 6).
 
 ### `keyset_parallel` — per-RANGE worker-sync file_log (added 2026-07)
 

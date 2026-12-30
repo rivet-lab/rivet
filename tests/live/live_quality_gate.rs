@@ -263,7 +263,7 @@ fn declared_id_v(rig: &Rig) -> Vec<(i64, i64)> {
             rows.push((cell(&b, "id", i), cell(&b, "v", i)));
         }
     }
-    rows.sort();
+    rows.sort_unstable();
     rows
 }
 
@@ -409,7 +409,7 @@ fn assert_a_refused_run_keeps_refusing(engine: SqlEngine, tag: &str, shape: &[&s
         .filter(|r| !(baseline && incremental) || r.0 > ROWS)
         .collect();
     owed.extend(source.iter().copied().filter(|r| baseline && r.0 <= ROWS));
-    owed.sort();
+    owed.sort_unstable();
     let delivered = declared_id_v(&rig);
     runs.push("success".to_string());
     assert_eq!(

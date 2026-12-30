@@ -1325,10 +1325,11 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
             ));
         }
         let ckpt = d.path().join("cdc.ckpt");
-        rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+        let keyed = |t: &OracleTable, out: &Path| rig(t, &ckpt, out).census_key("ID");
+        keyed(&t, &d.path().join("anchor")).run_ok();
         put(&name, 1, 1);
         let out1 = d.path().join("out1");
-        let before = rig(&t, &ckpt, &out1).duckdb_oracle();
+        let before = keyed(&t, &out1).duckdb_oracle();
         run_and_assert_complete(&before, 1, what);
         let _guard = if ddl.is_empty() {
             drop(t);
@@ -1342,7 +1343,7 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
         let t = OracleTable::adopt(name.clone());
         for run in ["run 2", "run 3"] {
             let out = d.path().join(run);
-            let r = rig(&t, &ckpt, &out).run_args(&[]);
+            let r = keyed(&t, &out).run_args(&[]);
             let err = String::from_utf8_lossy(&r.stderr);
             assert_eq!(r.status.code(), Some(5), "{what}, {run}: {err}");
             assert!(
@@ -1813,6 +1814,7 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_read() {
     use rivet::source::cdc::{CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream};
+    use rivet::source::engine_interface::{NothingKept, SourceLink};
     use rivet_core::facade::test_stub::warn_log::{
         captured_warnings_mentioning, install_warn_capture,
     };
@@ -1832,8 +1834,7 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
     let mut opts = CdcOpts::of(SourceType::Oracle, vec![name.clone()]);
     let granted = engine
         .resolve_column_grants(
-            &url,
-            None,
+            SourceLink::alone(&url, None),
             std::slice::from_ref(&name),
             &Default::default(),
             None,
@@ -1848,7 +1849,8 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
         tls: None,
         opts,
     };
-    let mut stream = create_change_stream(engine, &cfg, PeekBound::Unbounded).unwrap();
+    let mut stream =
+        create_change_stream(engine, &cfg, &NothingKept, PeekBound::Unbounded).unwrap();
     assert_eq!(stream.retention_warnings(), Vec::<String>::new());
     let readable = stream.readable_columns(&name).expect("the resolved grants");
     assert_eq!(readable.columns, ["ID", "V"]);

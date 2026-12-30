@@ -131,7 +131,7 @@ fn batch_writers_obtain_destinations_only_through_the_frame() {
 ///
 /// `run_pool` prints "actual makespan X vs predicted Y" and uses the same
 /// window for the run aggregate. Closing the run-level harm bracket
-/// (`RunHarmBracket::close_and_warn` → `job::harm_snapshot`) OPENS a source
+/// (`RunHarmBracket::close_and_warn` → `job::harm::harm_snapshot`) OPENS a source
 /// connection and queries the server's counters, so stamping `finished_at`
 /// after it charges that round-trip to the schedule the model is grading
 /// (bughunt 2026-08-13). The stamp belongs immediately after the export loop
@@ -416,10 +416,11 @@ fn body_of(text: &str, from: usize) -> &str {
 
 /// Assert each `(what, needle)` appears in the body of BOTH job entry points.
 fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
-    let job_rs =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline/job.rs");
-    let text =
-        std::fs::read_to_string(&job_rs).expect("read crates/rivet-pipeline/src/pipeline/job.rs");
+    let pipeline = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-pipeline/src/pipeline");
+    let read = |file: &str| {
+        std::fs::read_to_string(pipeline.join(file)).unwrap_or_else(|e| panic!("read {file}: {e}"))
+    };
+    let (text, script) = (read("job.rs"), read("job/execute.rs"));
 
     let mut offenders = Vec::new();
     // Since the post-plan script was unified (arch-roast 2026-08-21), an entry
@@ -440,10 +441,15 @@ fn assert_both_job_entry_points_do(needles: &[(&str, &str)], harm: &str) {
         "pub(crate) fn run_export_job_with_chunk_source(",
         script_entry,
     ] {
+        let text = if entry == script_entry {
+            &script
+        } else {
+            &text
+        };
         let start = text
             .find(entry)
             .unwrap_or_else(|| panic!("entry point moved or was renamed: {entry}"));
-        let body = body_of(&text, start);
+        let body = body_of(text, start);
         // Guard the guard: a body that swallowed the test module would make every
         // assertion below vacuous, which is exactly how the first draft failed.
         assert!(

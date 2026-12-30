@@ -12,12 +12,12 @@ engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
   - id: keyset_parallel_fanout
-    what: "`chunk_by_key` with `parallel:` delivers every key exactly once and fans out to at least two range workers."
-    needs: [mode_chunked]
+    what: "`chunk_by_key` with `parallel:` (on MongoDB `page_size` with `parallel:`) delivers every key exactly once over several key ranges on at most two connections more than its workers."
     postgres: { test: keyset_parallel_fanout_postgres }
     mysql: { test: keyset_parallel_fanout_mysql }
     mssql: { test: keyset_parallel_fanout_mssql }
     oracle: { test: keyset_parallel_fanout_oracle }
+    mongo: { test: keyset_parallel_fanout_mongo }
 
   - id: snapshot_full
     what: "`mode: full` run twice into one prefix: the second run adds its own files beside the first's, both hold every key and the manifest copies sum both runs."
@@ -143,6 +143,14 @@ scenarios:
     mssql: { test: wide_rows_after_narrow_ones_mssql }
     oracle: { test: wide_rows_after_narrow_ones_oracle }
     mongo: { test: wide_rows_after_narrow_ones_mongo }
+
+  - id: row_group_ends_at_the_writer_memory
+    what: "3,000 rows of 4,000 distinct bytes under `target_row_group_mb: 1` are written in row groups of under 3 MB, and every row arrives; a row count alone put 4 MB and more in a group"
+    postgres: { test: row_group_ends_at_the_writer_memory_postgres }
+    mysql: { test: row_group_ends_at_the_writer_memory_mysql }
+    mssql: { test: row_group_ends_at_the_writer_memory_mssql }
+    oracle: { test: row_group_ends_at_the_writer_memory_oracle }
+    mongo: { test: row_group_ends_at_the_writer_memory_mongo }
 
   - id: cross_db_parity
     what: "one seed exports to the same rows from every SQL engine, in `mode: full` and `mode: chunked`; an empty table writes no part."

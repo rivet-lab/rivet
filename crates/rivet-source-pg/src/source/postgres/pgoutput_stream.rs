@@ -6,7 +6,7 @@ use crate::source::postgres::column_grants;
 use crate::source::postgres::retyped;
 use crate::source::postgres::table_names::TableNames;
 use postgres::types::Type;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,6 +17,7 @@ use crate::config::TlsConfig;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
 use crate::source::postgres::cdc::PgChangeStream;
+use crate::source::postgres::cdc::peek::{Peek, Step, take_rows};
 use crate::source::postgres::cdc::routing::{is_a_foreign_twin, truncate_refusal_message};
 use crate::source::postgres::cdc::slot::{SlotPlugin, slot_plugin_refusal};
 use crate::source::postgres::cdc::window::{
@@ -74,6 +75,36 @@ pub(crate) struct PgoutputReader {
     released: bool,
     skipped: SkippedPublication,
     retyped: retyped::Retyped,
+    peek: Option<BinaryPeek>,
+}
+
+/// A peek of a `pgoutput` slot in hand.
+struct BinaryPeek {
+    peek: Peek<Message>,
+    /// The end of the log the peek is sure to have reached; only an unbounded drain asks.
+    horizon: Option<String>,
+    /// The relation messages in force after the rows decoded so far, as they came: each portion opens with them.
+    relations: BTreeMap<u32, (String, Vec<u8>)>,
+}
+
+impl BinaryPeek {
+    /// The next portion of the peek behind the relations its rows stand under.
+    fn next_batch(&mut self) -> Result<Vec<(String, Message)>> {
+        let mut batch = self
+            .relations
+            .values()
+            .map(|(lsn, raw)| Ok((lsn.clone(), decode(raw)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let relations = &mut self.relations;
+        batch.extend(self.peek.next_rows(|lsn, raw| {
+            let msg = decode(raw)?;
+            if let Message::Relation { relation_id, .. } = &msg {
+                relations.insert(*relation_id, (lsn.to_string(), raw.to_vec()));
+            }
+            Ok(msg)
+        })?);
+        Ok(batch)
+    }
 }
 
 /// Set by the server's warning that it left rows out because the publication did not exist when they were written (PostgreSQL 18).
@@ -263,6 +294,7 @@ pub(crate) fn wire_of(
                 released: false,
                 skipped,
                 retyped: retyped::Retyped::default(),
+                peek: None,
             })))
         }
         other @ SlotPlugin::Other(_) => crate::rivet_bail!(
@@ -308,12 +340,6 @@ fn relation_types(batch: &[(String, Message)]) -> impl Iterator<Item = u32> {
     })
 }
 
-/// What one message asks of the drain.
-enum Step {
-    Next,
-    Stop,
-}
-
 impl PgoutputReader {
     /// Read the columns of `declared` as the server's own text.
     pub(crate) fn declare_text(&mut self, declared: crate::source::cdc::DeclaredText) {
@@ -322,25 +348,40 @@ impl PgoutputReader {
 }
 
 impl PgChangeStream {
-    /// Peek one bounded batch of a `pgoutput` slot into `held` without consuming it.
+    /// Take committed changes of a `pgoutput` slot into `held`, a portion of one bounded peek at a time and without consuming it.
     pub(crate) fn fill_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<()> {
-        let horizon: Option<String> = if self.window.bound.is_none() {
-            self.client.query_typed_one(HORIZON_SQL, &[]).pg()?.get(0)
-        } else {
-            None
+        let mut held = match reader.peek.take() {
+            Some(held) => held,
+            None => self.peek_pgoutput(reader)?,
         };
-        let mut batch = self.peek_pgoutput(reader)?;
-        self.refuse_grants_moved()?;
-        if self.window.bound.is_none() {
-            let at = SlotRef {
-                slot: &self.slot.name,
-                publication: &reader.publication,
-                tables: &self.scope.tables,
-                export_args: None,
-            };
-            publication::refuse_a_table_that_left(&mut self.client, at, &reader.published)?;
+        while !held.peek.is_over() {
+            if held.peek.portion.is_empty() {
+                let rows = self.decode_portion(reader, &mut held)?;
+                held.peek.refill(rows)?;
+            }
+            while let Some(next) = held.peek.portion.pop_front() {
+                match self.take_message(&mut reader.assembler, next, &mut held.peek)? {
+                    Step::Next => {}
+                    Step::HandOut => break,
+                    Step::Stop => return Ok(()),
+                }
+            }
+            if !self.held.is_empty() && !held.peek.is_over() {
+                reader.peek = Some(held);
+                return Ok(());
+            }
         }
-        let full = i32::try_from(batch.len()).map_or(true, |n| n >= self.slot.batch_limit);
+        self.finish_peek(reader, held);
+        Ok(())
+    }
+
+    /// The next portion of a peek, its cells under the types their columns have now and with the server's text where only the server can print them.
+    fn decode_portion(
+        &mut self,
+        reader: &mut PgoutputReader,
+        held: &mut BinaryPeek,
+    ) -> Result<Vec<(String, Message)>> {
+        let mut batch = held.next_batch()?;
         let assembler = &reader.assembler;
         reader.retyped.bring_up(
             &mut self.client,
@@ -353,37 +394,38 @@ impl PgChangeStream {
         types.learn(&mut self.client, relation_types(&batch))?;
         let cells = types.cells_for_the_server(&batch);
         types.render(&mut self.client, cells)?;
-        reader.assembler.reopen();
-        let before = self.window.frontier;
-        let mut rest = batch.into_iter();
-        while let Some(next) = rest.next() {
-            if let Step::Stop = self.take_message(&mut reader.assembler, next, &mut rest, before)? {
-                return Ok(());
-            }
-        }
-        if self.window.frontier != before {
-            reader.released = false;
-        }
-        if !full && !reader.released && horizon.is_some() {
-            self.window.frontier_text = horizon;
-            reader.released = true;
-        }
-        self.window.exhausted = true;
-        Ok(())
+        Ok(batch)
     }
 
-    /// The next batch, decoded; refused when the server left rows out of it.
-    fn peek_pgoutput(&mut self, reader: &PgoutputReader) -> Result<Vec<(String, Message)>> {
+    /// Every row of a peek was looked at: release the log's end when it showed nothing more, and end the drain unless the slot has moved since.
+    fn finish_peek(&mut self, reader: &mut PgoutputReader, held: BinaryPeek) {
+        if self.window.frontier != held.peek.before {
+            reader.released = false;
+        }
+        if !held.peek.full && !reader.released && held.horizon.is_some() {
+            self.window.frontier_text = held.horizon;
+            reader.released = true;
+        }
+        self.window.exhausted = !self.window.moved;
+    }
+
+    /// The next peek of the slot; refused when the server left rows out of it.
+    fn peek_pgoutput(&mut self, reader: &mut PgoutputReader) -> Result<BinaryPeek> {
+        let horizon: Option<String> = if self.window.bound.is_none() {
+            self.client.query_typed_one(HORIZON_SQL, &[]).pg()?.get(0)
+        } else {
+            None
+        };
         reader.skipped.take();
+        self.window.moved = false;
+        let (slot, dir) = (&self.slot, self.spill_dir.clone());
         let rows = read_pinned_text(&mut self.client, |c| {
-            c.query_typed(
-                PEEK_SQL,
-                &[
-                    (&self.slot.name, Type::NAME),
-                    (&self.slot.batch_limit, Type::INT4),
-                    (&reader.option, Type::TEXT),
-                ],
-            )
+            let params: [(&(dyn postgres::types::ToSql + Sync), Type); 3] = [
+                (&slot.name, Type::NAME),
+                (&slot.batch_limit, Type::INT4),
+                (&reader.option, Type::TEXT),
+            ];
+            take_rows(c.query_typed_raw(PEEK_SQL, params)?, dir, |r| r.get(1))
         })
         .map_err(|e| {
             if e.code() == Some(&SqlState::UNDEFINED_OBJECT) {
@@ -391,22 +433,34 @@ impl PgChangeStream {
             } else {
                 anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e)
             }
-        })?;
+        })??;
         if reader.skipped.take() {
             return Err(publication_gap(&self.slot.name, &reader.publication));
         }
-        rows.into_iter()
-            .map(|r| Ok((r.get(0), decode(r.get(1))?)))
-            .collect()
+        self.refuse_grants_moved()?;
+        if self.window.bound.is_none() {
+            let at = SlotRef {
+                slot: &self.slot.name,
+                publication: &reader.publication,
+                tables: &self.scope.tables,
+                export_args: None,
+            };
+            publication::refuse_a_table_that_left(&mut self.client, at, &reader.published)?;
+        }
+        reader.assembler.reopen();
+        Ok(BinaryPeek {
+            peek: Peek::of(rows, self.slot.batch_limit, self.window.frontier),
+            horizon,
+            relations: BTreeMap::new(),
+        })
     }
 
-    /// Feed one message, `rest` being what follows it: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
+    /// Feed one message of `peek`: a commit yields its transaction, a barrier or a commit past the bound ends the drain.
     fn take_message(
         &mut self,
         assembler: &mut Assembler,
         (lsn, msg): (String, Message),
-        rest: &mut impl Iterator<Item = (String, Message)>,
-        before: u64,
+        peek: &mut Peek<Message>,
     ) -> Result<Step> {
         if self
             .window
@@ -436,11 +490,11 @@ impl PgChangeStream {
             let Some((schema, table)) = ours else {
                 return Ok(Step::Next);
             };
-            let past = rest
-                .find(|(_, m)| matches!(m, Message::Commit { .. }))
-                .map_or(lsn, |(end, _)| end);
+            let past = peek
+                .commit_ahead(decode, |m| matches!(m, Message::Commit { .. }))?
+                .unwrap_or(lsn);
             let why = truncate_refusal_message(&self.slot.name, &past, schema, table);
-            self.stop_at_a_truncate(why, self.window.frontier != before)?;
+            self.stop_at_a_truncate(why, self.window.frontier != peek.before)?;
             return Ok(Step::Stop);
         }
         if let Message::Commit { end_lsn, .. } = &msg {
@@ -460,12 +514,7 @@ impl PgChangeStream {
             return Ok(Step::Next);
         };
         let commit_lsn = parse_lsn(&lsn).unwrap_or(0);
-        Ok(
-            match self.hand_out(commit_lsn, lsn, closed.head, closed.tail) {
-                true => Step::Stop,
-                false => Step::Next,
-            },
-        )
+        Ok(self.hand_out(commit_lsn, lsn, closed.head, closed.tail))
     }
 }
 
@@ -653,6 +702,149 @@ mod tests {
             self.admin
                 .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", self.db))
                 .ok();
+        }
+    }
+
+    /// The bytes of a BEGIN.
+    fn begin() -> Vec<u8> {
+        [b"B".as_slice(), &[0; 20]].concat()
+    }
+
+    /// The bytes of a COMMIT that ends at `end`.
+    fn commit(end: u64) -> Vec<u8> {
+        [b"C\0".as_slice(), &[0; 8], &end.to_be_bytes(), &[0; 8]].concat()
+    }
+
+    /// The bytes that describe `public.t (id bigint primary key)` as relation 1.
+    fn relation() -> Vec<u8> {
+        let id = [b"\x01id\0".as_slice(), &20u32.to_be_bytes(), &[0xff; 4]].concat();
+        [b"R\0\0\0\x01public\0t\0d\0\x01".as_slice(), &id].concat()
+    }
+
+    /// The bytes of an insert of `id` into relation 1.
+    fn insert(id: i64) -> Vec<u8> {
+        [
+            b"I\0\0\0\x01N\0\x01b\0\0\0\x08".as_slice(),
+            &id.to_be_bytes(),
+        ]
+        .concat()
+    }
+
+    /// A stream over `public.t` and its `pgoutput` reader with `rows` peeked, `limit` asked for, after the commit `before`.
+    fn peeked(
+        rows: Vec<(&str, Vec<u8>)>,
+        limit: i32,
+        before: u64,
+    ) -> (PgChangeStream, PgoutputReader) {
+        use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
+        let columns_now = Script {
+            statement: "SELECT a.attrelid, a.attname",
+            params: vec![Type::OID_ARRAY.oid()],
+            columns: [Type::OID, Type::TEXT, Type::OID, Type::INT4, Type::TEXT]
+                .map(|t| t.oid())
+                .to_vec(),
+            rows: Vec::new(),
+        };
+        let (url, _queries) = answering_server(Answer::Scripted(vec![columns_now]));
+        let mut stream =
+            cdc::stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        stream.scope.tables = vec!["public.t".into()];
+        stream.window.frontier = before;
+        stream.window.bound = Some(0x100);
+        let rows = rows.into_iter().map(|(lsn, raw)| (lsn.to_string(), raw));
+        let reader = PgoutputReader {
+            publication: "s".into(),
+            option: "\"s\"".into(),
+            published: Vec::new(),
+            assembler: Assembler::new(None),
+            released: false,
+            skipped: SkippedPublication::default(),
+            retyped: retyped::Retyped::default(),
+            peek: Some(BinaryPeek {
+                peek: cdc::peek_of(rows.collect(), limit, before),
+                horizon: Some("0/99".into()),
+                relations: BTreeMap::new(),
+            }),
+        };
+        (stream, reader)
+    }
+
+    /// The lines of one transaction that inserts 1 and ends at 0/10.
+    fn one_insert() -> Vec<(&'static str, Vec<u8>)> {
+        [begin(), relation(), insert(1), commit(0x10)]
+            .map(|raw| ("0/10", raw))
+            .to_vec()
+    }
+
+    /// Changes in hand are handed out before the next portion of the peek is read, and the peek goes on under the relations read before.
+    #[test]
+    fn a_binary_peek_is_read_on_only_after_its_changes_were_handed_out() {
+        let mut rows = one_insert();
+        rows.extend(vec![("0/20", begin()); crate::source::cdc::PORTION.0]);
+        rows.extend([("0/20", insert(2)), ("0/20", commit(0x20))]);
+        let (mut stream, mut reader) = peeked(rows, 10, 0);
+        for (id, end, more) in [(1, 0x10, true), (2, 0x20, false)] {
+            stream.fill_pgoutput(&mut reader).unwrap();
+            assert_eq!((stream.window.frontier, reader.peek.is_some()), (end, more));
+            let ev = stream.held.next(crate::source::cdc::spill::decode_event);
+            let ev = ev.expect("a held change").unwrap();
+            assert_eq!(
+                (ev.after, ev.committed),
+                (Some(vec![RivetValue::Int(id)]), true)
+            );
+            assert!(stream.held.is_empty());
+        }
+        assert!(stream.window.exhausted);
+    }
+
+    /// The end of the log is released once, by a peek that was not full; a commit handed out makes it due again.
+    #[test]
+    fn the_end_of_the_log_is_released_once_after_the_last_commit() {
+        for (limit, before, released, text, now) in [
+            (10, 0x10, false, Some("0/99"), true),
+            (10, 0x10, true, None, true),
+            (4, 0x10, false, None, false),
+            (10, 0, true, Some("0/99"), true),
+            (4, 0, true, Some("0/10"), false),
+        ] {
+            let (mut stream, mut reader) = peeked(one_insert(), limit, before);
+            reader.released = released;
+            stream.fill_pgoutput(&mut reader).unwrap();
+            assert_eq!(
+                (stream.window.frontier_text.as_deref(), reader.released),
+                (text, now),
+                "limit {limit}, before {before:#x}, released {released}"
+            );
+            assert!(stream.window.exhausted);
+        }
+        let (mut stream, mut reader) = peeked(one_insert(), 10, 0);
+        reader.peek.as_mut().unwrap().horizon = None;
+        stream.window.moved = true;
+        stream.fill_pgoutput(&mut reader).unwrap();
+        assert_eq!(stream.window.frontier_text.as_deref(), Some("0/10"));
+        assert!(
+            !reader.released && !stream.window.exhausted,
+            "the slot moved"
+        );
+    }
+
+    /// A TRUNCATE with nothing before it refuses at once; behind a commit it waits until that commit is handed out.
+    #[test]
+    fn a_binary_truncate_waits_only_for_the_commits_before_it() {
+        let truncate = b"T\0\0\0\x01\0\0\0\0\x01".to_vec();
+        for (before, waits) in [(0x10, false), (0, true)] {
+            let mut rows = one_insert();
+            rows.extend([
+                ("0/18", begin()),
+                ("0/18", truncate.clone()),
+                ("0/20", commit(0x20)),
+            ]);
+            let (mut stream, mut reader) = peeked(rows, 10, before);
+            let filled = stream.fill_pgoutput(&mut reader);
+            assert_eq!((filled.is_ok(), stream.window.exhausted), (waits, waits));
+            if let Err(why) = filled {
+                assert!(format!("{why:#}").contains("0/20"), "{why:#}");
+            }
         }
     }
 

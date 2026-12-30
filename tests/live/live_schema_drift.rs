@@ -491,7 +491,7 @@ fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
     }
 }
 
-/// The units of `apply --pool --split` over an unchanged table read no drift, keyset or range.
+/// The units of `apply --pool --split` over an unchanged table read no drift, keyset or range; before each split the large export is recorded as sixty times the small one, so it divides however slow the stand is.
 fn a_split_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
         unreachable!("the capability seam refuses chunked mode on {kind:?}")
@@ -505,7 +505,6 @@ fn a_split_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
             "chunk_size: 1",
             "parallel_safe: true",
             "on_schema_drift: fail",
-            "tuning: { batch_size: 1, throttle_ms: 400 }",
         ];
         let rig = e
             .staged(e.rig(&table), "chunked", &lines)
@@ -514,7 +513,13 @@ fn a_split_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
         let config = rig.config_path();
         let pool = |more: &[&str]| rig.apply_env(&config, &[&["--pool", "2"], more].concat(), &[]);
         assert!(pool(&[]).status.success(), "fixture: no unsplit run");
+        let db = StateDb::next_to_config(&config);
         an_unchanged_decimal_is_no_drift(e, &rig, 2, &|| {
+            for (name, ms) in [(rig.export_name(), 60_000), (small.as_str(), 1_000)] {
+                let sql =
+                    format!("UPDATE export_metrics SET duration_ms = {ms} WHERE export_name = $1");
+                assert!(db.execute(&sql, &[name]) > 0, "fixture: no run of {name}");
+            }
             let out = pool(&["--split"]);
             let said = String::from_utf8_lossy(&out.stderr);
             let unit = format!("{}#1", rig.export_name());
