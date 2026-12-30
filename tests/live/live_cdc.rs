@@ -3443,10 +3443,10 @@ fn roast_mysql_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
 }
 
 /// Rows of the spilled transaction in the two crash-mid-tail tests.
-const SPILL_CRASH_ROWS: i64 = 12;
+pub(crate) const SPILL_CRASH_ROWS: i64 = 12;
 
 /// Run 1 spills the transaction's tail and crashes at the first ack that follows a roll with parts; returns its stderr.
-fn crash_with_a_spilled_tail(rig: &Rig) -> String {
+pub(crate) fn crash_with_a_spilled_tail(rig: &Rig) -> String {
     let crashed = rig.run_with_envs(&[
         ("RIVET_CDC_MAX_TX_ROWS", "4"),
         ("RIVET_CDC_SPILL_DIR", "1"),
@@ -3466,7 +3466,7 @@ fn crash_with_a_spilled_tail(rig: &Rig) -> String {
 }
 
 /// The union of both runs' parts (`ids`, read by DuckDB) must hold the transaction exactly once.
-fn assert_spilled_transaction_whole_once(ids: &[i64]) {
+pub(crate) fn assert_spilled_transaction_whole_once(ids: &[i64]) {
     let got: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
     let want: std::collections::BTreeSet<i64> = (0..SPILL_CRASH_ROWS).collect();
     assert_eq!(
@@ -4546,7 +4546,12 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
 
     let rig = Rig::pg_cdc(&format!("public.{tbl}"), &slot)
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the stream delivers the rows it read before the TRUNCATE it refuses",
         )
         .source_url(cdc_db.url());
@@ -4597,7 +4602,12 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     c.execute(&format!("TRUNCATE {other}, {tbl}"), &[]).unwrap();
     let multi = Rig::pg_cdc(&format!("public.{tbl}"), &third_slot)
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the stream delivers the rows it read before the TRUNCATE it refuses",
         )
         .source_url(cdc_db.url());
@@ -6765,7 +6775,12 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
 fn pg_rig_refused_at_a_truncate(slot: &str, truncated: &str, kept: &str) -> Rig {
     Rig::pg_cdc(truncated, slot)
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the stream delivers the rows it read before the TRUNCATE it refuses",
         )
         .tables(&[truncated, kept])
@@ -8439,7 +8454,12 @@ fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it(
         .cdc_line("rollover: 1000")
         .cdc_line("rollover_memory_mb: 1")
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the mid-window roll commits table A's part before the final part fails",
         )
         .dest_path(out.clone());

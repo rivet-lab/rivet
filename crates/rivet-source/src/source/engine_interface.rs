@@ -247,6 +247,35 @@ impl RecordedKeyTypes for NoKeyTypes {
     }
 }
 
+/// The last position rivet confirmed on a stream's slot, kept beside the export's checkpoint and read where that file holds none.
+pub trait SlotPosition {
+    /// The position rivet confirmed last, `None` when none is recorded or the stream starts anew.
+    fn confirmed(&self) -> Result<Option<String>>;
+
+    /// Record `lsn`, asked before the slot is moved to it.
+    fn record(&self, lsn: &str) -> Result<()>;
+}
+
+impl<T: SlotPosition + ?Sized> SlotPosition for std::sync::Mutex<T> {
+    fn confirmed(&self) -> Result<Option<String>> {
+        self.lock().unwrap_or_else(|p| p.into_inner()).confirmed()
+    }
+
+    fn record(&self, lsn: &str) -> Result<()> {
+        self.lock().unwrap_or_else(|p| p.into_inner()).record(lsn)
+    }
+}
+
+/// The [`SlotPosition`] an open stream keeps for as long as it reads.
+#[derive(Clone)]
+pub struct KeptSlotPosition(pub std::sync::Arc<dyn SlotPosition + Send + Sync>);
+
+impl std::fmt::Debug for KeptSlotPosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeptSlotPosition")
+    }
+}
+
 /// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
 pub struct CdcAnchor<'a> {
     pub source: SourceLink<'a>,
@@ -257,6 +286,8 @@ pub struct CdcAnchor<'a> {
     pub tables: &'a [String],
     pub capture_instance: Option<&'a str>,
     pub checkpoint: Option<&'a Path>,
+    /// What rivet confirmed on the slot before; `None` when no state is kept.
+    pub position: Option<&'a dyn SlotPosition>,
     pub prior: PriorRun,
     /// See [`crate::source::cdc::CdcOpts::export_args`].
     pub export_args: Option<&'a str>,

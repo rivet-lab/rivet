@@ -1,3 +1,4 @@
+source cdc_slot_position.source *
 source chunk_run.source *
 source export_load_spec.source *
 source export_state.prefix *

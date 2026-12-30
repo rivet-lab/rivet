@@ -806,7 +806,7 @@
           "default": null
         },
         "checkpoint": {
-          "description": "Persist/resume the source log position to this file. Omit to tail from the\ncurrent position without checkpointing.",
+          "description": "Persist/resume the source log position to this file. Omit to tail from the\ncurrent position without checkpointing. PostgreSQL resumes from its slot\neither way; without the file the state DB holds the last position rivet\nconfirmed, and a slot another reader moved past it is refused.",
           "type": [
             "string",
             "null"

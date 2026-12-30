@@ -11,18 +11,21 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 ### Before you upgrade
 
 - **The way back needs the copy of the state.** The first command of this release moves the state database from v39 to
-  v42, and 0.34.0 refuses it afterwards. rivet writes a copy first (`.rivet_state.db.v39.<UTC>.bak`, or the PostgreSQL
+  v43, and 0.34.0 refuses it afterwards. rivet writes a copy first (`.rivet_state.db.v39.<UTC>.bak`, or the PostgreSQL
   schema `rivet_state_backup_v39`). The steps back are in
   [docs/reference/state.md](https://github.com/rivet-lab/rivet/blob/main/docs/reference/state.md#rolling-back-an-upgrade). End every run of the older release first,
   and do not change the source login, host name or export name in the same step as the upgrade.
 - **A PostgreSQL CDC slot that this release creates cannot be read by 0.34.0.** On PostgreSQL 14 and newer it uses
   `pgoutput` and a publication. Slots in use keep their plugin. The CDC account needs `CREATE` on the database and
   ownership of the tables, or the publication made once by their owner.
+- **Two PostgreSQL CDC configs must not share one slot.** A stream whose slot another reader moved is now refused (exit 5),
+  also without a `checkpoint:`. Give each config its own `slot:`. Machines that take turns on one slot need one state
+  database.
 - **CDC logins should get one more grant.** MySQL: `PROCESS`, and Oracle: `SELECT` on `sys.ecol$`; without it the stream
   stops when a column is added with a default. Oracle: `SELECT` on `v_$pdb_incarnation`; without it every run warns that
   it cannot see a rewound database. SQL Server, for a table with computed columns and a login that is not `db_owner`:
   `VIEW DEFINITION` on the table; without it the stream stops.
-- **CDC on MySQL, PostgreSQL and SQL Server puts large transactions on disk.** Leave room beside the checkpoint for up
+- **CDC on MySQL, PostgreSQL, SQL Server and Oracle puts large transactions on disk.** Leave room beside the checkpoint for up
   to two copies of the largest one, or set `RIVET_CDC_SPILL_DIR`; `RIVET_CDC_SPILL_DIR=0` keeps the old limits.
 - **A scheduled `rivet check` or `rivet doctor` can turn red over an export that `rivet run` or `rivet load` refused
   anyway.** Both now ask what the run asks, stored progress and warehouse settings included.
@@ -106,6 +109,30 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
   lands as `<SCHEMA>_<TABLE>` with upper-case columns, so an explicit `pk:` is `[ID]`, not `[id]`.
 
 ### Change data capture
+
+- **Two PostgreSQL CDC configs on one slot could each lose changes, exit 0.** A slot gives every change
+  to one reader. With a `checkpoint:` the stream whose changes the other had taken was refused; without
+  one nothing was compared, in every release with PostgreSQL CDC. `rivet init --mode cdc` for a whole
+  schema wrote such configs: run in two directories, or to stdout, it gave both the same slot and no
+  `checkpoint:`. **Now** rivet also records the last position it confirmed in the state database, and a
+  stream whose slot stands past it is refused with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) by `run`, `check`
+  and `doctor`. `rivet init` writes `checkpoint:` for a whole-schema stream too. **What to do:** give each
+  config its own `slot:`, and re-baseline a refused stream. If you moved the slot by hand, or accept the
+  loss, run `rivet state reset` for the export and it goes on from the slot. Machines that take turns on
+  one slot need one state database (`RIVET_STATE_URL`), or the one that waited is refused. A lost state
+  database cannot tell that changes are missing. The state schema moves to v43, so rivet 0.34.0 and
+  older no longer open the state; the copy the upgrade writes is described in docs/reference/state.md.
+
+- **CDC on Oracle held every change of a commit SCN, and so every change of a transaction, in memory.** One transaction
+  of 600,000 rows took 970 MB and one of 1,200,000 rows took 1,925 MB. **Now** the first 5,000 rows or 16 MiB stay in
+  memory and more goes to a file under `.rivet-spill` beside the checkpoint, as on MySQL and PostgreSQL: 73 and 75 MB,
+  with the same files and in the same order. A transaction is still one part, and the position moves after the part and
+  its manifest, as before. A large transaction takes about 4% longer. **Behaviour change:** `RIVET_CDC_SPILL_DIR` unset
+  or empty now spills on Oracle, and a directory named there is used (Oracle ignored the variable), so a transaction past
+  `RIVET_CDC_MAX_TX_ROWS` or `RIVET_CDC_MAX_TX_BYTES` is delivered instead of refused; `RIVET_CDC_SPILL_DIR=0` restores
+  the refusal. **What to do:** leave free disk beside the checkpoint for the largest transaction, or point
+  `RIVET_CDC_SPILL_DIR` at a directory with room; if the directory cannot be used, rivet warns and keeps the changes in
+  memory.
 
 - **Oracle CDC asked LogMiner three questions for every column of every change.** On a wide table
   nearly all of the capture time went there (0.34.0 does this too). **Now** rivet reads the SQL text

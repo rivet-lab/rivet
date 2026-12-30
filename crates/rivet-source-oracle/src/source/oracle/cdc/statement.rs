@@ -12,7 +12,7 @@ pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
         unit: "commit SCN",
         label: "oracle-scn",
         repeats: "",
-        head: (usize::MAX, usize::MAX),
+        head: crate::source::cdc::PORTION,
     };
 
 /// The select expression of a DDL's own text.
@@ -252,27 +252,32 @@ pub(crate) fn joins_commit_group(commit: u64, next: u64) -> bool {
     next == commit
 }
 
-/// The order of one commit SCN's rows `(xid, sequence)`.
-pub(crate) fn commit_group_order(rows: &[(&str, u64)]) -> Vec<usize> {
-    let mut run = 0usize;
-    let mut keys = Vec::with_capacity(rows.len());
-    let mut held = None;
-    for (xid, seq) in rows {
-        if held.replace(xid).is_some_and(|before| before != xid) {
-            run += 1;
+/// Numbers the transactions of one commit SCN in the order they arrive.
+#[derive(Default)]
+pub(crate) struct Transactions {
+    held: Option<String>,
+    number: u64,
+}
+
+impl Transactions {
+    /// The number of the transaction whose row arrives with `xid`.
+    pub(crate) fn number(&mut self, xid: &str) -> u64 {
+        match &self.held {
+            Some(held) if held == xid => {}
+            before => {
+                self.number += u64::from(before.is_some());
+                self.held = Some(xid.to_string());
+            }
         }
-        keys.push((run, *seq));
+        self.number
     }
-    let mut order: Vec<_> = keys.into_iter().enumerate().collect();
-    order.sort_by_key(|(_, key)| *key);
-    order.into_iter().map(|(i, _)| i).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use crate::source::cdc::ChangeOp;
     use crate::source::oracle::cdc::statement::{
-        Ask, FIXED_COLUMNS, GOES_ON, Side, TX_TERMS, changes_no_value, commit_group_order,
+        Ask, FIXED_COLUMNS, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value,
         commit_is_after, commit_of_sql, contents_select, contents_sql, ddl_is_after, image_sides,
         joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
         value_slot,
@@ -490,9 +495,10 @@ mod tests {
     }
 
     #[test]
-    fn one_commit_scn_keeps_each_transaction_whole_and_orders_its_rows() {
-        let rows = [("B", 3), ("B", 2), ("A", 9), ("A", 1), ("C", 5)];
-        assert_eq!(commit_group_order(&rows), vec![1, 0, 3, 2, 4]);
+    fn the_transactions_of_one_commit_scn_are_numbered_as_they_arrive() {
+        let mut seen = Transactions::default();
+        let numbers = ["B", "B", "A", "A", "C", "B"].map(|xid| seen.number(xid));
+        assert_eq!(numbers, [0, 0, 1, 1, 2, 3]);
     }
 
     /// A DDL whose transaction committed at the start or never in the window was not made after it.
