@@ -1,17 +1,235 @@
 # Mode-transition matrix (ADR-0033): what an export inherits from its previous mode, table, checkpoint or partitions, mapped to the test that grades it.
 # GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
-# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
+# (dev/pytools/scenario_matrix.py over `ModeClass::ALL`, `VerdictKind::ALL` and `Scenario::ALL` of tests/scenarios/src).
 #
 # A switch ends in a full pass (no cursor was stored), a continuation (same cursor identity) or a loud refusal (another identity). A cell runs the first stage, adds or changes
 # source rows, restages the same export and reads what that run delivered; a refusal writes nothing and at least one remedy it names is then walked; a row that says `twice` asks for it twice.
 # Columns = `SourceType::ALL`. MongoDB has no `chunked` or `incremental` mode; where its `resume: true` paging meets the condition, its arm of the shared body grades that.
 # A row that runs once names one test on one engine, and says why the others have no cell.
-# The rows are scenarios. Every ordered pair of `ModeClass::ALL` and every `VerdictKind::ALL` as rows is ADR-0042's target and still owed.
+# A `switch_*` row is an ordered pair of two classes of `ModeClass::ALL` a config can name (tests/scenarios/src/transition.rs); three pairs are the rows full_then_incremental,
+# keyset_then_incremental_same_key and keyset_checkpoint_then_incremental_same_key. A `resume_over_*` row is a verdict of `VerdictKind::ALL`: its cell runs `--resume` for every
+# class its engine has. Every other row is a scenario.
 
 axis: SourceType
 engines: [postgres, mysql, mssql, oracle, mongo]
 
 scenarios:
+  - id: switch_snapshot_to_checkpointed_paging
+    what: "an export switched from a snapshot to paging with a checkpoint under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_snapshot_to_checkpointed_paging_postgres }
+    mysql: { test: switch_snapshot_to_checkpointed_paging_mysql }
+    mssql: { test: switch_snapshot_to_checkpointed_paging_mssql }
+    oracle: { test: switch_snapshot_to_checkpointed_paging_oracle }
+
+  - id: switch_snapshot_to_paging
+    what: "an export switched from a snapshot to paging without a checkpoint under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_snapshot_to_paging_postgres }
+    mysql: { test: switch_snapshot_to_paging_mysql }
+    mssql: { test: switch_snapshot_to_paging_mssql }
+    oracle: { test: switch_snapshot_to_paging_oracle }
+
+  - id: switch_snapshot_to_cdc
+    what: "an export switched from a snapshot to a change stream under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    postgres: { test: switch_snapshot_to_cdc_postgres }
+    mysql: { test: switch_snapshot_to_cdc_mysql }
+    mssql: { test: switch_snapshot_to_cdc_mssql }
+    oracle: { test: switch_snapshot_to_cdc_oracle }
+    mongo: { test: switch_snapshot_to_cdc_mongo }
+
+  - id: switch_checkpointed_paging_to_snapshot
+    what: "an export switched from paging with a checkpoint to a snapshot under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_checkpointed_paging_to_snapshot_postgres }
+    mysql: { test: switch_checkpointed_paging_to_snapshot_mysql }
+    mssql: { test: switch_checkpointed_paging_to_snapshot_mssql }
+    oracle: { test: switch_checkpointed_paging_to_snapshot_oracle }
+
+  - id: switch_checkpointed_paging_to_paging
+    what: "an export switched from paging with a checkpoint to paging without a checkpoint under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_checkpointed_paging_to_paging_postgres }
+    mysql: { test: switch_checkpointed_paging_to_paging_mysql }
+    mssql: { test: switch_checkpointed_paging_to_paging_mssql }
+    oracle: { test: switch_checkpointed_paging_to_paging_oracle }
+
+  - id: switch_checkpointed_paging_to_cdc
+    what: "an export switched from paging with a checkpoint to a change stream under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    needs: [mode_chunked]
+    postgres: { test: switch_checkpointed_paging_to_cdc_postgres }
+    mysql: { test: switch_checkpointed_paging_to_cdc_mysql }
+    mssql: { test: switch_checkpointed_paging_to_cdc_mssql }
+    oracle: { test: switch_checkpointed_paging_to_cdc_oracle }
+
+  - id: switch_paging_to_snapshot
+    what: "an export switched from paging without a checkpoint to a snapshot under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_paging_to_snapshot_postgres }
+    mysql: { test: switch_paging_to_snapshot_mysql }
+    mssql: { test: switch_paging_to_snapshot_mssql }
+    oracle: { test: switch_paging_to_snapshot_oracle }
+
+  - id: switch_paging_to_checkpointed_paging
+    what: "an export switched from paging without a checkpoint to paging with a checkpoint under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_paging_to_checkpointed_paging_postgres }
+    mysql: { test: switch_paging_to_checkpointed_paging_mysql }
+    mssql: { test: switch_paging_to_checkpointed_paging_mssql }
+    oracle: { test: switch_paging_to_checkpointed_paging_oracle }
+
+  - id: switch_paging_to_cdc
+    what: "an export switched from paging without a checkpoint to a change stream under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    needs: [mode_chunked]
+    postgres: { test: switch_paging_to_cdc_postgres }
+    mysql: { test: switch_paging_to_cdc_mysql }
+    mssql: { test: switch_paging_to_cdc_mssql }
+    oracle: { test: switch_paging_to_cdc_oracle }
+
+  - id: switch_cursor_to_snapshot
+    what: "an export switched from a cursor to a snapshot under one name, state and prefix: the next run reads every row again"
+    postgres: { test: switch_cursor_to_snapshot_postgres }
+    mysql: { test: switch_cursor_to_snapshot_mysql }
+    mssql: { test: switch_cursor_to_snapshot_mssql }
+    oracle: { test: switch_cursor_to_snapshot_oracle }
+    mongo: { test: switch_cursor_to_snapshot_mongo }
+
+  - id: switch_cursor_to_checkpointed_paging
+    what: "an export switched from a cursor to paging with a checkpoint under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_cursor_to_checkpointed_paging_postgres }
+    mysql: { test: switch_cursor_to_checkpointed_paging_mysql }
+    mssql: { test: switch_cursor_to_checkpointed_paging_mssql }
+    oracle: { test: switch_cursor_to_checkpointed_paging_oracle }
+
+  - id: switch_cursor_to_paging
+    what: "an export switched from a cursor to paging without a checkpoint under one name, state and prefix: the next run reads every row again"
+    needs: [mode_chunked]
+    postgres: { test: switch_cursor_to_paging_postgres }
+    mysql: { test: switch_cursor_to_paging_mysql }
+    mssql: { test: switch_cursor_to_paging_mssql }
+    oracle: { test: switch_cursor_to_paging_oracle }
+
+  - id: switch_cursor_to_cdc
+    what: "an export switched from a cursor to a change stream under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    postgres: { test: switch_cursor_to_cdc_postgres }
+    mysql: { test: switch_cursor_to_cdc_mysql }
+    mssql: { test: switch_cursor_to_cdc_mssql }
+    oracle: { test: switch_cursor_to_cdc_oracle }
+    mongo: { test: switch_cursor_to_cdc_mongo }
+
+  - id: switch_cdc_to_snapshot
+    what: "an export switched from a change stream to a snapshot under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    postgres: { test: switch_cdc_to_snapshot_postgres }
+    mysql: { test: switch_cdc_to_snapshot_mysql }
+    mssql: { test: switch_cdc_to_snapshot_mssql }
+    oracle: { test: switch_cdc_to_snapshot_oracle }
+    mongo: { test: switch_cdc_to_snapshot_mongo }
+
+  - id: switch_cdc_to_checkpointed_paging
+    what: "an export switched from a change stream to paging with a checkpoint under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    needs: [mode_chunked]
+    postgres: { test: switch_cdc_to_checkpointed_paging_postgres }
+    mysql: { test: switch_cdc_to_checkpointed_paging_mysql }
+    mssql: { test: switch_cdc_to_checkpointed_paging_mssql }
+    oracle: { test: switch_cdc_to_checkpointed_paging_oracle }
+
+  - id: switch_cdc_to_paging
+    what: "an export switched from a change stream to paging without a checkpoint under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    needs: [mode_chunked]
+    postgres: { test: switch_cdc_to_paging_postgres }
+    mysql: { test: switch_cdc_to_paging_mysql }
+    mssql: { test: switch_cdc_to_paging_mssql }
+    oracle: { test: switch_cdc_to_paging_oracle }
+
+  - id: switch_cdc_to_cursor
+    what: "an export switched from a change stream to a cursor under one name, state and prefix: every run stops with RIVET_DEST_PREFIX_MODE_MISMATCH and writes nothing, and over a prefix of its own the export delivers"
+    postgres: { test: switch_cdc_to_cursor_postgres }
+    mysql: { test: switch_cdc_to_cursor_mysql }
+    mssql: { test: switch_cdc_to_cursor_mssql }
+    oracle: { test: switch_cdc_to_cursor_oracle }
+    mongo: { test: switch_cdc_to_cursor_mongo }
+
+  - id: resume_over_absent
+    what: "`run --resume` over an empty prefix delivers every row; paging without a checkpoint is refused, for it has nothing to continue"
+    postgres: { test: resume_over_absent_postgres }
+    mysql: { test: resume_over_absent_mysql }
+    mssql: { test: resume_over_absent_mssql }
+    oracle: { test: resume_over_absent_oracle }
+    mongo: { test: resume_over_absent_mongo }
+
+  - id: resume_over_untracked
+    what: "`run --resume` over a prefix that holds a file rivet did not write delivers every row and leaves that file; paging without a checkpoint is refused"
+    postgres: { test: resume_over_untracked_postgres }
+    mysql: { test: resume_over_untracked_mysql }
+    mssql: { test: resume_over_untracked_mssql }
+    oracle: { test: resume_over_untracked_oracle }
+    mongo: { test: resume_over_untracked_mongo }
+
+  - id: resume_over_partial
+    what: "`run --resume` after a kill in the middle of a run: paging with a checkpoint and a change stream deliver the rest, a snapshot and an incremental run read again from their start, paging without a checkpoint is refused"
+    postgres: { test: resume_over_partial_postgres }
+    mysql: { test: resume_over_partial_mysql }
+    mssql: { test: resume_over_partial_mssql }
+    oracle: { test: resume_over_partial_oracle }
+    mongo: { test: resume_over_partial_mongo }
+
+  - id: resume_over_complete
+    what: "`run --resume` over a finished export: a snapshot and paging are refused, a cursor and a change stream deliver the rows added since"
+    postgres: { test: resume_over_complete_postgres }
+    mysql: { test: resume_over_complete_mysql }
+    mssql: { test: resume_over_complete_mssql }
+    oracle: { test: resume_over_complete_oracle }
+    mongo: { test: resume_over_complete_mongo }
+
+  - id: resume_over_complete_gone
+    what: "`run --resume` over a finished export one part of which is gone is refused; a change stream goes on, its parts belong to the consumer"
+    postgres: { test: resume_over_complete_gone_postgres }
+    mysql: { test: resume_over_complete_gone_mysql }
+    mssql: { test: resume_over_complete_gone_mssql }
+    oracle: { test: resume_over_complete_gone_oracle }
+    mongo: { test: resume_over_complete_gone_mongo }
+
+  - id: resume_over_lost
+    what: "`run --resume` over a prefix without the manifest and marker of a run the state records as finished is refused; a change stream goes on from its own position"
+    postgres: { test: resume_over_lost_postgres }
+    mysql: { test: resume_over_lost_mysql }
+    mssql: { test: resume_over_lost_mssql }
+    oracle: { test: resume_over_lost_oracle }
+    mongo: { test: resume_over_lost_mongo }
+
+  - id: resume_over_foreign_mode
+    what: "`run --resume` over the manifest of the other mode, batch beside a change stream, is refused for every class"
+    postgres: { test: resume_over_foreign_mode_postgres }
+    mysql: { test: resume_over_foreign_mode_mysql }
+    mssql: { test: resume_over_foreign_mode_mssql }
+    oracle: { test: resume_over_foreign_mode_oracle }
+    mongo: { test: resume_over_foreign_mode_mongo }
+
+  - id: resume_over_foreign_export
+    what: "`run --resume` over the manifest of another export is refused; a change stream goes on, it does not judge the manifest's export yet (ADR-0041 D4 step 2)"
+    postgres: { test: resume_over_foreign_export_postgres }
+    mysql: { test: resume_over_foreign_export_mysql }
+    mssql: { test: resume_over_foreign_export_mssql }
+    oracle: { test: resume_over_foreign_export_oracle }
+    mongo: { test: resume_over_foreign_export_mongo }
+
+  - id: resume_over_unreadable
+    what: "`run --resume` over a manifest that is no JSON is refused; a change stream goes on, it does not judge the manifest yet (ADR-0041 D4 step 2)"
+    postgres: { test: resume_over_unreadable_postgres }
+    mysql: { test: resume_over_unreadable_mysql }
+    mssql: { test: resume_over_unreadable_mssql }
+    oracle: { test: resume_over_unreadable_oracle }
+    mongo: { test: resume_over_unreadable_mongo }
+
+  - id: resume_over_not_inspectable
+    what: "`run --resume` into stdout, which keeps no objects, writes every row; paging, which needs more than one file, is refused"
+    postgres: { test: resume_over_not_inspectable_postgres }
+    mysql: { test: resume_over_not_inspectable_mysql }
+    mssql: { test: resume_over_not_inspectable_mssql }
+    oracle: { test: resume_over_not_inspectable_oracle }
+    mongo: { test: resume_over_not_inspectable_mongo }
+
   - id: full_then_incremental
     what: "MT1 — mode: full stores no cursor; the first incremental run is a full pass"
     postgres: { test: full_then_incremental_postgres }

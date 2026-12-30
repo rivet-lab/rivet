@@ -6,6 +6,7 @@ use rivet::config::capability_cells::cell;
 use rivet::config::load::{LoadTargetKind, PartitionForm};
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet::pipeline::for_tests::{ModeClass, VerdictKind};
 use rivet::types::kind::CommonKind;
 use rivet::types::target::ExportTarget;
 use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
@@ -21,6 +22,7 @@ use rivet_scenarios::leftover::column_runner;
 use rivet_scenarios::partition::{self, PartitionBy};
 use rivet_scenarios::runner::{Graded, RUNNER_ROWS, Reach, Runner, RunnerMatrix, RunnerRow, Seam};
 use rivet_scenarios::source_method::{self, SourceMethod};
+use rivet_scenarios::transition::{self, Switch};
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
@@ -68,7 +70,7 @@ fn registry() -> serde_json::Value {
                         .collect();
                     let ids: Vec<&str> = d.codes.iter().map(|c| c.id).collect();
                     let (id, kind) = id_and_kind(*matrix, &d);
-                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(&d), "gap": d.open().filter(|_| d.body.axis() == Axis::Once), "gaps": gaps, "oracle": d.oracle, "cells": cells })
+                    serde_json::json!({ "id": id, "kind": kind, "what": d.what, "axis": d.body.axis().kind(), "codes": ids, "needs": need_ids(d.needs), "gap": d.open().filter(|_| d.body.axis() == Axis::Once), "gaps": gaps, "oracle": d.oracle, "cells": cells })
                 })
                 .collect();
             let rows = [derived(*matrix), scenarios].concat();
@@ -85,6 +87,8 @@ fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
         kinds(matrix),
         partitions(matrix),
         methods(matrix),
+        switches(matrix),
+        resumes(matrix),
         fuzzed(matrix),
         cdc_flags(matrix),
         cdc_axes(matrix),
@@ -221,6 +225,71 @@ fn methods(matrix: Matrix) -> Vec<serde_json::Value> {
         serde_json::json!({ "id": m.row_id(), "what": m.what(), "axis": Axis::Source.kind(), "cells": cells })
     };
     SourceMethod::ALL.iter().map(row).collect()
+}
+
+/// The row `id` of the mode-transition matrix, with a generated live cell of `body` on each of `engines`.
+fn transition_row(
+    (id, what): (&str, &str),
+    body: &str,
+    kind: &str,
+    engines: &[SourceType],
+    needs: &[Capability],
+) -> serde_json::Value {
+    let cell = |e: &SourceType| {
+        let live = serde_json::json!({ "file": transition::FILE, "body": body, "variant": format!("{e:?}"), "kind": kind });
+        serde_json::json!({ "column": e.label(), "test": format!("{id}_{}", e.label()), "wrapper": null, "live": live })
+    };
+    let needs = need_ids(needs);
+    let cells: Vec<_> = engines.iter().map(cell).collect();
+    serde_json::json!({ "id": id, "what": what, "axis": Axis::Source.kind(), "needs": needs, "cells": cells })
+}
+
+/// The rows of the pairs of mode classes no scenario row walks; none for another matrix.
+fn switches(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::ModeTransition {
+        return Vec::new();
+    }
+    let row = |s: Switch| {
+        let kind = format!("Switch::between(Class::{:?}, Class::{:?})", s.from, s.to);
+        let engines = s.engines();
+        transition_row(
+            (&s.row_id(), &s.what()),
+            transition::SWITCH_BODY,
+            &kind,
+            &engines,
+            s.needs(),
+        )
+    };
+    let own = Switch::all().into_iter().filter(|s| s.held_by().is_none());
+    own.map(row).collect()
+}
+
+/// The rows of the states of a prefix a `--resume` finds; none for another matrix.
+fn resumes(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::ModeTransition {
+        return Vec::new();
+    }
+    let row = |v: VerdictKind| {
+        let kind = format!("VerdictKind::{v:?}");
+        let row = transition::verdict_row(v);
+        transition_row(row, transition::RESUME_BODY, &kind, &SourceType::ALL, &[])
+    };
+    VerdictKind::ALL.into_iter().map(row).collect()
+}
+
+/// Every ordered pair of two classes a config can name is a derived row or a scenario row of the mode-transition matrix.
+#[test]
+fn every_pair_of_mode_classes_has_a_mode_transition_row() {
+    let named = ModeClass::ALL.len() - 1;
+    assert_eq!(Switch::all().len(), named * (named - 1));
+    for s in Switch::all() {
+        if let Some(row) = s.held_by() {
+            assert!(
+                row.decl().listed_in(Matrix::ModeTransition),
+                "{s:?}: {row:?}"
+            );
+        }
+    }
 }
 
 /// The derived partition rows of the load-spec matrix, each with a cell per warehouse; none for another matrix.
@@ -456,8 +525,8 @@ fn id_and_kind(matrix: Matrix, d: &Decl) -> (&'static str, Option<&'static str>)
 }
 
 /// The `needs:` spelling of each capability a row needs, as the seam's cells spell it.
-fn need_ids(d: &Decl) -> Vec<String> {
-    d.needs
+fn need_ids(needs: &[Capability]) -> Vec<String> {
+    needs
         .iter()
         .filter_map(|&need| {
             SourceType::ALL

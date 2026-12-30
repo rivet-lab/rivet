@@ -246,6 +246,8 @@ mod live_load_spec_pin;
 mod live_max_file_size;
 #[path = "live/live_metrics_persist.rs"]
 mod live_metrics_persist;
+#[path = "live/live_mode_switch.rs"]
+mod live_mode_switch;
 #[path = "live/live_mode_transition.rs"]
 mod live_mode_transition;
 #[path = "live/live_mongo.rs"]
