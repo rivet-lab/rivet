@@ -3910,7 +3910,7 @@ define_scenarios! {
     CdcOversizedTransactionBailsLoudMssql => {
         matrix: Cdc,
         id: "cdc_oversized_transaction_bails_loud_mssql",
-        what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole.",
+        what: "SQL Server: a poll batch over the cap fails the run naming the cap and that one poll batch is buffered whole, when spilling is off (RIVET_CDC_SPILL_DIR=0).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mbt.rs",

@@ -2158,7 +2158,10 @@ fn roast_mssql_cdc_oversized_transaction_bails_loud_not_oom() {
         captured >= 20,
         "capture job never populated the change table (got {captured}/20) — cannot test the cap"
     );
-    let output = scn.rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "10");
+    let output = scn.rig.run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_ROWS", "10"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     assert!(
         !output.status.success(),
         "an over-cap transaction must FAIL the run, not OOM or silently truncate"
