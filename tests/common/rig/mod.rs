@@ -356,6 +356,17 @@ impl Rig {
         self
     }
 
+    /// Take the `cdc:` block out of the export and return its lines, for a stage of another mode; `Rig::cdc` puts a line back.
+    pub fn take_cdc_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.cdc_lines)
+    }
+
+    /// The source without its `mongo:` options.
+    pub fn without_mongo_options(mut self) -> Self {
+        self.source_lines.retain(|l| !l.starts_with("mongo:"));
+        self
+    }
+
     /// Switch to another mode and export lines, keeping this rig's config dir and state DB.
     pub fn restage(mut self, mode: &str, lines: &[&str]) -> Self {
         self.mode = mode.to_string();
@@ -1168,6 +1179,18 @@ impl CdcScenario {
         rows: i64,
         shape: &dyn Fn(Rig, &str) -> Rig,
     ) -> Self {
+        let scn = Self::seeded_unsettled(kind, label, rows, shape);
+        scn.settle();
+        scn
+    }
+
+    /// [`Self::seeded`] whose rows a stream may not be able to read yet, for a batch export that waits for no capture.
+    pub fn seeded_unsettled(
+        kind: rivet::config::SourceType,
+        label: &str,
+        rows: i64,
+        shape: &dyn Fn(Rig, &str) -> Rig,
+    ) -> Self {
         const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
         let by_id = |rig: Rig, _: &str| shape(rig, "id");
         let mut scn = match crate::common::LiveSource::of(kind) {
@@ -1192,7 +1215,6 @@ impl CdcScenario {
         for id in 1..=rows {
             scn.insert(id);
         }
-        scn.settle();
         scn
     }
 
