@@ -472,7 +472,7 @@ def _scale_cfg(engine: str, url: str, table: str, envdir: Path) -> Path:
         mode = "    mode: full"
     else:
         chunk = os.environ.get("RIVET_SCALE_CHUNK") or "100000"
-        mode = f"    mode: chunked\n    chunk_by_key: id\n    chunk_size: {chunk}"
+        mode = f"    mode: chunked\n    chunk_by_key: {'ID' if engine == 'oracle' else 'id'}\n    chunk_size: {chunk}"
     (envdir / "out").mkdir(parents=True, exist_ok=True)
     cfg = envdir / "c.yaml"
     cfg.write_text(
@@ -1797,34 +1797,6 @@ def harm_verdict(engine: str, prev: dict[str, int], cur: dict[str, int],
 HARM_ROWS = 100_000
 
 
-def _harm_seed(engine: str, url: str, drop: bool = False) -> bool:
-    """Create (or drop) the `harm_probe` fixture — `HARM_ROWS` rows of (id, v) — on `engine`."""
-    from .cdc import _mongosh, _mysql, _psql, _sqlcmd
-    if engine == "postgres":
-        sql = "DROP TABLE IF EXISTS harm_probe;" + ("" if drop else (
-            "CREATE TABLE harm_probe (id int PRIMARY KEY, v int); "
-            f"INSERT INTO harm_probe SELECT g, g FROM generate_series(1, {HARM_ROWS}) g;"))
-        return _psql(url, sql=sql).ok
-    if engine == "mysql":
-        sql = "DROP TABLE IF EXISTS harm_probe;" + ("" if drop else (
-            "CREATE TABLE harm_probe (id INT PRIMARY KEY, v INT); "
-            "SET SESSION cte_max_recursion_depth = 1000000; "
-            "INSERT INTO harm_probe WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 "
-            f"FROM g WHERE n < {HARM_ROWS}) SELECT n, n FROM g;"))
-        return _mysql(url, sql).ok
-    if engine == "mssql":
-        sql = "DROP TABLE IF EXISTS dbo.harm_probe;" + ("" if drop else (
-            "CREATE TABLE dbo.harm_probe (id INT PRIMARY KEY, v INT); "
-            f"INSERT INTO dbo.harm_probe SELECT TOP ({HARM_ROWS}) n, n FROM (SELECT "
-            "ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a "
-            "CROSS JOIN sys.all_objects b) q;"))
-        return _sqlcmd(url, q=sql).ok
-    script = "db.harm_probe.drop();" + ("" if drop else (
-        f"db.harm_probe.insertMany(Array.from({{length: {HARM_ROWS}}}, "
-        "(_, i) => ({_id: i + 1, v: i + 1})));"))
-    return _mongosh(url, script).ok
-
-
 def verify_harm_regression(led: Ledger) -> None:
     """What one export costs the SOURCE, cur vs the previous release, per engine: each
     binary exports the same table three times from its own env, and the per-counter MIN
@@ -1838,14 +1810,16 @@ def verify_harm_regression(led: Ledger) -> None:
     slack = int(os.environ.get("RIVET_HARM_SLACK") or "200")
     led.phase("Source harm regression vs prev — rows scanned / temp spills per engine")
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-harm-"))
+    from . import perf_table
     from .perf import _cells, harness_read, measured_harm, source_counters
 
     for engine, url in _cells(led, "harm"):
-        if not _harm_seed(engine, url):
-            led.failed(engine, "-", scen, "local",
-                       f"harm[{engine}]: could not seed the harm_probe fixture", "seed")
+        table, probe = perf_table.stored(engine, "harm_probe"), harness_read(engine, url)
+        try:
+            perf_table.create(engine, url, table, HARM_ROWS)
+        except RuntimeError as e:
+            led.failed(engine, "-", scen, "local", f"harm[{engine}]: could not seed the harm_probe fixture: {e}", "seed")
             continue
-        table, probe = "harm_probe", harness_read(engine, url)
         mins: dict[str, dict[str, int]] = {}
         for label, binary in (("prev", prev), ("cur", rivet_bin())):
             envdir = work / f"{engine}_{label}"
@@ -1867,7 +1841,7 @@ def verify_harm_regression(led: Ledger) -> None:
                 for m, d in measured.items():
                     best[m] = min(best.get(m, d), d)
             mins[label] = best
-        _harm_seed(engine, url, drop=True)
+        perf_table.drop(engine, url, table)
         worse, comparable = harm_verdict(engine, mins["prev"], mins["cur"], tol, slack)
         shown = ", ".join(f"{m} {mins['cur'].get(m)}/{mins['prev'].get(m)}" for m in comparable)
         if not mins["cur"]:
