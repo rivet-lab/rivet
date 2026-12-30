@@ -330,8 +330,7 @@ fn a_check_opens_no_connection_for_each_export(kind: SourceType) {
         .into_iter()
         .fold(source.rig.source_url_through(&forward), |rig, name| {
             rig.also_batch_export(name, &table, "full")
-        })
-        .no_oracle("a check delivers no rows");
+        });
     let out = rig.cli(&["check"]);
     assert!(
         out.status.success(),
