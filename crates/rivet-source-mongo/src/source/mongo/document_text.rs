@@ -116,13 +116,10 @@ impl DocumentText {
             RawBsonRef::String(text) => json(text, out)?,
             RawBsonRef::Boolean(flag) => json(&flag, out)?,
             RawBsonRef::Null => json(&(), out)?,
-            RawBsonRef::Int32(n) if !self.canonical => json(&n, out)?,
-            RawBsonRef::Int64(n) if !self.canonical => json(&n, out)?,
-            RawBsonRef::Double(n) if !self.canonical && n.is_finite() => json(&n, out)?,
-            other @ (RawBsonRef::Int32(_)
-            | RawBsonRef::Int64(_)
-            | RawBsonRef::Double(_)
-            | RawBsonRef::Decimal128(_)
+            RawBsonRef::Int32(n) => self.write_number(n, true, value, out)?,
+            RawBsonRef::Int64(n) => self.write_number(n, true, value, out)?,
+            RawBsonRef::Double(n) => self.write_number(n, n.is_finite(), value, out)?,
+            RawBsonRef::Decimal128(_)
             | RawBsonRef::ObjectId(_)
             | RawBsonRef::DateTime(_)
             | RawBsonRef::Timestamp(_)
@@ -134,9 +131,28 @@ impl DocumentText {
             | RawBsonRef::DbPointer(_)
             | RawBsonRef::Undefined
             | RawBsonRef::MinKey
-            | RawBsonRef::MaxKey) => json(&self.driver_form(bson_of(other)?), out)?,
+            | RawBsonRef::MaxKey => self.write_driver_form(value, out)?,
         }
         Ok(true)
+    }
+
+    /// Appends the number `n` of `value`: as JSON has it when it is `finite` and the text is relaxed, else as the driver writes it.
+    fn write_number(
+        self,
+        n: impl serde::Serialize,
+        finite: bool,
+        value: RawBsonRef<'_>,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        if self.canonical || !finite {
+            return self.write_driver_form(value, out);
+        }
+        json(&n, out)
+    }
+
+    /// Appends `value` to `out` as the driver writes it.
+    fn write_driver_form(self, value: RawBsonRef<'_>, out: &mut Vec<u8>) -> Result<()> {
+        json(&self.driver_form(bson_of(value)?), out)
     }
 
     /// `value` in the form the driver gives it.
