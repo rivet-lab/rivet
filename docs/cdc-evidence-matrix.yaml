@@ -1472,7 +1472,7 @@ defects:
     postgres: { na: "no LogMiner: the reader takes the column by its position or its catalog name" }
     mysql: { na: "no LogMiner: the reader takes the column by its position or its catalog name" }
     mssql: { na: "no LogMiner: the reader takes the column by its position or its catalog name" }
-    oracle: { caught_by: ["a_stream_over_an_underscored_column_is_delivered_oracle"] }
+    oracle: { caught_by: ["oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered"] }
     mongo: { na: "no LogMiner: the reader takes the column by its position or its catalog name" }
 
   - id: check-skips-the-stream-drift
