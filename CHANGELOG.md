@@ -919,6 +919,12 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 
 ### `check`, `doctor`, `plan` and `validate` say what `run` says
 
+- **`rivet doctor`, `rivet check` and `rivet plan` failed with `database is locked` beside a live `rivet run`.** With the
+  SQLite state (`.rivet_state.db`), a run that was writing its progress at that moment made the command stop at once,
+  without the 10 second wait rivet promises for a busy state, so a healthy export was reported as broken. New in v0.34.0.
+  The run itself delivered, and no data was touched. **Now** the command waits for its turn at the state, as
+  `run` does. **What to do:** nothing.
+
 - **`rivet validate` passed an export whose first run was cut off.** Behaviour change. A run killed before it wrote its manifest leaves parts and no `manifest.json`, and `validate` reported `legacy_run`, exit 0, at every depth, although the state records the run as unfinished. The same held for the baseline of a CDC export, and a table that `apply --pool --split` read as range units was reported `PASSED` when one unit had finished and another was killed. **Now** `validate` exits 3 with the new code `RIVET_VERIFY_DELIVERY_UNFINISHED`, naming the run, when the state records at that destination that the newest run of the export (or of its CDC baseline), or a `--split` unit of an export whose `_SUCCESS` is not there yet, is still open, was cut off, or failed and left files. A `validate` beside a first run that is still going gets the same answer. A prefix the state records no run at stays `legacy_run`, exit 0 (ADR-0041, owner decision 5). **What to do:** run the export again, or wait for the run, then validate.
 
 - **Behaviour change: `rivet check` refuses a `load:` block that `rivet load` would refuse after the run.** It
@@ -1138,6 +1144,11 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
   **Now** an absent table ends `check`, `plan`, `run`, `doctor`, `reconcile`, `repair`, `state accept` and the split as `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1), on all four engines, for a `chunk_by_key:`, key-paged or range-sliced `chunk_column:` export (a `chunk_by_days:` window plan does not read the table while planning and is refused by `run` as before). The planning reads one row of the table when its catalog probe finds no key and no integer column; any other error of that read leaves the verdict as before. On Oracle, an existing table the account may not `SELECT` is also answered ORA-00942 and so ends as not found, as `rivet check` already said. **What to do:** correct the export's `table:` (or its schema), or remove the export from `exports:` if the table was dropped on purpose. A script that matched `RIVET_PLAN_CHUNK_KEY_UNUSABLE`, `RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER` or `RIVET_PLAN_SOURCE_UNREADABLE` for a missing table now matches `RIVET_SOURCE_TABLE_NOT_FOUND`. `reconcile` and `state accept` on a non-chunked export over a missing table also end `RIVET_SOURCE_TABLE_NOT_FOUND` now, as `run` did. A PostgreSQL table the search_path reaches but the planner's catalog probe (which looks in `public`) misses is no longer called missing: before, `check`, `plan`, `run` and `doctor` of a `chunk_by_key:` or key-paged export over it said `RIVET_SOURCE_TABLE_NOT_FOUND`; now every command says `RIVET_PLAN_SOURCE_UNREADABLE` and asks to qualify the table as `schema.table`. With an explicit `chunk_column:` it plans as before.
 
 ### Speed, memory and load on the source
+
+- **MongoDB exports spent most of their time building the JSON text of each document through two trees in memory.**
+  **Now** the text is written straight from the bytes the server sent, in batch and in `mode: cdc`: a million small
+  documents of a local server take about 6.3 s instead of 9.4 s, at the same peak memory. The text, its field order
+  and the refusals are the same, with `json: canonical` and `verify_json` too. **What to do:** nothing.
 
 - **A finished file is no longer read again to compute its checksums.** rivet wrote a part to the
   temporary directory and then read all of it back for the fingerprint and MD5 of the manifest,

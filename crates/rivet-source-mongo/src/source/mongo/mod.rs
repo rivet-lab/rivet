@@ -1164,13 +1164,14 @@ impl Source for MongoSource {
             };
             let mut max_id: Option<Bson> = None;
             while let Some(raw) = cursor.try_next().await.mongo()? {
-                let d = stored::document_of(&raw).mongo()?;
-                let id = id_to_string(d.get("_id"));
-                let json = text.render(&d)?;
+                let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
+                let id = id.map(document_text::bson_of).transpose()?;
+                let json = text.render(&raw)?;
+                let id_text = id_to_string(id.as_ref());
                 if page_limit.is_some() {
-                    max_id = d.get("_id").cloned();
+                    max_id = id;
                 }
-                out.take(id, json)?;
+                out.take(id_text, json)?;
             }
             out.emit()?;
             if let Some(id) = &max_id {
@@ -1735,7 +1736,8 @@ mod tests {
             "big": 9_223_372_036_854_775_807i64,
             "nested": doc! { "d": true },
         };
-        let relaxed = DocumentText::default().render(&d).unwrap();
+        let raw = RawDocumentBuf::from_document(&d).unwrap();
+        let relaxed = DocumentText::default().render(&raw).unwrap();
         assert!(relaxed.contains("\"a\":1"), "got: {relaxed}");
         assert!(relaxed.contains("\"b\":\"x\""), "got: {relaxed}");
         assert!(
@@ -1750,7 +1752,7 @@ mod tests {
             canonical: true,
             verify: false,
         };
-        let canonical = canonical.render(&d).unwrap();
+        let canonical = canonical.render(&raw).unwrap();
         assert!(
             canonical.contains("\"$numberLong\":\"9223372036854775807\""),
             "int64 is type-tagged in canonical: {canonical}"
