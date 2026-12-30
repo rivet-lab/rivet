@@ -5,13 +5,18 @@ use std::borrow::Cow;
 use anyhow::OrCode as _;
 use arrow::array::RecordBatch;
 use arrow::datatypes::{DataType, SchemaRef, i256};
-use mongodb::bson::{Bson, Document};
+use mongodb::bson::{Bson, Document, RawBsonRef, RawDocument, RawDocumentBuf};
 use serde_json::Value;
 
 use crate::config::{MongoConfig, MongoJsonMode};
 use crate::error::{Result, codes};
+use crate::source::mongo::errors::Mongo as _;
 use crate::source::mongo::id_to_string;
+use crate::source::mongo::stored::document_of;
 use crate::source::value_checksum::{self, CellSource, ListElem};
+
+/// The bytes a document's text starts with room for.
+const TEXT_ROOM: usize = 1024;
 
 /// How a document is written as text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,24 +36,132 @@ impl DocumentText {
         }
     }
 
-    /// The text of `doc`.
-    pub(crate) fn render(self, doc: &Document) -> Result<String> {
-        let bson = Bson::Document(doc.clone());
-        let value = if self.canonical {
-            bson.into_canonical_extjson()
-        } else {
-            bson.into_relaxed_extjson()
+    /// The text of `raw`, made from its bytes; the driver's reading of them is asked for a repeated key alone.
+    pub(crate) fn render(self, raw: &RawDocument) -> Result<String> {
+        let written = seeded!("mongo-dollar-keys-read-as-types", None, self.written(raw)?);
+        let text = match written {
+            Some(text) => text,
+            None => {
+                let kept = RawDocumentBuf::from_document(&document_of(raw).mongo()?);
+                self.written(&kept.or_code(&codes::INTERNAL_SOURCE_INVARIANT)?)?
+                    .ok_or_else(|| {
+                        crate::error::coded(
+                            codes::INTERNAL_SOURCE_INVARIANT,
+                            "a document that was read repeats a key",
+                        )
+                    })?
+            }
         };
-        let text = serde_json::to_string(&value).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
         let text = seeded!(
             "mongo-document-text-altered",
             text.replace("true", "false"),
             text
         );
         if self.verify {
-            self.reads_back(doc, &text)?;
+            self.reads_back(&document_of(raw).mongo()?, &text)?;
         }
         Ok(text)
+    }
+
+    /// The text of `raw` with every field it holds, or `None` when a document in it repeats a key.
+    fn written(self, raw: &RawDocument) -> Result<Option<String>> {
+        let mut text = Vec::with_capacity(TEXT_ROOM);
+        if !self.write_document(raw, &mut text)? {
+            return Ok(None);
+        }
+        let text = String::from_utf8(text).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
+        Ok(Some(text))
+    }
+
+    /// Appends the text of `doc` to `out`, its fields in their stored order; `false` when a key repeats.
+    fn write_document(self, doc: &RawDocument, out: &mut Vec<u8>) -> Result<bool> {
+        let mut keys = Vec::new();
+        out.push(b'{');
+        for field in doc {
+            let (key, value) = field.map_err(mongodb::error::Error::from).mongo()?;
+            if !keys.is_empty() {
+                out.push(b',');
+            }
+            keys.push(key);
+            json(key, out)?;
+            out.push(b':');
+            if !self.write_value(value, out)? {
+                return Ok(false);
+            }
+        }
+        out.push(b'}');
+        let fields = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(keys.len() == fields)
+    }
+
+    /// Appends the text of `value` to `out`; a type JSON has no form for is written as the driver writes it.
+    fn write_value(self, value: RawBsonRef<'_>, out: &mut Vec<u8>) -> Result<bool> {
+        match value {
+            RawBsonRef::Document(doc) => return self.write_document(doc, out),
+            RawBsonRef::Array(items) => {
+                out.push(b'[');
+                for (i, item) in items.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    let item = item.map_err(mongodb::error::Error::from).mongo()?;
+                    if !self.write_value(item, out)? {
+                        return Ok(false);
+                    }
+                }
+                out.push(b']');
+            }
+            RawBsonRef::String(text) => json(text, out)?,
+            RawBsonRef::Boolean(flag) => json(&flag, out)?,
+            RawBsonRef::Null => json(&(), out)?,
+            RawBsonRef::Int32(n) => self.write_number(n, true, value, out)?,
+            RawBsonRef::Int64(n) => self.write_number(n, true, value, out)?,
+            RawBsonRef::Double(n) => self.write_number(n, n.is_finite(), value, out)?,
+            RawBsonRef::Decimal128(_)
+            | RawBsonRef::ObjectId(_)
+            | RawBsonRef::DateTime(_)
+            | RawBsonRef::Timestamp(_)
+            | RawBsonRef::Binary(_)
+            | RawBsonRef::RegularExpression(_)
+            | RawBsonRef::JavaScriptCode(_)
+            | RawBsonRef::JavaScriptCodeWithScope(_)
+            | RawBsonRef::Symbol(_)
+            | RawBsonRef::DbPointer(_)
+            | RawBsonRef::Undefined
+            | RawBsonRef::MinKey
+            | RawBsonRef::MaxKey => self.write_driver_form(value, out)?,
+        }
+        Ok(true)
+    }
+
+    /// Appends the number `n` of `value`: as JSON has it when it is `finite` and the text is relaxed, else as the driver writes it.
+    fn write_number(
+        self,
+        n: impl serde::Serialize,
+        finite: bool,
+        value: RawBsonRef<'_>,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        if self.canonical || !finite {
+            return self.write_driver_form(value, out);
+        }
+        json(&n, out)
+    }
+
+    /// Appends `value` to `out` as the driver writes it.
+    fn write_driver_form(self, value: RawBsonRef<'_>, out: &mut Vec<u8>) -> Result<()> {
+        json(&self.driver_form(bson_of(value)?), out)
+    }
+
+    /// `value` in the form the driver gives it.
+    fn driver_form(self, value: Bson) -> Value {
+        if self.canonical {
+            value.into_canonical_extjson()
+        } else {
+            value.into_relaxed_extjson()
+        }
     }
 
     /// Refuses `text` when an extended JSON reader takes another document from it than `doc`.
@@ -106,6 +219,17 @@ impl DocumentText {
             (a, b) => a == b,
         }
     }
+}
+
+/// The driver's value of `raw`.
+pub(super) fn bson_of(raw: RawBsonRef<'_>) -> Result<Bson> {
+    let read = Bson::try_from(raw.to_raw_bson());
+    read.map_err(mongodb::error::Error::from).mongo()
+}
+
+/// Appends `value` as JSON to `out`.
+fn json<T: serde::Serialize + ?Sized>(value: &T, out: &mut Vec<u8>) -> Result<()> {
+    serde_json::to_writer(out, value).or_code(&codes::INTERNAL_SOURCE_INVARIANT)
 }
 
 /// The option letters of a regular expression in order, as its text lists them.
@@ -224,6 +348,13 @@ mod tests {
         verify: true,
     };
 
+    impl DocumentText {
+        /// The text of `doc` as the server stores it.
+        fn of_document(self, doc: &Document) -> Result<String> {
+            self.render(&RawDocumentBuf::from_document(doc).expect("its bytes"))
+        }
+    }
+
     /// The code `outcome` refuses with, or `None`.
     fn refusal<T>(outcome: Result<T>) -> Option<&'static str> {
         crate::error::error_code(&outcome.err()?)
@@ -261,8 +392,48 @@ mod tests {
     #[test]
     fn a_document_of_every_type_reads_back_in_both_forms() {
         for text in [RELAXED, CANONICAL] {
-            assert_eq!(refusal(text.render(&every_type())), None, "{text:?}");
+            assert_eq!(refusal(text.of_document(&every_type())), None, "{text:?}");
         }
+    }
+
+    /// The written text is, byte for byte, what the driver's own JSON tree of the document prints.
+    #[test]
+    fn the_text_is_the_one_the_driver_makes() {
+        let dollar = doc! { "z": { "$numberLong": "5" }, "a": { "$date": "no", "x": [{}] } };
+        for doc in [every_type(), dollar, doc! {}] {
+            for text in [RELAXED, CANONICAL] {
+                let tree = text.driver_form(Bson::Document(doc.clone()));
+                assert_eq!(text.of_document(&doc).expect("a text"), tree.to_string());
+            }
+        }
+    }
+
+    /// Bytes that repeat a key, at the top or deeper, give the text of the document the driver reads from them.
+    #[test]
+    fn a_repeated_key_is_delivered_once() {
+        let twice = |first: i32, last: i32| {
+            let mut raw = RawDocumentBuf::new();
+            for (key, n) in [("a", first), ("b", 0), ("a", last)] {
+                raw.append(key, n);
+            }
+            raw
+        };
+        let mut nested = RawDocumentBuf::new();
+        nested.append("in", twice(1, 2));
+        let mut listed = mongodb::bson::RawArrayBuf::new();
+        listed.push(twice(3, 4));
+        nested.append("list", listed);
+        for text in [RELAXED, CANONICAL] {
+            for raw in [twice(5, 6), nested.clone()] {
+                let read = document_of(&raw).expect("a document");
+                let tree = text.driver_form(Bson::Document(read));
+                assert_eq!(text.render(&raw).expect("a text"), tree.to_string());
+            }
+        }
+        assert_eq!(
+            RELAXED.render(&twice(5, 6)).expect("a text"),
+            r#"{"a":6,"b":0}"#
+        );
     }
 
     #[test]
@@ -276,7 +447,7 @@ mod tests {
             "scoped": JavaScriptCodeWithScope { code: "f()".into(), scope: doc! { "$date": "no" } },
         };
         for text in [RELAXED, CANONICAL] {
-            assert_eq!(refusal(text.render(&doc)), None, "{text:?}");
+            assert_eq!(refusal(text.of_document(&doc)), None, "{text:?}");
         }
         let lost = r#"{"_id":1,"beside":{"$numberLong":"5"}}"#;
         let beside = doc! { "_id": 1, "beside": { "$numberLong": "5", "extra": "kept" } };
@@ -290,7 +461,7 @@ mod tests {
             bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let value = f64::from_bits(bits);
             RELAXED
-                .render(&doc! { "_id": 1, "v": value })
+                .of_document(&doc! { "_id": 1, "v": value })
                 .unwrap_or_else(|e| panic!("{value:e}: {e}"));
         }
     }
