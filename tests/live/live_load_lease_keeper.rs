@@ -97,11 +97,11 @@ impl ScratchState {
         }
     }
 
-    /// The holder of `table`'s lease, when a row for it exists.
+    /// The holder of `table`'s lease on any server, when a row for it exists.
     fn lease_holder(inside: &mut postgres::Client, table: &str) -> Option<String> {
         inside
             .query_opt(
-                "SELECT holder FROM state_lease WHERE lease_key LIKE '%.' || $1",
+                "SELECT holder FROM state_lease WHERE split_part(lease_key, '@', 1) LIKE '%.' || $1",
                 &[&table],
             )
             .expect("state_lease")
@@ -318,7 +318,7 @@ fn taken_by_another_holder(state: &ScratchState, table: &str) {
         .inside()
         .execute(
             "UPDATE state_lease SET holder = 'elsewhere:1:1', \
-             expires_at = now() + interval '10 minutes' WHERE lease_key LIKE '%.' || $1",
+             expires_at = now() + interval '10 minutes' WHERE split_part(lease_key, '@', 1) LIKE '%.' || $1",
             &[&table],
         )
         .expect("take the lease away");

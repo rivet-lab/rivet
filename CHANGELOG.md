@@ -39,6 +39,18 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 
 ### New
 
+- **An S3-compatible store inside a company could not be used by its DNS name.** Up to 0.34.0 a destination
+  `endpoint:` with credentials was accepted only on this machine (`localhost`, `127.0.0.1`), and every other
+  host was refused when the config was read. **Now** `destination.allow_remote_endpoint: true` allows the host
+  the config names; `destination.ca_file:` trusts the private CA that signed its certificate; and an `http://`
+  address on another host also needs `destination.allow_plaintext: true`. The same settings work for GCS and
+  Azure. Without them nothing changes: such a config is still refused. **What to do:** nothing, or add
+  `allow_remote_endpoint: true` beside the `endpoint:` of your own store.
+  When such a store does not answer, `rivet doctor` now names the `endpoint:` of the config; for GCS and Azure
+  it used to name the host of Google or Microsoft. When the host name of a store does not resolve, `doctor`,
+  `check` and the first warning of `run` say `cannot resolve host` and name the setting to correct; it used
+  to be a word at the end of a long line, and `doctor` did not say it. Retries and exit codes stay.
+
 - **MongoDB `parallel: N` could not continue a run.** `source.mongo.resume: true` with `parallel: N` was
   refused by the config check, so an export that continues past its last `_id` read on one connection, and a
   parallel export that was interrupted read the whole collection again. **Now** the two work together: a run
@@ -94,6 +106,11 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
   lands as `<SCHEMA>_<TABLE>` with upper-case columns, so an explicit `pk:` is `[ID]`, not `[id]`.
 
 ### Change data capture
+
+- **Oracle CDC asked LogMiner three questions for every column of every change.** On a wide table
+  nearly all of the capture time went there (0.34.0 does this too). **Now** rivet reads the SQL text
+  LogMiner prints for the change, once, and asks column by column only when that text has a shape it
+  does not know. The delivered values are the same. **What to do:** nothing.
 
 - **CDC on SQL Server held every change of a poll, and so every change of a large transaction, in memory, twice.** One
   transaction of 200,000 changes took 904 MB. **Now** the first 5,000 rows or 16 MiB stay in memory and more goes to a
@@ -1089,6 +1106,12 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 
 ### Speed, memory and load on the source
 
+- **A finished file is no longer read again to compute its checksums.** rivet wrote a part to the
+  temporary directory and then read all of it back for the fingerprint and MD5 of the manifest,
+  about a fifth of the time of a big CSV export. **Now** both are taken while the part is
+  written, and the values are the same. An upload check now also catches a temporary file that
+  changed on disk between writing and sending. **What to do:** nothing.
+
 - **An incremental PostgreSQL export asked for the description of its table three times in every run.**
   The cursor check, the column check and the read each asked on their own, and each asked the
   catalog again for the digits of NUMERIC columns. **Now** the table is described once, the read tells
@@ -1349,6 +1372,16 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 - **Windows is not a supported platform; the docs no longer suggest installing on it.** Pre-built binaries are published for macOS and Linux only; nothing in rivet changes. **What to do:** nothing.
 
 ### Tests and release tooling
+
+- **Harness: a live test of two loads of one table missed the lease it waits for.** Since the table
+  lease names the server, the test found no holder and failed on every run. **Now** it reads the
+  lease of the table on any server. **What to do:** nothing.
+
+- **Harness: the nightly MongoDB jobs lacked the second ClickHouse server that four load tests need.**
+  The tests failed on every MongoDB version before they reached rivet. **Now** the `mongo` stack
+  starts it. **What to do:** nothing.
+
+- **The gate holds each engine to recorded costs.** The performance stage compares only with the previous release, so a cost that both releases have, or that grows a little each time, stayed green. A new stage, `perf reference`, measures the source connections, requests, reads and peak memory of a whole-table export, twenty small tables, a keyset export and a CDC run on every engine, and fails above the values in `docs/bench/perf-reference.json`. The cells of the comparison with the previous release that were empty (Oracle and MongoDB batch, connections and harm) are filled, and one that counts connections per CDC table is added. **What to do:** nothing; harness only.
 
 - **The rig oracle compares a MongoDB document whole.** Until now it compared `_id` alone, so a changed field in a delivered document passed it. Documents that change while a run reads them are owed as they were or as they are. It also grades tables without a primary key in seven live tests, a load over runs that never finished, and that `rivet load` never loads a `cdc.backfill` recipe beside its stream. Product behaviour does not change. **What to do:** nothing.
 

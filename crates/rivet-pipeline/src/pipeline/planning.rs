@@ -281,7 +281,7 @@ pub fn plan_and_admit(
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
-            crate::pipeline::keyset::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
+            crate::pipeline::keyset::boundaries::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }

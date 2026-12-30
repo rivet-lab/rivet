@@ -8,8 +8,30 @@ use std::sync::{Arc, Mutex};
 /// (own address, upstream) of every forwarder this process started.
 static STARTED: Mutex<Vec<(SocketAddr, SocketAddr)>> = Mutex::new(Vec::new());
 
+/// (host name, plain-HTTP base URL) of every store this process fronts under a DNS name.
+static NAMED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Record that `host` is the plain-HTTP store at `base` for [`behind`].
+pub(crate) fn name_a_store(host: &str, base: &str) {
+    let mut named = NAMED.lock().expect("the named stores");
+    named.push((host.to_string(), base.to_string()));
+}
+
+/// `url` with a named store of this process respelled as its plain-HTTP base URL.
+fn unnamed(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.split(':').next()?;
+    let named = NAMED.lock().expect("the named stores");
+    let (_, base) = named.iter().rev().find(|(name, _)| name == host)?;
+    Some(format!("{base}{path}"))
+}
+
 /// `url` with a forwarder of this process replaced by its upstream: a reader that is not under test goes to the server itself.
 pub fn behind(url: &str) -> String {
+    if let Some(plain) = unnamed(url) {
+        return plain;
+    }
     let started = STARTED.lock().expect("the started forwarders");
     let front = |spelled: &str, addr: &SocketAddr| {
         spelled.split_once("://").is_some_and(|(_, rest)| {

@@ -218,7 +218,10 @@ impl RunSummary {
 
     /// Record the key a keyset run starts after, and whether that is the table's first page.
     pub(super) fn keyset_starts_after(&mut self, incremental: bool, after: Option<String>) {
-        self.from_first_key = Some(keyset::reads_from_first_key(incremental, after.as_deref()));
+        self.from_first_key = Some(keyset::anchor::reads_from_first_key(
+            incremental,
+            after.as_deref(),
+        ));
         self.cursor_low = after;
     }
 

@@ -281,7 +281,7 @@
 # large-table runner graded here reads MongoDB.
 - id: parallel-keyset-form-b-harvest-missing
   class: "Parallel keyset runner drops its per-unit checksums -> no Form B in the manifest, validate's re-read is a no-op"
-  file: crates/rivet-pipeline/src/pipeline/keyset.rs
+  file: crates/rivet-pipeline/src/pipeline/keyset/parallel.rs
   old: |2-
             self.fan.contribute(commit::UnitId::Range(nth), c);
   new: |2-

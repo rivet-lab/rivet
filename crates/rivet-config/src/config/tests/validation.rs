@@ -1396,3 +1396,243 @@ fn a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused() {
             .unwrap_or_else(|e| panic!("{url}: the operator's opt-in: {e:#}"));
     }
 }
+
+/// Every field of a Snowflake `load:` block reaches the effective section, an export's `cluster_by` and `deleted_flag` win over the block's.
+#[test]
+fn the_snowflake_load_fields_reach_the_effective_section() {
+    let cfg = Config::from_yaml(
+        "source: { type: mysql, url: \"mysql://localhost/test\" }\n\
+         load: { target: snowflake, account: a, user: u, private_key_path: /k.p8, role: r, warehouse: w, \
+         database: d, schema: s, storage_integration: i, cluster_by: [x], deleted_flag: false }\n\
+         exports:\n  - { name: own, table: t, format: parquet, destination: { type: gcs, bucket: b, prefix: own/ }, \
+         load: { cluster_by: [y], deleted_flag: true } }\n  \
+         - { name: plain, table: p, format: parquet, destination: { type: gcs, bucket: b, prefix: plain/ } }\n",
+    )
+    .unwrap();
+    let effective =
+        |i: usize| crate::config::load::effective_load(&cfg, &cfg.exports[i], None).unwrap();
+    let text = |s: &str| s.to_string();
+    let (own, plain) = (effective(0), effective(1));
+    assert_eq!(
+        plain.target,
+        crate::config::load::LoadTarget::Snowflake {
+            account: text("a"),
+            user: text("u"),
+            private_key_path: text("/k.p8"),
+            role: Some(text("r")),
+            warehouse: text("w"),
+            database: text("d"),
+            schema: text("s"),
+            storage_integration: text("i"),
+        }
+    );
+    assert_eq!(
+        plain.cluster_by,
+        crate::config::load::KeyColumns::Columns(vec![text("x")])
+    );
+    assert_eq!(
+        own.cluster_by,
+        crate::config::load::KeyColumns::Columns(vec![text("y")])
+    );
+    assert_eq!(
+        (plain.deleted_flag, own.deleted_flag),
+        (Some(false), Some(true))
+    );
+}
+
+/// Every key of an integer-range `partition:` and its two table options reach the effective section on BigQuery.
+#[test]
+fn the_bigquery_partition_keys_reach_the_effective_section() {
+    use crate::config::load::{Granularity, PartitionForm, PartitionSpec};
+    let partition = |block: &str| {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{ type: mysql, url: \"mysql://localhost/test\" }}\n\
+             load: {{ target: bigquery, project: p, dataset: d, partition: {block} }}\n\
+             exports: [{{ name: t, table: t, format: parquet, destination: {{ type: gcs, bucket: b, prefix: t/ }} }}]\n"
+        ))
+        .unwrap();
+        crate::config::load::effective_load(&cfg, &cfg.exports[0], None)
+            .unwrap()
+            .partition
+    };
+    assert_eq!(
+        partition(
+            "{ range: { column: n, start: 5, end: 105, interval: 10 }, require_filter: true }"
+        ),
+        Some(PartitionSpec {
+            form: PartitionForm::Range {
+                column: "n".into(),
+                start: 5,
+                end: 105,
+                interval: 10,
+            },
+            expiration_days: None,
+            require_filter: true,
+        })
+    );
+    assert_eq!(
+        partition("{ ingestion: day, expiration_days: 30 }"),
+        Some(PartitionSpec {
+            form: PartitionForm::Ingestion(Granularity::Day),
+            expiration_days: Some(30),
+            require_filter: false,
+        })
+    );
+}
+
+/// `url_secret:` and `password_secret:` each name the Secret Manager secret the source reads its URL or its password from.
+#[test]
+fn a_config_names_the_secret_of_its_url_or_its_password() {
+    crate::config::gcp_secret::prime("projects/p/secrets/url-yaml", "postgresql://u:p@h:5432/app");
+    crate::config::gcp_secret::prime("projects/p/secrets/pw-yaml", "s3cret");
+    let url = |source: &str| {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{ type: postgres, {source} }}\n\
+             exports: [{{ name: t, table: t, format: parquet, destination: {{ type: local, path: ./out }} }}]\n"
+        ))
+        .unwrap();
+        cfg.source.resolve_url().unwrap().expose().to_string()
+    };
+    assert_eq!(
+        url("url_secret: projects/p/secrets/url-yaml"),
+        "postgresql://u:p@h:5432/app"
+    );
+    let built = url("host: h, user: u, database: app, password_secret: projects/p/secrets/pw-yaml");
+    assert!(built.contains(":s3cret@h"), "{built}");
+}
+
+/// `mongo.verify_json:` is off by default and on when written.
+#[test]
+fn a_config_turns_the_reading_back_of_documents_on() {
+    let verify = |mongo: &str| {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{ type: mongo, url: \"mongodb://localhost/app\", mongo: {{ {mongo} }} }}\n\
+             exports: [{{ name: t, table: t, format: parquet, destination: {{ type: local, path: ./out }} }}]\n"
+        ))
+        .unwrap();
+        cfg.source.mongo.unwrap().verify_json
+    };
+    assert!(verify("verify_json: true"));
+    assert!(!verify("page_size: 10"));
+}
+
+/// The code and text of the refusal of a cloud destination at `endpoint` with `settings`, or `None` where the config loads.
+fn endpoint_verdict(store: &str, endpoint: &str, settings: &str) -> Option<(String, String)> {
+    let cfg = format!(
+        "source: {{ type: postgres, url: \"postgresql://localhost/test\" }}\nexports:\n  - name: t\n    \
+         table: t\n    format: parquet\n    \
+         destination: {{ type: {store}, bucket: b, endpoint: \"{endpoint}\"{settings} }}\n"
+    );
+    let e = Config::from_yaml(&cfg).err()?;
+    let code = crate::error::error_code(&e).unwrap_or("none").to_string();
+    Some((code, format!("{e:#}")))
+}
+
+/// The three cloud stores with the credential each asks for.
+const CLOUD_STORES: [(&str, &str); 3] = [
+    ("s3", ", access_key_env: A, secret_key_env: B"),
+    ("gcs", ""),
+    ("azure", ", account_name: a, account_key_env: K"),
+];
+
+/// A remote `endpoint` loads only where the config allows the host, and a remote `http://` one only where it allows plaintext as well.
+#[test]
+fn a_remote_endpoint_needs_its_opt_in_and_http_a_second_one() {
+    let (host, plain) = (
+        ", allow_remote_endpoint: true",
+        ", allow_remote_endpoint: true, allow_plaintext: true",
+    );
+    let unsafe_endpoint = Some("RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE");
+    let plaintext = Some("RIVET_CONFIG_REMOTE_PLAINTEXT");
+    for (store, credential) in CLOUD_STORES {
+        for (endpoint, settings, want) in [
+            ("https://s3.corp.example", "", unsafe_endpoint),
+            (
+                "https://s3.corp.example",
+                ", allow_plaintext: true",
+                unsafe_endpoint,
+            ),
+            ("https://s3.corp.example", host, None),
+            ("HTTPS://s3.corp.example:9000/p", host, None),
+            ("http://s3.corp.example:9000", "", unsafe_endpoint),
+            ("http://s3.corp.example:9000", host, plaintext),
+            ("HTTP://10.0.0.5:9000", host, plaintext),
+            (
+                "http://s3.corp.example:9000\\\\@127.0.0.1:9000",
+                host,
+                plaintext,
+            ),
+            ("http://s3.corp.example:9000", plain, None),
+            ("s3.corp.example", plain, unsafe_endpoint),
+            ("s3.corp.example:9000", plain, unsafe_endpoint),
+            ("https:/s3.corp.example", plain, unsafe_endpoint),
+            ("https://", plain, unsafe_endpoint),
+            ("ftp://s3.corp.example", plain, unsafe_endpoint),
+            ("http://127.0.0.1:9000", "", None),
+            ("http://localhost:9000", host, None),
+        ] {
+            let got = endpoint_verdict(store, endpoint, &format!("{credential}{settings}"));
+            assert_eq!(
+                got.as_ref().map(|(code, _)| code.as_str()),
+                want,
+                "{store} {endpoint}{settings}: {got:?}"
+            );
+        }
+    }
+}
+
+/// Each refusal of a remote `endpoint` names the setting that lifts it.
+#[test]
+fn the_refusal_of_a_remote_endpoint_names_the_setting_that_lifts_it() {
+    let said = |endpoint: &str, settings: &str| {
+        let settings = format!("{}{settings}", CLOUD_STORES[0].1);
+        endpoint_verdict("s3", endpoint, &settings)
+            .expect("refused")
+            .1
+    };
+    let unnamed = said("http://s3.corp.example", "");
+    assert!(unnamed.contains("allow_remote_endpoint: true"), "{unnamed}");
+    assert!(unnamed.contains("allow_plaintext: true"), "{unnamed}");
+    let plaintext = said("http://s3.corp.example", ", allow_remote_endpoint: true");
+    assert!(
+        plaintext.contains("destination.allow_plaintext: true"),
+        "{plaintext}"
+    );
+    assert!(plaintext.contains("`s3.corp.example`"), "{plaintext}");
+    let bare = said("s3.corp.example", ", allow_remote_endpoint: true");
+    assert!(bare.contains("https://host[:port]"), "{bare}");
+}
+
+/// A relative `destination.ca_file` names the file beside the config, and the settings stay out of a serialized destination that has none.
+#[test]
+fn a_destination_ca_file_is_read_beside_the_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rivet.yaml");
+    std::fs::write(
+        &path,
+        "source: { type: postgres, url: \"postgresql://localhost/test\" }\nexports:\n  - name: t\n    table: t\n    format: parquet\n    destination: { type: s3, bucket: b, ca_file: tls/ca.pem }\n",
+    )
+    .unwrap();
+    let ca = dir.path().join("tls/ca.pem");
+    std::fs::create_dir(ca.parent().unwrap()).unwrap();
+    std::fs::write(&ca, "not a certificate").unwrap();
+    let refused = Config::load(path.to_str().unwrap()).unwrap_err();
+    crate::error::assert_coded(&refused, "RIVET_CONFIG_TLS_CA_INVALID", 1);
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../dev/clickhouse/tls/ca.pem"
+        ),
+        &ca,
+    )
+    .unwrap();
+    let cfg = Config::load(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        cfg.exports[0].destination.ca_file.as_deref(),
+        dir.path().join("tls/ca.pem").to_str()
+    );
+    let plain = serde_json::to_string(&DestinationConfig::default()).unwrap();
+    for setting in ["allow_remote_endpoint", "allow_plaintext", "ca_file"] {
+        assert!(!plain.contains(setting), "{plain}");
+    }
+}

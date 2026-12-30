@@ -289,6 +289,7 @@ impl CloudBackend for GcsBackend {
 
         through_rivet_http(
             Operator::new(builder).or_code(&codes::DEST_REQUEST_FAILED)?,
+            config,
             identity,
         )
     }
@@ -640,6 +641,7 @@ mod token_endpoint_tests {
                 .skip_signature();
             let op = through_rivet_http(
                 opendal::Operator::new(builder).unwrap(),
+                &crate::config::DestinationConfig::default(),
                 Some(GoogleIdentity::Adc(Box::new(loader))),
             )
             .unwrap()

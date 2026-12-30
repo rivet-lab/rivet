@@ -147,7 +147,7 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `prefix` | `string` |  |  |
 | `path` | `string` |  | Local directory for the output files. A relative path is anchored to the directory of the config file, whatever directory rivet is started from (since 0.32; before, it was relative to the working directory). |
 | `region` | `string` |  |  |
-| `endpoint` | `string` |  |  |
+| `endpoint` | `string` |  | Address of an S3-compatible, GCS-compatible or Azure Blob service to use instead of the provider's own, e.g. `https://s3.corp.example.com`. A loopback address needs nothing else; any other host also needs `allow_remote_endpoint: true`. |
 | `credentials_file` | `string` |  |  |
 | `access_key_env` | `string` |  |  |
 | `secret_key_env` | `string` |  |  |
@@ -158,6 +158,9 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `sas_token_env` | `string` |  | Name of an env var holding an Azure Storage **SAS token** — typically a short-lived, scope-limited credential issued out-of-band (Azure portal / `az storage container generate-sas` / Azure SDK).  Use this instead of `account_key_env` when the operator does not have the long-lived account key or wants per-job scoped access.  Pair with `account_name`.  Mutually exclusive with `account_key_env`.  The token value is wiped from heap on drop via the same `Zeroizing<String>` wrapper as `account_key_env`.  Leading `?` is trimmed transparently so the operator can paste either the full `?sv=…&sig=…` query string or the raw token body. |
 | `allow_anonymous` | `boolean` |  |  |
 | `oneshot_budget_mb` | `integer` |  | Cap on the RAM one-shot (single-PUT) upload buffers may hold, in MB (default 64; cloud destinations only). A one-shot PUT buffers the whole part; on GCS and Azure the store then records a `Content-MD5` that `validate` checks, and on every store it is one request instead of a sequential multipart (S3 verifies size-only either way). A part that does not fit the remaining budget streams instead (memory-bounded). `0` streams every non-empty part. Each distinct value is one pool per rivet process, shared by every destination configured with it (including each table of a CDC export). Different values are separate pools, so worst-case one-shot RAM is the sum of the distinct values in use; under `parallel_export_processes` every child has its own. |
+| `allow_remote_endpoint` | `boolean` |  | Allow `endpoint` to name a host other than this machine: every exported file goes to that host, in requests signed with this destination's credential. Off by default. |
+| `allow_plaintext` | `boolean` |  | Allow a remote `endpoint` to be `http://`: every exported row, and a SAS or OAuth token, then crosses the network unencrypted. Only for a network path that is already trusted. Needs `allow_remote_endpoint: true` too. Off by default. |
+| `ca_file` | `string` |  | PEM file of the private CA that signed the certificate of `endpoint`, trusted beside the built-in public roots. A relative path is read beside the config file. |
 
 ### `exports[].quality`
 

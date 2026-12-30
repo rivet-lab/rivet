@@ -54,7 +54,7 @@ struct Place {
 /// The cursor a plan that continues from a stored one walks.
 fn cursor_plan(plan: &ResolvedRunPlan) -> Option<IncrementalCursorPlan> {
     if let ExtractionStrategy::Keyset(kp) = &plan.strategy {
-        return kp.incremental.then(|| keyset::key_plan_of(kp));
+        return kp.incremental.then(|| keyset::pages::key_plan_of(kp));
     }
     if let ExtractionStrategy::Incremental(p) = &plan.strategy {
         return Some(p.clone());
