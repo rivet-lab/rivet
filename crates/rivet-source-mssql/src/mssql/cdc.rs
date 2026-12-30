@@ -549,6 +549,11 @@ pub(crate) fn resume_from_checkpoint(
     pos: Option<&crate::source::cdc::Position>,
     path: &str,
 ) -> Result<Resume> {
+    let pos = seeded!(
+        "cdc-hollow-checkpoint-read-as-absent",
+        pos.filter(|p| p.0.get("lsn").is_some()),
+        pos
+    );
     let Some(pos) = pos else {
         return Ok(Resume {
             from_lsn: None,
@@ -605,6 +610,9 @@ pub(crate) fn capture_instance_reads(
     ci: &str,
 ) -> Result<std::collections::HashMap<String, String>> {
     let Some((schema, table)) = source_object_of(source, ci)? else {
+        if seeded!("cdc-table-not-checked-at-open", true, false) {
+            return Ok(std::collections::HashMap::new());
+        }
         crate::rivet_bail!(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             "sqlserver cdc: export '{}' names capture instance '{ci}', which \
@@ -628,7 +636,13 @@ pub(crate) fn capture_instance_reads(
         return Err(capture_instance_mismatch(export, t, ci, &schema, &table));
     }
     let read = format!("{schema}.{table}");
-    Ok(tables.iter().map(|t| (t.clone(), read.clone())).collect())
+    Ok(tables
+        .iter()
+        .map(|t| {
+            let from = seeded!("cdc-table-name-read-as-written", t.clone(), read.clone());
+            (t.clone(), from)
+        })
+        .collect())
 }
 
 /// The refusal of a stream whose capture instance the database no longer has.
@@ -1092,6 +1106,7 @@ fn captured_relation(session: &mut MssqlSource, ci: &str, tables: &[String]) -> 
             .await
     });
     let meta: Option<(String, String)> = match row {
+        Ok(None) if seeded!("cdc-table-not-checked-at-open", true, false) => None,
         Ok(None) => {
             refuse_an_absent_table(session, tables)?;
             return Err(capture_instance_absent(ci, tables));
@@ -1119,7 +1134,11 @@ fn captured_relation(session: &mut MssqlSource, ci: &str, tables: &[String]) -> 
         schema,
         table,
     };
-    relation.refuse_unless_one_of(tables)?;
+    seeded!(
+        "cdc-table-not-checked-at-open",
+        Ok(()),
+        relation.refuse_unless_one_of(tables)
+    )?;
     Ok(relation)
 }
 

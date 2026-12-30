@@ -219,6 +219,7 @@ pub(crate) fn query_refusal(
     let ours = |t: Option<&(String, String)>| captured_table(t, configured, fold);
     if let Some(t) = truncate_target(sql, event_db, mode)
         .filter(|_| by_text)
+        .filter(|_| seeded!("cdc-truncate-read-past", false, true))
         .and_then(|t| ours(Some(&t)).flatten())
     {
         return Some(QueryRefusal::Truncate(t));

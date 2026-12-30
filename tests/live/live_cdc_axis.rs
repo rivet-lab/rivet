@@ -355,6 +355,12 @@ fn a_memory_budget_cuts_parts(kind: SourceType) {
         on_disk(&out).len() > 1,
         "the budget cuts more than one part"
     );
+    let read_back = scn.rig.cli(&["validate"]);
+    assert!(
+        read_back.status.success(),
+        "the recorded checksums cover every part: {}",
+        String::from_utf8_lossy(&read_back.stderr)
+    );
     let undeclared = the_records_match_the_disk(&scn.rig, None);
     assert!(undeclared.is_empty(), "{undeclared:?}");
 }

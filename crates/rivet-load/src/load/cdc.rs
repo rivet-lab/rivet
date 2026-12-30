@@ -245,7 +245,11 @@ pub fn dedup_view_sql(
         changes_fqtn,
         &partition,
         &order,
-        "COALESCE(__op = 'delete', FALSE)",
+        seeded!(
+            "cdc-delete-flag-inverted",
+            "COALESCE(__op <> 'delete', TRUE)",
+            "COALESCE(__op = 'delete', FALSE)"
+        ),
     )
 }
 

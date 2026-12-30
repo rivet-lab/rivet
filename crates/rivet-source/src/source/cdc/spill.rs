@@ -1021,6 +1021,7 @@ impl SpooledTx {
             self.at,
             self.reader.len(),
         );
+        ev.committed |= seeded!("spilled-row-closes-its-transaction", true, false);
         self.at += 1;
         Ok(Some(ev))
     }
@@ -1028,7 +1029,11 @@ impl SpooledTx {
 
 /// A row closes its transaction when nothing follows it, or what follows belongs to a different one.
 pub(crate) fn closes_group(this: &Position, next: Option<&Position>) -> bool {
-    next.is_none_or(|n| n.0 != this.0)
+    seeded!(
+        "spilled-row-closes-its-transaction",
+        true,
+        next.is_none_or(|n| n.0 != this.0)
+    )
 }
 
 /// A spilled tail holding MORE THAN ONE transaction — SQL Server's shape.

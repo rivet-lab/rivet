@@ -653,7 +653,14 @@ impl TableSink<'_> {
             run.format,
             run.run_id,
             run.started_at,
-            &self.delivered.parts,
+            seeded!(
+                "cdc-manifest-names-the-last-part-only",
+                self.delivered
+                    .parts
+                    .last()
+                    .map_or(&[][..], std::slice::from_ref),
+                &self.delivered.parts
+            ),
         )
     }
 
@@ -828,7 +835,11 @@ impl TableSink<'_> {
     ) {
         for (name, sum) in held.sums {
             let e = self.delivered.column_sums.entry(name).or_insert(0);
-            *e = e.wrapping_add(sum);
+            *e = seeded!(
+                "cdc-checksum-of-the-last-part-only",
+                sum,
+                e.wrapping_add(sum)
+            );
         }
         for (name, n) in held.nulled {
             *self.delivered.nulled.entry(name).or_insert(0) += n;
@@ -1011,6 +1022,14 @@ impl FileSink<'_, '_> {
 
 /// Deliver every part held, then checkpoint and acknowledge the last commit taken, in that order.
 fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_>) -> Result<()> {
+    if seeded!(
+        "cdc-position-saved-before-the-parts",
+        drain.owes_an_ack(),
+        false
+    ) {
+        drain.save_last()?;
+        drain.ack()?;
+    }
     let mut pending: Vec<&mut TableSink<'_>> = sinks.iter_mut().filter(|s| s.has_rows()).collect();
     let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = pending
         .iter()
