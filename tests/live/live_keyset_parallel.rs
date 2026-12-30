@@ -2392,6 +2392,12 @@ fn a_skewed_integer_keyset_is_recut_by_density_mssql() {
 #[cfg(feature = "oracle")]
 fn groups_of_text_keys_are_cut(e: SqlEngine) {
     let (table, _guard) = e.create("pk_groups", "id VARCHAR(20) NOT NULL PRIMARY KEY, n INT");
+    let mysql = e.source_type() == SourceType::Mysql;
+    if mysql {
+        e.exec(&format!(
+            "ALTER TABLE {table} STATS_PERSISTENT=1 STATS_AUTO_RECALC=0"
+        ));
+    }
     let key = |i: i64| {
         format!(
             "{}-{:04}",
@@ -2402,11 +2408,7 @@ fn groups_of_text_keys_are_cut(e: SqlEngine) {
     e.insert_rows(&table, "id, n", 0..=2_999, |i| {
         format!("('{}', {i})", key(i))
     });
-    if e.source_type() == SourceType::Mysql {
-        SqlEngine::Mysql.exec(&format!(
-            "ALTER TABLE {table} STATS_PERSISTENT=1 STATS_AUTO_RECALC=0"
-        ));
-        SqlEngine::Mysql.exec(&format!("ANALYZE TABLE {table}"));
+    if mysql {
         mysql_catalog_says_rows(&table, 20_000_000);
     }
     let id = if e.folds_upper() { "ID" } else { "id" };
