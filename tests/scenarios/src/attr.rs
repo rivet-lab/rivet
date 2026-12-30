@@ -10610,6 +10610,17 @@ define_scenarios! {
             stem: "exports_in_turn_open_no_connection_of_their_own",
         }),
     };
+    CrossConfigChecksShareConnections => {
+        matrix: CrossConfig,
+        id: "checks_share_connections",
+        what: "a check of three exports of one config opens no source connection for each of them",
+        codes: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_source_connections.rs",
+            body: "a_check_opens_no_connection_for_each_export",
+            stem: "a_check_opens_no_connection_for_each_export",
+        }),
+    };
     CrossConfigPlainExportOnAPostgresState => {
         matrix: CrossConfig,
         id: "plain_export_on_a_postgres_state",

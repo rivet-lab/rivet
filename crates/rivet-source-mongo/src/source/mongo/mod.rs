@@ -1292,38 +1292,39 @@ fn harm_from_server_status(status: &Document) -> Vec<(String, i64)> {
         .collect()
 }
 
-/// Snapshot MongoDB's source-harm counters via `serverStatus`.
-pub fn max_connections(url: &str, tls: Option<&TlsConfig>) -> Option<u32> {
-    let session = MongoSession::connect(url, tls).ok()?;
-    session.block_on(async {
-        let status = session
-            .client()
-            .database("admin")
-            .run_command(mongodb::bson::doc! { "serverStatus": 1 })
-            .await
-            .ok()?;
-        let conns = status.get_document("connections").ok()?;
-        let avail = conns
-            .get_i32("available")
-            .ok()
-            .map(i64::from)
-            .or_else(|| conns.get_i64("available").ok())?;
-        u32::try_from(avail).ok()
-    })
-}
+impl MongoSession {
+    /// The connections the server can still take, from `serverStatus`; `None` when the account may not ask.
+    pub(crate) fn available_connections(&self) -> Option<u32> {
+        self.block_on(async {
+            let status = self
+                .client()
+                .database("admin")
+                .run_command(mongodb::bson::doc! { "serverStatus": 1 })
+                .await
+                .ok()?;
+            let conns = status.get_document("connections").ok()?;
+            let avail = conns
+                .get_i32("available")
+                .ok()
+                .map(i64::from)
+                .or_else(|| conns.get_i64("available").ok())?;
+            u32::try_from(avail).ok()
+        })
+    }
 
-pub fn estimated_count(url: &str, tls: Option<&TlsConfig>, collection: &str) -> Option<i64> {
-    let session = MongoSession::connect(url, tls).ok()?;
-    session.block_on(async {
-        let n = session
-            .client()
-            .database(session.db())
-            .collection::<Document>(collection)
-            .estimated_document_count()
-            .await
-            .ok()?;
-        i64::try_from(n).ok()
-    })
+    /// The server's own estimate of how many documents `collection` holds.
+    pub(crate) fn estimated_count(&self, collection: &str) -> Option<i64> {
+        self.block_on(async {
+            let n = self
+                .client()
+                .database(self.db())
+                .collection::<Document>(collection)
+                .estimated_document_count()
+                .await
+                .ok()?;
+            i64::try_from(n).ok()
+        })
+    }
 }
 
 #[cfg(test)]

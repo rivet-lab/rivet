@@ -228,6 +228,14 @@ scenarios:
     oracle: { test: exports_in_turn_open_no_connection_of_their_own_oracle }
     mongo: { test: exports_in_turn_open_no_connection_of_their_own_mongo }
 
+  - id: checks_share_connections
+    what: "a check of three exports of one config opens no source connection for each of them"
+    postgres: { test: a_check_opens_no_connection_for_each_export_postgres }
+    mysql: { test: a_check_opens_no_connection_for_each_export_mysql }
+    mssql: { test: a_check_opens_no_connection_for_each_export_mssql }
+    oracle: { test: a_check_opens_no_connection_for_each_export_oracle }
+    mongo: { test: a_check_opens_no_connection_for_each_export_mongo }
+
   - id: plain_export_on_a_postgres_state
     what: "a plain export whose state is on a PostgreSQL server judges its columns against the recorded ones, on the first run and on the next, and delivers every source row"
     postgres: { test: a_plain_export_judges_its_columns_on_a_postgres_state_postgres }

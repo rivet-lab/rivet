@@ -318,6 +318,33 @@ fn exports_in_turn_open_no_connection_of_their_own(kind: SourceType) {
     );
 }
 
+/// A check of three exports opens no connection for each of them: one for the probes and one for the refusals the source decides, three times that on MongoDB, whose client watches its server over two of its own.
+fn a_check_opens_no_connection_for_each_export(kind: SourceType) {
+    let source = seeded_full(kind, 5);
+    let (forward, _) = respelled_source(source.rig.cdc_source_url());
+    let (table, most) = match LiveSource::of(kind) {
+        LiveSource::Sql(_) => (source.rig.export_name().to_string(), 2),
+        LiveSource::Mongo => ("t".to_string(), 6),
+    };
+    let rig = ["second", "third"]
+        .into_iter()
+        .fold(source.rig.source_url_through(&forward), |rig, name| {
+            rig.also_batch_export(name, &table, "full")
+        });
+    let out = rig.cli(&["check"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let opened = forward.accepted();
+    assert!(
+        (1..=most).contains(&opened),
+        "a check of three exports opened {opened} connections; it needs {most}"
+    );
+    rig.run_ok();
+}
+
 /// The first run of a change stream over three tables opens the eight connections a run over one opens: the baselines share theirs.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -377,6 +404,42 @@ fn exports_in_turn_open_no_connection_of_their_own_oracle() {
 fn exports_in_turn_open_no_connection_of_their_own_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     exports_in_turn_open_no_connection_of_their_own(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_check_opens_no_connection_for_each_export(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_check_opens_no_connection_for_each_export(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_check_opens_no_connection_for_each_export(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_check_opens_no_connection_for_each_export(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_check_opens_no_connection_for_each_export(SourceType::Mongo)
 }
 
 // @generated end
