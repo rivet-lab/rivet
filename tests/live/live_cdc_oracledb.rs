@@ -779,16 +779,10 @@ fn add_each(table: &str, rows: &[&str]) {
     }
 }
 
-/// The capture under `cdc_out` holds `rows` rows, each column of them equal to what `batch` exports.
-fn assert_equals_batch(cdc_out: &Path, batch: &Rig, rows: usize) {
+/// Every cell of the table as `batch` exports it.
+fn batch_cells(batch: &Rig) -> serde_json::Value {
     batch.run_ok();
-    let cdc = duckdb_run_sql_json(&cells_sql(cdc_out, true));
-    let batch = duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false));
-    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(rows));
-    assert_eq!(
-        (&cdc["columns"], &cdc["rows"]),
-        (&batch["columns"], &batch["rows"])
-    );
+    duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false))
 }
 
 /// SQL for every column of the parquet under `dir` (CDC meta columns dropped when `cdc`), by `ID`.
@@ -836,7 +830,15 @@ fn oracle_cdc_non_utc_session_matches_batch() {
     let cdc_out = d.path().join("cdc");
     rig(&t, &ckpt, &cdc_out).export_line(declared).run_ok();
     let batch = Rig::oracle_batch(t.name()).export_line(declared);
-    assert_equals_batch(&cdc_out, &batch, 4);
+    let (cdc, batch) = (
+        duckdb_run_sql_json(&cells_sql(&cdc_out, true)),
+        batch_cells(&batch),
+    );
+    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(4));
+    assert_eq!(
+        (&cdc["columns"], &cdc["rows"]),
+        (&batch["columns"], &batch["rows"])
+    );
     assert_eq!(
         (utc_micros(&cdc_out, "TSTZ"), utc_micros(&cdc_out, "TSLTZ")),
         (
@@ -2282,14 +2284,22 @@ fn oracle_cdc_a_change_printed_over_several_rows_is_read_whole() {
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{said}");
     assert!(!said.contains(UNREAD_TEXT), "{said}");
-    assert_equals_batch(&out, &Rig::oracle_batch(t.name()), 3);
+    let (cdc, batch) = (
+        duckdb_run_sql_json(&cells_sql(&out, true)),
+        batch_cells(&Rig::oracle_batch(t.name())),
+    );
+    assert_eq!(cdc["rows"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        (&cdc["columns"], &cdc["rows"]),
+        (&batch["columns"], &batch["rows"])
+    );
 }
 
 /// A change printed in a shape rivet does not know is asked for column by column, and delivered.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered() {
-    let _oracle = needs::<InTurn<Oracle>>();
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let t = cdc_table("ora_shape", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let (forward, via) = respelled_source(oracle_cdc_url());
     let rig = Rig::oracle_cdc(t.name()).source_url(&via);
@@ -2304,9 +2314,13 @@ fn oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     assert!(said.contains(UNREAD_TEXT), "{said}");
+    let cells = duckdb_run_sql_json(&format!(
+        "SELECT __op, CAST(ID AS VARCHAR), CAST(V AS VARCHAR) FROM read_parquet('{}/*.parquet') ORDER BY __op",
+        stage_for_duckdb(&rig.out_dir())
+    ));
     assert_eq!(
-        cdc_id_ops(&rig.out_dir()),
-        ops(&[(1, "insert"), (1, "update")])
+        cells["rows"],
+        serde_json::json!([["insert", "1", "10"], ["update", "1", "20"]])
     );
 }
 
