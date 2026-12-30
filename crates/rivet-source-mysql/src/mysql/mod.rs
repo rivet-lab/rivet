@@ -68,6 +68,7 @@ pub struct MysqlSource {
     at: String,
     proxy_kind: MysqlProxyKind,
     session: std::sync::Arc<SessionPlan>,
+    described: crate::source::catalog::LastDescribed<Vec<mysql::Column>>,
 }
 
 /// Pool options that prevent eager pre-connection.
@@ -132,6 +133,7 @@ impl MysqlSource {
             pool,
             at: dial::address(url),
             proxy_kind,
+            described: Default::default(),
             session: std::sync::Arc::new(SessionPlan {
                 keeps_session,
                 ..Default::default()
@@ -345,20 +347,6 @@ fn mappings_of(
             Ok(mysql_mapping(&source, rivet))
         })
         .collect()
-}
-
-/// Whether `column` of `query` may hold NULL: the `NOT NULL` flag the server sets on the described column.
-pub(crate) fn column_nullable_on(
-    conn: &mut mysql::PooledConn,
-    query: &str,
-    column: &str,
-    statement_timeout_s: u64,
-) -> Result<Option<bool>> {
-    let columns = derived_columns(conn, query, statement_timeout_s)?;
-    Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
-        !c.flags()
-            .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
-    }))
 }
 
 /// The database a bare table name is read in: the one the URL opened, `None` when it named none.
@@ -1108,7 +1096,10 @@ impl Catalog for MysqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
-        self.within_limits(|conn, seconds| type_mappings_on(conn, query, column_overrides, seconds))
+        let columns = self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?;
+        let mappings = mappings_of(&columns, column_overrides);
+        self.described.keep(query, columns);
+        mappings
     }
 
     fn statement_mappings(
@@ -1149,7 +1140,14 @@ impl Catalog for MysqlSource {
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        self.within_limits(|conn, seconds| column_nullable_on(conn, query, column, seconds))
+        let columns = match self.described.take(query) {
+            Some(columns) => columns,
+            None => self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?,
+        };
+        Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
+            !c.flags()
+                .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
+        }))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {

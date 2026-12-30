@@ -301,9 +301,9 @@ mod tests {
                 None,
                 false,
             ),
-            (SourceType::Mysql, single, None, false),
-            (SourceType::Mssql, single, None, false),
-            (SourceType::Oracle, single, None, false),
+            (SourceType::Mysql, single, None, true),
+            (SourceType::Mssql, single, None, true),
+            (SourceType::Oracle, single, None, true),
         ] {
             plan.source.source_type = source;
             plan.strategy = cursor(mode, settle);

@@ -655,8 +655,10 @@ impl EngineCapabilities for SourceType {
 
     fn window_keeps_column_types(self) -> bool {
         match self {
-            SourceType::Postgres => true,
-            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => false,
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                true
+            }
+            SourceType::Mongo => false,
         }
     }
 
