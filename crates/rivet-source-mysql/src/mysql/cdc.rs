@@ -791,6 +791,10 @@ impl ChangeStream for MysqlChangeStream {
         Ok(self.row_image.clone())
     }
 
+    fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+        &crate::source::cdc::OpenedKeys::NOT_READ
+    }
+
     fn resolved_identity(&self, configured: &str) -> Option<(String, String)> {
         self.scope
             .bare_db

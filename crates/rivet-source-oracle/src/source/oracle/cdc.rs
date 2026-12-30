@@ -14,7 +14,7 @@ use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, TxnFramer,
+    ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns, TxnFramer,
 };
 use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
@@ -32,7 +32,7 @@ use crate::source::oracle::cdc::statement::{
     value_slot,
 };
 use crate::source::oracle::cdc::tables::{
-    Captured, Grants, moved_table, row_identity, vetted_tables,
+    Captured, Grants, keys_of, moved_table, row_identity, vetted_tables,
 };
 use crate::source::oracle::ddl::DdlReader;
 use crate::source::oracle::{Ora, connect};
@@ -52,6 +52,7 @@ struct Mined {
 pub(crate) struct OracleChangeStream {
     conn: Connection,
     tables: Vec<Captured>,
+    keys: OpenedKeys,
     miner: Miner,
     window: Window,
     anchor: Anchor,
@@ -186,6 +187,7 @@ impl OracleChangeStream {
         };
         let mut stream = Self {
             conn,
+            keys: keys_of(tables, &captured),
             tables: captured,
             miner: Miner::default(),
             window: Window {
@@ -582,6 +584,10 @@ impl ChangeStream for OracleChangeStream {
 
     fn retention_warnings(&mut self) -> Vec<String> {
         vec![]
+    }
+
+    fn opened_keys(&self) -> &OpenedKeys {
+        &self.keys
     }
 
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {

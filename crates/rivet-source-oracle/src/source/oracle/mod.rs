@@ -1084,6 +1084,17 @@ const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
        AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
      ORDER BY cc.position";
 
+/// The columns `keys`, read by [`KEYS_SQL`], gives for the keys of `kind`, in key order.
+fn columns_of_kind<'a>(
+    kind: &str,
+    keys: impl IntoIterator<Item = &'a Vec<Option<String>>>,
+) -> Vec<String> {
+    keys.into_iter()
+        .filter(|r| r.first().is_some_and(|k| k.as_deref() == Some(kind)))
+        .filter_map(|r| r.get(1)?.clone())
+        .collect()
+}
+
 /// The owner (`None` for a bare name) and table of `name` as the catalog spells them; `None` for a name of more parts.
 fn owner_and_table(name: &[crate::sql::NamePart]) -> Option<(Option<String>, String)> {
     let spelled = |part: &crate::sql::NamePart| match part.quoted {
@@ -1145,12 +1156,8 @@ impl Catalog for OracleSource {
         let Some((owner, name)) = owner_and_table(&captured_relation(table.as_written())) else {
             return Ok(None);
         };
-        let key = rows_about(&self.conn, KEYS_SQL, owner.as_deref(), &name)?
-            .into_iter()
-            .filter(|r| r.first().is_some_and(|kind| kind.as_deref() == Some("P")))
-            .filter_map(|r| r.into_iter().nth(1).flatten())
-            .collect();
-        Ok(crate::source::non_empty_keys(key))
+        let keys = rows_about(&self.conn, KEYS_SQL, owner.as_deref(), &name)?;
+        Ok(crate::source::non_empty_keys(columns_of_kind("P", &keys)))
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {

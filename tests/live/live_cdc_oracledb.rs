@@ -291,7 +291,7 @@ fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
     assert_eq!(listed, 0, "the rights were listed");
 }
 
-/// The key of a captured table is read by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.
+/// The key of a captured table is read once in a run, by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
@@ -301,10 +301,11 @@ fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
     scn.rig.run_ok();
     scn.insert(1);
     scn.settle();
+    let before = forward.sent_count("all_constraints");
     scn.rig.run_ok();
     assert_eq!(cdc_id_ops(&scn.rig.out_dir()), ops(&[(1, "insert")]));
-    let asked = forward.sent_count("all_constraints");
-    assert!(asked > 0, "a run reads the key");
+    let asked = forward.sent_count("all_constraints") - before;
+    assert_eq!(asked, 1, "a run reads the key once");
     let named = format!(
         "c.constraint_type = 'P' AND c.table_name = '{}'",
         scn.table.to_uppercase()
