@@ -31,6 +31,7 @@ mod console;
 
 pub mod facade;
 
+mod ca_file;
 mod change_order;
 mod durable;
 mod engine;

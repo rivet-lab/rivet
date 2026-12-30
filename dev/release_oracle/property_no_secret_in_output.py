@@ -861,7 +861,7 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     return Scene(root, argv + argv_extra, env, roles, stubs, forbidden=forbidden)
 
 
-DEST_CREDENTIAL_FIELD = re.compile(r"_env$|_file$|_profile$|^allow_anonymous$")
+DEST_CREDENTIAL_FIELD = re.compile(r"_env$|(?<!^ca)_file$|_profile$|^allow_anonymous$")
 PATH_SHAPES = ("file", "dir", "empty", "bad-json")
 
 
@@ -1511,6 +1511,8 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
 
 def _self_test() -> None:
     """Prove the oracle catches a planted leak in every sink and form, and the stubs count and speak."""
+    fields = ["credentials_file", "ca_file", "aws_profile", "access_key_env", "endpoint"]
+    assert [f for f in fields if DEST_CREDENTIAL_FIELD.search(f)] == ["credentials_file", "aws_profile", "access_key_env"]
     c = canary("self-test")
     assert find_hits({"r": c}, {"a": b"clean\nnothing here"}) == []
     for name, needle in forms(c).items():

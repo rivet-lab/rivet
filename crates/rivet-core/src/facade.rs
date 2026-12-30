@@ -146,9 +146,12 @@ pub mod gcp_auth {
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
 pub mod http {
+    pub use crate::ca_file::ca_certificates;
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::http::test_client;
-    pub use crate::http::{blocking_client, install_crypto_provider, shared_client};
+    pub use crate::http::{
+        blocking_client, client_trusting, install_crypto_provider, shared_client,
+    };
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {

@@ -651,13 +651,13 @@ pub(super) fn destination_error_hint(
         }),
         "connectivity error" => Some(match dest.destination_type {
             DestinationType::S3 => {
-                "Verify endpoint and region. For non-AWS endpoints (MinIO / R2 / Wasabi) set `endpoint:` explicitly. For AWS, ensure `region:` matches the bucket's region — cross-region writes fail with a confusing redirect error."
+                "Verify endpoint and region. For your own S3-compatible store set `endpoint:` and `allow_remote_endpoint: true`, and `ca_file:` when a private CA signed its certificate. For AWS, ensure `region:` matches the bucket's region — cross-region writes fail with a confusing redirect error."
             }
             DestinationType::Gcs => {
-                "Verify network reachability to storage.googleapis.com. If using a custom endpoint, set `endpoint:` explicitly."
+                "Verify network reachability to storage.googleapis.com. If using a custom endpoint, set `endpoint:` and `allow_remote_endpoint: true`."
             }
             DestinationType::Azure => {
-                "Verify network reachability to <account>.blob.core.windows.net. For Azurite or sovereign clouds, set `endpoint:` explicitly."
+                "Verify network reachability to <account>.blob.core.windows.net. For a sovereign cloud set `endpoint:` and `allow_remote_endpoint: true`; for Azurite, `endpoint:` alone."
             }
             DestinationType::Local | DestinationType::Stdout => {
                 "Verify network reachability to the destination."
