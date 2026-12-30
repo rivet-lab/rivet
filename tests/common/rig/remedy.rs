@@ -356,6 +356,7 @@ impl Rig {
             ckpt_override: self.ckpt_override.clone(),
             cloud_dest: self.cloud_dest.clone(),
             dest_prefix_unslashed: self.dest_prefix_unslashed,
+            dest_settings: self.dest_settings.clone(),
             dest_stdout: self.dest_stdout,
             census_key: self.census_key.clone(),
             documents_were: self.documents_were.clone(),

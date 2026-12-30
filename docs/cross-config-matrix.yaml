@@ -97,6 +97,16 @@ scenarios:
     varies: none
     cell: { test: stand_dest_gcs_postgres }
 
+  - id: DestinationConfig.allow_plaintext
+    what: "`exports[].destination.allow_plaintext`: Allow a remote `endpoint` to be `http://`: every exported row, and a SAS or OAuth token, then crosses the network unencrypted. Only for a network path that is already trusted. Needs `allow_remote_endpoint: true` too. Off by default."
+    varies: none
+    cell: { test: a_plain_http_store_at_a_remote_name_needs_its_own_opt_in }
+
+  - id: DestinationConfig.allow_remote_endpoint
+    what: "`exports[].destination.allow_remote_endpoint`: Allow `endpoint` to name a host other than this machine: every exported file goes to that host, in requests signed with this destination's credential. Off by default."
+    varies: none
+    cell: { test: a_store_at_a_remote_name_is_written_only_where_the_config_allows_it }
+
   - id: DestinationConfig.aws_profile
     what: "`exports[].destination.aws_profile`"
     varies: none
@@ -107,13 +117,18 @@ scenarios:
     varies: none
     cell: { test: a_run_into_a_missing_bucket_is_refused_by_code_gcs }
 
+  - id: DestinationConfig.ca_file
+    what: "`exports[].destination.ca_file`: PEM file of the private CA that signed the certificate of `endpoint`, trusted beside the built-in public roots. A relative path is read beside the config file."
+    varies: none
+    cell: { test: a_store_at_a_remote_name_is_written_only_where_the_config_allows_it }
+
   - id: DestinationConfig.credentials_file
     what: "`exports[].destination.credentials_file`"
     varies: none
     cell: { test: a_missing_credentials_file_is_coded_secret_unset }
 
   - id: DestinationConfig.endpoint
-    what: "`exports[].destination.endpoint`"
+    what: "`exports[].destination.endpoint`: Address of an S3-compatible, GCS-compatible or Azure Blob service to use instead of the provider's own, e.g. `https://s3.corp.example.com`. A loopback address needs nothing else; any other host also needs `allow_remote_endpoint: true`."
     varies: none
     cell: { test: stand_dest_gcs_postgres }
 

@@ -13020,6 +13020,23 @@ seeds:
       mongo:
         na: "a collection's two columns are told before its runtime waits (crates/rivet-source-mongo)"
 
+  - name: oracle-redo-text-cut-at-its-first-row
+    class: "a text the server hands over in several rows is read from the first row alone"
+    history: "2026-12-29 - LogMiner splits the SQL text of a change every 4,000 bytes (CSF = 1); found while the reader moved from three function calls a column to that text"
+    scope: source
+    switch: oracle-redo-text-cut-at-its-first-row
+    engines:
+      oracle:
+        cells: [oracle_cdc_a_change_printed_over_several_rows_is_read_whole]
+      postgres:
+        na: "the slot hands over one change in one message (crates/rivet-source-postgres)"
+      mysql:
+        na: "a binlog row event is one event, the driver joins its packets (crates/rivet-source-mysql)"
+      mssql:
+        na: "a change table holds one change in one row (crates/rivet-source-mssql)"
+      mongo:
+        na: "a change event comes in one document, rivet does not ask for split ones (crates/rivet-source-mongo)"
+
   - name: mongo-dollar-keys-read-as-types
     class: "a stored MongoDB sub-document whose key names an extended JSON type is delivered as that typed value, loses the fields beside the key, or stops the read when it does not parse"
     history: "2026-12-29 - on main cd751b7 a stored {$numberLong: '5', extra: 'x'} was delivered as 5 at exit 0, and {$date: 'no'} in a collection nobody captures stopped every CDC run"

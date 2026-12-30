@@ -28,8 +28,11 @@ fields! {
     DestinationConfig.account_key_env => stand_dest_azure_postgres;
     DestinationConfig.account_name => stand_dest_azure_postgres;
     DestinationConfig.allow_anonymous => stand_dest_gcs_postgres;
+    DestinationConfig.allow_plaintext => a_plain_http_store_at_a_remote_name_needs_its_own_opt_in;
+    DestinationConfig.allow_remote_endpoint => a_store_at_a_remote_name_is_written_only_where_the_config_allows_it;
     DestinationConfig.aws_profile => an_s3_profile_alone_signs_with_the_profile;
     DestinationConfig.bucket => a_run_into_a_missing_bucket_is_refused_by_code_gcs;
+    DestinationConfig.ca_file => a_store_at_a_remote_name_is_written_only_where_the_config_allows_it;
     DestinationConfig.credentials_file => a_missing_credentials_file_is_coded_secret_unset;
     DestinationConfig.endpoint => stand_dest_gcs_postgres;
     DestinationConfig.oneshot_budget_mb => a_part_over_the_one_shot_budget_is_uploaded_in_pieces;

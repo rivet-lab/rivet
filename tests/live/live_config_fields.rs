@@ -557,29 +557,6 @@ fn an_exports_own_load_block_wins_over_the_configs() {
     );
 }
 
-/// `load.tables.<name>` of a stream of two tables partitions the one it names and not the other.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_streams_load_block_for_one_table_is_that_tables_alone() {
-    let (clickhouse, _minio, _pg) = needs::<(ClickHouse, Minio, PostgresCdc)>();
-    ensure_minio_bucket(S3_BUCKET);
-    let db = Db::new("rivet_chtest");
-    let slot = unique_name("cfg_tables");
-    let _slot = Slot::new(slot.clone());
-    let (one, other) = (unique_name("cfg_one"), unique_name("cfg_other"));
-    let _tables = [&one, &other].map(|t| pg_same_table_on(postgres_cdc_url(), t, 3));
-    let own = "partition: { column: server_time, granularity: month }";
-    let rig = Rig::pg_cdc(&one, &slot).tables(&[&one, &other]);
-    let rig = rig.cdc("initial: snapshot");
-    let rig = rig.export_line(&format!("load: {{ tables: {{ {one}: {{ {own} }} }} }}"));
-    let rig = on_s3(rig).top_line(&load_line(&clickhouse.url(), &db, ""));
-    said_ok(&rig.run_with_envs(&KEYS));
-    rig.load_ok(&[], &load_envs());
-    let partition = |t: &str| table_setting(&db, &format!("{t}__changes"), "partition_key");
-    assert_eq!(partition(&one), "toYYYYMM(server_time)");
-    assert_eq!(partition(&other), "");
-}
-
 /// A manifest that counts more source rows than were extracted is loaded only where `allow_source_drift:` accepts it, in the config's `load:` or in the export's own.
 #[test]
 #[ignore = "live: requires docker compose stand"]

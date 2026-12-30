@@ -2177,6 +2177,16 @@ define_scenarios! {
             test: "an_s3_profile_beside_env_keys_is_refused",
         }),
     };
+    RemoteEndpointNeedsTheOptIn => {
+        matrix: Destination,
+        id: "remote_endpoint_needs_the_opt_in",
+        what: "a cloud destination whose `endpoint` names a remote host is refused by RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE before any request until the config says `allow_remote_endpoint: true`; then S3, GCS and Azure each get every row over https under a private CA named by `ca_file`, and without the CA nothing is delivered. Neighbour a_plain_http_store_at_a_remote_name_needs_its_own_opt_in: `http://` also needs `allow_plaintext: true`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_destination_credential.rs",
+            test: "a_store_at_a_remote_name_is_written_only_where_the_config_allows_it",
+        }),
+    };
     RangeSplitResumeAfterSourceGrowth => {
         matrix: PoolSplit,
         also: &[Matrix::CliFlag],

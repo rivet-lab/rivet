@@ -105,6 +105,7 @@ impl Rig {
             return "{ type: stdout }".to_string();
         }
         let slash = if self.dest_prefix_unslashed { "" } else { "/" };
+        let more = &self.dest_settings;
         match &self.cloud_dest {
             Some(CloudDest::S3 {
                 bucket,
@@ -113,7 +114,7 @@ impl Rig {
             }) => format!(
                 "{{ type: s3, bucket: {bucket}, prefix: \"{prefix}/{export}{slash}\", region: us-east-1, \
                  endpoint: \"{endpoint}\", access_key_env: RIVET_TEST_MINIO_AK, \
-                 secret_key_env: RIVET_TEST_MINIO_SK }}"
+                 secret_key_env: RIVET_TEST_MINIO_SK{more} }}"
             ),
             Some(CloudDest::Gcs {
                 bucket,
@@ -121,7 +122,7 @@ impl Rig {
                 endpoint,
             }) => format!(
                 "{{ type: gcs, bucket: {bucket}, prefix: \"{prefix}/{export}{slash}\", \
-                 endpoint: \"{endpoint}\", allow_anonymous: true }}"
+                 endpoint: \"{endpoint}\", allow_anonymous: true{more} }}"
             ),
             Some(CloudDest::S3Profile {
                 bucket,
@@ -137,14 +138,16 @@ impl Rig {
                 };
                 format!(
                     "{{ type: s3, bucket: {bucket}, prefix: \"{prefix}/{export}{slash}\", region: us-east-1, \
-                     endpoint: \"{endpoint}\", {keys}aws_profile: {profile} }}"
+                     endpoint: \"{endpoint}\", {keys}aws_profile: {profile}{more} }}"
                 )
             }
             Some(CloudDest::Written { fields, prefix }) => {
                 format!("{{ {fields}, prefix: \"{prefix}/{export}{slash}\" }}")
             }
             Some(CloudDest::GcsLive { bucket, prefix }) => {
-                format!("{{ type: gcs, bucket: {bucket}, prefix: \"{prefix}/{export}{slash}\" }}")
+                format!(
+                    "{{ type: gcs, bucket: {bucket}, prefix: \"{prefix}/{export}{slash}\"{more} }}"
+                )
             }
             Some(CloudDest::Azure {
                 container,
@@ -153,7 +156,7 @@ impl Rig {
             }) => format!(
                 "{{ type: azure, bucket: {container}, prefix: \"{prefix}/{export}{slash}\", \
                  account_name: {act}, account_key_env: RIVET_TEST_AZURITE_KEY, \
-                 endpoint: \"{ep}\" }}",
+                 endpoint: \"{ep}\"{more} }}",
                 act = crate::common::env::AZURITE_ACCOUNT,
             ),
             None => format!(
