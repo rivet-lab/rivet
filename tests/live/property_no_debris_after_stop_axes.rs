@@ -97,7 +97,6 @@ pub enum Family {
     Cdc,
     MysqlCdc,
     Load,
-    Mongo,
     PgSource,
     /// `state reset` and `repair`: no run reaches their hooks.
     Command,
@@ -257,7 +256,6 @@ impl Family {
             Family::Cdc | Family::MysqlCdc => &[Shape::Cdc],
             Family::Load => &[Shape::Load],
             Family::Command | Family::Published => &[],
-            Family::Mongo => &[Shape::MongoFull],
             Family::PgSource => &[
                 Shape::Full,
                 Shape::Incremental,
@@ -280,7 +278,6 @@ impl Family {
             | Family::Keyset
             | Family::Cdc
             | Family::Load
-            | Family::Mongo
             | Family::Command
             | Family::Published => None,
         }
@@ -335,10 +332,6 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("crates/rivet-load-clickhouse/src/", Family::Load),
         ("crates/rivet-load-snowflake/src/", Family::Load),
         ("src/load/", Family::Load),
-        (
-            "crates/rivet-pipeline/src/pipeline/mongo_parallel.rs",
-            Family::Mongo,
-        ),
         (
             "crates/rivet-source-pg/src/source/postgres/",
             Family::PgSource,

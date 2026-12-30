@@ -249,9 +249,6 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize) {
 /// report a byte-cap soak that never crossed a byte threshold.
 fn run_cycle(rig: &Rig) -> std::process::Output {
     let rows_cap = cap().to_string();
-    // Spilling is OPT-IN (see `spill_dir_for`): with no directory named, the cap
-    // keeps its original meaning and REFUSES. A soak that forgot this would exercise the
-    // refusal path and call it a spill.
     let mut envs: Vec<(&str, &str)> = vec![
         ("RIVET_CDC_MAX_TX_ROWS", &rows_cap),
         ("RIVET_CDC_SPILL_DIR", "1"),

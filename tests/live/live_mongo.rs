@@ -76,9 +76,9 @@ fn mongo_batch_parallel_integer_id_no_loss_or_dup() {
 
 /// Form B on the parallel-Mongo runner (round-9 gap fix): the manifest must
 /// record the `document` column's per-column value checksum, XOR-combined across
-/// the `_id`-range workers. Mongo has NO Form A (the document is a verbatim blob
-/// with no per-column source pass), so Form B is its main value-integrity check at
-/// validate time — previously the parallel runner dropped it entirely. RED before
+/// the `_id`-range workers. Form A compares the texts held with the built column
+/// during the run; Form B is the value-integrity check at validate time —
+/// previously the parallel runner dropped it entirely. RED before
 /// the run-wide harvest (manifest column_checksums is null/empty).
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -106,7 +106,7 @@ fn mongo_parallel_export_records_form_b_checksum() {
 }
 
 /// `files_committed` is `decide_export_retry`'s ONLY input, and `commit::record_part`
-/// is the sole production site that raises it. `run_mongo_parallel` used to drain
+/// is the sole production site that raises it. The MongoDB runner used to drain
 /// with `let out = res?` ABOVE its `record_part` calls, so ONE worker's failure
 /// abandoned both its own durable pages and every LATER worker's — the guard read
 /// ZERO while parquet sat on the destination, and a transient failure retried the
@@ -115,7 +115,7 @@ fn mongo_parallel_export_records_form_b_checksum() {
 /// The Mongo twin of `parallel_keyset_worker_error_still_counts_the_durable_parts_postgres`.
 /// It needs an error that RETURNS, not a panic: a crashed run never reaches the
 /// drain at all, so the entire `RIVET_TEST_PANIC_AT` vocabulary is structurally
-/// blind to this — hence `RIVET_TEST_ERROR_AT=mongo_parallel_worker:0`.
+/// blind to this — hence `RIVET_TEST_ERROR_AT=keyset_parallel_worker:0`.
 ///
 /// Worker 0 is the injection point on purpose. It fails before writing anything,
 /// so its own contribution is zero and the assertion turns purely on whether
@@ -132,7 +132,7 @@ fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
     let rig = batch(&db, "bench")
         .mongo("page_size: 500")
         .export_line("parallel: 4");
-    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "mongo_parallel_worker:0");
+    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "keyset_parallel_worker:0");
     assert!(
         !out.status.success(),
         "a worker mid-range error must fail the run"
@@ -159,8 +159,7 @@ fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
 
 /// Cross-shape manifest guard on the MONGO-PARALLEL runner: a batch parallel
 /// export must refuse to overwrite a prior CDC manifest at the same prefix.
-/// Proves the mongo_parallel column of the runner-coverage matrix — the last
-/// batch runner of the guard sibling-set the graph's checkpoint gap belongs to.
+/// The MongoDB twin of `keyset_export_refuses_to_clobber_a_cdc_manifest`.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mongo_parallel_export_refuses_to_clobber_a_cdc_manifest() {
@@ -284,27 +283,34 @@ fn mongo_batch_type_fidelity_document_is_verbatim_extjson() {
             // of structured JSON through Parquet) needs its own evidence, not a
             // ride on the scalar asserts.
             "nested": doc! { "k": "v-\u{00e9}\u{4e2d}", "arr": [1_i32, 2_i32, 3_i32] },
-        }],
+        }, document_of_every_bson_type(2)],
     );
 
-    let rig = batch(&db, "t");
-    rig.run_ok();
+    for read_as in [
+        "json: relaxed",
+        "verify_json: true",
+        "verify_json: true, json: canonical",
+    ] {
+        let rig = batch(&db, "t").mongo(read_as);
+        rig.run_ok();
 
-    let docs = duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "document");
-    let doc_text = docs.iter().next().expect("one document");
-    assert!(
-        doc_text.contains("9007199254740993"),
-        "large Int64 must be verbatim in the document text, got: {doc_text}"
-    );
-    assert!(
-        doc_text.contains("123456789.987654321012345"),
-        "Decimal128 must be verbatim (type-tagged), got: {doc_text}"
-    );
-    // type_json: nested structure + non-ASCII content survive verbatim.
-    assert!(
-        doc_text.contains("v-\u{00e9}\u{4e2d}") && doc_text.contains("arr"),
-        "nested JSON (unicode value + array) must be verbatim, got: {doc_text}"
-    );
+        let docs = duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "document");
+        assert_eq!(docs.len(), 2, "{read_as}: both documents: {docs:?}");
+        let doc_text = (docs.iter().find(|d| d.contains("i64_big"))).expect("the first document");
+        assert!(
+            doc_text.contains("9007199254740993"),
+            "{read_as}: large Int64 must be verbatim in the document text, got: {doc_text}"
+        );
+        assert!(
+            doc_text.contains("123456789.987654321012345"),
+            "{read_as}: Decimal128 must be verbatim (type-tagged), got: {doc_text}"
+        );
+        // type_json: nested structure + non-ASCII content survive verbatim.
+        assert!(
+            doc_text.contains("v-\u{00e9}\u{4e2d}") && doc_text.contains("arr"),
+            "{read_as}: nested JSON (unicode value + array) must be verbatim, got: {doc_text}"
+        );
+    }
 }
 
 #[test]

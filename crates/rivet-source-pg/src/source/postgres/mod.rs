@@ -1026,6 +1026,10 @@ impl Catalog for PostgresSource {
 impl crate::source::Source for PostgresSource {
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
 
+    fn key_sampler(&mut self) -> Option<&mut dyn crate::source::KeySampler> {
+        None
+    }
+
     fn refuse_unstreamable(&mut self, _table: TableName<'_>) -> Result<()> {
         Ok(())
     }

@@ -182,9 +182,11 @@ pub fn the_full_scan(command: &Document) -> bool {
         && command.get_document("filter").is_ok_and(|f| f.is_empty())
 }
 
-/// The `find` of an `_id`-range worker (its filter has `_id: {$lt: ..}`).
+/// The `find` of an `_id`-range worker (its filter bounds `_id` below, above or both).
 pub fn an_id_range_worker(command: &Document) -> bool {
-    find_with_id_operator(command, "$lt")
+    ["$gt", "$lte"]
+        .iter()
+        .any(|operator| find_with_id_operator(command, operator))
 }
 
 /// The `$sample` aggregate a parallel run plans its `_id` ranges with.

@@ -50,9 +50,7 @@ pub fn mode_of(kind: SourceType, runner: BatchRunner) -> ExportMode {
             None => ExportMode::Incremental,
             Some(_) => ExportMode::Full,
         },
-        BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => ExportMode::Full,
+        BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => ExportMode::Full,
         BatchRunner::ChunkedSequential
         | BatchRunner::ChunkedParallel
         | BatchRunner::ChunkedSequentialCheckpoint

@@ -13,6 +13,7 @@ pub(crate) mod partition_guard;
 pub(crate) mod sink {
     pub(crate) use crate::source::cdc::identity::table_matches;
 }
+pub(crate) mod row_log;
 pub(crate) mod spill;
 pub(crate) mod tx_buffer;
 pub(crate) mod value;
@@ -641,6 +642,8 @@ pub struct CdcOpts {
     pub capture_instance: Option<String>,
     /// Whether a MongoDB document is written as canonical Extended JSON.
     pub canonical_json: bool,
+    /// Whether a MongoDB document is read back from its text and compared.
+    pub verify_json: bool,
     /// The `table:` values the CONFIG asked for.
     pub configured_tables: Vec<String>,
     /// The MongoDB collections a keyed `load:` merges by `_id`.
@@ -663,6 +666,7 @@ impl CdcOpts {
             publication: None,
             capture_instance: None,
             canonical_json: false,
+            verify_json: false,
             configured_tables: tables,
             keyed_tables: Vec::new(),
             resolved_grants: None,
