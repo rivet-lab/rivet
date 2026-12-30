@@ -411,7 +411,7 @@ fn a_part_over_the_one_shot_budget_is_uploaded_in_pieces() {
     assert!(!pieces(64), "within the budget: the etag of one request");
 }
 
-/// `mongo.read_concern: snapshot` and `mongo.no_cursor_timeout:` reach the server's `find`, read off its profiler.
+/// `mongo.read_concern: snapshot` and `mongo.no_cursor_timeout:` reach the server's `find`, read off its profiler; a server before 5.0 refuses the snapshot by name.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_mongo_find_carries_the_read_concern_and_the_cursor_flag() {
@@ -441,9 +441,19 @@ fn a_mongo_find_carries_the_read_concern_and_the_cursor_flag() {
         mongo.drop_collection("system.profile");
         seen
     };
-    let (snapshot, open) = finds("read_concern: snapshot, no_cursor_timeout: false");
-    assert!(snapshot > 0, "the read asks for a snapshot");
-    assert_eq!(open, 0, "the cursor may time out");
+    if mongo.server_major() < 5 {
+        let rig = Rig::mongo_batch("t").source_url(&MongoTest::url(port, &db));
+        let said = rig.mongo("read_concern: snapshot").run_expect_fail();
+        assert!(
+            said.contains("RIVET_SOURCE_QUERY_FAILED")
+                && said.contains("read concern level snapshot"),
+            "a server that serves no snapshot read is asked for one and says so: {said}"
+        );
+    } else {
+        let (snapshot, open) = finds("read_concern: snapshot, no_cursor_timeout: false");
+        assert!(snapshot > 0, "the read asks for a snapshot");
+        assert_eq!(open, 0, "the cursor may time out");
+    }
     let (snapshot, open) = finds("read_concern: server, no_cursor_timeout: true");
     assert_eq!(snapshot, 0, "the read asks for no snapshot");
     assert!(open > 0, "the cursor may not time out");

@@ -1036,7 +1036,7 @@ impl Case {
                 .map_err(|err| format!("source.url_file `{f}`: {err}"))?
                 .trim()
                 .to_string(),
-            _ => return Err("structured source (host/user/database): not graded yet".into()),
+            _ => url_of_fields(src, envs)?,
         };
         let url = source_url(&raw);
         let db = self.config_dir.join(".rivet_state.db");
@@ -2001,6 +2001,34 @@ fn unproxied(url: &str) -> String {
                 None => u.replace(&format!(":{front}/"), &format!(":{own}/")),
             }
         })
+}
+
+/// The URL of a source written as `host:`, `port:`, `user:`, `password:` (or `password_env:`) and `database:`.
+fn url_of_fields(src: &Value, envs: &[(&str, &str)]) -> Result<String, String> {
+    let field =
+        |k: &str| s(src, k).ok_or(format!("a source written by its fields, without `{k}:`"));
+    let port = src.get("port").and_then(Value::as_u64);
+    let port = port.ok_or("a source written by its fields, without `port:`")?;
+    let password = match s(src, "password_env") {
+        Some(k) => env_of(envs, k).ok_or(format!("source.password_env `{k}` is not set"))?,
+        None => field("password")?.to_string(),
+    };
+    let scheme = match field("type")? {
+        "postgres" => "postgresql",
+        "mssql" => "sqlserver",
+        "mongo" => "mongodb",
+        other => other,
+    };
+    let bare = format!(
+        "{scheme}://{}:{port}/{}",
+        field("host")?,
+        field("database")?
+    );
+    let mut url = reqwest::Url::parse(&bare).map_err(|err| format!("{bare}: {err}"))?;
+    url.set_username(field("user")?)
+        .and_then(|()| url.set_password(Some(&password)))
+        .map_err(|()| format!("{bare} takes no login"))?;
+    Ok(url.to_string())
 }
 
 /// The source URL the oracle reads through: a toxiproxy, pgBouncer or `TcpForward` front replaced by its upstream (a toxic left active cannot skew the read-back, nor the reader's own connections exhaust the forwarder; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
