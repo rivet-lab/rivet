@@ -649,6 +649,9 @@ pub(super) fn destination_error_hint(
                 "Path / bucket / container must already exist."
             }
         }),
+        "connectivity error" if dest.endpoint.is_some() => Some(
+            "Verify that the host and port in `endpoint:` answer from this machine. When a private CA signed the store's certificate, name that CA in `ca_file:`.",
+        ),
         "connectivity error" => Some(match dest.destination_type {
             DestinationType::S3 => {
                 "Verify endpoint and region. For your own S3-compatible store set `endpoint:` and `allow_remote_endpoint: true`, and `ca_file:` when a private CA signed its certificate. For AWS, ensure `region:` matches the bucket's region — cross-region writes fail with a confusing redirect error."
@@ -1030,6 +1033,31 @@ exports:
             "no actionable hint produced for 'connection refused' (category {:?})",
             cat
         );
+    }
+
+    /// A store that does not answer at the `endpoint:` of the config is named by that setting, never by the provider's own host or as a setting still to be made.
+    #[test]
+    fn a_silent_store_is_blamed_on_the_endpoint_the_config_names() {
+        for ty in [
+            DestinationType::S3,
+            DestinationType::Gcs,
+            DestinationType::Azure,
+        ] {
+            let provider = destination_error_hint("connectivity error", &dest_of(ty)).unwrap();
+            assert!(provider.contains("allow_remote_endpoint"), "{provider}");
+            let own = crate::config::DestinationConfig {
+                endpoint: Some("https://store.corp.example".into()),
+                ..dest_of(ty)
+            };
+            let hint = destination_error_hint("connectivity error", &own).unwrap();
+            assert!(
+                hint.contains("in `endpoint:`") && hint.contains("`ca_file:`"),
+                "{hint}"
+            );
+            for wrong in ["googleapis", "windows.net", "AWS", "allow_remote_endpoint"] {
+                assert!(!hint.contains(wrong), "{hint}");
+            }
+        }
     }
 
     #[test]

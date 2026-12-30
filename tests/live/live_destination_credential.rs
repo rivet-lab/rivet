@@ -319,11 +319,28 @@ struct NamedStoreCase {
 impl NamedStoreCase {
     /// `rivet run` of `table` with `settings` added to the destination, through the proxy that knows the name.
     fn run(&self, table: &str, settings: &str) -> std::process::Output {
+        self.rig(table, settings).run_args_env(&[], &self.envs())
+    }
+
+    /// What `rivet doctor` prints for the same config, both streams together.
+    fn doctor(&self, table: &str, settings: &str) -> String {
+        let out = self.rig(table, settings).cli_env(&["doctor"], &self.envs());
+        assert!(!out.status.success(), "{}", self.label);
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            stderr_of(&out)
+        )
+    }
+
+    fn rig(&self, table: &str, settings: &str) -> Rig {
+        (self.dest)(Rig::pg_batch(table)).dest_settings(settings)
+    }
+
+    fn envs(&self) -> Vec<(&str, &str)> {
         let mut env = self.store.env();
         env.extend(self.env.iter().map(|(k, v)| (*k, v.as_str())));
-        (self.dest)(Rig::pg_batch(table))
-            .dest_settings(settings)
-            .run_args_env(&[], &env)
+        env
     }
 }
 
@@ -402,6 +419,11 @@ fn a_store_at_a_remote_name_is_written_only_where_the_config_allows_it() {
         let allowed = format!("{at}allow_remote_endpoint: true");
         let untrusted = case.run(table.name(), &allowed);
         assert!(!untrusted.status.success(), "{label}: the private CA");
+        let said = case.doctor(table.name(), &allowed);
+        assert!(
+            said.contains("name that CA in `ca_file:`") && !said.contains("set `endpoint:`"),
+            "{label}: {said}"
+        );
         let pulled = tempfile::tempdir().expect("a temp dir");
         assert_eq!((case.pull)(pulled.path()), 0, "{label}: nothing delivered");
 
