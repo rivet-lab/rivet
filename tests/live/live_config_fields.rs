@@ -6,6 +6,7 @@ use crate::common::need::{
 use crate::common::*;
 use crate::live_clickhouse_load::{Db, PASSWORD_ENV, S3_BUCKET, ch, load_line, on_s3};
 use mongodb::bson::doc;
+use rivet::config::SourceType;
 use std::process::{Command, Output};
 
 /// The variables the MinIO keys are read from.
@@ -29,20 +30,34 @@ fn printed(cmd: &mut Command) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A full export of a new PostgreSQL table filled by `INSERT INTO <table> <rows>`.
-fn full_of(columns: &str, rows: &str) -> (Rig, PgTable) {
-    let table = unique_name("cfg_field");
-    let sql = format!("CREATE TABLE {table} ({columns}); INSERT INTO {table} {rows}");
-    pg_connect().batch_execute(&sql).expect("seed the table");
-    let rig = Rig::pg_batch(&table).mode("full");
-    (rig, PgTable::adopt(table))
+/// The columns of a table of keys alone.
+const KEY: &str = "id BIGINT PRIMARY KEY";
+
+/// A full export of a new PostgreSQL table of `columns`, empty, with the table's name and its guard.
+fn full_of(columns: &str) -> (Rig, String, Box<dyn std::any::Any>) {
+    let (table, guard) = SqlEngine::Pg.create("cfg_field", columns);
+    (Rig::pg_batch(&table).mode("full"), table, guard)
+}
+
+/// A full export of a new PostgreSQL table of the keys 1 to 5.
+fn five_keys() -> (Rig, String, Box<dyn std::any::Any>) {
+    let (rig, table, guard) = full_of(KEY);
+    SqlEngine::Pg.insert_rows(&table, "id", 1..=5, |i| format!("({i})"));
+    (rig, table, guard)
+}
+
+/// A full export of what the PostgreSQL query `sql` reads.
+fn full_of_query(sql: &str) -> Rig {
+    Rig::pg_batch(&unique_name("cfg_query"))
+        .mode("full")
+        .query(sql)
 }
 
 /// A full export of `rows` rows of 1000 random hexadecimal bytes each.
-fn wide(rows: u32) -> (Rig, PgTable) {
+fn wide(rows: u32) -> Rig {
     let text = "(SELECT string_agg(md5(i::text || k::text), '') FROM generate_series(1, 32) k)";
-    let rows = format!("SELECT i, {text} FROM generate_series(1, {rows}) i");
-    full_of("id BIGINT PRIMARY KEY, body TEXT", &rows)
+    let from = format!("FROM generate_series(1, {rows}) i");
+    full_of_query(&format!("SELECT i AS id, {text} AS body {from}"))
 }
 
 /// The bytes of the Parquet parts `lines` write of a table of `rows` rows.
@@ -60,7 +75,7 @@ fn size_under(rig: &mut Rig, lines: &[&str]) -> u64 {
 #[ignore = "live: requires docker compose stand"]
 fn a_higher_compression_level_writes_a_smaller_part() {
     let _pg = needs::<Postgres>();
-    let (mut rig, _t) = wide(2000);
+    let mut rig = wide(2000);
     let low = size_under(&mut rig, &["compression: gzip", "compression_level: 1"]);
     let high = size_under(&mut rig, &["compression: gzip", "compression_level: 9"]);
     assert!(high < low, "level 9: {high} bytes, level 1: {low} bytes");
@@ -77,7 +92,7 @@ fn a_compression_profile_names_the_codec() {
         ("balanced", "ZSTD"),
         ("compact", "ZSTD"),
     ] {
-        let (rig, _t) = wide(50);
+        let rig = wide(50);
         let rig = rig.export_line(&format!("compression_profile: {profile}"));
         rig.run_ok();
         let codecs = parquet_codecs(&rig.out_dir());
@@ -96,8 +111,8 @@ fn the_compact_profile_writes_a_smaller_part_than_the_balanced_one() {
     let _pg = needs::<Postgres>();
     let words =
         "(SELECT string_agg('order ' || (i * k * k) % 9973, ', ') FROM generate_series(1, 60) k)";
-    let rows = format!("SELECT i, {words} FROM generate_series(1, 2000) i");
-    let (mut rig, _t) = full_of("id BIGINT PRIMARY KEY, body TEXT", &rows);
+    let from = "FROM generate_series(1, 2000) i";
+    let mut rig = full_of_query(&format!("SELECT i AS id, {words} AS body {from}"));
     let balanced = size_under(&mut rig, &["compression_profile: balanced"]);
     let compact = size_under(&mut rig, &["compression_profile: compact"]);
     assert!(compact < balanced, "compact {compact}, balanced {balanced}");
@@ -109,7 +124,7 @@ fn the_compact_profile_writes_a_smaller_part_than_the_balanced_one() {
 fn a_row_group_cap_cuts_the_part() {
     let _pg = needs::<Postgres>();
     let groups = |line: &str| {
-        let (rig, _t) = wide(8000);
+        let rig = wide(8000);
         let rig = rig.export_line(line);
         rig.run_ok();
         parquet_row_group_bytes(&rig.out_dir()).len()
@@ -125,14 +140,14 @@ fn a_row_group_cap_cuts_the_part() {
 #[ignore = "live: requires docker compose stand"]
 fn a_query_file_is_the_query_of_the_export() {
     let _pg = needs::<Postgres>();
-    let (rig, table) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 9)");
+    let (rig, table, _guard) = five_keys();
     let rig = rig.query_file("q.sql");
-    let sql = format!("SELECT id FROM {} WHERE id > 6", table.name());
+    let sql = format!("SELECT id FROM {} WHERE id > 3", table);
     let beside = rig.config_path().with_file_name("q.sql");
     std::fs::write(beside, sql).expect("write the query");
     rig.run_ok();
     let (ids, _) = ids_and_rows(&rig.read_declared_parts());
-    assert_eq!(ids, (7..=9).collect());
+    assert_eq!(ids, (4..=5).collect());
 }
 
 /// `time_column_type: unix` compares an epoch column with the window's start in seconds.
@@ -140,11 +155,12 @@ fn a_query_file_is_the_query_of_the_export() {
 #[ignore = "live: requires docker compose stand"]
 fn a_unix_time_column_takes_the_rows_of_the_window() {
     let _pg = needs::<Postgres>();
-    let rows = "SELECT i, extract(epoch FROM now() - make_interval(days => i * 10))::bigint \
-                FROM generate_series(0, 4) i";
-    let (rig, _t) = full_of("id BIGINT PRIMARY KEY, at_s BIGINT", rows);
-    let rig = rig.mode("time_window").export_line("time_column: at_s");
+    let (rig, table, _guard) = full_of("id BIGINT PRIMARY KEY, at_s BIGINT");
+    let at = |i| format!("({i}, extract(epoch FROM now() - make_interval(days => {i} * 10)))");
+    SqlEngine::Pg.insert_rows(&table, "id, at_s", 0..=4, at);
     let rig = rig
+        .mode("time_window")
+        .export_line("time_column: at_s")
         .export_line("time_column_type: unix")
         .export_line("days_window: 15");
     rig.run_ok();
@@ -157,14 +173,12 @@ fn a_unix_time_column_takes_the_rows_of_the_window() {
 #[ignore = "live: requires docker compose stand"]
 fn a_lower_shape_drift_factor_warns_of_a_smaller_growth() {
     let _pg = needs::<Postgres>();
-    let (rig, table) = full_of(
-        "id BIGINT PRIMARY KEY, body TEXT",
-        "VALUES (1, repeat('x', 100))",
-    );
+    let (rig, table, _guard) = full_of("id BIGINT PRIMARY KEY, body TEXT");
+    let long = |i: i64| format!("({i}, repeat('x', {}))", 50 + 50 * i);
+    SqlEngine::Pg.insert_rows(&table, "id, body", 1..=1, long);
     let rig = rig.export_line("shape_drift_warn_factor: 1.2");
     rig.run_ok();
-    let grow = format!("INSERT INTO {} VALUES (2, repeat('x', 150))", table.name());
-    pg_connect().batch_execute(&grow).expect("a longer value");
+    SqlEngine::Pg.insert_rows(&table, "id, body", 2..=2, long);
     let said = said_ok(&rig.run_with_envs(&[("RUST_LOG", "warn")]));
     assert!(said.contains("shape drift in column 'body'"), "{said}");
 }
@@ -174,14 +188,14 @@ fn a_lower_shape_drift_factor_warns_of_a_smaller_growth() {
 #[ignore = "live: requires docker compose stand"]
 fn a_plan_reads_the_source_group_and_the_required_reconcile() {
     let _pg = needs::<Postgres>();
-    let (rig, table) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 5)");
+    let (rig, table, _guard) = five_keys();
     let group = "source_group: replica_a";
     let mut rig = rig
         .export_line(group)
         .export_line("reconcile_required: true");
     for name in ["second", "third"] {
         rig = rig
-            .also_batch_export(name, table.name(), "full")
+            .also_batch_export(name, &table, "full")
             .also_export_line(group);
     }
     let out = rig.cli(&["plan", "--format", "json"]);
@@ -196,13 +210,12 @@ fn a_plan_reads_the_source_group_and_the_required_reconcile() {
 #[ignore = "live: requires docker compose stand"]
 fn a_webhook_named_by_its_variable_is_told_of_the_run() {
     let _pg = needs::<Postgres>();
-    let (rig, table) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 5)");
-    drop(table);
+    let rig = full_of_query("SELECT id FROM cfg_field_never_created");
     let (url, got) = crate::live_cdc_schema_drift::one_shot_webhook();
     let rig = rig
         .top_line("notifications: { slack: { webhook_url_env: RIVET_TEST_HOOK, on: [failure] } }");
     let out = rig.run_with_envs(&[("RIVET_TEST_HOOK", &url)]);
-    assert!(!out.status.success(), "the table is gone");
+    assert!(!out.status.success(), "there is no such table");
     let told = got.recv_timeout(std::time::Duration::from_secs(10));
     let told = told.expect("the webhook is told of the failed run");
     assert!(told.contains(rig.export_name()), "{told}");
@@ -239,19 +252,20 @@ fn parallel_export_processes_run_at_once() {
 #[ignore = "live: requires docker compose stand"]
 fn a_source_written_by_its_fields_is_read() {
     let _pg = needs::<PostgresCdc>();
+    let table = unique_name("cfg_source");
+    let _table = pg_same_table_on(postgres_cdc_url(), &table, 5);
     let url = reqwest::Url::parse(postgres_cdc_url()).expect("the stand's URL");
     let port = url.port().expect("the stand names its port");
-    assert_ne!(port, 5432, "the default would hide an unread `port:`");
+    let batch = reqwest::Url::parse(POSTGRES_URL).expect("the batch stand's URL");
+    assert_ne!(
+        Some(port),
+        batch.port(),
+        "a default would hide an unread `port:`"
+    );
     let (host, user) = (url.host_str().expect("a host"), url.username());
     let database = url.path().trim_start_matches('/');
     let secret = url.password().expect("a password");
     let at = format!("host: {host}, port: {port}, user: {user}, database: {database}");
-    let table = unique_name("cfg_source");
-    let _guard = PgTable::adopt_on(postgres_cdc_url(), table.clone());
-    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect");
-    let rows = "SELECT generate_series(1, 5) AS id";
-    let sql = format!("CREATE TABLE {table} AS {rows}");
-    c.batch_execute(&sql).expect("seed");
     for password in [
         format!("password: {secret}"),
         "password_env: RIVET_TEST_FIELD_PW".to_string(),
@@ -269,16 +283,9 @@ fn a_source_written_by_its_fields_is_read() {
 #[ignore = "live: requires docker compose stand"]
 fn a_private_ca_and_a_foreign_hostname_are_each_accepted_by_their_own_field() {
     let _mysql = needs::<Mysql>();
-    let table = unique_name("cfg_tls");
-    let _guard = MysqlTable::adopt(table.clone());
-    let mut conn = mysql_connect();
-    let sql = format!("CREATE TABLE {table} (id BIGINT PRIMARY KEY)");
-    mysql::prelude::Queryable::query_drop(&mut conn, sql).expect("create");
-    let sql = format!("INSERT INTO {table} VALUES (1), (2)");
-    mysql::prelude::Queryable::query_drop(&mut conn, sql).expect("insert");
     let dir = tempfile::tempdir().expect("a directory for the CA");
     let ca = dir.path().join("ca.pem");
-    let server = container_for_port("3306");
+    let server = crate::common::need::container_of("mysql");
     let pem =
         printed(Command::new("docker").args(["exec", &server, "cat", "/var/lib/mysql/ca.pem"]));
     std::fs::write(&ca, pem).expect("write the CA");
@@ -286,7 +293,11 @@ fn a_private_ca_and_a_foreign_hostname_are_each_accepted_by_their_own_field() {
     let names = "accept_invalid_hostnames: true";
     let read = |fields: &str| {
         let line = format!("tls: {{ {fields} }}");
-        let rig = Rig::mysql_batch(&table).mode("full").source_line(&line);
+        let two = "SELECT 1 AS id UNION ALL SELECT 2";
+        let rig = Rig::mysql_batch(&unique_name("cfg_tls"))
+            .query(two)
+            .mode("full")
+            .source_line(&line);
         let out = rig.run();
         (out, rig)
     };
@@ -332,7 +343,7 @@ fn temporary_s3_keys_upload_with_their_session_token() {
         minio.url()
     );
     let prefix = unique_name("session");
-    let (rig, _t) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 5)");
+    let rig = full_of_query("SELECT generate_series(1, 5) AS id");
     said_ok(&rig.dest_fields(&signed, &prefix).run_with_envs(&envs));
     assert_eq!(minio_parquet_total_rows(bucket, &prefix), 5);
 }
@@ -358,7 +369,7 @@ fn a_shared_access_signature_uploads_into_azure() {
          sas_token_env: RIVET_TEST_SAS, endpoint: \"{AZURITE_ENDPOINT}\""
     );
     let prefix = unique_name("sas");
-    let (rig, _t) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 5)");
+    let rig = full_of_query("SELECT generate_series(1, 5) AS id");
     said_ok(
         &rig.dest_fields(&signed, &prefix)
             .run_with_envs(&[("RIVET_TEST_SAS", &sas)]),
@@ -381,7 +392,7 @@ fn a_part_over_the_one_shot_budget_is_uploaded_in_pieces() {
              oneshot_budget_mb: {budget}",
             minio.url()
         );
-        let (rig, _t) = wide(12_000);
+        let rig = wide(12_000);
         let rig = rig
             .export_line("compression: none")
             .dest_fields(&store, &prefix);
@@ -444,13 +455,14 @@ fn a_mongo_find_carries_the_read_concern_and_the_cursor_flag() {
 fn a_canonical_mongo_document_names_its_types() {
     let _mongo = needs::<Mongo>();
     let db = unique_name("cfg_json");
-    let mongo = MongoTest::connect(27017, &db);
-    mongo.insert_many("t", vec![doc! { "_id": 1_i64, "n": 7_i64 }]);
+    let url = mongo_url(SourceType::Mongo, &db);
+    let mongo = MongoTest::connect_url(&url, &db);
+    mongo.append_one("t", 7_i64, "seven");
     for (json, written) in [
-        ("canonical", r#""n":{"$numberLong":"7"}"#),
-        ("relaxed", r#""n":7"#),
+        ("canonical", r#""_id":{"$numberLong":"7"}"#),
+        ("relaxed", r#""_id":7"#),
     ] {
-        let rig = Rig::mongo_batch("t").source_url(&MongoTest::url(27017, &db));
+        let rig = Rig::mongo_batch("t").source_url(&url);
         let rig = rig.mongo(&format!("json: {json}"));
         rig.run_ok();
         let documents = delivered_documents(&rig.read_declared_parts());
@@ -467,7 +479,7 @@ fn a_named_collection_has_clickhouse_read_the_store() {
     let (clickhouse, _minio, _pg) = needs::<(ClickHouse, Minio, Postgres)>();
     ensure_minio_bucket(S3_BUCKET);
     let db = Db::new("rivet_chtest");
-    let (rig, table) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 5)");
+    let (rig, table, _guard) = five_keys();
     let collection = ", named_collection: rivet_stand_minio";
     let rig = on_s3(rig).top_line(&load_line(&clickhouse.url(), &db, collection));
     said_ok(&rig.run_with_envs(&KEYS));
@@ -475,12 +487,12 @@ fn a_named_collection_has_clickhouse_read_the_store() {
         &[],
         &[KEYS[0], KEYS[1], (PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
     );
-    let rows = ch(&format!("SELECT count() FROM {}.{}", db.0, table.name()));
+    let rows = ch(&format!("SELECT count() FROM {}.{}", db.0, table));
     assert_eq!(rows.trim(), "5");
     ch("SYSTEM FLUSH LOGS");
     let pulled = ch(&format!(
         "SELECT count() > 0 FROM system.query_log WHERE type = 'QueryFinish' \
-         AND query ILIKE 'INSERT INTO%{}%s3(rivet_stand_minio%' AND query NOT ILIKE '%query_log%'",
+         AND query_kind = 'Insert' AND query ILIKE '%{}%s3(rivet_stand_minio%'",
         db.0
     ));
     assert_eq!(pulled.trim(), "1", "an INSERT reads through the collection");
@@ -508,8 +520,9 @@ fn an_exports_own_load_block_wins_over_the_configs() {
     let db = Db::new("rivet_chtest");
     let prefix = unique_name("cfgload");
     let columns = "id BIGINT PRIMARY KEY, code BIGINT NOT NULL, at TIMESTAMP NOT NULL";
-    let rows = "SELECT i, 10 + i, TIMESTAMP '2026-01-05' FROM generate_series(1, 5) i";
-    let (rig, table) = full_of(columns, rows);
+    let (rig, table, _guard) = full_of(columns);
+    let row = |i: i64| format!("({i}, 10 + {i}, TIMESTAMP '2026-0{}-05')", 1 + i / 6);
+    SqlEngine::Pg.insert_rows(&table, "id, code, at", 1..=5, row);
     let own = "load: { pk: [code], partition: { column: at, granularity: month }, \
                cleanup_source: true, gc_orphans: true }";
     let rig = rig.mode("incremental").export_line("cursor_column: at");
@@ -519,9 +532,7 @@ fn an_exports_own_load_block_wins_over_the_configs() {
     let rig = rig.top_line(&load_line(&clickhouse.url(), &db, ""));
     said_ok(&rig.run_with_envs(&KEYS));
     rig.load_ok(&[], &load_envs());
-    let more = "SELECT i, 10 + i, TIMESTAMP '2026-02-05' FROM generate_series(6, 7) i";
-    let more = format!("INSERT INTO {} {more}", table.name());
-    pg_connect().batch_execute(&more).expect("later rows");
+    SqlEngine::Pg.insert_rows(&table, "id, code, at", 6..=7, row);
     said_ok(&rig.run_with_envs(&KEYS));
     let part = minio_object_names(S3_BUCKET, &prefix);
     let part = part.iter().find(|n| n.ends_with(".parquet"));
@@ -530,13 +541,12 @@ fn an_exports_own_load_block_wins_over_the_configs() {
     minio_put(S3_BUCKET, &stray, b"stray");
     rig.load_ok(&[], &load_envs());
 
-    let log = format!("{}__changes", table.name());
+    let log = format!("{}__changes", table);
     assert_eq!(table_setting(&db, &log, "sorting_key"), "code");
     assert_eq!(table_setting(&db, &log, "partition_key"), "toYYYYMM(at)");
     let codes = ch(&format!(
         "SELECT groupArray(code) FROM (SELECT code FROM {}.{} ORDER BY code)",
-        db.0,
-        table.name()
+        db.0, table
     ));
     assert_eq!(codes.trim(), "[11,12,13,14,15,16,17]");
     let left = minio_object_names(S3_BUCKET, &prefix);
@@ -557,25 +567,16 @@ fn a_streams_load_block_for_one_table_is_that_tables_alone() {
     let slot = unique_name("cfg_tables");
     let _slot = Slot::new(slot.clone());
     let (one, other) = (unique_name("cfg_one"), unique_name("cfg_other"));
-    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect");
-    let _tables = [&one, &other].map(|t| {
-        let sql = format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, at TIMESTAMP NOT NULL)");
-        c.batch_execute(&sql).expect("create");
-        PgTable::adopt_on(postgres_cdc_url(), t.clone())
-    });
-    let own = "partition: { column: at, granularity: month }";
+    let _tables = [&one, &other].map(|t| pg_same_table_on(postgres_cdc_url(), t, 3));
+    let own = "partition: { column: server_time, granularity: month }";
     let rig = Rig::pg_cdc(&one, &slot).tables(&[&one, &other]);
+    let rig = rig.cdc("initial: snapshot");
     let rig = rig.export_line(&format!("load: {{ tables: {{ {one}: {{ {own} }} }} }}"));
     let rig = on_s3(rig).top_line(&load_line(&clickhouse.url(), &db, ""));
     said_ok(&rig.run_with_envs(&KEYS));
-    for t in [&one, &other] {
-        let sql = format!("INSERT INTO {t} VALUES (1, TIMESTAMP '2026-01-05')");
-        c.batch_execute(&sql).expect("insert");
-    }
-    said_ok(&rig.run_with_envs(&KEYS));
     rig.load_ok(&[], &load_envs());
     let partition = |t: &str| table_setting(&db, &format!("{t}__changes"), "partition_key");
-    assert_eq!(partition(&one), "toYYYYMM(at)");
+    assert_eq!(partition(&one), "toYYYYMM(server_time)");
     assert_eq!(partition(&other), "");
 }
 
@@ -588,7 +589,7 @@ fn a_source_drift_is_loaded_only_where_it_is_allowed() {
     let load = |config: &str, export: &str| {
         let db = Db::new("rivet_chtest");
         let prefix = unique_name("cfgdrift");
-        let (rig, table) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 5)");
+        let (rig, _, table) = five_keys();
         let rig = rig.dest_s3(S3_BUCKET, &prefix, &minio.url());
         let rig = rig.top_line(&load_line(&clickhouse.url(), &db, config));
         let rig = if export.is_empty() {
@@ -626,7 +627,7 @@ fn a_source_drift_is_loaded_only_where_it_is_allowed() {
 #[ignore = "live: requires docker compose stand"]
 fn a_fixed_row_strategy_cuts_a_group_every_so_many_rows() {
     let _pg = needs::<Postgres>();
-    let (rig, _t) = full_of("id BIGINT PRIMARY KEY", "SELECT generate_series(1, 500)");
+    let rig = full_of_query("SELECT generate_series(1, 500) AS id");
     let rig = rig.export_line("parquet: { row_group_strategy: fixed_rows, row_group_rows: 100 }");
     rig.run_ok();
     assert_eq!(parquet_row_group_bytes(&rig.out_dir()).len(), 5);

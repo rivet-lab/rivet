@@ -37,7 +37,7 @@ pub fn minio_container() -> &'static str {
 }
 
 /// The name of the running container that publishes host `port`; panics naming the port when none does.
-pub fn container_for_port(port: &str) -> String {
+fn container_for_port(port: &str) -> String {
     let out = Command::new("docker")
         .args([
             "ps",
