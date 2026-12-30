@@ -8,12 +8,13 @@ use crate::pipeline::cdc_job::{
     refuse_unmet_prerequisites, rejoins_over_a_baseline, resolve_grants, snapshot_leg,
     snapshot_plan, snapshot_targets, writes_before_the_drain,
 };
+use crate::pipeline::cdc_position::StatePosition;
 use crate::pipeline::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
 use crate::pipeline::finalize;
 use crate::pipeline::planning;
 use crate::source::cdc::PriorRun;
 use crate::source::engine_interface::{
-    CdcAnchor, EngineInterface, Engines, KeptConnections, NothingKept,
+    CdcAnchor, EngineInterface, Engines, KeptConnections, NothingKept, SlotPosition,
 };
 use crate::state::{ProgressKey, StateStore};
 
@@ -103,34 +104,40 @@ impl<'a> AdmittedStream<'a> {
         }
         admitted.opens_at_once = asker != Asker::Rehearsal && !baseline_first;
         if !admitted.opens_at_once {
-            admitted.refuse_what_the_open_refuses()?;
+            admitted.refuse_what_the_open_refuses(state)?;
         }
         if let Some(state) = state {
             let captured =
                 refuse_lost_file_anchor(config, export, state, config_path).and_then(|()| {
                     refuse_replaced_tables(engines, config, export, state, config_path, src, &legs)
                 });
-            admitted.captured = Some(captured.map_err(|e| admitted.first_refusal(e))?);
+            admitted.captured = Some(captured.map_err(|e| admitted.first_refusal(Some(state), e))?);
         }
         Ok(admitted)
     }
 
     /// Refuse a source the capture open would refuse, then a position it could not go on from.
-    fn refuse_what_the_open_refuses(&self) -> Result<()> {
+    fn refuse_what_the_open_refuses(&self, state: Option<&StateStore>) -> Result<()> {
         seeded!(
             "doctor-green-where-the-run-refuses",
             Ok(()),
             refuse_unmet_prerequisites(self.stream)
         )?;
-        self.at_its_anchor(|engine, at| engine.refuse_a_lost_cdc_position(at))
+        self.at_its_anchor(state, |engine, at| engine.refuse_a_lost_cdc_position(at))
     }
 
     /// What a rehearsal says of a run stopped by `later`: the refusal left to the open comes first when both hold.
-    pub(super) fn first_refusal(&self, later: anyhow::Error) -> anyhow::Error {
+    pub(super) fn first_refusal(
+        &self,
+        state: Option<&StateStore>,
+        later: anyhow::Error,
+    ) -> anyhow::Error {
         if !self.opens_at_once {
             return later;
         }
-        self.refuse_what_the_open_refuses().err().unwrap_or(later)
+        self.refuse_what_the_open_refuses(state)
+            .err()
+            .unwrap_or(later)
     }
 
     /// `stream` with what its last run left, refused when another export holds its checkpoint or a table rejoins over its baseline.
@@ -169,7 +176,7 @@ impl<'a> AdmittedStream<'a> {
     /// What the run would go on to refuse when it reads its log, else its baseline legs; writes nothing.
     pub(super) fn rehearse(self, state: Option<&StateStore>) -> Result<Vec<ExportConfig>> {
         let legs = self.legs(None)?;
-        self.at_its_anchor(|engine, at| engine.refuse_a_removed_cdc_table(at))?;
+        self.at_its_anchor(state, |engine, at| engine.refuse_a_removed_cdc_table(at))?;
         if let Some(state) = state {
             crate::pipeline::cdc_added::refuse_ahead(self.stream, state, &self.pending)?;
         }
@@ -187,8 +194,8 @@ impl<'a> AdmittedStream<'a> {
         let mut anchored_at = None;
         if !captures_changes_only(export) {
             self.baselines.mark_the_unmarked(state, export)?;
-            self.at_its_anchor(|engine, at| engine.ensure_cdc_anchor(at))
-                .map_err(|e| self.first_refusal(e))?;
+            self.at_its_anchor(Some(state), |engine, at| engine.ensure_cdc_anchor(at))
+                .map_err(|e| self.first_refusal(Some(state), e))?;
             let (tables, _) = cdc_tables(export)?;
             let capture = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
             state
@@ -247,9 +254,29 @@ impl<'a> AdmittedStream<'a> {
     /// Ask this stream's engine `what` of the anchor the stream reads from.
     fn at_its_anchor(
         &self,
+        state: Option<&StateStore>,
         what: impl FnOnce(&dyn EngineInterface, &CdcAnchor<'_>) -> Result<()>,
     ) -> Result<()> {
-        at_the_anchor(self.stream, self.prior, what)
+        let Stream {
+            engines,
+            config,
+            export,
+            ..
+        } = self.stream;
+        let position = state.and_then(|state| {
+            StatePosition::of(engines, config, export, state, self.takes_every_baseline())
+        });
+        let position = position.as_ref().map(|p| -> &dyn SlotPosition { p });
+        at_the_anchor(self.stream, self.prior, position, what)
+    }
+
+    /// Whether this run reads every captured table from the start, so no change before it can be missed.
+    fn takes_every_baseline(&self) -> bool {
+        seeded!(
+            "pg-rebaseline-refused-for-the-old-position",
+            false,
+            !captures_changes_only(self.stream.export) && !self.prior.snapshot
+        )
     }
 }
 
@@ -415,4 +442,65 @@ fn mark_an_unmarked_baseline(
         let family = export.family();
         finalize::mark_unmarked_runs_of(state, &leg.export_name, &target.dcfg, &family).stop()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::TEST_ENGINES as ENGINES;
+
+    /// The recorded position the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
+    fn position_handed_over(cdc: &str, taken: bool) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: \"postgres://u:p@localhost/app\"\nexports:\n  - name: o\n    \
+             table: public.orders\n    mode: cdc\n    format: parquet\n    cdc: {{ slot: s_o{cdc} }}\n    \
+             destination: {{ type: local, path: \"{}\" }}\n",
+            dir.path().display()
+        ))
+        .unwrap();
+        let export = &config.exports[0];
+        let state = StateStore::open_in_memory().unwrap();
+        let kept = StatePosition::of(ENGINES, &config, export, &state, false).unwrap();
+        kept.record("0/10").unwrap();
+        let path = dir.path().join("rivet.yaml").display().to_string();
+        let admitted = AdmittedStream {
+            stream: Stream::alone(ENGINES, &config, export, &path),
+            baselines: Baselines::default(),
+            pending: Vec::new(),
+            prior: PriorRun {
+                checkpoint: false,
+                snapshot: taken,
+            },
+            grants: None,
+            captured: None,
+            opens_at_once: false,
+        };
+        let mut handed = None;
+        admitted
+            .at_its_anchor(Some(&state), |_, at| {
+                handed = at.position.expect("a slot keeps a position").confirmed()?;
+                Ok(())
+            })
+            .unwrap();
+        let refused = admitted.at_its_anchor(Some(&state), |_, _| Err(test_anyhow!("lost")));
+        assert_eq!(refused.unwrap_err().to_string(), "lost");
+        handed
+    }
+
+    /// The engine is handed the recorded position, except by a run that takes every baseline again; what it refuses is refused.
+    #[test]
+    fn the_recorded_position_reaches_the_engine_unless_every_baseline_is_taken_again() {
+        for (cdc, taken, want) in [
+            ("", false, Some("0/10")),
+            (", initial: snapshot", true, Some("0/10")),
+            (", initial: snapshot", false, None),
+        ] {
+            assert_eq!(
+                position_handed_over(cdc, taken).as_deref(),
+                want,
+                "{cdc:?}, taken {taken}"
+            );
+        }
+    }
 }

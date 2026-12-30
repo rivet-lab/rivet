@@ -35,7 +35,7 @@ fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig, RangeInclusive<i64>
             rig.crash_as_the_last_keyset_range_commits();
             act(&rig, 1..=LIVE_ROWS);
         }
-        Stage::Streamed => {
+        Stage::Streamed | Stage::StreamedOffASlot => {
             needs_stream::<()>(kind);
             let baseline = |rig: Rig, _: &str| rig.cdc("initial: snapshot");
             let mut scn = CdcScenario::seeded(kind, "sab_lost", 10, &baseline);
@@ -678,6 +678,13 @@ fn lost_cdc_snapshot_oracle() {
 fn lost_cdc_snapshot_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_state_table_loses_its_rows(SourceType::Mongo, StateTable::named("cdc_snapshot"))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn lost_cdc_slot_position_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_state_table_loses_its_rows(SourceType::Postgres, StateTable::named("cdc_slot_position"))
 }
 
 #[test]

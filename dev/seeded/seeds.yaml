@@ -3330,6 +3330,62 @@ seeds:
       oracle:
         na: "LogMiner reads archived logs no reader consumes; the position is the config's checkpoint"
 
+  - name: pg-foreign-advance-unseen-without-a-checkpoint
+    class: "a PostgreSQL CDC export without a checkpoint continues from a slot another config consumed past the last position rivet confirmed, so the changes in between are missing with exit 0"
+    history: "2026-12-30 - two configs on one slot without a checkpoint, main 7cd7f0e and 0.34.0: each lost the rows the other read first, exit 0"
+    scope: source
+    switch: pg-foreign-advance-unseen-without-a-checkpoint
+    engines:
+      postgres:
+        cells:
+          - a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined
+          - two_postgres_streams_on_one_slot_reach_clickhouse_whole_once_each_has_its_own
+          - "lib:a_slot_past_the_position_in_the_state_is_refused_where_no_checkpoint_file_answers"
+      mysql:
+        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      mssql:
+        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+      mongo:
+        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      oracle:
+        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+
+  - name: pg-slot-advanced-before-its-record
+    class: "rivet advances a PostgreSQL slot before it records the position, so a stop in between leaves its own advance looking like another reader's and the stream is refused"
+    history: "2026-12-30 - two configs on one slot without a checkpoint, main 7cd7f0e and 0.34.0: each lost the rows the other read first, exit 0"
+    scope: source
+    switch: pg-slot-advanced-before-its-record
+    engines:
+      postgres:
+        cells:
+          - "lib:a_slot_is_recorded_before_it_is_advanced"
+      mysql:
+        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      mssql:
+        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+      mongo:
+        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      oracle:
+        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+
+  - name: pg-rebaseline-refused-for-the-old-position
+    class: "a run that takes every baseline anew is refused for the position the state DB kept, so the printed remedy never ends the refusal"
+    history: "2026-12-30 - two configs on one slot without a checkpoint, main 7cd7f0e and 0.34.0: each lost the rows the other read first, exit 0"
+    scope: source
+    switch: pg-rebaseline-refused-for-the-old-position
+    engines:
+      postgres:
+        cells:
+          - a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined
+      mysql:
+        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      mssql:
+        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+      mongo:
+        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      oracle:
+        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+
   - name: accepted-edit-not-recorded
     class: "`rivet state accept` reports an edited query as accepted and leaves the stored progress bound to the query it was written reading, so the next run is refused as before"
     history: "2026-10-08, owner decision on #493 - a refused edit that is meant had no way out that kept the cursor (`state accept` did not exist on the PR's head 3dd6ade4); seeded so the command cannot answer `Accepted` without re-binding the row"

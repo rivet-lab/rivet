@@ -281,6 +281,13 @@ impl Rig {
         r
     }
 
+    /// The slot the PostgreSQL stream reads.
+    pub fn slot(&self) -> String {
+        let argv = self.cdc_cli_argv(false);
+        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
+        argv[at + 1].clone()
+    }
+
     /// PostgreSQL CDC from the cdc-standby replica; drive it with [`Rig::run_nudged`] (a slot created on a standby waits for the primary's snapshot).
     pub fn pg_cdc_standby(table: &str, slot: &str) -> Self {
         Self::pg_cdc(table, slot).source_url(env::PG_STANDBY_URL)
@@ -1338,9 +1345,7 @@ impl CdcScenario {
 
     /// The PostgreSQL scenario with its slot and publication gone, so that the first run makes them; the slot's name.
     pub fn without_slot(self) -> (Self, String) {
-        let argv = self.rig.cdc_cli_argv(false);
-        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
-        let slot = argv[at + 1].clone();
+        let slot = self.rig.slot();
         drop(crate::common::pg::Slot::new(slot.clone()));
         (self, slot)
     }
