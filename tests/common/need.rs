@@ -449,7 +449,7 @@ fn lock(wanted: &[(&str, Scope)]) {
 }
 
 /// The local container the entry `service` is reached in, stopping with the down text when it runs on another machine.
-fn container_of(service: &str) -> String {
+pub fn container_of(service: &str) -> String {
     let entry = match stand().entry(service) {
         Ok(entry) => entry,
         Err(e) => panic!("{service}: {e}"),

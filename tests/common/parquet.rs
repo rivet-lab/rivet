@@ -469,6 +469,19 @@ pub fn parquet_column_type(dir: &Path, col: &str) -> arrow::datatypes::DataType 
         .clone()
 }
 
+/// The codec of the first column of every row group in the `.parquet` parts under `dir`.
+pub fn parquet_codecs(dir: &Path) -> Vec<String> {
+    let codecs = |part: &std::path::PathBuf| {
+        let f = std::fs::File::open(part).expect("open part");
+        let b = ParquetRecordBatchReaderBuilder::try_new(f).expect("parquet part");
+        let groups = b.metadata().row_groups().iter();
+        let codec = groups.map(|g| format!("{:?}", g.column(0).compression()));
+        codec.collect::<Vec<_>>()
+    };
+    let parts = files_with_extension(dir, "parquet");
+    parts.iter().flat_map(codecs).collect()
+}
+
 /// The uncompressed bytes of every row group in the `.parquet` parts under `dir`.
 pub fn parquet_row_group_bytes(dir: &Path) -> Vec<i64> {
     let parts = files_with_extension(dir, "parquet");
