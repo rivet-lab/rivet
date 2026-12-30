@@ -104,8 +104,8 @@ pub mod source {
         pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
             CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, KeptConnections,
-            NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove, SourceLink,
-            UnresolvedCapture,
+            KeptSlotPosition, NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove,
+            SlotPosition, SourceLink, UnresolvedCapture,
         };
     }
     pub mod init {

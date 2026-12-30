@@ -13,12 +13,13 @@ use crate::source::cdc::{
     with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
-    UnresolvedCapture,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SlotPosition,
+    SourceLink, UnresolvedCapture,
 };
 use crate::source::postgres;
 use crate::source::postgres::cdc;
 use crate::source::postgres::cdc::PG_CDC_HINT;
+use crate::source::postgres::cdc::checkpoint::Confirmed;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::init;
 use crate::source::postgres::pgoutput_stream;
@@ -28,6 +29,14 @@ use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The PostgreSQL engine, as the shared source code asks it.
 pub struct PostgresEngine;
+
+/// Where the stream at `at` keeps the position it confirmed.
+fn confirmed_of<'a>(at: &CdcAnchor<'a>) -> Confirmed<'a> {
+    Confirmed {
+        checkpoint: at.checkpoint,
+        position: at.position,
+    }
+}
 
 /// The slot and publication a stream reads through.
 pub(super) fn slot_of<'a>(at: &CdcAnchor<'a>) -> pgoutput_stream::SlotRef<'a> {
@@ -110,7 +119,7 @@ impl EngineInterface for PostgresEngine {
             DrainMode::Continuous,
             &[],
             None,
-            None,
+            confirmed_of(anchor),
             None,
         )?);
         Ok(())
@@ -122,7 +131,7 @@ impl EngineInterface for PostgresEngine {
             at.source.tls,
             slot_of(at),
             at.prior,
-            at.checkpoint,
+            confirmed_of(at),
         )
     }
 
@@ -166,10 +175,19 @@ impl EngineInterface for PostgresEngine {
                 cfg.drain,
                 &opts.configured_tables,
                 spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
-                cfg.checkpoint.as_deref(),
+                Confirmed {
+                    checkpoint: cfg.checkpoint.as_deref(),
+                    position: opts
+                        .position
+                        .as_ref()
+                        .map(|p| -> &dyn SlotPosition { &*p.0 }),
+                },
                 opts.resolved_grants.clone(),
             )
-            .map(|s| s.reading_declared_text(opts.declared_text.clone()))
+            .map(|s| {
+                s.reading_declared_text(opts.declared_text.clone())
+                    .recording_in(opts.position.clone())
+            })
             .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
         ))
     }

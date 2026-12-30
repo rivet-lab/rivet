@@ -4546,7 +4546,12 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
 
     let rig = Rig::pg_cdc(&format!("public.{tbl}"), &slot)
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the stream delivers the rows it read before the TRUNCATE it refuses",
         )
         .source_url(cdc_db.url());
@@ -4597,7 +4602,12 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     c.execute(&format!("TRUNCATE {other}, {tbl}"), &[]).unwrap();
     let multi = Rig::pg_cdc(&format!("public.{tbl}"), &third_slot)
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the stream delivers the rows it read before the TRUNCATE it refuses",
         )
         .source_url(cdc_db.url());
@@ -6765,7 +6775,12 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
 fn pg_rig_refused_at_a_truncate(slot: &str, truncated: &str, kept: &str) -> Rig {
     Rig::pg_cdc(truncated, slot)
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the stream delivers the rows it read before the TRUNCATE it refuses",
         )
         .tables(&[truncated, kept])
@@ -8439,7 +8454,12 @@ fn pg_cdc_a_failed_final_part_after_a_mid_window_roll_leaves_the_slot_behind_it(
         .cdc_line("rollover: 1000")
         .cdc_line("rollover_memory_mb: 1")
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the mid-window roll commits table A's part before the final part fails",
         )
         .dest_path(out.clone());

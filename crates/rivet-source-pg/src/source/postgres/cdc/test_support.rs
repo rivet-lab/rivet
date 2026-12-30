@@ -69,6 +69,7 @@ pub(in crate::source::postgres) fn stream_on(client: Client) -> PgChangeStream {
         slot: SlotReads {
             name: "s".into(),
             checkpoint: None,
+            position: None,
             batch_limit: 10,
         },
         scope: Scope::default(),

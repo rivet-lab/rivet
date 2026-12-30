@@ -142,6 +142,11 @@ scenarios:
     oracle: { test: lost_cdc_snapshot_oracle }
     mongo: { test: lost_cdc_snapshot_mongo }
 
+  - id: lost_cdc_slot_position
+    what: "every row of the state table `cdc_slot_position` lost between two runs of a change stream that reads a slot: the next run delivers the source"
+    only: postgres
+    postgres: { test: lost_cdc_slot_position_postgres }
+
   - id: lost_export_load_spec
     what: "every row of the state table `export_load_spec` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_load_spec_postgres }

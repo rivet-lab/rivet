@@ -272,6 +272,51 @@ fn a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source()
     clickhouse_rows_match_source(&view, source(&mut c), "2\n4");
 }
 
+/// Two configs on one PostgreSQL slot, neither with a `checkpoint`, each loaded into a ClickHouse database of its own: the one whose rows the other took is refused, and on a slot of its own with a new baseline its view equals the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_postgres_streams_on_one_slot_reach_clickhouse_whole_once_each_has_its_own() {
+    let (_clickhouse, _gcs, _pg_cdc) = needs::<(ClickHouse, FakeGcs, PostgresCdc)>();
+    ensure_gcs_bucket(BUCKET);
+    let dbs = [Db::new("rivet_ch_first"), Db::new("rivet_ch_second")];
+    let own = unique_name("rivet_ch_own");
+    let _own = Slot::new(own.clone());
+    let cols = "id BIGINT PRIMARY KEY, v BIGINT";
+    let mut second = None;
+    let mut source = CdcScenario::pg_seeded_with("rivet_ch_2slot", cols, 1..=5, |rig, tbl| {
+        second = Some(into_clickhouse(Rig::pg_cdc(tbl, &rig.slot()), &dbs[1]));
+        into_clickhouse(rig, &dbs[0])
+    });
+    let second = second.expect("the second config");
+    let tbl = source.table.clone();
+    let view = |db: &Db| format!("{}.{tbl}", db.0);
+    let want: Vec<(i64, i64)> = (1..=8).map(|id| (id, id)).collect();
+    for rig in [&source.rig, &second] {
+        rig.run_ok();
+        load(rig);
+    }
+    source.insert(6);
+    second.run_ok();
+    load(&second);
+    source.insert(7);
+    assert_refused(
+        &source.rig.run_args(&[]),
+        Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5),
+    );
+    second.run_ok();
+    load(&second);
+    let moved = Db::new("rivet_ch_moved");
+    let first = into_clickhouse(Rig::pg_cdc(&tbl, &own), &moved);
+    first.run_ok();
+    load(&first);
+    source.insert(8);
+    for (rig, db) in [(&first, &moved), (&second, &dbs[1])] {
+        rig.run_ok();
+        load(rig);
+        clickhouse_rows_match_source(&view(db), want.clone(), "");
+    }
+}
+
 /// A PostgreSQL delete carries NULL in every non-key column, an array included: the change log still loads, and a NULL array in any other row is refused.
 #[test]
 #[ignore = "live: requires docker compose stand"]

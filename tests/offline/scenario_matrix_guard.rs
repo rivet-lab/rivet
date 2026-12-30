@@ -245,8 +245,9 @@ fn live_row(
         serde_json::json!({ "column": e.label(), "test": format!("{id}_{}", e.label()), "wrapper": null, "live": live })
     };
     let needs = need_ids(needs);
+    let only = (needs.is_empty() && engines.len() == 1).then(|| engines[0].label());
     let cells: Vec<_> = engines.iter().map(cell).collect();
-    serde_json::json!({ "id": id, "what": what, "axis": Axis::Source.kind(), "needs": needs, "cells": cells })
+    serde_json::json!({ "id": id, "what": what, "axis": Axis::Source.kind(), "needs": needs, "only": only, "cells": cells })
 }
 
 /// The rows of the pairs of mode classes no scenario row walks; none for another matrix.

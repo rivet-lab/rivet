@@ -509,6 +509,17 @@ const MIGRATIONS: &[(i64, &str)] = &[
             FROM loaded_source_run_v41;
         DROP TABLE loaded_source_run_v41;",
     ),
+    (
+        43,
+        "CREATE TABLE cdc_slot_position (
+            export_name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            slot TEXT NOT NULL,
+            lsn TEXT NOT NULL,
+            PRIMARY KEY (export_name, source, destination)
+        );",
+    ),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -968,6 +979,17 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         ALTER TABLE loaded_source_run DROP CONSTRAINT IF EXISTS loaded_source_run_pkey;
         ALTER TABLE loaded_source_run ADD PRIMARY KEY (target_server, target_table, source_run_id);",
     ),
+    (
+        43,
+        "CREATE TABLE IF NOT EXISTS cdc_slot_position (
+            export_name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            slot TEXT NOT NULL,
+            lsn TEXT NOT NULL,
+            PRIMARY KEY (export_name, source, destination)
+        );",
+    ),
 ];
 
 /// What the rows of one state table record.
@@ -983,6 +1005,8 @@ pub enum TableRole {
     ObservedSchema,
     /// The chunk or range plan a checkpointed run resumes from.
     ChunkCheckpoint,
+    /// The log position a CDC stream confirmed, as its checkpoint file holds it.
+    CdcCheckpoint,
     /// Where the next run of an export or load starts.
     ResumePoint,
 }
@@ -1010,6 +1034,7 @@ pub const TABLE_ROLES: &[(&str, TableRole)] = &[
     ("export_progression", TableRole::ResumePoint),
     ("loaded_source_run", TableRole::ResumePoint),
     ("cdc_snapshot", TableRole::ResumePoint),
+    ("cdc_slot_position", TableRole::CdcCheckpoint),
     ("export_load_spec", TableRole::ResumePoint),
     ("export_load_spec_run", TableRole::ResumePoint),
     ("load_spec_version", TableRole::ResumePoint),

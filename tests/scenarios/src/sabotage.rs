@@ -1,7 +1,7 @@
 //! The derived rows of the sabotage matrix: one per state table (`TABLE_ROLES`) whose rows are lost between two runs, one per command (`Leaf::ALL`) that meets a live run.
 
 use rivet::cli_for_tests::Leaf;
-use rivet::config::capability::Capability;
+use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::{ExportMode, SourceType};
 use rivet::pipeline::BatchRunner;
 use rivet::state::for_tests::TABLE_ROLES;
@@ -30,6 +30,8 @@ pub enum Stage {
     KilledRanges,
     /// A stream delivered its baseline, and the source has changed.
     Streamed,
+    /// [`Stage::Streamed`] on an engine whose stream reads a slot its server keeps.
+    StreamedOffASlot,
 }
 
 impl Stage {
@@ -41,6 +43,7 @@ impl Stage {
             Stage::KilledChunks => "after the kill of a range-chunked run with a checkpoint",
             Stage::KilledRanges => "after the kill of a parallel keyset run",
             Stage::Streamed => "between two runs of a change stream with a baseline",
+            Stage::StreamedOffASlot => "between two runs of a change stream that reads a slot",
         }
     }
 
@@ -49,6 +52,7 @@ impl Stage {
         let paged = matches!(self, Stage::KilledChunks | Stage::KilledRanges);
         let mut all = SourceType::ALL.to_vec();
         all.retain(|&kind| !paged || kind != SourceType::Mongo);
+        all.retain(|kind| self != Stage::StreamedOffASlot || kind.pins_log_for_reader());
         all
     }
 
@@ -56,7 +60,7 @@ impl Stage {
     pub const fn needs(self) -> &'static [Capability] {
         match self {
             Stage::KilledChunks | Stage::KilledRanges => &[Capability::Mode(ExportMode::Chunked)],
-            Stage::Continued | Stage::Together | Stage::Streamed => &[],
+            Stage::Continued | Stage::Together | Stage::Streamed | Stage::StreamedOffASlot => &[],
         }
     }
 }
@@ -112,6 +116,7 @@ impl StateTable {
             "run_shape" => Lost::After(Stage::KilledChunks),
             "keyset_range" => Lost::After(Stage::KilledRanges),
             "cdc_snapshot" => Lost::After(Stage::Streamed),
+            "cdc_slot_position" => Lost::After(Stage::StreamedOffASlot),
             "chunk_run" => Lost::Row(Scenario::SabotageCorruptChunkRunDeleted),
             "chunk_task" => Lost::Row(Scenario::SabotageCorruptChunkTasksDeleted),
             "load_run" | "loaded_source_run" => Lost::Row(Scenario::SabotageFirstLedgerRowLostFull),

@@ -292,6 +292,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             resolved_grants: None,
             declared_text: crate::source::cdc::DeclaredText::default(),
             export_args: None,
+            position: None,
         },
     };
     let Some(dir) = a.output else {
