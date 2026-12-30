@@ -1777,7 +1777,7 @@ fn run_cdc_scenario_cell(
     }
     let own = unique_name("pm_cer_cdc_cli_slot");
     let _own = (e == SourceType::Postgres).then(|| Slot::new(own.clone()));
-    let apart = Rig::pg_cdc(sc.rig.cdc_table(), &own).no_oracle(NO_ORACLE);
+    let apart = ungraded(Rig::pg_cdc(sc.rig.cdc_table(), &own));
     let mut h = cdc_harness(&sc.rig);
     if lost {
         h.cdc = None;
