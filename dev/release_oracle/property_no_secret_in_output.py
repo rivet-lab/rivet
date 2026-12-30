@@ -550,7 +550,7 @@ DB = {"oracle": "rivet"}
 MODE_FIELDS = {"full": {}, "incremental": {"cursor_column": "id"}, "chunked": {"chunk_column": "id", "chunk_size": 100},
                "time_window": {"time_column": "created_at", "days_window": 7}, "cdc": {"cdc": {}}}
 FILL = {"CONFIG": "cfg", "EXPORT": EXPORT, "RUN_ID": "canary-run", "SHELL": "bash", "PLAN_FILE": "plan", "ENV_VAR": "env",
-        "SOURCE": "url", "PATH": "file", "OUTPUT": "out", "DIR": "dir"}
+        "SOURCE": "url", "PATH": "file", "OUTPUT": "out", "DIR": "dir", "SERVER": "server"}
 SA_KEY: list[str] = []
 SHOW = False
 
@@ -1043,6 +1043,8 @@ def fill(arg: Arg, spec: Spec, cfg: dict, env: dict[str, str], root: Path) -> st
         p = root / "plan.json"
         p.write_text("{}")
         return str(p)
+    if v == "SERVER":
+        return "http://127.0.0.1:2" if arg.flag == "--from" else cfg.get("load", {}).get("url") or "http://127.0.0.1:1"
     if v in FILL:
         return FILL[v]
     raise KeyError(f"no fill for required argument {v} of `rivet {spec.command.name}`")
