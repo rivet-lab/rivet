@@ -399,14 +399,14 @@ pub fn slot_lines(client: &mut postgres::Client, slot: &str) -> Vec<(String, Str
     rows.iter().map(|r| (r.get(0), r.get(1))).collect()
 }
 
-/// The query for the position of the first commit after the last TRUNCATE of `table` the slot holds, where its owner advances the slot to; read through a temporary `test_decoding` copy.
+/// The query for the commit position of the transaction that holds the last TRUNCATE of `table` in the slot (another session's commit may land inside it), where its owner advances the slot to; read through a temporary `test_decoding` copy.
 pub fn past_the_truncate_sql(slot: &str, table: &str) -> String {
     let copy = crate::common::unique_name("rivet_peek_copy");
     format!(
         "WITH c AS MATERIALIZED (SELECT * FROM pg_copy_logical_replication_slot('{slot}', '{copy}', true, 'test_decoding')), \
-              p AS MATERIALIZED (SELECT x.lsn, x.data FROM c, LATERAL pg_logical_slot_peek_changes(c.slot_name, NULL, NULL) x) \
+              p AS MATERIALIZED (SELECT x.lsn, x.xid::text AS xid, x.data FROM c, LATERAL pg_logical_slot_peek_changes(c.slot_name, NULL, NULL) x) \
          SELECT min(lsn)::text FROM p WHERE data LIKE 'COMMIT%' \
-         AND lsn > (SELECT max(lsn) FROM p WHERE data LIKE '%{table}%: TRUNCATE:%')"
+         AND xid = (SELECT xid FROM p WHERE data LIKE '%{table}%: TRUNCATE:%' ORDER BY lsn DESC LIMIT 1)"
     )
 }
 
