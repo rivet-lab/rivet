@@ -1075,7 +1075,7 @@ fn cursor_of_another_type(engine: SqlEngine) {
 // takeaway_* and beside_*: a live run of each shape, met mid-export
 
 /// Rows of a table a slowed run reads for about three seconds.
-const LIVE_ROWS: i64 = 200;
+pub(crate) const LIVE_ROWS: i64 = 200;
 /// Documents of a MongoDB collection whose export stays alive long enough to be met.
 const MONGO_LIVE: i64 = 300_000;
 

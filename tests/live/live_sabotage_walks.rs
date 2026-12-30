@@ -6,9 +6,10 @@ use crate::live_sabotage::*;
 use rivet::cli_for_tests::Leaf;
 use rivet::config::SourceType;
 use rivet_scenarios::sabotage::{Lost, Stage, StateTable};
+use std::ops::RangeInclusive;
 
-/// Take an export of `kind` to `stage` and hand it to `act`.
-fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig)) {
+/// Take an export of `kind` to `stage` and hand it to `act` with the ids its destination must then declare, a stream's baseline aside.
+fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig, RangeInclusive<i64>)) {
     match stage {
         Stage::Continued | Stage::Together => {
             let mut export = continuing(kind, "sab_lost");
@@ -19,20 +20,20 @@ fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig)) {
             }
             export.rig.run_ok();
             (export.grow)(N + 1..=N + 3);
-            act(&export.rig);
+            act(&export.rig, 1..=N + 3);
         }
         Stage::KilledChunks => {
             let (_table, rig, _guard) = shaped(sql(kind), "sab_lost", Shape::RangeCheckpoint);
             let rig = stopped_mid_run(rig, &[]);
             crashed_at(&rig, "after_chunk_complete:2");
-            act(&rig);
+            act(&rig, 1..=LIVE_ROWS);
         }
         Stage::KilledRanges => {
             let shape = Shape::KeysetCheckpointParallel;
             let (_table, rig, _guard) = shaped(sql(kind), "sab_lost", shape);
             let rig = stopped_mid_run(rig, &[]);
             rig.crash_as_the_last_keyset_range_commits();
-            act(&rig);
+            act(&rig, 1..=LIVE_ROWS);
         }
         Stage::Streamed => {
             needs_stream::<()>(kind);
@@ -41,7 +42,7 @@ fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig)) {
             scn.rig.run_ok();
             scn.insert(11);
             scn.settle();
-            act(&scn.rig);
+            act(&scn.rig, 11..=11);
         }
     }
 }
@@ -54,7 +55,7 @@ fn a_state_table_loses_its_rows(kind: SourceType, table: StateTable) {
     if not_sqlite_state("a state database whose tables only this export writes") {
         return;
     }
-    at(kind, stage, |rig| {
+    at(kind, stage, |rig, ids| {
         let name = table.name();
         let held = rig.state_count(&format!("SELECT COUNT(*) FROM {name}"));
         assert!(held > 0, "{stage:?} leaves no row in {name}");
@@ -70,6 +71,8 @@ fn a_state_table_loses_its_rows(kind: SourceType, table: StateTable) {
             std::fs::copy(&kept, state_file(rig)).expect("put the state back");
         }
         recovers(rig, &[]);
+        let (declared, _) = ids_and_rows(&rig.read_declared_parts());
+        assert_eq!(declared, ids.collect(), "the declared ids without {name}");
     });
 }
 
