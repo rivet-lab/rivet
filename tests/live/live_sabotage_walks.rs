@@ -170,7 +170,7 @@ fn met_by(rig: Rig, url: &str, leaf: Leaf) {
         let said = String::from_utf8_lossy(&planned.stderr);
         assert!(planned.status.success(), "{said}");
     }
-    let met = rig.beside_a_live_run(&envs, Rig::has_a_part, |r| {
+    let met = rig.beside_a_run_that_waits(&envs, 5, |r| {
         let argv = words(leaf, r, dir.path(), &copy);
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         r.cli_env(&argv, &envs)
