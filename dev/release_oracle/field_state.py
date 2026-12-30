@@ -831,7 +831,7 @@ def until_in_time(attempt: Callable[[bool], bool | None], tries: int = KILL_TRIE
 
 def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
                 how: str, state_url: str, cloud: bool = False) -> None:
-    """One stream cell, begun again on fresh tables when the kill came after the old run had declared its parts: at-least-once then delivers them twice, which says nothing about this build."""
+    """One stream cell, begun again on fresh tables when the kill came after the old run had declared its parts, or had ended: either says nothing about this build."""
     until_in_time(lambda last: _stream_attempt(led, olds, root, engine, url, baseline, how, state_url, cloud, last))
 
 
@@ -953,6 +953,9 @@ def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engin
                     if not change():
                         return fail("setup", "the source change failed")
                     p = e.rivet_killed(olds[-1][1], "run", "-c", "c.yaml", when=lambda: watch.running() > held)
+                    if p.returncode == 0 and not (last or cloud):
+                        led.ok(f"{name}: v{olds[-1][0]} finished before the kill came; the cell begins again")
+                        return True
                     if p.returncode != -9 or watch.running() <= held:
                         return fail("setup", f"the kill missed: v{olds[-1][0]} ended with exit {p.returncode}: {p.why}")
                 owed = _touched(cycle)
