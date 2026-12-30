@@ -380,12 +380,12 @@ impl PgChangeStream {
         }
         let bare_schema = search_path_schemas(&mut client, &mut names, configured_tables)?;
         let resumed = resumed_slot(&mut client, at, prior, kept)?;
-        if resumed.is_some() {
-            settle_the_checkpoint(&mut client, slot, checkpoint)?;
+        if let Some(found) = &resumed {
+            settle_the_checkpoint(slot, found.confirmed.as_deref(), checkpoint)?;
         }
         let created = resumed.is_none();
-        let plugin = match resumed {
-            Some(plugin) => plugin,
+        let plugin = match &resumed {
+            Some(found) => found.plugin.clone(),
             None => {
                 log::warn!(target: "rivet::source::postgres::cdc", "{}", slot_created_warning(slot));
                 pgoutput_stream::create_slot(&mut client, at, &mut names)?
@@ -400,7 +400,7 @@ impl PgChangeStream {
                 Probe::of(readable.as_deref()),
             )?;
         }
-        settle_the_position(&mut client, slot, kept.position)?;
+        settle_the_position(&mut client, slot, resumed.as_ref(), kept.position)?;
         let spill = spill_dir.map(std::path::Path::to_path_buf);
         let assembler = || {
             Assembler::new(spill).draining(mode).keeping(
