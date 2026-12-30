@@ -164,7 +164,7 @@ grades the shaping from a fixture of counts and keeps the job non-blocking.
 - **accept** — real behaviour but not a data oracle (operator-UX stderr hints,
   log lines). Excluded in `.cargo/mutants.toml` with a reason comment.
 - **equivalent** — semantically identical mutation (e.g. the 64*1024 stream
-  buffer size in `compute_part_checksums`: any chunking yields the same
+  buffer size of a part writer: any chunking yields the same
   digest). Excluded with a reason.
 
 ## Disk hygiene (learned the expensive way)

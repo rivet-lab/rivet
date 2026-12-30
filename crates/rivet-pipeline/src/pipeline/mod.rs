@@ -34,6 +34,7 @@ mod nulled_dates;
 mod open_columns;
 pub(crate) mod parallel_children;
 pub(crate) mod parent_ui;
+mod part_file;
 mod partition_expand;
 mod plan_cmd;
 pub(crate) mod planning;
