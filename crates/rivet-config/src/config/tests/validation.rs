@@ -1396,3 +1396,122 @@ fn a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused() {
             .unwrap_or_else(|e| panic!("{url}: the operator's opt-in: {e:#}"));
     }
 }
+
+/// Every field of a Snowflake `load:` block reaches the effective section, an export's `cluster_by` and `deleted_flag` win over the block's.
+#[test]
+fn the_snowflake_load_fields_reach_the_effective_section() {
+    let cfg = Config::from_yaml(
+        "source: { type: mysql, url: \"mysql://localhost/test\" }\n\
+         load: { target: snowflake, account: a, user: u, private_key_path: /k.p8, role: r, warehouse: w, \
+         database: d, schema: s, storage_integration: i, cluster_by: [x], deleted_flag: false }\n\
+         exports:\n  - { name: own, table: t, format: parquet, destination: { type: gcs, bucket: b, prefix: own/ }, \
+         load: { cluster_by: [y], deleted_flag: true } }\n  \
+         - { name: plain, table: p, format: parquet, destination: { type: gcs, bucket: b, prefix: plain/ } }\n",
+    )
+    .unwrap();
+    let effective =
+        |i: usize| crate::config::load::effective_load(&cfg, &cfg.exports[i], None).unwrap();
+    let text = |s: &str| s.to_string();
+    let (own, plain) = (effective(0), effective(1));
+    assert_eq!(
+        plain.target,
+        crate::config::load::LoadTarget::Snowflake {
+            account: text("a"),
+            user: text("u"),
+            private_key_path: text("/k.p8"),
+            role: Some(text("r")),
+            warehouse: text("w"),
+            database: text("d"),
+            schema: text("s"),
+            storage_integration: text("i"),
+        }
+    );
+    assert_eq!(
+        plain.cluster_by,
+        crate::config::load::KeyColumns::Columns(vec![text("x")])
+    );
+    assert_eq!(
+        own.cluster_by,
+        crate::config::load::KeyColumns::Columns(vec![text("y")])
+    );
+    assert_eq!(
+        (plain.deleted_flag, own.deleted_flag),
+        (Some(false), Some(true))
+    );
+}
+
+/// Every key of an integer-range `partition:` and its two table options reach the effective section on BigQuery.
+#[test]
+fn the_bigquery_partition_keys_reach_the_effective_section() {
+    use crate::config::load::{Granularity, PartitionForm, PartitionSpec};
+    let partition = |block: &str| {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{ type: mysql, url: \"mysql://localhost/test\" }}\n\
+             load: {{ target: bigquery, project: p, dataset: d, partition: {block} }}\n\
+             exports: [{{ name: t, table: t, format: parquet, destination: {{ type: gcs, bucket: b, prefix: t/ }} }}]\n"
+        ))
+        .unwrap();
+        crate::config::load::effective_load(&cfg, &cfg.exports[0], None)
+            .unwrap()
+            .partition
+    };
+    assert_eq!(
+        partition(
+            "{ range: { column: n, start: 5, end: 105, interval: 10 }, require_filter: true }"
+        ),
+        Some(PartitionSpec {
+            form: PartitionForm::Range {
+                column: "n".into(),
+                start: 5,
+                end: 105,
+                interval: 10,
+            },
+            expiration_days: None,
+            require_filter: true,
+        })
+    );
+    assert_eq!(
+        partition("{ ingestion: day, expiration_days: 30 }"),
+        Some(PartitionSpec {
+            form: PartitionForm::Ingestion(Granularity::Day),
+            expiration_days: Some(30),
+            require_filter: false,
+        })
+    );
+}
+
+/// `url_secret:` and `password_secret:` each name the Secret Manager secret the source reads its URL or its password from.
+#[test]
+fn a_config_names_the_secret_of_its_url_or_its_password() {
+    crate::config::gcp_secret::prime("projects/p/secrets/url-yaml", "postgresql://u:p@h:5432/app");
+    crate::config::gcp_secret::prime("projects/p/secrets/pw-yaml", "s3cret");
+    let url = |source: &str| {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{ type: postgres, {source} }}\n\
+             exports: [{{ name: t, table: t, format: parquet, destination: {{ type: local, path: ./out }} }}]\n"
+        ))
+        .unwrap();
+        cfg.source.resolve_url().unwrap().expose().to_string()
+    };
+    assert_eq!(
+        url("url_secret: projects/p/secrets/url-yaml"),
+        "postgresql://u:p@h:5432/app"
+    );
+    let built = url("host: h, user: u, database: app, password_secret: projects/p/secrets/pw-yaml");
+    assert!(built.contains(":s3cret@h"), "{built}");
+}
+
+/// `mongo.verify_json:` is off by default and on when written.
+#[test]
+fn a_config_turns_the_reading_back_of_documents_on() {
+    let verify = |mongo: &str| {
+        let cfg = Config::from_yaml(&format!(
+            "source: {{ type: mongo, url: \"mongodb://localhost/app\", mongo: {{ {mongo} }} }}\n\
+             exports: [{{ name: t, table: t, format: parquet, destination: {{ type: local, path: ./out }} }}]\n"
+        ))
+        .unwrap();
+        cfg.source.mongo.unwrap().verify_json
+    };
+    assert!(verify("verify_json: true"));
+    assert!(!verify("page_size: 10"));
+}

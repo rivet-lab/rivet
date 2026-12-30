@@ -77,6 +77,11 @@ enum CloudDest {
         bucket: String,
         prefix: String,
     },
+    /// The fields of the destination as the cell writes them, its prefix aside.
+    Written {
+        fields: String,
+        prefix: String,
+    },
 }
 
 pub struct Rig {
@@ -85,6 +90,8 @@ pub struct Rig {
     name: String,
     tables: Vec<String>,
     query: Option<String>,
+    /// The file the export reads its SQL from, in place of `query`. See [`Rig::query_file`].
+    query_file: Option<String>,
     source_lines: Vec<String>,
     mode: String,
     format: &'static str,
@@ -98,6 +105,8 @@ pub struct Rig {
     /// When set, the source declares `url_env: <name>` INSTEAD of an inline
     /// `url:`. See [`Rig::source_url_env`].
     url_env: Option<String>,
+    /// The connection written as fields (`host:`, `user:`), in place of any URL. See [`Rig::source_fields`].
+    source_fields: Option<String>,
     /// When set, the source declares `url_file: <path>` as written. See [`Rig::source_url_file`].
     url_file: Option<String>,
     /// Additional exports rendered after the primary one. See [`Rig::also_export`].
@@ -203,6 +212,7 @@ impl Rig {
             name: process_unique(table),
             tables: vec![table.to_string()],
             query: None,
+            query_file: None,
             source_lines: Vec::new(),
             mode: "full".to_string(),
             format: "parquet",
@@ -211,6 +221,7 @@ impl Rig {
             dest_override: None,
             dest_precreate: true,
             url_env: None,
+            source_fields: None,
             url_file: None,
             extra_exports: Vec::new(),
             oracle_container_dir: None,
@@ -396,6 +407,12 @@ impl Rig {
     /// Query-based export (replaces the `table:` shortcut in the render).
     pub fn query(mut self, sql: &str) -> Self {
         self.query = Some(sql.to_string());
+        self
+    }
+
+    /// Query-based export whose SQL is in the file `path`, spelled as written.
+    pub fn query_file(mut self, path: &str) -> Self {
+        self.query_file = Some(path.to_string());
         self
     }
 
@@ -720,6 +737,21 @@ impl Rig {
     /// shape, which is why `live_plan_apply.rs` had its own config builder.
     pub fn source_url_env(mut self, var: &str) -> Self {
         self.url_env = Some(var.to_string());
+        self
+    }
+
+    /// Declare the connection by its fields (`host: h, user: u`) instead of a URL.
+    pub fn source_fields(mut self, fields: &str) -> Self {
+        self.source_fields = Some(fields.to_string());
+        self
+    }
+
+    /// Write into a store whose destination is `fields`, under `prefix`.
+    pub fn dest_fields(mut self, fields: &str, prefix: &str) -> Self {
+        self.cloud_dest = Some(CloudDest::Written {
+            fields: fields.to_string(),
+            prefix: prefix.to_string(),
+        });
         self
     }
 
