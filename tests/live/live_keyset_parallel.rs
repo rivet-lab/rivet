@@ -2389,6 +2389,7 @@ fn a_skewed_integer_keyset_is_recut_by_density_mssql() {
 }
 
 /// Text keys in far-apart groups on a table with no estimate under 10M rows are cut inside each group: every row once, no range over twice the mean.
+#[cfg(feature = "oracle")]
 fn groups_of_text_keys_are_cut(e: SqlEngine) {
     let (table, _guard) = e.create("pk_groups", "id VARCHAR(20) NOT NULL PRIMARY KEY, n INT");
     let key = |i: i64| {
@@ -2428,6 +2429,7 @@ fn groups_of_text_keys_are_cut(e: SqlEngine) {
 }
 
 /// MySQL and Oracle cut a grouped text key inside its groups.
+#[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_text_key_in_groups_is_cut_inside_each_group() {
