@@ -3330,6 +3330,62 @@ seeds:
       oracle:
         na: "LogMiner reads archived logs no reader consumes; the position is the config's checkpoint"
 
+  - name: pg-foreign-advance-unseen-without-a-checkpoint
+    class: "a PostgreSQL CDC export without a checkpoint continues from a slot another config consumed past the last position rivet confirmed, so the changes in between are missing with exit 0"
+    history: "2026-12-30 - two configs on one slot without a checkpoint, main 7cd7f0e and 0.34.0: each lost the rows the other read first, exit 0"
+    scope: source
+    switch: pg-foreign-advance-unseen-without-a-checkpoint
+    engines:
+      postgres:
+        cells:
+          - a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined
+          - two_postgres_streams_on_one_slot_reach_clickhouse_whole_once_each_has_its_own
+          - "lib:a_slot_past_the_position_in_the_state_is_refused_where_no_checkpoint_file_answers"
+      mysql:
+        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      mssql:
+        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+      mongo:
+        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      oracle:
+        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+
+  - name: pg-slot-advanced-before-its-record
+    class: "rivet advances a PostgreSQL slot before it records the position, so a stop in between leaves its own advance looking like another reader's and the stream is refused"
+    history: "2026-12-30 - two configs on one slot without a checkpoint, main 7cd7f0e and 0.34.0: each lost the rows the other read first, exit 0"
+    scope: source
+    switch: pg-slot-advanced-before-its-record
+    engines:
+      postgres:
+        cells:
+          - "lib:a_slot_is_recorded_before_it_is_advanced"
+      mysql:
+        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      mssql:
+        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+      mongo:
+        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      oracle:
+        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+
+  - name: pg-rebaseline-refused-for-the-old-position
+    class: "a run that takes every baseline anew is refused for the position the state DB kept, so the printed remedy never ends the refusal"
+    history: "2026-12-30 - two configs on one slot without a checkpoint, main 7cd7f0e and 0.34.0: each lost the rows the other read first, exit 0"
+    scope: source
+    switch: pg-rebaseline-refused-for-the-old-position
+    engines:
+      postgres:
+        cells:
+          - a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined
+      mysql:
+        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      mssql:
+        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+      mongo:
+        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+      oracle:
+        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+
   - name: accepted-edit-not-recorded
     class: "`rivet state accept` reports an edited query as accepted and leaves the stored progress bound to the query it was written reading, so the next run is refused as before"
     history: "2026-10-08, owner decision on #493 - a refused edit that is meant had no way out that kept the cursor (`state accept` did not exist on the PR's head 3dd6ade4); seeded so the command cannot answer `Accepted` without re-binding the row"
@@ -3444,6 +3500,23 @@ seeds:
       lib:
         cells: ["lib:a_cursor_is_refused_for_another_destination_or_format_until_restored_or_reset"]
 
+  - name: failed-run-leaves-the-success-marker
+    class: a run that put a part at the destination and then failed leaves the `_SUCCESS` of an earlier run beside its own failed manifest, so a sensor reads a mixed prefix as a whole dataset
+    history: "docs/cloud-destinations.md states that the marker is withdrawn; until 2026-12-30 the guarantee list named no MongoDB test for it and nothing said so"
+    scope: source
+    switch: failed-run-leaves-the-success-marker
+    engines:
+      postgres:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_postgres, a_forced_resume_keeps_the_marker_until_it_writes_postgres]
+      mysql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mysql, a_forced_resume_keeps_the_marker_until_it_writes_mysql]
+      mssql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mssql, a_forced_resume_keeps_the_marker_until_it_writes_mssql]
+      oracle:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_oracle, a_forced_resume_keeps_the_marker_until_it_writes_oracle]
+      mongo:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mongo, a_forced_resume_keeps_the_marker_until_it_writes_mongo]
+
   - name: unfinished-run-finished-in-another-format
     class: an unfinished checkpointed run is continued in another format than the parts it already wrote, and its success manifest names parts of both
     history: "2026-10-08, sabotage row edit_format_unfinished_checkpoint - a range-checkpoint run killed after three parquet parts and resumed under `format: csv` finished with a manifest naming parquet and csv parts, exit 0 on main 95bef44a and on v0.31.0"
@@ -3457,7 +3530,7 @@ seeds:
       mssql:
         cells: [an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql, an_unfinished_run_whose_format_is_edited_is_refused_twice_mssql]
       mongo:
-        na: "a MongoDB `resume: true` run has no crash point a cell can place, so no unfinished MongoDB run is staged; the format check it shares (StateStore::refuse_unfinished_run) is graded by the lib cell"
+        cells: [an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mongo]
       oracle:
         cells: [an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle, an_unfinished_run_whose_format_is_edited_is_refused_twice_oracle]
       lib:
@@ -12707,6 +12780,23 @@ seeds:
         na: "the reader takes LogMiner rows an array at a time; a slot peek is PostgreSQL only"
       mongo:
         na: "the reader takes one change event at a time from the stream's cursor"
+  - name: oracle-commit-group-held-in-memory
+    class: "every change of one Oracle commit SCN is kept in memory until the last of them is read, so rivet's peak memory grows with the largest transaction"
+    history: "2026-12-29 measurement: one transaction of 600,000 rows peaked at 970 MB, and at 73 MB once its rows are sorted on disk"
+    scope: source
+    switch: oracle-commit-group-held-in-memory
+    engines:
+      postgres:
+        na: "the answer of a slot peek is graded by pg-peek-held-in-memory; commit SCN groups are Oracle only"
+      mysql:
+        na: "the open transaction is graded by mysql_cdc_memory_does_not_grow_with_the_transaction; commit SCN groups are Oracle only"
+      mssql:
+        na: "a poll is held through read_settled, a path of its own; commit SCN groups are Oracle only"
+      oracle:
+        cells:
+          - oracle_cdc_memory_does_not_grow_with_the_transaction
+      mongo:
+        na: "every change is a resume point of its own, so no group of changes is held"
   - name: row-group-held-past-the-writer-memory
     class: "an open Parquet row group is ended by its row count alone, so the writer holds the whole file of a table with many columns or poorly compressible values"
     history: "2026-12-29 profile of the peak: 100,000 rows of 120 columns peaked at 417 to 437 MB on four engines, and at 116 to 138 MB once the group ends at 64 MB of writer memory"

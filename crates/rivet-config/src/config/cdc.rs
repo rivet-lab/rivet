@@ -93,7 +93,9 @@ pub struct CdcExportConfig {
     #[serde(default)]
     pub initial: Option<CdcInitialMode>,
     /// Persist/resume the source log position to this file. Omit to tail from the
-    /// current position without checkpointing.
+    /// current position without checkpointing. PostgreSQL resumes from its slot
+    /// either way; without the file the state DB holds the last position rivet
+    /// confirmed, and a slot another reader moved past it is refused.
     pub checkpoint: Option<String>,
     /// Catch up to the source's current end and exit (a bounded run), instead of
     /// streaming indefinitely — ideal for a scheduler. For MySQL this is a

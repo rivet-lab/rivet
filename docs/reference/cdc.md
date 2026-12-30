@@ -38,7 +38,7 @@ source, use the config-driven `rivet run` path with a `source.tls:` block (see
 | flag | meaning |
 | ------ | --------- |
 | `--server-id` | replica id for the binlog connection (MySQL). **Must be unique** — distinct from the source and every real replica. Default `4271`. |
-| `--checkpoint PATH` | persist/resume the log position. **Omission semantics differ per engine**: MySQL and MongoDB tail from the current position without checkpointing; PostgreSQL anchors server-side at the slot regardless (omission merely disarms the slot-loss hard error the checkpoint enables); SQL Server with no checkpoint re-reads the **entire retained change table on every run**. Keep it set. A checkpoint belongs to one stream: `rivet cdc` over a checkpoint a `mode: cdc` export owns (or another `rivet cdc` stream's record names) is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change. On the **first** checkpointed MySQL run the open position is persisted immediately (the client-side analogue of PostgreSQL's slot pinning at creation), so an idle first run still anchors the resume position — without it, changes landing between two idle scheduler cycles would be skipped. |
+| `--checkpoint PATH` | persist/resume the log position. **Omission semantics differ per engine**: MySQL and MongoDB tail from the current position without checkpointing; PostgreSQL anchors server-side at the slot regardless (omission disarms the slot-loss hard error and, on this command, the check that no other reader moved the slot, which a `rivet run` export without a checkpoint keeps in the state DB); SQL Server with no checkpoint re-reads the **entire retained change table on every run**. Keep it set. A checkpoint belongs to one stream: `rivet cdc` over a checkpoint a `mode: cdc` export owns (or another `rivet cdc` stream's record names) is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change. On the **first** checkpointed MySQL run the open position is persisted immediately (the client-side analogue of PostgreSQL's slot pinning at creation), so an idle first run still anchors the resume position — without it, changes landing between two idle scheduler cycles would be skipped. |
 | `--table NAME` | only emit this table (repeatable for NDJSON; **exactly one** required for `--output`, whose schema is resolved from the source). |
 | `--output DIR` | write typed Parquet/CSV files instead of NDJSON. |
 | `--max-events N` | stop after N changes; without it the default bounded run drains to the log end as of open and exits (stream until interrupted only with `--stream`). The checkpoint is saved at transaction-commit boundaries (never mid-transaction), so an interrupted run resumes from the last fully committed transaction — re-reading, never skipping, a partially processed one. **MongoDB is different**: every change of a transaction carries its own resume token, so the run stops at exactly N, inside a transaction too, and the next run delivers the rest of it. |
@@ -1166,7 +1166,7 @@ behaviour depends on whether rivet is **running**:
   which **releases** WAL and relieves the pressure) or drop the slot. If PostgreSQL
   is too degraded to answer, rivet's query fails → the run fails → re-read next run.
 
-**Memory on MySQL, PostgreSQL and SQL Server does not grow with the transaction.** Changes are written to
+**Memory on MySQL, PostgreSQL, Oracle and SQL Server does not grow with the transaction.** Changes are written to
 the open part as they arrive, in portions of 5,000 rows or 16 MiB per table, and
 the part is uploaded only when it is complete, so a transaction is still one part
 and the position still moves only after its COMMIT. While the adapter waits
@@ -1180,10 +1180,10 @@ another directory for that file, and `RIVET_CDC_SPILL_DIR=0` keeps the
 transaction in memory. When the directory cannot be used, rivet warns and keeps the transaction
 in memory too. Measured peaks of one transaction:
 
-| Rows in the transaction | MySQL, 550-byte rows | PostgreSQL `pgoutput`, 120-byte rows | PostgreSQL `test_decoding` | SQL Server, 150-byte rows |
-|---|---|---|---|---|
-| 600,000 | 88 MB | 82 MB | 83 MB | 74 MB |
-| 1,200,000 | 94 MB | 89 MB | 95 MB | 79 MB |
+| Rows in the transaction | MySQL, 550-byte rows | PostgreSQL `pgoutput`, 120-byte rows | PostgreSQL `test_decoding` | Oracle, 170-byte rows | SQL Server, 150-byte rows |
+|---|---|---|---|---|---|
+| 600,000 | 88 MB | 82 MB | 83 MB | 73 MB | 74 MB |
+| 1,200,000 | 94 MB | 89 MB | 95 MB | 75 MB | 79 MB |
 
 PostgreSQL answers a peek of the slot in one piece, so rivet first takes the whole answer off
 the connection: what passes the first portion waits in a second file of the same directory, also
@@ -1194,8 +1194,13 @@ transaction, and nothing of it is delivered before the poll is over and the type
 columns are read again. What passes the first portion therefore waits on disk also when it is many
 small transactions: plan free disk for the larger of the two.
 
-**On Oracle memory is O(largest transaction).** Its adapter buffers a whole transaction until its
-COMMIT and always refuses at the cap.
+Oracle rows are delivered in the order of LogMiner's `SEQUENCE#`, which the view does not promise,
+so a commit SCN that passes the first portion goes to disk whole, sorted: one file when its rows
+arrive in order, and one more for each part that does not (at most 64, then they are merged into
+one). LogMiner also stages the whole transaction in the memory of the Oracle server; where that
+passes `PGA_AGGREGATE_LIMIT` the server refuses the read with `ORA-04036` and the position stays
+(measured: 1,200,000 rows at the stand's default of 3,000 MB). Raise the limit, or split the
+transaction.
 
 A transaction kept in memory that passes the hard caps (5M buffered rows or 2 GiB
 estimated bytes by default; `RIVET_CDC_MAX_TX_ROWS` / `RIVET_CDC_MAX_TX_BYTES`
@@ -1499,11 +1504,18 @@ needs its own stream objects and its own state, or the two configs consume each 
 
 - **PostgreSQL**: its own `slot:` (`rivet init --mode cdc -o <file>` names it after the file). The
   slot is consume-on-read: a second config reading the same slot takes the changes the first one
-  has not read yet. With a `checkpoint:`, rivet records the last position it confirmed before it
-  advances the slot, and a run whose slot another reader moved past that position is refused,
-  `RIVET_SOURCE_CDC_LOG_GAP` (exit 5, "another reader consumed the changes between them"): the
-  changes are gone from this stream, so re-baseline it as the text says. Without a `checkpoint:`
-  nothing is compared.
+  has not read yet. rivet records the last position it confirmed before it advances the slot, in
+  the `checkpoint:` file and in the state DB, and a run whose slot another reader moved past that
+  position is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5, "another reader consumed the changes
+  between them"): the changes are gone from this stream, so re-baseline it as the text says. The
+  file answers when it holds a position, the state DB otherwise. Three cases to know without a
+  `checkpoint:` file:
+  - You moved the slot yourself, or you accept the loss: `rivet state reset -c <config> -e <export>`,
+    and the next run goes on from where the slot stands.
+  - The state DB was lost or replaced: rivet has nothing to compare, and records where the slot
+    stands on that run.
+  - Two machines take turns on one slot, each with a state DB of its own: the one that waited is
+    refused. Give both one state (`RIVET_STATE_URL`).
 - **MySQL**: its own `server_id:` (two readers with one id evict each other's binlog connection)
   and its own `checkpoint:`; the binlog itself is not consumed by a reader, so a second config loses
   nothing from it.

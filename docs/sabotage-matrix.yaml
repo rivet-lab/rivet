@@ -142,6 +142,11 @@ scenarios:
     oracle: { test: lost_cdc_snapshot_oracle }
     mongo: { test: lost_cdc_snapshot_mongo }
 
+  - id: lost_cdc_slot_position
+    what: "every row of the state table `cdc_slot_position` lost between two runs of a change stream that reads a slot: the next run delivers the source"
+    only: postgres
+    postgres: { test: lost_cdc_slot_position_postgres }
+
   - id: lost_export_load_spec
     what: "every row of the state table `export_load_spec` lost between two runs of an export with a cursor: the next run delivers the source"
     postgres: { test: lost_export_load_spec_postgres }
@@ -1885,11 +1890,11 @@ scenarios:
 
   - id: edit_format_unfinished_checkpoint
     what: "`format` (parquet to csv) edited between two runs with no reset, an unfinished range-checkpoint run whose parts are parquet: refused twice (RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH); the format restored finishes the run, `state reset-chunks` starts a full pass as csv, `state reset` and `rivet run --resume` leave the refusal"
-    needs: [mode_chunked]
     postgres: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_postgres }
     mysql: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mysql }
     mssql: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql }
     oracle: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle }
+    mongo: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mongo }
 
   - id: edit_format_unfinished_checkpoint_refused_twice
     what: "the same edit under an unfinished range-checkpoint run, refused twice and nothing walked: the cell a Postgres state grades whole (a walk of more than one remedy applies its first only there)"

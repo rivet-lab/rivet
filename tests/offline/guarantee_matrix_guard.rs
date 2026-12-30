@@ -3,6 +3,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use rivet::config::SourceType;
+use rivet::config::capability_cells::capability_cells;
+use rivet::types::kind::CommonKind;
+use rivet_scenarios::kind;
 use serde_yaml_ng::Value;
 
 use crate::chunking_matrix_guard::{all_test_fn_names, closure_items};
@@ -75,15 +79,125 @@ enum Cell {
     Gap,
 }
 
-/// A row's `held_by` cells keyed by column, or what is malformed about them.
-fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
+/// The row key that lists what an engine must answer for the sentence to be promised on it.
+const NEEDS: &str = "on_engines_with";
+
+/// The column that stands for every engine the row promises and names no cell of its own for.
+const EVERY_ENGINE: &str = "every_engine";
+
+/// Whether `engine` answers `need`: a capability id of the seam, or `kind_<k>` for a kind its type table reads.
+fn answers(engine: SourceType, need: &str) -> Result<bool, String> {
+    if let Some(kind) = need.strip_prefix("kind_") {
+        let kind = CommonKind::ALL
+            .iter()
+            .copied()
+            .find(|k| k.label() == kind)
+            .ok_or_else(|| format!("`{NEEDS}: {need}` names no `CommonKind`"))?;
+        return Ok(kind::engines(kind).contains(&engine));
+    }
+    capability_cells()
+        .into_iter()
+        .find(|c| c.engine == engine.label() && c.capability == need)
+        .map(|c| c.refusal.is_none())
+        .ok_or_else(|| format!("`{NEEDS}: {need}` names no capability of the seam"))
+}
+
+/// The engines a row promises its sentence on: `SourceType::ALL` without those that refuse an `on_engines_with:` and those `engines:` leaves out.
+fn promised(row: &Value) -> Result<Vec<SourceType>, String> {
+    let only = match row.get("engines") {
+        None => None,
+        Some(e) if text(e, "why").is_some_and(|w| w.len() >= 20) => Some(list(e, "only")),
+        Some(_) => {
+            return Err("`engines:` has `only:` and a `why:` of at least 20 characters".into());
+        }
+    };
+    if let Some(only) = &only {
+        for name in only {
+            if !SourceType::ALL
+                .iter()
+                .any(|e| Some(e.label()) == name.as_str())
+            {
+                return Err(format!("`engines:` names no engine: {name:?}"));
+            }
+        }
+    }
+    let needs = list(row, NEEDS);
+    let mut out = Vec::new();
+    for &engine in &SourceType::ALL {
+        let mut held = only
+            .as_ref()
+            .is_none_or(|o| o.iter().any(|n| n.as_str() == Some(engine.label())));
+        for need in &needs {
+            held &= answers(engine, need.as_str().unwrap_or_default())?;
+        }
+        if held {
+            out.push(engine);
+        }
+    }
+    Ok(out)
+}
+
+/// A row's `held_by` columns with `every_engine` spelled out, or the engines they miss or should not name.
+fn columns(row: &Value) -> Result<Vec<(String, Value)>, String> {
     let held = row
         .get("held_by")
         .and_then(Value::as_mapping)
         .ok_or("no `held_by:` mapping")?;
+    let mut out: Vec<(String, Value)> = held
+        .iter()
+        .filter(|(col, _)| col.as_str() != Some(EVERY_ENGINE))
+        .map(|(col, cell)| {
+            let col = col.as_str().unwrap_or("<non-string column>");
+            (col.to_string(), cell.clone())
+        })
+        .collect();
+    let every = held
+        .iter()
+        .find(|(col, _)| col.as_str() == Some(EVERY_ENGINE))
+        .map(|(_, cell)| cell);
+    let named = |out: &[(String, Value)], e: SourceType| out.iter().any(|(c, _)| c == e.label());
+    let by_engine = every.is_some() || SourceType::ALL.iter().any(|&e| named(&out, e));
+    if !by_engine {
+        return match row.get(NEEDS).or(row.get("engines")) {
+            Some(_) => Err(
+                "`on_engines_with:` and `engines:` belong to a row with a column of an engine"
+                    .into(),
+            ),
+            None => Ok(out),
+        };
+    }
+    let promised = promised(row)?;
+    for &engine in &SourceType::ALL {
+        let label = engine.label();
+        match (promised.contains(&engine), named(&out, engine), every) {
+            (true, true, _) | (false, false, _) => {}
+            (true, false, Some(cell)) => {
+                let spelled = serde_yaml_ng::to_string(cell)
+                    .map(|t| t.replace("{engine}", label))
+                    .and_then(|t| serde_yaml_ng::from_str(&t))
+                    .map_err(|e| format!("{EVERY_ENGINE}: {e}"))?;
+                out.push((label.to_string(), spelled));
+            }
+            (true, false, None) => {
+                return Err(format!(
+                    "no `{label}` column: the sentence is promised on that engine too. Name the test that \
+                     holds it there, or say with `on_engines_with:` or `engines:` why it is not promised"
+                ));
+            }
+            (false, true, _) => {
+                return Err(format!(
+                    "a `{label}` column on an engine `on_engines_with:` or `engines:` leaves out"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A row's `held_by` cells keyed by column, or what is malformed about them.
+fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
     let mut out = Vec::new();
-    for (col, cell) in held {
-        let col = col.as_str().unwrap_or("<non-string column>").to_string();
+    for (col, cell) in &columns(row)? {
         let kinds: Vec<&str> = ["test", "gate", "guarantee", "gap"]
             .into_iter()
             .filter(|k| cell.get(k).is_some())
@@ -128,7 +242,7 @@ fn cells(row: &Value) -> Result<Vec<(String, Cell)>, String> {
                 ));
             }
         };
-        out.push((col, parsed));
+        out.push((col.clone(), parsed));
     }
     if out.is_empty() {
         return Err("`held_by:` has no cell".into());
@@ -446,6 +560,48 @@ fn a_malformed_cell_is_reported() {
         ))
         .is_err()
     );
+}
+
+/// A row that names one engine answers for all of them: a forgotten engine, an engine outside the sentence and an unknown `on_engines_with:` are reported, and `every_engine` fills the rest.
+#[test]
+fn a_row_that_forgets_an_engine_is_reported() {
+    let cell = "{ test: some_test, asserts: \"twelve chars at least\" }";
+    let of = |keys: &str, held: &str| {
+        columns(&row(&format!("{keys}\nheld_by:\n{held}")))
+            .map(|c| c.into_iter().map(|(col, _)| col).collect::<Vec<_>>())
+    };
+    let four: String = SourceType::ALL
+        .iter()
+        .filter(|&&e| answers(e, "mode_chunked") == Ok(true))
+        .map(|e| format!("  {}: {cell}\n", e.label()))
+        .collect();
+    assert!(of("id: x", &four).is_err_and(|e| e.contains("`mongo` column")));
+    assert!(of("on_engines_with: [mode_chunked]", &four).is_ok_and(|c| c.len() == 4));
+    assert!(of("on_engines_with: [kind_decimal]", &four).is_ok_and(|c| c.len() == 4));
+    assert!(of("on_engines_with: [mode_chunky]", &four).is_err());
+    assert!(of("on_engines_with: [kind_chunk]", &four).is_err());
+    let mongo = format!("{four}  mongo: {cell}\n");
+    assert!(of("id: x", &mongo).is_ok());
+    assert!(of("on_engines_with: [mode_chunked]", &mongo).is_err_and(|e| e.contains("leaves out")));
+    let only = "engines: { only: [postgres], why: \"the sentence is about a replication slot\" }";
+    assert!(of(only, &format!("  postgres: {cell}\n")).is_ok());
+    assert!(of(only, &four).is_err());
+    assert!(
+        of(
+            "engines: { only: [postgres] }",
+            &format!("  postgres: {cell}\n")
+        )
+        .is_err()
+    );
+    let every = "  mysql: { gap: \"no cell reads the destination there\" }\n  every_engine: { test: \"t_{engine}\", asserts: \"twelve chars at least\" }\n";
+    let spelled = columns(&row(&format!("held_by:\n{every}"))).unwrap();
+    assert_eq!(spelled.len(), SourceType::ALL.len());
+    assert!(
+        spelled
+            .iter()
+            .any(|(c, v)| c == "mongo" && text(v, "test").as_deref() == Some("t_mongo"))
+    );
+    assert!(of("id: x", &format!("  all: {cell}\n")).is_ok_and(|c| c == ["all"]));
 }
 
 /// A gate cell needs a stage that is defined, referenced, and carries the quoted assertion.

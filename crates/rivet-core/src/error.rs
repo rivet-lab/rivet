@@ -52,7 +52,10 @@ mod server_said;
 
 pub use absent::{AbsentObject, absent_object};
 pub use anyhow::{Driver, NO_DRIVER};
-pub use connect::{ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure};
+pub use connect::{
+    ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure, failed_connect_of,
+    store_connect_failure,
+};
 #[cfg(any(test, feature = "testkit"))]
 pub use server_said::server_said;
 
