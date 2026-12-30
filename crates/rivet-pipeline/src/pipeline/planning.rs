@@ -428,12 +428,7 @@ pub fn plan_run(
             continue;
         }
         let shared = src.as_deref_mut().ok();
-        let stream = Stream {
-            engines,
-            config,
-            export,
-            config_path,
-        };
+        let stream = Stream::alone(engines, config, export, config_path);
         if let Some(Err(e)) = state
             .as_ref()
             .filter(|_| seeded!("check-skips-the-state-write", false, true))

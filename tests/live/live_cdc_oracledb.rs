@@ -1822,6 +1822,7 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_read() {
     use rivet::source::cdc::{CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream};
+    use rivet::source::engine_interface::{NothingKept, SourceLink};
     use rivet_core::facade::test_stub::warn_log::{
         captured_warnings_mentioning, install_warn_capture,
     };
@@ -1841,8 +1842,7 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
     let mut opts = CdcOpts::of(SourceType::Oracle, vec![name.clone()]);
     let granted = engine
         .resolve_column_grants(
-            &url,
-            None,
+            SourceLink::alone(&url, None),
             std::slice::from_ref(&name),
             &Default::default(),
             None,
@@ -1857,7 +1857,8 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
         tls: None,
         opts,
     };
-    let mut stream = create_change_stream(engine, &cfg, PeekBound::Unbounded).unwrap();
+    let mut stream =
+        create_change_stream(engine, &cfg, &NothingKept, PeekBound::Unbounded).unwrap();
     assert_eq!(stream.retention_warnings(), Vec::<String>::new());
     let readable = stream.readable_columns(&name).expect("the resolved grants");
     assert_eq!(readable.columns, ["ID", "V"]);

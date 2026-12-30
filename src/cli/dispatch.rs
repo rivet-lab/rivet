@@ -244,6 +244,18 @@ fn dispatch_schema(what: SchemaKind) -> Result<()> {
 }
 
 /// `rivet cdc`: build the engine's change stream via `create_change_stream` (dispatch by URL scheme), then either emit NDJSON (default) or, with `--output`, write typed Parquet/CSV files through the commit seam.
+/// The file format `rivet cdc --format` names.
+fn cdc_file_format(name: &str) -> Result<crate::config::FormatType> {
+    match name {
+        "parquet" => Ok(crate::config::FormatType::Parquet),
+        "csv" => Ok(crate::config::FormatType::Csv),
+        other => crate::rivet_bail!(
+            crate::error::codes::CLI_VALUE_INVALID,
+            "--format must be 'parquet' or 'csv', got {other:?}"
+        ),
+    }
+}
+
 fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let rollover = seeded!(
         "cdc-rollover-flag-unrouted",
@@ -286,6 +298,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         let mut stream = crate::source::cdc::create_change_stream(
             crate::engines::of(cdc_cfg.opts.engine),
             &cdc_cfg,
+            &crate::source::engine_interface::NothingKept,
             crate::source::cdc::PeekBound::Unbounded,
         )?;
         return crate::source::cdc::run(stream.as_mut(), ckpt, a.table, a.max_events);
@@ -298,14 +311,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             "rivet cdc --output requires exactly one --table (its schema is resolved from the source)"
         ),
     };
-    let fmt = match a.format.as_str() {
-        "parquet" => crate::config::FormatType::Parquet,
-        "csv" => crate::config::FormatType::Csv,
-        other => crate::rivet_bail!(
-            crate::error::codes::CLI_VALUE_INVALID,
-            "--format must be 'parquet' or 'csv', got {other:?}"
-        ),
-    };
+    let format = cdc_file_format(&a.format)?;
     let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
         destination_type: crate::config::DestinationType::Local,
         path: Some(dir.clone()),
@@ -318,6 +324,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         crate::pipeline::cdc::CdcCapture {
             export_name: a.table.join("+"),
             cdc_cfg,
+            kept: &crate::source::engine_interface::NothingKept,
             outputs: vec![crate::pipeline::cdc::CaptureOutput {
                 table: tbl,
                 dest: dest.as_ref(),
@@ -328,7 +335,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
                 key: None,
                 row_hash: crate::config::RowHash::All(false),
             }],
-            format: fmt,
+            format,
             max_events: a.max_events,
             rollover,
             rollover_memory_bytes: crate::pipeline::cdc_job::cdc_rollover_memory_bytes(None),
@@ -917,6 +924,12 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
         }
         StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
+        StateAction::MoveTarget { config, from, to } => {
+            for line in crate::load::move_target::move_target(&config, &from, &to)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
         StateAction::Files {
             config,
             export,
@@ -1129,6 +1142,14 @@ fn empty_loads_message(target: Option<&str>, last: usize) -> Option<String> {
     })
 }
 
+/// The server a load went to, `-` where the ledger names none.
+fn shown_server(target: &crate::state::TargetTable) -> &str {
+    match target.server.as_str() {
+        "" => "-",
+        server => server,
+    }
+}
+
 fn show_loads(config: &str, target: Option<&str>, last: usize) -> Result<()> {
     let store = StateStore::open(config)?;
     let loads = store.loads().recent_loads(target, last)?;
@@ -1138,20 +1159,27 @@ fn show_loads(config: &str, target: Option<&str>, last: usize) -> Result<()> {
         }
         return Ok(());
     }
+    let width = loads
+        .iter()
+        .map(|l| shown_server(&l.target).len())
+        .max()
+        .unwrap_or_default()
+        .max("server".len());
     println!(
-        "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  target",
-        "finished_at", "warehouse", "mode", "rows", "status", "runs"
+        "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  {:<width$}  target",
+        "finished_at", "warehouse", "mode", "rows", "status", "runs", "server"
     );
     for l in &loads {
         println!(
-            "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  {}",
+            "{:<26} {:<10} {:<6} {:>10} {:<8} {:>4}  {:<width$}  {}",
             l.finished_at,
             l.warehouse,
             l.mode,
             l.rows_loaded,
             l.status,
             l.source_run_ids.len(),
-            l.target_table,
+            shown_server(&l.target),
+            l.target.table,
         );
     }
     Ok(())
@@ -1179,7 +1207,15 @@ mod state_accept_dispatch_tests {
 
 #[cfg(test)]
 mod loads_listing_tests {
-    use crate::cli::dispatch::empty_loads_message;
+    use crate::cli::dispatch::{empty_loads_message, shown_server};
+    use crate::state::TargetTable;
+
+    /// A load whose row names no server is listed with a dash.
+    #[test]
+    fn a_load_without_a_server_is_listed_with_a_dash() {
+        assert_eq!(shown_server(&TargetTable::new("", "d.t")), "-");
+        assert_eq!(shown_server(&TargetTable::new("ch-a", "d.t")), "ch-a");
+    }
 
     #[test]
     fn empty_loads_message_distinguishes_zero_request_and_filter_miss() {

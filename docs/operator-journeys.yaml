@@ -81,6 +81,8 @@ journeys:
       - cli: "load --config {config}"
         with: ["--pool 2"]
       - cli: "state loads --config {config}"
+      - cli: "state move-target --config {config} --from {server} --to https://warehouse.example"
+      - cli: "state move-target --config {config} --from https://warehouse.example --to {server}"
 
   - id: j07_cdc_cycle
     docs: [docs/cdc-full-cycle.md, docs/cheat-sheet.md, docs/reference/cli.md]

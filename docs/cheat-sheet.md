@@ -411,6 +411,7 @@ rivet load -c rivet.yaml --run-id "nightly-$(date +%F)"   # tag jobs (BQ label /
 rivet load -c rivet.yaml --rebuild-changelog               # allow a billed rebuild when partitioning changed
 rivet compact -c rivet.yaml           # base_buffer only: MERGE `<table>__changes` into `<table>`, drop the buffer
 rivet state loads -c rivet.yaml -t {{WAREHOUSE_TABLE}}
+rivet state move-target -c rivet.yaml --from {{OLD_ADDRESS}} --to {{NEW_ADDRESS}}   # the warehouse server has a new address
 ```
 
 What the load does for each export `mode:`:

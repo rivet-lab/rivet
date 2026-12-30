@@ -349,6 +349,9 @@ pub trait EngineCapabilities {
     /// Whether the server retains the change log for a reader, in a slot that also holds its resume position.
     fn pins_log_for_reader(self) -> bool;
 
+    /// Whether the server describes the columns of a statement wrapped in a cursor window as it describes those of the statement itself.
+    fn window_keeps_column_types(self) -> bool;
+
     /// Whether an earlier release loaded this engine's times at microseconds where this one delivers nanoseconds.
     fn gained_nanoseconds(self) -> bool;
 
@@ -644,6 +647,13 @@ impl EngineCapabilities for SourceType {
     }
 
     fn pins_log_for_reader(self) -> bool {
+        match self {
+            SourceType::Postgres => true,
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => false,
+        }
+    }
+
+    fn window_keeps_column_types(self) -> bool {
         match self {
             SourceType::Postgres => true,
             SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => false,

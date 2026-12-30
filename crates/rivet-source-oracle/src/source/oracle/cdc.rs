@@ -656,6 +656,10 @@ impl ChangeStream for OracleChangeStream {
         SourceType::Oracle
     }
 
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+        None
+    }
+
     fn readable_columns(&self, configured: &str) -> Option<ReadableColumns> {
         self.grants.as_ref()?.get(configured).cloned()
     }
@@ -735,7 +739,12 @@ mod tests {
                 tls: None,
                 opts: CdcOpts::of(crate::config::SourceType::Oracle, Vec::new()),
             };
-            match create_change_stream(&OracleEngine, &cfg, PeekBound::Unbounded) {
+            match create_change_stream(
+                &OracleEngine,
+                &cfg,
+                &crate::source::engine_interface::NothingKept,
+                PeekBound::Unbounded,
+            ) {
                 Ok(_) => panic!("a corrupt checkpoint never opens a stream"),
                 Err(e) => format!("{e:#}"),
             }

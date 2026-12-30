@@ -5,15 +5,59 @@ use std::collections::HashSet;
 use crate::error::Result;
 
 use crate::state::StateStore;
+use crate::state::row::StateParam;
 use crate::state::run_status_store::prefix_overlaps;
+
+/// A warehouse table as the ledger knows it: the server that holds it and its full name there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetTable {
+    /// The server's address, empty where the table's name alone says which one it is and on rows written before v42.
+    pub server: String,
+    /// The fully-qualified name (`proj.ds.table` / `db.schema.table`).
+    pub table: String,
+}
+
+impl TargetTable {
+    /// The table `table` on `server`.
+    pub fn new(server: impl Into<String>, table: impl Into<String>) -> Self {
+        Self {
+            server: server.into(),
+            table: table.into(),
+        }
+    }
+
+    /// The key of the lease that lets one process at a time write the table.
+    pub fn lease_key(&self) -> String {
+        match self.server.as_str() {
+            "" => self.table.clone(),
+            server => format!("{}@{server}", self.table),
+        }
+    }
+
+    /// The table's name and its server as query parameters.
+    fn params(&self) -> [StateParam; 2] {
+        [self.table.as_str().into(), self.server.as_str().into()]
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl From<&str> for TargetTable {
+    /// The table `table` of a warehouse whose table names say which server holds them.
+    fn from(table: &str) -> Self {
+        Self::new("", table)
+    }
+}
+
+/// The rows of the table `?1` on the server `?2`, those that name no server yet included.
+const OF_TARGET: &str = "target_table = ?1 AND target_server IN (?2, '')";
 
 /// One `rivet load` invocation's ledger record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadRecord {
     pub load_id: String,
     pub export_name: String,
-    /// Fully-qualified target the rows landed in (`proj.ds.table` / `db.schema.table`).
-    pub target_table: String,
+    /// The table the rows landed in.
+    pub target: TargetTable,
     pub warehouse: String,
     pub mode: String,
     pub source_run_ids: Vec<String>,
@@ -67,11 +111,18 @@ impl Loads<'_> {
             .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
         let mark_loaded = rec.status == LoadStatus::Success.as_str();
         self.store.db.transaction(|| {
+            if seeded!(
+                "unnamed-loads-never-adopted",
+                false,
+                mark_loaded && !rec.source_run_ids.is_empty()
+            ) {
+                self.name_the_server(&rec.target)?;
+            }
             self.store.db.execute(
                 "INSERT INTO load_run
                    (load_id, export_name, target_table, warehouse, mode,
-                    source_run_ids, rows_loaded, status, finished_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    source_run_ids, rows_loaded, status, finished_at, target_server)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (load_id) DO UPDATE SET
                      export_name    = excluded.export_name,
                      target_table   = excluded.target_table,
@@ -80,35 +131,39 @@ impl Loads<'_> {
                      source_run_ids = excluded.source_run_ids,
                      rows_loaded    = excluded.rows_loaded,
                      status         = excluded.status,
-                     finished_at    = excluded.finished_at",
+                     finished_at    = excluded.finished_at,
+                     target_server  = excluded.target_server",
                 &[
                     rec.load_id.as_str().into(),
                     rec.export_name.as_str().into(),
-                    rec.target_table.as_str().into(),
+                    rec.target.table.as_str().into(),
                     rec.warehouse.as_str().into(),
                     rec.mode.as_str().into(),
                     run_ids_json.as_str().into(),
                     rec.rows_loaded.into(),
                     rec.status.as_str().into(),
                     rec.finished_at.as_str().into(),
+                    rec.target.server.as_str().into(),
                 ],
             )?;
             if mark_loaded {
                 for rid in &rec.source_run_ids {
                     self.store.db.execute(
                         "INSERT INTO loaded_source_run
-                           (target_table, source_run_id, load_id, loaded_at, source_ident)
-                         VALUES (?1, ?2, ?3, ?4, ?5)
-                         ON CONFLICT (target_table, source_run_id) DO UPDATE SET
+                           (target_table, source_run_id, load_id, loaded_at, source_ident,
+                            target_server)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                         ON CONFLICT (target_server, target_table, source_run_id) DO UPDATE SET
                              load_id      = excluded.load_id,
                              loaded_at    = excluded.loaded_at,
                              source_ident = excluded.source_ident",
                         &[
-                            rec.target_table.as_str().into(),
+                            rec.target.table.as_str().into(),
                             rid.as_str().into(),
                             rec.load_id.as_str().into(),
                             rec.finished_at.as_str().into(),
                             rec.source_ident.as_str().into(),
+                            rec.target.server.as_str().into(),
                         ],
                     )?;
                 }
@@ -117,12 +172,79 @@ impl Loads<'_> {
         })
     }
 
-    /// The extraction run_ids already loaded into `target_table`.
-    pub fn loaded_source_idents(&self, target_table: &str) -> Result<Vec<String>> {
+    /// Write `target`'s server into the rows of its table that name none.
+    fn name_the_server(&self, target: &TargetTable) -> Result<()> {
+        self.set_server(target, "")
+    }
+
+    /// Write `to`'s server into every row of its table that names `from`.
+    fn set_server(&self, to: &TargetTable, from: &str) -> Result<()> {
+        for ledger in ["load_run", "loaded_source_run"] {
+            self.store.db.execute(
+                &format!(
+                    "UPDATE {ledger} SET target_server = ?2 \
+                     WHERE target_table = ?1 AND target_server = ?3"
+                ),
+                &[
+                    to.table.as_str().into(),
+                    to.server.as_str().into(),
+                    from.into(),
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Record every load of `to`'s table on the server `from` as one on `to`'s server.
+    pub fn move_table(&self, to: &TargetTable, from: &str) -> Result<()> {
+        self.store.db.transaction(|| self.set_server(to, from))
+    }
+
+    /// Whether loads of `table` are on record with no server named.
+    pub fn has_unnamed_server(&self, table: &str) -> Result<bool> {
+        self.any(
+            "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run \
+             WHERE target_table = ?1 AND target_server = '' \
+             UNION ALL SELECT 1 AS x FROM loaded_source_run \
+             WHERE target_table = ?1 AND target_server = '') unnamed",
+            &[table.into()],
+        )
+    }
+
+    /// The servers a load of `target`'s table landed on, other than its own, in order.
+    pub fn other_servers(&self, target: &TargetTable) -> Result<Vec<String>> {
+        self.store.db.query(
+            "SELECT DISTINCT target_server FROM loaded_source_run \
+             WHERE target_table = ?1 AND target_server NOT IN (?2, '') ORDER BY target_server",
+            &target.params(),
+            |r| r.text(0),
+        )
+    }
+
+    /// Every `(server, table)` the ledger records a load of, in order.
+    pub fn targets(&self) -> Result<Vec<TargetTable>> {
+        self.store.db.query(
+            "SELECT target_server, target_table FROM load_run \
+             UNION SELECT target_server, target_table FROM loaded_source_run ORDER BY 1, 2",
+            &[],
+            |r| TargetTable::new(r.text(0), r.text(1)),
+        )
+    }
+
+    /// Whether `sql`, a count, finds a row.
+    fn any(&self, sql: &str, params: &[StateParam]) -> Result<bool> {
+        let found = self.store.db.query_opt(sql, params, |r| r.i64(0))?;
+        Ok(found.unwrap_or(0) > 0)
+    }
+
+    /// The sources whose runs are loaded into `target`.
+    pub fn loaded_source_idents(&self, target: &TargetTable) -> Result<Vec<String>> {
         let mut out = self.store.db.query(
-            "SELECT DISTINCT source_ident FROM loaded_source_run \
-             WHERE target_table = ?1 AND source_ident IS NOT NULL AND source_ident <> ''",
-            &[target_table.into()],
+            &format!(
+                "SELECT DISTINCT source_ident FROM loaded_source_run \
+                 WHERE {OF_TARGET} AND source_ident IS NOT NULL AND source_ident <> ''"
+            ),
+            &target.params(),
             |r| r.text(0),
         )?;
         out.sort();
@@ -130,75 +252,62 @@ impl Loads<'_> {
         Ok(out)
     }
 
-    /// Whether a load into `target_table` ever succeeded with runs consumed, the only record that makes the table rivet's own.
-    pub fn has_landed_load(&self, target_table: &str) -> Result<bool> {
+    /// Whether a load into `target` ever succeeded with runs consumed, the only record that makes the table rivet's own.
+    pub fn has_landed_load(&self, target: &TargetTable) -> Result<bool> {
         let sql = seeded!(
             "failed-first-load-owns-target",
             format!(
-                "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run WHERE target_table = ?1 \
+                "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run WHERE {OF_TARGET} \
              AND (status IN ('failed','writing') OR (status = '{}' AND source_run_ids <> '[]')) \
-             UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE target_table = ?1) owned",
+             UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE {OF_TARGET}) owned",
                 LoadStatus::Success.as_str(),
             ),
             format!(
-                "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run WHERE target_table = ?1 \
+                "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run WHERE {OF_TARGET} \
              AND status = '{}' AND source_run_ids <> '[]' \
-             UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE target_table = ?1) owned",
+             UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE {OF_TARGET}) owned",
                 LoadStatus::Success.as_str(),
             )
         );
-        Ok(self
-            .store
-            .db
-            .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
-            .unwrap_or(0)
-            > 0)
+        self.any(&sql, &target.params())
     }
 
-    /// Whether a load into `target_table` is on record as started and never as finished.
-    pub fn has_unfinished_load(&self, target_table: &str) -> Result<bool> {
+    /// Whether a load into `target` is on record as started and never as finished.
+    pub fn has_unfinished_load(&self, target: &TargetTable) -> Result<bool> {
         let sql = format!(
-            "SELECT COUNT(*) FROM load_run WHERE target_table = ?1 AND mode <> 'compact' \
+            "SELECT COUNT(*) FROM load_run WHERE {OF_TARGET} AND mode <> 'compact' \
              AND status IN ('{}', '{}')",
             LoadStatus::Writing.as_str(),
             LoadStatus::Failed.as_str(),
         );
-        Ok(self
-            .store
-            .db
-            .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
-            .unwrap_or(0)
-            > 0)
+        self.any(&sql, &target.params())
     }
 
-    /// The baseline legs loaded into `target_table`, by this state's own run records.
-    pub fn loaded_baseline_legs(&self, target_table: &str) -> Result<(i64, i64)> {
+    /// The baseline legs loaded into `target`, by this state's own run records.
+    pub fn loaded_baseline_legs(&self, target: &TargetTable) -> Result<(i64, i64)> {
         Ok(self
             .store
             .db
             .query_opt(
-                "SELECT COUNT(DISTINCT m.run_id), COALESCE(MAX(m.total_rows), 0) \
-                 FROM loaded_source_run l JOIN export_metrics m ON m.run_id = l.source_run_id \
-                 WHERE l.target_table = ?1 AND m.status = 'success' AND m.mode <> 'cdc'",
-                &[target_table.into()],
+                &format!(
+                    "SELECT COUNT(DISTINCT m.run_id), COALESCE(MAX(m.total_rows), 0) \
+                     FROM loaded_source_run l JOIN export_metrics m ON m.run_id = l.source_run_id \
+                     WHERE {OF_TARGET} AND m.status = 'success' AND m.mode <> 'cdc'"
+                ),
+                &target.params(),
                 |r| (r.i64(0), r.i64(1)),
             )?
             .unwrap_or((0, 0)))
     }
 
-    /// Whether a `rivet compact` ever merged rows into `target_table`.
-    pub fn has_merged_rows(&self, target_table: &str) -> Result<bool> {
+    /// Whether a `rivet compact` ever merged rows into `target`.
+    pub fn has_merged_rows(&self, target: &TargetTable) -> Result<bool> {
         let sql = format!(
-            "SELECT COUNT(*) FROM load_run WHERE target_table = ?1 AND mode = 'compact' \
+            "SELECT COUNT(*) FROM load_run WHERE {OF_TARGET} AND mode = 'compact' \
              AND status = '{}' AND rows_loaded > 0",
             LoadStatus::Success.as_str(),
         );
-        Ok(self
-            .store
-            .db
-            .query_opt(&sql, &[target_table.into()], |r| r.i64(0))?
-            .unwrap_or(0)
-            > 0)
+        self.any(&sql, &target.params())
     }
 
     /// The runs staged at or around `prefix` that loads of `table` consumed, into whichever database each one named.
@@ -226,54 +335,66 @@ impl Loads<'_> {
             })
     }
 
-    pub fn loaded_source_run_ids(&self, target_table: &str) -> Result<HashSet<String>> {
+    /// The extraction runs already loaded into `target`.
+    pub fn loaded_source_run_ids(&self, target: &TargetTable) -> Result<HashSet<String>> {
         Ok(self
             .store
             .db
             .query(
-                "SELECT source_run_id FROM loaded_source_run WHERE target_table = ?1",
-                &[target_table.into()],
+                &format!("SELECT source_run_id FROM loaded_source_run WHERE {OF_TARGET}"),
+                &target.params(),
                 |r| r.text(0),
             )?
             .into_iter()
             .collect())
     }
 
-    /// Recent `load_run` rows, newest first; optionally filtered to one target.
+    /// Recent `load_run` rows of `target`, newest first.
+    pub fn recent_loads_of(&self, target: &TargetTable, limit: usize) -> Result<Vec<LoadRecord>> {
+        let [table, server] = target.params();
+        self.load_runs(
+            &format!("WHERE {OF_TARGET} ORDER BY finished_at DESC LIMIT ?3"),
+            &[table, server, to_i64(limit).into()],
+        )
+    }
+
+    /// Recent `load_run` rows, newest first; optionally filtered to one table, on whichever server.
     pub fn recent_loads(
         &self,
         target_table: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LoadRecord>> {
-        const COLS: &str = "load_id, export_name, target_table, warehouse, mode, \
-                            source_run_ids, rows_loaded, status, finished_at";
-        let build = |r: &crate::state::row::StateRow<'_>| LoadRecord {
-            source_ident: String::new(),
-            load_id: r.text(0),
-            export_name: r.text(1),
-            target_table: r.text(2),
-            warehouse: r.text(3),
-            mode: r.text(4),
-            source_run_ids: serde_json::from_str(&r.text(5)).unwrap_or_default(),
-            rows_loaded: r.i64(6),
-            status: r.text(7),
-            finished_at: r.text(8),
-        };
+        let limit = to_i64(limit).into();
         match target_table {
-            Some(t) => self.store.db.query(
-                &format!(
-                    "SELECT {COLS} FROM load_run WHERE target_table = ?1 \
-                     ORDER BY finished_at DESC LIMIT ?2"
-                ),
-                &[t.into(), to_i64(limit).into()],
-                build,
+            Some(t) => self.load_runs(
+                "WHERE target_table = ?1 ORDER BY finished_at DESC LIMIT ?2",
+                &[t.into(), limit],
             ),
-            None => self.store.db.query(
-                &format!("SELECT {COLS} FROM load_run ORDER BY finished_at DESC LIMIT ?1"),
-                &[to_i64(limit).into()],
-                build,
-            ),
+            None => self.load_runs("ORDER BY finished_at DESC LIMIT ?1", &[limit]),
         }
+    }
+
+    /// The `load_run` rows `clause` picks and orders.
+    fn load_runs(&self, clause: &str, params: &[StateParam]) -> Result<Vec<LoadRecord>> {
+        self.store.db.query(
+            &format!(
+                "SELECT load_id, export_name, target_table, warehouse, mode, source_run_ids, \
+                 rows_loaded, status, finished_at, target_server FROM load_run {clause}"
+            ),
+            params,
+            |r| LoadRecord {
+                source_ident: String::new(),
+                load_id: r.text(0),
+                export_name: r.text(1),
+                target: TargetTable::new(r.text(9), r.text(2)),
+                warehouse: r.text(3),
+                mode: r.text(4),
+                source_run_ids: serde_json::from_str(&r.text(5)).unwrap_or_default(),
+                rows_loaded: r.i64(6),
+                status: r.text(7),
+                finished_at: r.text(8),
+            },
+        )
     }
 }
 
@@ -285,19 +406,19 @@ mod tests {
     #[test]
     fn a_table_is_rivets_own_only_after_its_first_successful_load() {
         let s = StateStore::open_in_memory().unwrap();
-        assert!(!s.loads().has_landed_load("p.d.t").unwrap());
+        assert!(!s.loads().has_landed_load(&"p.d.t".into()).unwrap());
         let mut compact = rec("compact", "p.d.t", &[], 0, "failed");
         compact.mode = "compact".into();
         s.loads().store_load(&compact).unwrap();
         assert!(
-            !s.loads().has_unfinished_load("p.d.t").unwrap(),
+            !s.loads().has_unfinished_load(&"p.d.t".into()).unwrap(),
             "a failed compact is no load"
         );
         s.loads()
             .store_load(&rec("skip", "p.d.t", &[], 0, "success"))
             .unwrap();
         assert!(
-            !s.loads().has_landed_load("p.d.t").unwrap(),
+            !s.loads().has_landed_load(&"p.d.t".into()).unwrap(),
             "an up-to-date skip wrote nothing"
         );
         for status in ["refused", "failed", "writing"] {
@@ -305,31 +426,34 @@ mod tests {
                 .store_load(&rec(status, "p.d.t", &["r1"], 0, status))
                 .unwrap();
             assert_eq!(
-                s.loads().has_unfinished_load("p.d.t").unwrap(),
+                s.loads().has_unfinished_load(&"p.d.t".into()).unwrap(),
                 status != "refused",
                 "a refused load wrote nothing"
             );
             assert!(
-                !s.loads().has_landed_load("p.d.t").unwrap(),
+                !s.loads().has_landed_load(&"p.d.t".into()).unwrap(),
                 "a {status} load before any success does not make the table rivet's own"
             );
         }
         assert!(
-            s.loads().loaded_source_run_ids("p.d.t").unwrap().is_empty(),
+            s.loads()
+                .loaded_source_run_ids(&"p.d.t".into())
+                .unwrap()
+                .is_empty(),
             "nor does it consume the run"
         );
         s.loads()
             .store_load(&rec("ok", "p.d.t", &["r1"], 5, "success"))
             .unwrap();
-        assert!(s.loads().has_landed_load("p.d.t").unwrap());
+        assert!(s.loads().has_landed_load(&"p.d.t".into()).unwrap());
         s.loads()
             .store_load(&rec("later", "p.d.t", &["r2"], 0, "failed"))
             .unwrap();
         assert!(
-            s.loads().has_landed_load("p.d.t").unwrap(),
+            s.loads().has_landed_load(&"p.d.t".into()).unwrap(),
             "a later failure does not disown it"
         );
-        assert!(!s.loads().has_landed_load("p.d.none").unwrap());
+        assert!(!s.loads().has_landed_load(&"p.d.none".into()).unwrap());
     }
 
     /// Only a successful compaction that merged rows counts; a load, a skip, a failure or another table does not.
@@ -353,11 +477,11 @@ mod tests {
         s.loads()
             .store_load(&compact("other", "p.d.other", 4, "success"))
             .unwrap();
-        assert!(!s.loads().has_merged_rows("p.d.t").unwrap());
+        assert!(!s.loads().has_merged_rows(&"p.d.t".into()).unwrap());
         s.loads()
             .store_load(&compact("ok", "p.d.t", 1, "success"))
             .unwrap();
-        assert!(s.loads().has_merged_rows("p.d.t").unwrap());
+        assert!(s.loads().has_merged_rows(&"p.d.t".into()).unwrap());
     }
 
     /// A baseline leg is a loaded run this state recorded as a successful non-stream export.
@@ -376,13 +500,16 @@ mod tests {
                 })
                 .unwrap();
         };
-        assert_eq!(s.loads().loaded_baseline_legs("p.d.t").unwrap(), (0, 0));
+        assert_eq!(
+            s.loads().loaded_baseline_legs(&"p.d.t".into()).unwrap(),
+            (0, 0)
+        );
         metric("base", "keyset", "success", 0);
         metric("stream", "cdc", "success", 9);
         metric("crashed", "keyset", "failed", 4);
         metric("elsewhere", "keyset", "success", 6);
         assert_eq!(
-            s.loads().loaded_baseline_legs("p.d.t").unwrap(),
+            s.loads().loaded_baseline_legs(&"p.d.t".into()).unwrap(),
             (0, 0),
             "a run nothing loaded into the table is not its leg"
         );
@@ -398,12 +525,18 @@ mod tests {
         s.loads()
             .store_load(&rec("L2", "p.d.other", &["elsewhere"], 6, "success"))
             .unwrap();
-        assert_eq!(s.loads().loaded_baseline_legs("p.d.t").unwrap(), (1, 0));
+        assert_eq!(
+            s.loads().loaded_baseline_legs(&"p.d.t".into()).unwrap(),
+            (1, 0)
+        );
         metric("rebase", "full", "success", 2);
         s.loads()
             .store_load(&rec("L3", "p.d.t", &["rebase"], 2, "success"))
             .unwrap();
-        assert_eq!(s.loads().loaded_baseline_legs("p.d.t").unwrap(), (2, 2));
+        assert_eq!(
+            s.loads().loaded_baseline_legs(&"p.d.t".into()).unwrap(),
+            (2, 2)
+        );
     }
 
     fn rec(load_id: &str, target: &str, runs: &[&str], rows: i64, status: &str) -> LoadRecord {
@@ -411,7 +544,7 @@ mod tests {
             source_ident: String::new(),
             load_id: load_id.into(),
             export_name: "customers".into(),
-            target_table: target.into(),
+            target: target.into(),
             warehouse: "bigquery".into(),
             mode: "cdc".into(),
             source_run_ids: runs.iter().map(|s| s.to_string()).collect(),
@@ -430,7 +563,9 @@ mod tests {
         s.loads().store_load(&r).unwrap();
 
         assert_eq!(
-            s.loads().loaded_source_idents("p.d.orders").unwrap(),
+            s.loads()
+                .loaded_source_idents(&"p.d.orders".into())
+                .unwrap(),
             vec!["postgres:public.orders".to_string()],
             "the guard cannot refuse a second source if the first one's identity was never stored"
         );
@@ -438,7 +573,10 @@ mod tests {
         let mut r2 = rec("L2", "p.d.orders", &["r2"], 50, "success");
         r2.source_ident = "mysql:rivet.orders".into();
         s.loads().store_load(&r2).unwrap();
-        let mut got = s.loads().loaded_source_idents("p.d.orders").unwrap();
+        let mut got = s
+            .loads()
+            .loaded_source_idents(&"p.d.orders".into())
+            .unwrap();
         got.sort();
         assert_eq!(
             got,
@@ -454,7 +592,7 @@ mod tests {
         s.loads().store_load(&r3).unwrap();
         assert!(
             s.loads()
-                .loaded_source_idents("p.d.other")
+                .loaded_source_idents(&"p.d.other".into())
                 .unwrap()
                 .is_empty(),
             "an unidentified load must not manufacture a phantom owner"
@@ -486,11 +624,14 @@ mod tests {
             .store_load(&rec("L1", "p.d.customers", &["r1", "r2"], 100, "success"))
             .unwrap();
 
-        let loaded = s.loads().loaded_source_run_ids("p.d.customers").unwrap();
+        let loaded = s
+            .loads()
+            .loaded_source_run_ids(&"p.d.customers".into())
+            .unwrap();
         assert_eq!(loaded, HashSet::from(["r1".to_string(), "r2".to_string()]));
         assert!(
             s.loads()
-                .loaded_source_run_ids("p.d.other")
+                .loaded_source_run_ids(&"p.d.other".into())
                 .unwrap()
                 .is_empty()
         );
@@ -508,7 +649,10 @@ mod tests {
             .store_load(&rec("L1", "p.d.t", &["r1", "r2"], 0, "failed"))
             .unwrap();
         assert!(
-            s.loads().loaded_source_run_ids("p.d.t").unwrap().is_empty(),
+            s.loads()
+                .loaded_source_run_ids(&"p.d.t".into())
+                .unwrap()
+                .is_empty(),
             "a failed load must leave its runs retryable, never mark them loaded"
         );
         let loads = s.loads().recent_loads(Some("p.d.t"), 10).unwrap();
@@ -524,7 +668,7 @@ mod tests {
             .store_load(&rec("L2", "p.d.t", &["r1", "r2"], 100, "success"))
             .unwrap();
         assert_eq!(
-            s.loads().loaded_source_run_ids("p.d.t").unwrap(),
+            s.loads().loaded_source_run_ids(&"p.d.t".into()).unwrap(),
             HashSet::from(["r1".to_string(), "r2".to_string()])
         );
     }
@@ -536,7 +680,13 @@ mod tests {
         s.loads().store_load(&r).unwrap();
         s.loads().store_load(&r).unwrap();
         assert_eq!(s.loads().recent_loads(None, 10).unwrap().len(), 1);
-        assert_eq!(s.loads().loaded_source_run_ids("p.d.t").unwrap().len(), 1);
+        assert_eq!(
+            s.loads()
+                .loaded_source_run_ids(&"p.d.t".into())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -558,7 +708,7 @@ mod tests {
 
         let only_b = s.loads().recent_loads(Some("p.d.b"), 10).unwrap();
         assert_eq!(only_b.len(), 2);
-        assert!(only_b.iter().all(|l| l.target_table == "p.d.b"));
+        assert!(only_b.iter().all(|l| l.target.table == "p.d.b"));
     }
 
     /// Grade [`Loads::delivered_runs`] on `s` under names of `tag`: the runs of one prefix that loads of one table consumed, in any database.
@@ -625,5 +775,102 @@ mod tests {
             return;
         };
         assert_delivered_runs(&s, &format!("pg{}", std::process::id()));
+    }
+
+    /// Two servers with one table name keep their own runs, owners and lists; `tag` keeps the rows of a shared database apart.
+    fn assert_servers_are_apart(s: &StateStore, tag: &str) {
+        let table = format!("db.{tag}");
+        let at = |server: &str| TargetTable::new(server, table.as_str());
+        let id = |name: &str| format!("{tag}-{name}");
+        let load = |name: &str, server: &str, runs: &[&str], status: &str| {
+            let ids: Vec<String> = runs.iter().map(|r| id(r)).collect();
+            let runs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let mut r = rec(&id(name), "", &runs, 1, status);
+            r.target = at(server);
+            r.source_ident = format!("postgres:{name}");
+            s.loads().store_load(&r).unwrap();
+        };
+        let runs = |server: &str| {
+            let mut runs: Vec<String> = s
+                .loads()
+                .loaded_source_run_ids(&at(server))
+                .unwrap()
+                .into_iter()
+                .collect();
+            runs.sort();
+            runs
+        };
+        let owned = |server: &str| s.loads().has_landed_load(&at(server)).unwrap();
+
+        load("old", "", &["r1"], "success");
+        assert!(s.loads().has_unnamed_server(&table).unwrap());
+        assert!(
+            owned("a") && owned("b"),
+            "a row that names no server is anyone's"
+        );
+        assert!(s.loads().other_servers(&at("a")).unwrap().is_empty());
+        load("skip", "b", &[], "success");
+        load("refused", "b", &["r2"], "refused");
+        load("failed", "b", &["r2"], "failed");
+        assert_eq!(
+            runs("a"),
+            [id("r1")],
+            "a load that landed nothing names no server"
+        );
+
+        load("first", "a", &["r1", "r2"], "success");
+        assert!(!s.loads().has_unnamed_server(&table).unwrap());
+        assert_eq!((runs("a"), runs("b")), (vec![id("r1"), id("r2")], vec![]));
+        assert_eq!((owned("a"), owned("b")), (true, false));
+        assert!(s.loads().has_unfinished_load(&at("b")).unwrap());
+        assert!(!s.loads().has_unfinished_load(&at("a")).unwrap());
+        assert_eq!(s.loads().other_servers(&at("b")).unwrap(), ["a"]);
+        assert_eq!(s.loads().recent_loads_of(&at("a"), 10).unwrap().len(), 2);
+        assert_eq!(s.loads().recent_loads(Some(&table), 10).unwrap().len(), 5);
+
+        load("second", "b", &["r1"], "success");
+        assert_eq!(
+            (runs("a"), runs("b")),
+            (vec![id("r1"), id("r2")], vec![id("r1")])
+        );
+        assert_eq!(
+            s.loads().loaded_source_idents(&at("b")).unwrap(),
+            ["postgres:second"]
+        );
+
+        s.loads().move_table(&at("c"), "a").unwrap();
+        assert_eq!((runs("a"), runs("c")), (vec![], vec![id("r1"), id("r2")]));
+        assert_eq!(s.loads().recent_loads_of(&at("c"), 10).unwrap().len(), 2);
+        assert_eq!(runs("b"), [id("r1")]);
+        let known = s.loads().targets().unwrap();
+        let known: Vec<&str> = known
+            .iter()
+            .filter(|t| t.table == table)
+            .map(|t| t.server.as_str())
+            .collect();
+        assert_eq!(known, ["b", "c"]);
+    }
+
+    #[test]
+    fn sqlite_state_keeps_the_loads_of_two_servers_apart() {
+        assert_servers_are_apart(&StateStore::open_in_memory().unwrap(), "lite");
+    }
+
+    #[test]
+    fn postgres_state_keeps_the_loads_of_two_servers_apart() {
+        let Some(s) = StateStore::postgres_for_test() else {
+            return;
+        };
+        assert_servers_are_apart(&s, &format!("pg{}", std::process::id()));
+    }
+
+    /// Two servers' tables have two leases, and a table that names no server the one it always had.
+    #[test]
+    fn the_lease_of_a_table_names_its_server() {
+        assert_eq!(TargetTable::new("", "p.d.t").lease_key(), "p.d.t");
+        assert_eq!(
+            TargetTable::new("a:9000", "db.t").lease_key(),
+            "db.t@a:9000"
+        );
     }
 }

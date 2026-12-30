@@ -115,3 +115,13 @@ An export read over a second connection while the one that asked its questions l
 - A read that failed keeps nothing: its connection is closed and the retry opens its own.
 - On PostgreSQL below 15 the connection is closed after the read, as before, and the counters are read over a new one. The two are never open together.
 - The parallel chunk workers and the change stream still open connections of their own.
+
+## Amendment 2026-12-29: a change stream asks over the connections of its run
+
+A SQL Server stream opened eight connections in its first run and three in each later one, one for every question of its admission, its baseline and its read. A capture instance holds one table, so 150 tables opened 1,200 and then 450.
+
+- `KeptConnections` (`crates/rivet-source/src/source/engine_interface.rs`) is what an engine sees of `RunSessions`: take a connection, give it back once it answered everything, say that nothing more is asked. `SourceLink` carries it with the address through the CDC questions of `EngineInterface`; `SourceLink::alone` is a question outside a run, which opens and closes its own.
+- `Source` is `Any`, so an engine takes back its own type. A connection whose question failed is dropped, never given back.
+- The change stream owns its connection from its first question to its last row, and `ChangeStream::into_source` hands it over after a capture that ended well.
+- `StreamSessions::asked_all` runs when the stream has opened: from there the connections are kept only for exports that have yet to begin, so none lies unused through a read of hours.
+- Only the SQL Server engine takes a kept connection. The other four open their own for each CDC question; their streams share the metadata connection only.

@@ -920,6 +920,10 @@ impl ChangeStream for PgChangeStream {
         crate::config::SourceType::Postgres
     }
 
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+        None
+    }
+
     fn readable_columns(&self, configured: &str) -> Option<ReadableColumns> {
         self.scope.readable.as_ref()?.get(configured).cloned()
     }

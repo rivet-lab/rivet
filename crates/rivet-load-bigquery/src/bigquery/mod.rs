@@ -309,6 +309,10 @@ impl TargetLoader for BigQueryLoader {
         format!("{}.{}.{}", self.project, self.dataset, table)
     }
 
+    fn server(&self) -> String {
+        crate::config::load::LoadTargetKind::Bigquery.server_key(&self.project)
+    }
+
     fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
         self.api()?.object_kind(&self.dataset, table)
     }

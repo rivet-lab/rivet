@@ -1887,6 +1887,10 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
+
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
         }
@@ -1935,6 +1939,10 @@ mod tests {
     impl ChangeStream for FrontierStream {
         fn engine(&self) -> SourceType {
             SourceType::Mssql
+        }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
         }
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
@@ -2170,6 +2178,10 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
+
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None
         }
@@ -2270,6 +2282,10 @@ mod tests {
         impl ChangeStream for FailAfter {
             fn engine(&self) -> SourceType {
                 SourceType::Postgres
+            }
+
+            fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+                None
             }
 
             fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
@@ -5830,6 +5846,10 @@ mod tests {
     impl ChangeStream for StopStream {
         fn engine(&self) -> SourceType {
             SourceType::Postgres
+        }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
         }
         fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
             None

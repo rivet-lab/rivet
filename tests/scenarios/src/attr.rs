@@ -8946,6 +8946,66 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_later_ledger_row_was_lost", stem: "a_stream_load_whose_later_ledger_row_was_lost" }),
     };
+    SabotageLoadIntoTwoServersFull => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__full",
+        what: "one state loads a full export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_full_load_into_two_servers", stem: "a_full_load_into_two_servers" }),
+    };
+    SabotageLoadIntoTwoServersIncremental => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__incremental",
+        what: "one state loads an incremental export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "an_incremental_load_into_two_servers", stem: "an_incremental_load_into_two_servers" }),
+    };
+    SabotageLoadIntoTwoServersResume => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__resume",
+        what: "one state loads a MongoDB `resume: true` export into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_second_server.rs", test: "a_resume_load_into_two_servers" }),
+    };
+    SabotageLoadIntoTwoServersCdc => {
+        matrix: Sabotage,
+        id: "load_into_two_servers__cdc",
+        what: "one state loads a change stream into two ClickHouse servers, the second one from the second round on: each load delivers what that server has not got, and both serve the source after every round",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_stream_load_into_two_servers", stem: "a_stream_load_into_two_servers" }),
+    };
+    SabotageOlderCopyOnAnotherServerFull => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__full",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a full export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_full_load_over_an_older_copy_on_another_server", stem: "a_full_load_over_an_older_copy_on_another_server" }),
+    };
+    SabotageOlderCopyOnAnotherServerIncremental => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__incremental",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of an incremental export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "an_incremental_load_over_an_older_copy_on_another_server", stem: "an_incremental_load_over_an_older_copy_on_another_server" }),
+    };
+    SabotageOlderCopyOnAnotherServerResume => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__resume",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a MongoDB `resume: true` export is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        body: Body::External(External { file: "tests/live/live_load_second_server.rs", test: "a_resume_load_over_an_older_copy_on_another_server" }),
+    };
+    SabotageOlderCopyOnAnotherServerCdc => {
+        matrix: Sabotage,
+        id: "older_copy_on_another_server__cdc",
+        what: "RIVET_LOAD_TARGET_NOT_RIVETS into ClickHouse: `load.url` of a change stream is changed to a server that holds the table as of an earlier round; two loads are refused, exit 5, naming both servers, another run leaves the refusal, and the table copied again, `rivet state move-target`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_second_server.rs", body: "a_stream_load_over_an_older_copy_on_another_server", stem: "a_stream_load_over_an_older_copy_on_another_server" }),
+    };
     SabotageRefusalLoadTargetNotRivets => {
         matrix: Sabotage,
         id: "refusal_load_target_not_rivets",

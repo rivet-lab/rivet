@@ -71,9 +71,64 @@ pub fn clickhouse_create_table(table: &str, rest: &str) {
     clickhouse_run_sql_json(&format!("CREATE TABLE {table} {rest}"));
 }
 
+/// Make the database `db` of the server at `to` hold every table and view of the one at `from`, with its rows.
+pub fn clickhouse_copy_database(from: &str, to: &str, db: &str) {
+    let tables = |url: &str| {
+        clickhouse_run_sql_json_at(
+            url,
+            &format!(
+                "SELECT name, engine, create_table_query AS ddl FROM system.tables \
+                 WHERE database = '{db}' ORDER BY engine = 'View'"
+            ),
+        )
+    };
+    let text =
+        |table: &serde_json::Value, key: &str| table[key].as_str().expect("text").to_string();
+    for held in tables(to) {
+        let name = text(&held, "name");
+        clickhouse_drop_at(to, &format!("{db}.{name}"));
+    }
+    for table in tables(from) {
+        clickhouse_run_sql_json_at(to, &text(&table, "ddl"));
+        if text(&table, "engine") != "View" {
+            copy_rows(from, to, &format!("{db}.{}", text(&table, "name")));
+        }
+    }
+}
+
+/// Copy the rows of `table` from the server at `from` to the one at `to` in ClickHouse's own format.
+fn copy_rows(from: &str, to: &str, table: &str) {
+    let post = |url: &str, sql: String, body: Vec<u8>| {
+        let sent = reqwest::blocking::Client::new()
+            .post(url)
+            .query(&[("query", sql.as_str())])
+            .basic_auth(CLICKHOUSE_USER.get(), Some(CLICKHOUSE_PASSWORD.get()))
+            .body(body)
+            .send()
+            .expect("post to clickhouse");
+        let (status, answer) = (sent.status(), sent.bytes().expect("an answer"));
+        let said = String::from_utf8_lossy(&answer);
+        assert!(status.is_success(), "copy {table} ({status}): {said}");
+        answer.to_vec()
+    };
+    let rows = post(
+        from,
+        format!("SELECT * FROM {table} FORMAT Native"),
+        Vec::new(),
+    );
+    if !rows.is_empty() {
+        post(to, format!("INSERT INTO {table} FORMAT Native"), rows);
+    }
+}
+
 /// Drop each ClickHouse table or view of the comma-separated `names` that exists, and wait until it is gone.
 pub fn clickhouse_drop(names: &str) {
-    clickhouse_run_sql_json(&format!("DROP TABLE IF EXISTS {names} SYNC"));
+    clickhouse_drop_at(CLICKHOUSE_HTTP_URL.get(), names);
+}
+
+/// [`clickhouse_drop`] on the server at `url`.
+fn clickhouse_drop_at(url: &str, names: &str) {
+    clickhouse_run_sql_json_at(url, &format!("DROP TABLE IF EXISTS {names} SYNC"));
 }
 
 /// Turn a ClickHouse `DESCRIBE TABLE …` result (as returned by

@@ -1310,6 +1310,10 @@ impl ChangeStream for MongoChangeStream {
         crate::config::SourceType::Mongo
     }
 
+    fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+        None
+    }
+
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
         let mut waiting = None;
         loop {
@@ -2224,8 +2228,7 @@ mod engine_interface_tests {
         for grants in [false, true] {
             let said = MongoEngine
                 .refuse_unmet_cdc_prerequisites(
-                    &fake.url("app"),
-                    None,
+                    crate::source::engine_interface::SourceLink::alone(&fake.url("app"), None),
                     &["t".to_string()],
                     DrainMode::BoundedAtOpen,
                     None,
@@ -2243,8 +2246,7 @@ mod engine_interface_tests {
         let tables = vec!["orders".to_string()];
         let said = MongoEngine
             .refuse_unmet_cdc_prerequisites(
-                url,
-                None,
+                crate::source::engine_interface::SourceLink::alone(url, None),
                 &tables,
                 DrainMode::BoundedAtOpen,
                 None,

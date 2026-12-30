@@ -2644,3 +2644,40 @@ load:
         assert_eq!(units_of(&cfg.exports[0]), vec![None]);
     }
 }
+
+/// Each warehouse's loader names the server its config names, as the load ledger keeps it.
+#[test]
+fn each_loader_names_the_server_of_its_config() {
+    use crate::load::plan::{LoadMode, LoadTarget};
+    let server = |target: LoadTarget| {
+        let mut plan = crate::load_tests::test_plan(LoadMode::Incremental, "gs://b/p/");
+        plan.load.target = target;
+        crate::targets::build_loader(&plan, "run", &Default::default()).server()
+    };
+    let clickhouse = LoadTarget::Clickhouse {
+        url: "https://CH-a:9999/?x=1".into(),
+        database: "d".into(),
+        user: "u".into(),
+        password_env: "RIVET_CH_WIRE_TEST_PASSWORD".into(),
+        named_collection: None,
+        ca_file: None,
+        allow_plaintext: false,
+    };
+    let snowflake = LoadTarget::Snowflake {
+        account: "Org-Acct".into(),
+        user: "U".into(),
+        private_key_path: "/k.p8".into(),
+        role: None,
+        warehouse: "W".into(),
+        database: "D".into(),
+        schema: "S".into(),
+        storage_integration: "I".into(),
+    };
+    let bigquery = LoadTarget::Bigquery {
+        project: "p".into(),
+        dataset: "d".into(),
+    };
+    assert_eq!(server(clickhouse), "ch-a:9999");
+    assert_eq!(server(snowflake), "org-acct");
+    assert_eq!(server(bigquery), "");
+}

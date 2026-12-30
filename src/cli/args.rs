@@ -414,6 +414,17 @@ pub enum StateAction {
         #[arg(short, long)]
         export: String,
     },
+    /// Tell the load ledger that a warehouse server has a new address, so its tables stay rivet's own
+    MoveTarget {
+        #[arg(short, long)]
+        config: String,
+        /// The address the ledger records the loads for, as `rivet state loads` shows it
+        #[arg(long, value_name = "SERVER")]
+        from: crate::secret::Secret,
+        /// The address the config's `load:` block names now
+        #[arg(long, value_name = "SERVER")]
+        to: crate::secret::Secret,
+    },
     /// Show file manifest (files produced by exports)
     Files {
         #[arg(short, long)]
