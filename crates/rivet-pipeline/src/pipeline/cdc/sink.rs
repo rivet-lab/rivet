@@ -10,7 +10,6 @@ use arrow::array::{ArrayRef, Int64Array, StringArray};
 use arrow::datatypes::DataType;
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
-use tempfile::NamedTempFile;
 
 use crate::config::{CompressionType, FormatType, SourceType};
 use crate::destination::Destination;
@@ -24,6 +23,7 @@ use crate::pipeline::manifest_writer::{
     Commit, is_unmarked_stop, write_manifest, write_manifest_as,
 };
 use crate::pipeline::nulled_dates::zero_date_warning;
+use crate::pipeline::part_file::PartFile;
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 use crate::source::cdc::value::{self, RivetValue};
@@ -313,7 +313,7 @@ const WRITER_MEMORY: usize = crate::config::ParquetConfig::OPEN_GROUP_MB << 20;
 
 /// A part whose rows go to its temp file as they arrive; it reaches the destination only in a roll.
 struct OpenPart {
-    tmp: NamedTempFile,
+    tmp: PartFile,
     writer: Box<dyn crate::format::FormatWriter + Send>,
     held: PartFacts,
     /// The distinct partitions its rows fall in, counted when the table has a partition budget.
@@ -330,7 +330,7 @@ struct PartFacts {
 
 /// A finished part on local disk, waiting for its roll.
 struct ClosedPart {
-    tmp: NamedTempFile,
+    tmp: PartFile,
     held: PartFacts,
 }
 
@@ -350,12 +350,9 @@ fn unwritten_part(e: anyhow::Error) -> anyhow::Error {
 impl OpenPart {
     /// An empty part under `schema`.
     fn create(schema: &SchemaRef, format: FormatType) -> Result<Self> {
-        let tmp = NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        let tmp = PartFile::new()?;
         let fmt = crate::format::create_format(format, part_compression(format), None, None);
-        let writer = fmt.create_writer(
-            schema,
-            Box::new(tmp.reopen().or_code(&codes::RUN_PART_NOT_WRITTEN)?),
-        )?;
+        let writer = fmt.create_writer(schema, Box::new(tmp.writer()?))?;
         Ok(Self {
             tmp,
             writer,
@@ -815,7 +812,7 @@ impl TableSink<'_> {
                 format.label()
             );
             let sent = std::sync::atomic::AtomicU64::new(0);
-            let part = write_part_file(self.out.dest, tmp.path(), held.rows, file_name, &sent)?;
+            let part = write_part_file(self.out.dest, &tmp, held.rows, file_name, &sent)?;
             landed.push((part, held));
         }
         Ok(())
@@ -1697,7 +1694,8 @@ mod partition_budget_tests {
         for _ in 0..3 {
             part.write(&rows, &[]).unwrap();
         }
-        let file = part.close(None).unwrap().tmp.reopen().unwrap();
+        let closed = part.close(None).unwrap();
+        let file = std::fs::File::open(closed.tmp.path()).unwrap();
         let read =
             parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
         let groups = read.metadata().row_groups().iter();

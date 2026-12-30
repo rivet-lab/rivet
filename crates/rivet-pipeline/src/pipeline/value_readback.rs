@@ -702,13 +702,13 @@ mod tests {
     #[test]
     fn a_part_whose_bytes_changed_is_not_handed_to_a_reader() {
         use crate::manifest::PartStatus::Committed;
-        use crate::pipeline::manifest_writer::compute_part_checksums;
+        use crate::pipeline::part_file::file_checksums;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.csv");
         let dest = local_prefix(dir.path());
         std::fs::write(&file, b"id\n1\n").unwrap();
         let mut part = csv_part("a.csv", 1, Committed);
-        let written = compute_part_checksums(&file).unwrap().0;
+        let written = file_checksums(&file).0;
         part.content_fingerprint = written.clone();
         assert_eq!(
             read_part(&dest, "", &part).unwrap(),
@@ -720,7 +720,7 @@ mod tests {
             part_id: 0,
             path: "a.csv".into(),
             expected: written,
-            actual: compute_part_checksums(&file).unwrap().0,
+            actual: file_checksums(&file).0,
         };
         assert_eq!(read_part(&dest, "", &part).unwrap(), Err(altered.clone()));
         let manifest = csv_manifest(vec![part.clone()]);
@@ -743,14 +743,14 @@ mod tests {
     #[test]
     fn parts_without_a_recorded_fingerprint_are_counted() {
         use crate::manifest::PartStatus::{Committed, Superseded};
-        use crate::pipeline::manifest_writer::compute_part_checksums;
+        use crate::pipeline::part_file::file_checksums;
         let dir = tempfile::tempdir().unwrap();
         let part = |name: &str, status, known: bool| {
             let file = dir.path().join(name);
             std::fs::write(&file, b"id\n1\n").unwrap();
             let mut part = csv_part(name, 1, status);
             if known {
-                part.content_fingerprint = compute_part_checksums(&file).unwrap().0;
+                part.content_fingerprint = file_checksums(&file).0;
             }
             part
         };
