@@ -222,8 +222,7 @@ impl EngineInterface for PostgresEngine {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
@@ -231,18 +230,18 @@ impl EngineInterface for PostgresEngine {
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut client = postgres::connect_client(url, tls)?;
-        column_grants::readable_columns_of(&mut client, tables)
+        let mut src = postgres::PostgresSource::lent(source)?;
+        let readable = column_grants::readable_columns_of(&mut src.client, tables)?;
+        source.kept.give(Box::new(src));
+        Ok(readable)
     }
 
     fn capture_instance_relation(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
@@ -270,12 +269,18 @@ mod load_probe_tests {
     fn the_load_probe_answers_of_this_engine() {
         assert!(
             PostgresEngine
-                .readable_columns("postgresql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .readable_columns(
+                    SourceLink::alone("postgresql://u:p@127.0.0.1:1/app", None),
+                    &["t".to_string()]
+                )
                 .is_err()
         );
         assert!(
             PostgresEngine
-                .capture_instance_relation("postgresql://u:p@127.0.0.1:1/app", None, "ci")
+                .capture_instance_relation(
+                    SourceLink::alone("postgresql://u:p@127.0.0.1:1/app", None),
+                    "ci"
+                )
                 .is_none()
         );
     }

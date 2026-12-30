@@ -716,7 +716,7 @@ pub fn source_object_of_capture_instance(
 }
 
 /// The table `capture_instance` captures; `None` when the database has no such instance.
-fn source_object_of(
+pub(crate) fn source_object_of(
     source: SourceLink<'_>,
     capture_instance: &str,
 ) -> Result<Option<(String, String)>> {

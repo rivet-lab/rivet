@@ -19,7 +19,7 @@ struct Kept {
 }
 
 /// The connections of one run to its one source: an export takes one, and hands it back when it delivered.
-pub(crate) struct RunSessions {
+pub struct RunSessions {
     engines: Engines,
     /// The exports that have yet to begin: with none, a connection handed back is closed.
     waiting: AtomicUsize,
@@ -52,6 +52,14 @@ impl RunSessions {
             kept: Mutex::new(Vec::new()),
             context: Mutex::new(None),
         }
+    }
+
+    /// The sessions of a command that asks its source question after question: a connection handed back stays open until they are dropped.
+    pub fn of_questions(engines: Engines) -> Self {
+        Self::of_run(
+            engines,
+            seeded!("check-connects-for-each-kind-of-question", 0, 1),
+        )
     }
 
     /// The engine assembly the connections are opened through.
@@ -96,7 +104,7 @@ impl RunSessions {
 
     /// A kept connection that still answers, or a new one.
     pub(crate) fn open(&self, cfg: &SourceConfig) -> Result<Box<dyn Source>> {
-        match self.take() {
+        match self.answering() {
             Some(src) => Ok(src),
             None => self.engines.create_source(cfg),
         }
@@ -112,7 +120,7 @@ impl RunSessions {
     }
 
     /// A kept connection that still answers.
-    fn take(&self) -> Option<Box<dyn Source>> {
+    fn answering(&self) -> Option<Box<dyn Source>> {
         while let Some(mut kept) = self.last_kept() {
             if !has_to_answer(kept.since.elapsed()) || kept.src.renew(true) {
                 return Some(kept.src);
@@ -188,9 +196,24 @@ pub(crate) struct StreamSessions<'a> {
     asking: AtomicBool,
 }
 
+impl KeptConnections for RunSessions {
+    fn take(&self) -> Option<Box<dyn Source>> {
+        self.answering()
+    }
+
+    fn give(&self, src: Box<dyn Source>) {
+        self.keep(src);
+    }
+
+    fn asked_all(&self) {
+        self.wait_no_more(1);
+        self.close_unwanted();
+    }
+}
+
 impl KeptConnections for StreamSessions<'_> {
     fn take(&self) -> Option<Box<dyn Source>> {
-        self.run.take()
+        self.run.answering()
     }
 
     fn give(&self, src: Box<dyn Source>) {
@@ -220,7 +243,7 @@ mod tests {
     use crate::config::SourceConfig;
     use crate::pipeline::sessions::{Kept, RunSessions, TRUSTED_FOR, has_to_answer};
     use crate::source::catalog::scripted::ScriptedSource;
-    use crate::source::engine_interface::KeptConnections as _;
+    use crate::source::engine_interface::KeptConnections;
 
     /// A source nothing listens at, so only a kept connection opens.
     fn unreachable_source() -> SourceConfig {
@@ -260,6 +283,25 @@ mod tests {
             assert!(sessions.open(&cfg).is_err(), "nothing is kept any more");
             assert_eq!(asked.load(Ordering::SeqCst), 0);
         }
+    }
+
+    /// A command that asks question after question gets its connection back each time, until it has asked them all.
+    #[test]
+    fn questions_are_asked_over_the_connection_handed_back() {
+        let asked = Arc::default();
+        let sessions = RunSessions::of_questions(crate::pipeline::TEST_ENGINES);
+        let kept: &dyn KeptConnections = &sessions;
+        assert!(kept.take().is_none());
+        kept.give(Box::new(renewing(true, &asked)));
+        for _ in 0..2 {
+            let src = kept.take().expect("the connection handed back");
+            assert!(kept.take().is_none(), "one connection is kept");
+            kept.give(src);
+        }
+        kept.asked_all();
+        assert!(kept.take().is_none(), "all is asked");
+        kept.give(Box::new(renewing(true, &asked)));
+        assert!(kept.take().is_none(), "nothing more is asked");
     }
 
     /// A connection that lay unused has to answer first, and one its server dropped is not handed out.

@@ -6,14 +6,15 @@ use crate::config::{
     Config, ExportConfig, ExportMode, IncrementalCursorMode, MongoConfig, TlsConfig,
 };
 use crate::error::Result;
+use crate::source::Source;
+use crate::source::engine_interface::SourceLink;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 
 /// The source a preflight probe connects to, its URL resolved.
 #[derive(Clone, Copy)]
 pub struct ProbedSource<'a> {
-    pub url: &'a str,
-    pub tls: Option<&'a TlsConfig>,
+    pub link: SourceLink<'a>,
     pub mongo: Option<&'a MongoConfig>,
     /// Whether `columns_from: grants` narrows each `table:` to the columns the account may read.
     pub grants: bool,
@@ -23,6 +24,9 @@ pub struct ProbedSource<'a> {
 pub trait ExportProbe {
     /// What the engine's catalog and plan answer about `export`, or its refusal of what the export reads.
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts>;
+
+    /// The connection the probe asked over, for the next question; `None` when it opened none.
+    fn into_source(self: Box<Self>) -> Option<Box<dyn Source>>;
 }
 
 /// One `rivet doctor` probe result.

@@ -318,20 +318,20 @@ fn exports_in_turn_open_no_connection_of_their_own(kind: SourceType) {
     );
 }
 
-/// A check of three exports opens no connection for each of them: one for the probes and one for the refusals the source decides, three times that on MongoDB, whose client watches its server over two of its own.
+/// A check of three exports with its type report asks everything over one connection, which on MongoDB is three: its client watches its server over two of its own.
 fn a_check_opens_no_connection_for_each_export(kind: SourceType) {
     let source = seeded_full(kind, 5);
     let (forward, _) = respelled_source(source.rig.cdc_source_url());
     let (table, most) = match LiveSource::of(kind) {
-        LiveSource::Sql(_) => (source.rig.export_name().to_string(), 2),
-        LiveSource::Mongo => ("t".to_string(), 6),
+        LiveSource::Sql(_) => (source.rig.export_name().to_string(), 1),
+        LiveSource::Mongo => ("t".to_string(), 3),
     };
     let rig = ["second", "third"]
         .into_iter()
         .fold(source.rig.source_url_through(&forward), |rig, name| {
             rig.also_batch_export(name, &table, "full")
         });
-    let out = rig.cli(&["check"]);
+    let out = rig.cli(&["check", "--type-report"]);
     assert!(
         out.status.success(),
         "{}",

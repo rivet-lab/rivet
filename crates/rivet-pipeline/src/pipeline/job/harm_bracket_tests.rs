@@ -170,29 +170,26 @@ impl EngineInterface for Spilling {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> crate::error::Result<()> {
-        NOTHING.refuse_uncapturable_cdc_tables(url, tls, tables)
+        NOTHING.refuse_uncapturable_cdc_tables(source, tables)
     }
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> crate::error::Result<HashMap<String, ReadableColumns>> {
-        NOTHING.readable_columns(url, tls, tables)
+        NOTHING.readable_columns(source, tables)
     }
 
     fn capture_instance_relation(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
-        NOTHING.capture_instance_relation(url, tls, capture_instance)
+        NOTHING.capture_instance_relation(source, capture_instance)
     }
 }
 

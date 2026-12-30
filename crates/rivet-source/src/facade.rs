@@ -100,13 +100,13 @@ pub mod source {
         pub use crate::source::cursor_plan::{IncrementalCursorPlan, SettlePlan};
     }
     pub mod engine_interface {
-        #[cfg(any(test, feature = "testkit"))]
-        pub use crate::source::engine_interface::ReadsNothing;
         pub use crate::source::engine_interface::{
             CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, KeptConnections,
             NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove, SourceLink,
             UnresolvedCapture,
         };
+        #[cfg(any(test, feature = "testkit"))]
+        pub use crate::source::engine_interface::{KeepsOne, ReadsNothing};
     }
     pub mod init {
         pub use crate::source::init::{

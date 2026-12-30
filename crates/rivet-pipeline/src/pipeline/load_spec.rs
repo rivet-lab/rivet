@@ -6,6 +6,7 @@ use crate::config::load::LoadTarget;
 use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
 use crate::pipeline::summary::RunSummary;
+use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
 use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 
@@ -52,7 +53,13 @@ pub(crate) fn refuse_recorded_microseconds(
         return Ok(());
     }
     let probed = crate::plan::type_probe::capture_load_units(
-        engines.of, config, export, overrides, config_dir, params,
+        engines.of,
+        config,
+        export,
+        overrides,
+        config_dir,
+        params,
+        &NothingKept,
     )?;
     let changed: Vec<&Recorded> = recorded
         .iter()
@@ -368,7 +375,13 @@ fn capture_and_record(
 ) -> Result<()> {
     let overrides = declared_overrides(config, export)?;
     let units = crate::plan::type_probe::capture_load_units(
-        engines.of, config, export, &overrides, config_dir, params,
+        engines.of,
+        config,
+        export,
+        &overrides,
+        config_dir,
+        params,
+        &NothingKept,
     )?;
     for unit in units {
         let columns: Vec<LoadSpecColumn> = unit

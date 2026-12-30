@@ -22,7 +22,7 @@ struct OracleProbe {
 /// Connect once for every export.
 pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
     Ok(Box::new(OracleProbe {
-        conn: OracleSource::connect_with_tls(source.url, source.tls)?,
+        conn: OracleSource::lent(source.link)?,
         grants: source.grants,
     }))
 }
@@ -30,6 +30,10 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 impl ExportProbe for OracleProbe {
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
         facts_oracle(&mut self.conn, export, self.grants)
+    }
+
+    fn into_source(self: Box<Self>) -> Option<Box<dyn Source>> {
+        Some(Box::new(self.conn))
     }
 }
 
@@ -289,6 +293,7 @@ fn index_probe_sql(qualified: &str, column: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::engine_interface::SourceLink;
     use crate::source::oracle;
 
     use super::*;
@@ -442,8 +447,7 @@ mod tests {
     fn a_probe_of_an_unreachable_source_is_refused_with_or_without_grants() {
         for grants in [false, true] {
             let source = ProbedSource {
-                url: "oracle://u:p@127.0.0.1:1/XE",
-                tls: None,
+                link: SourceLink::alone("oracle://u:p@127.0.0.1:1/XE", None),
                 mongo: None,
                 grants,
             };

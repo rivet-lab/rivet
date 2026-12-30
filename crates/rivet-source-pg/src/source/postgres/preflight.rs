@@ -4,6 +4,8 @@ use crate::config::dial::postgres::POSTGRES;
 use crate::config::{ExportConfig, ExportMode};
 use crate::connect::postgres::read_pinned;
 use crate::error::Result;
+use crate::source::Source;
+use crate::source::postgres::PostgresSource;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
     incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
@@ -12,17 +14,17 @@ use crate::source::preflight::{
 
 /// PostgreSQL's preflight probe: one connection and the server's connection cap, read once.
 struct PgProbe {
-    client: postgres::Client,
+    src: PostgresSource,
     db_max_connections: Option<u32>,
     grants: bool,
 }
 
 /// Connect and read the server's connection cap.
 pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
-    let mut client = crate::source::postgres::connect_client(source.url, source.tls)?;
-    let db_max_connections = fetch_max_connections_pg(&mut client);
+    let mut src = PostgresSource::lent(source.link)?;
+    let db_max_connections = fetch_max_connections_pg(&mut src.client);
     Ok(Box::new(PgProbe {
-        client,
+        src,
         db_max_connections,
         grants: source.grants,
     }))
@@ -31,11 +33,15 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 impl ExportProbe for PgProbe {
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
         facts_pg(
-            &mut self.client,
+            &mut self.src.client,
             export,
             self.db_max_connections,
             self.grants,
         )
+    }
+
+    fn into_source(self: Box<Self>) -> Option<Box<dyn Source>> {
+        Some(Box::new(self.src))
     }
 }
 

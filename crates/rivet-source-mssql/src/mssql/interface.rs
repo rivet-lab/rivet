@@ -204,8 +204,7 @@ impl EngineInterface for MssqlEngine {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
@@ -213,23 +212,23 @@ impl EngineInterface for MssqlEngine {
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut src = crate::mssql::MssqlSource::connect_with_tls(url, tls)?;
-        crate::source::column_grants::readable_through_source(&mut src, tables)
+        let mut src = crate::mssql::MssqlSource::lent(source)?;
+        let readable = crate::source::column_grants::readable_through_source(&mut src, tables)?;
+        src.leave(source);
+        Ok(readable)
     }
 
     fn capture_instance_relation(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         Some(cdc::emitted_relation(
             capture_instance,
-            cdc::source_object_of_capture_instance(url, capture_instance, tls),
+            cdc::source_object_of(source, capture_instance),
         ))
     }
 }
@@ -243,11 +242,16 @@ mod load_probe_tests {
     fn the_load_probe_answers_of_this_engine() {
         assert!(
             MssqlEngine
-                .readable_columns("sqlserver://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .readable_columns(
+                    SourceLink::alone("sqlserver://u:p@127.0.0.1:1/app", None),
+                    &["t".to_string()]
+                )
                 .is_err()
         );
-        let relation =
-            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t");
+        let relation = MssqlEngine.capture_instance_relation(
+            SourceLink::alone("sqlserver://u:p@127.0.0.1:1/app", None),
+            "dbo_t",
+        );
         let why = relation.unwrap().err().unwrap().why;
         assert!(why.starts_with("could not read cdc.change_tables"), "{why}");
     }

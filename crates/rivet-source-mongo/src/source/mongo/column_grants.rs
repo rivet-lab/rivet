@@ -282,10 +282,17 @@ pub(crate) fn resolve_for_tables(
     tls: Option<&crate::config::TlsConfig>,
     tables: &[String],
 ) -> Result<HashMap<String, ReadableColumns>> {
-    let session = MongoSession::connect(url, tls)?;
+    readable_over(&MongoSession::connect(url, tls)?, tables)
+}
+
+/// The readable columns of each of `tables`, asked over `session`.
+pub(crate) fn readable_over(
+    session: &MongoSession,
+    tables: &[String],
+) -> Result<HashMap<String, ReadableColumns>> {
     tables
         .iter()
-        .map(|t| Ok((t.clone(), readable_columns_of_view(&session, t)?)))
+        .map(|t| Ok((t.clone(), readable_columns_of_view(session, t)?)))
         .collect()
 }
 

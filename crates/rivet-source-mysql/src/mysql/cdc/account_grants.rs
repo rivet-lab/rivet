@@ -2,12 +2,14 @@
 
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mysql::MysqlSource;
 use crate::mysql::cdc::ddl::{is_transaction_control, statement_frame};
 use crate::mysql::cdc::rows_event::CachedTableMap;
 use crate::mysql::cdc::session::{Dial, connect_conn};
 use crate::mysql::cdc_names::{bare_name_databases, own_db_on};
 use crate::mysql::column_grants::NAMES_MATCH;
 use crate::source::column_grants as grants;
+use crate::source::engine_interface::SourceLink;
 use mysql::binlog::events::EventData;
 use std::collections::HashMap;
 
@@ -212,12 +214,13 @@ pub(super) fn refuse_grants_moved_since_resolved(
 
 /// The readable columns of `tables` on a fresh connection: the snapshot legs' read, asked before the anchor.
 pub(crate) fn readable_columns_at(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     tables: &[String],
 ) -> Result<HashMap<String, crate::source::cdc::ReadableColumns>> {
-    let mut conn = connect_conn(url, tls)?;
-    Ok(readable_on(&mut conn, tables, true)?.unwrap_or_default())
+    let src = MysqlSource::lent(source)?;
+    let readable = src.ask(|conn| readable_on(conn.as_mut(), tables, true))?;
+    source.kept.give(Box::new(src));
+    Ok(readable.unwrap_or_default())
 }
 
 /// What differs between the columns of `table` a run delivers and the ones its account may `SELECT` now.

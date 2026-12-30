@@ -13,6 +13,7 @@ mod preflight;
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use crate::scalar::count_u64;
+use crate::source::engine_interface::SourceLink;
 pub use interface::PostgresEngine;
 mod from_parse;
 pub(crate) mod pgoutput;
@@ -217,6 +218,14 @@ impl PostgresSource {
     /// Connect with no transport security (legacy path).
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_with_tls(url, None)
+    }
+
+    /// The connection kept to `source`, or a new one.
+    pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
+        match source.kept_as() {
+            Some(src) => Ok(src),
+            None => Self::connect_with_tls(source.url, source.tls),
+        }
     }
 
     /// Connect honoring the user's [`TlsConfig`] through the shared dial, warning on a transaction pooler.

@@ -1,12 +1,13 @@
 //! The captured tables: what the catalog says of them, and which of them LogMiner cannot mine.
 
-use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
+use crate::source::engine_interface::SourceLink;
+use crate::source::oracle::OracleSource;
 use crate::source::oracle::cdc::cell::ColKind;
 use crate::source::oracle::cdc::query::{rows, scalar};
 use crate::source::oracle::ddl::RowMove;
-use crate::source::oracle::{KEYS_SQL, TextRows, connect, rows_about};
+use crate::source::oracle::{KEYS_SQL, TextRows, rows_about};
 use oracledb::Connection;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -251,17 +252,16 @@ fn catalog_of(
 }
 
 /// Refuse, by the code a run raises, a configured table LogMiner cannot capture whole; `check` asks it before any run.
-pub fn refuse_uncapturable_tables(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    tables: &[String],
-) -> Result<()> {
-    let conn = connect(url, tls)?;
-    let major = major_of(scalar(&conn, MAJOR_VERSION_SQL)?);
+pub fn refuse_uncapturable_tables(source: SourceLink<'_>, tables: &[String]) -> Result<()> {
+    let src = OracleSource::lent(source)?;
+    let conn = &src.conn;
+    let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
     refuse_unmineable_tables(tables, major, |cfg| {
         let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
-        rows(&conn, &catalog_columns_sql(&owner, &table))
-    })
+        rows(conn, &catalog_columns_sql(&owner, &table))
+    })?;
+    source.kept.give(Box::new(src));
+    Ok(())
 }
 
 /// The first of `tables` whose catalog rows, read by `read`, are empty or LogMiner cannot mine is refused by code; later tables are not read.
