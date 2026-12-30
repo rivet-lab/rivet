@@ -766,7 +766,7 @@ impl log::Log for UiRoutedLogger {
 
 #[cfg(test)]
 mod logger_tests {
-    use super::*;
+    use crate::redact::redact_secrets;
 
     /// A registered secret is masked wherever it sits in text, raw or percent-encoded; short values, unregistered text and keyed query pairs are untouched.
     #[test]
@@ -914,7 +914,13 @@ mod tests {
         assert_eq!(redact_secrets("no urls here"), "no urls here");
     }
 
-    use super::*;
+    use crate::redact::{
+        MASK, MIN_MASKED_LEN, automaton, base64_runs, coded_line, has_keyword_password,
+        known_spans, mask_value_in_output, merged, redact_by, redact_error,
+        redact_keyword_passwords, redact_query_secrets, redact_secrets, redact_url_passwords,
+        redact_with, registered_forms, scan_around,
+    };
+    use aho_corasick::nfa::contiguous::NFA;
 
     /// [`redact_secrets`] with no registered value, so the scan alone is exercised and no automaton is built per call.
     fn redact_plain(text: &str) -> String {

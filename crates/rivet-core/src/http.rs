@@ -73,7 +73,11 @@ pub fn test_client() -> reqwest::blocking::Client {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::http::{
+        CONNECT_WAIT, blocking_client, client_connecting_within, client_trusting,
+        install_crypto_provider, roots, shared_client, test_client,
+    };
+    use reqwest::Certificate;
 
     /// Ring is the crypto of the process afterwards, also when it is asked twice.
     #[test]

@@ -387,10 +387,13 @@ impl crate::destination::Destination for LocalDestination {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::DestinationType;
-    use crate::destination::local;
-    use crate::destination::{Destination, WriteCommitProtocol};
+    use crate::config::{DestinationConfig, DestinationType};
+    use crate::destination::local::{
+        LocalDestination, is_staging_name, is_unlinked, lock_live, remove_staging, rename_or_copy,
+        stage, staging_name, sweep_dead_staging, sweep_once, try_lock_exclusive, unless_gone,
+        unlock,
+    };
+    use crate::destination::{Destination, WriteCommitProtocol, local};
     use std::io::Write;
 
     fn dest() -> LocalDestination {

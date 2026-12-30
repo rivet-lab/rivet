@@ -435,7 +435,7 @@ fn token_data(v: &serde_json::Value) -> Option<String> {
 /// `token_data` is the resume token's identity — the string every bound and resume decision compares.
 #[cfg(test)]
 mod token_data_tests {
-    use super::*;
+    use crate::source::mongo::cdc::token_data;
 
     #[test]
     fn token_data_plucks_the_data_string_and_nothing_else() {
@@ -1591,8 +1591,15 @@ mod tests {
         }
     }
 
-    use super::*;
     use crate::source::mongo::cdc;
+    use crate::source::mongo::cdc::{
+        BOUND_WAIT_CEILING, OpClass, bound_unmet, classify_op, ddl_refusal, ddl_removes_a_capture,
+        decode_resume_token, error_names_its_own_cause, idle_poll_stops, is_mongos,
+        past_time_bound, server_identity, serves_change_streams, token_floor, token_reached_bound,
+        token_time, until_current_bound, was_read,
+    };
+    use mongodb::bson::{Document, doc};
+    use mongodb::change_stream::event::OperationType;
     use serde_json::json;
 
     /// The exact input libFuzzer crashed on (nightly Fuzz, run 31998520492, 2026-08-17).
@@ -1841,8 +1848,9 @@ mod tests {
 
 #[cfg(test)]
 mod refusal_text_tests {
-    use super::*;
     use crate::source::cdc::checkpoint_identity::RECOVER;
+    use crate::source::mongo::cdc::dropped_capture_message;
+    use mongodb::change_stream::event::OperationType;
 
     /// A removed capture names what was removed and how, says why skipping is wrong, and ends in the recovery steps.
     #[test]
@@ -1871,7 +1879,10 @@ mod refusal_text_tests {
 
 #[cfg(test)]
 mod ordinal_tests {
-    use super::*;
+    use crate::source::cdc::Position;
+    use crate::source::mongo::cdc::{
+        OrdinalClock, cluster_time_u64, decode_resume_token, encode_resume_token, stamp_event,
+    };
     use serde_json::json;
 
     fn run(clock: &mut OrdinalClock, cts: &[u64]) -> Vec<(u64, u64)> {
@@ -2064,7 +2075,11 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod vanished_document_tests {
-    use super::*;
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{ChangeEvent, ChangeOp};
+    use crate::source::mongo::DocumentText;
+    use crate::source::mongo::cdc::{MongoCdcCapability, to_change_event};
+    use crate::source::mongo::stored::StoredEvent;
 
     /// One driver change event of `op` on `shop.orders` with `_id` 7 and the given post-image.
     fn change(op: &str, full_document: Option<mongodb::bson::Document>) -> StoredEvent {

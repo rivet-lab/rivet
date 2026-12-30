@@ -110,7 +110,10 @@ pub(crate) fn file_checksums(path: &Path) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::part_file::Hashed;
+    use crate::pipeline::part_file::PartFile;
+    use crate::pipeline::part_file::file_checksums;
+    use std::io::Write;
 
     /// The checksums taken while a part is written are those of the file on disk, for an empty part, one write and many writes past the buffer.
     #[test]

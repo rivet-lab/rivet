@@ -127,11 +127,13 @@ pub(crate) fn reconcile_manifest_against_listing(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::destination::ObjectMeta;
     use crate::manifest::{
-        MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
-        RunManifest,
+        DOCTOR_PROBE_FILENAME, MANIFEST_FILENAME, MANIFEST_VERSION, ManifestDestination,
+        ManifestPart, ManifestSource, ManifestStatus, PartStatus, QUARANTINE_PREFIX, RunManifest,
+        SUCCESS_FILENAME,
     };
+    use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
 
     fn part(id: u32, size: u64) -> ManifestPart {
         part_md5(id, size, "")

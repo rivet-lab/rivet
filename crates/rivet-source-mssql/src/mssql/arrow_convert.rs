@@ -1345,10 +1345,19 @@ mod type_map_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use arrow::datatypes::Field;
-    use arrow::datatypes::TimeUnit;
+    use crate::mssql::arrow_convert::{
+        CatalogHints, FINE_TIMESTAMP_WARNING, MssqlCellSource, SQL_DATETIME2, SQL_DATETIMEOFFSET,
+        SQL_DECIMAL, SQL_NUMERIC, SQL_TIME, TIME_SCALE_UNREAD_WARNING, binary_cell, cell_text,
+        cell_type_name, decimal_cell, first_timestamp_scale, is_null_cell, mssql_columns_to_schema,
+        mssql_rows_to_record_batch, mssql_type_mappings, naive_micros, renders_as_text,
+        rescale_i128, resolve_catalog_type, row_bytes, types_wait_for_values, uuid_cell,
+    };
+    use crate::types::{ColumnOverrides, RivetType, TimeUnit as RivetTimeUnit};
+    use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+    use chrono::NaiveDate;
+    use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
+    use tiberius::{Column, ColumnData, ColumnType, Row};
 
     /// Two text columns: an nvarchar, and a sql_variant holding an int then NULL.
     fn text_rows() -> Vec<Row> {
@@ -2351,10 +2360,13 @@ mod renderer_twins {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
-    use arrow::datatypes::Field;
-    use arrow::datatypes::TimeUnit;
+    use crate::mssql::arrow_convert::{
+        build_array, mssql_columns_to_schema, mssql_rows_to_record_batch, rescale_i128,
+    };
+    use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
+    use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
     use std::sync::Arc;
+    use tiberius::{ColumnData, ColumnType, Row};
 
     /// A lossy decimal rescale and an overflowing one carry their codes.
     #[test]
@@ -2618,12 +2630,15 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod money_tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::mssql::arrow_convert::{MssqlCellSource, is_money, mssql_rows_to_record_batch};
     use crate::source::value_checksum::CellSource;
+    use crate::types::ColumnOverrides;
     use arrow::array::{Array, Decimal128Array, Float64Array};
-    use arrow::datatypes::Field;
+    use arrow::datatypes::{DataType, Field, Schema};
     use std::sync::Arc;
     use tiberius::numeric::Numeric;
+    use tiberius::{ColumnData, ColumnType, Row};
 
     fn money(v: i64) -> ColumnData<'static> {
         ColumnData::Numeric(Some(Numeric::new_with_scale(i128::from(v), 4)))

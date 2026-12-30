@@ -223,10 +223,16 @@ pub(crate) fn bound_to_collection(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::journal::RunEvent;
     use crate::pipeline::TEST_ENGINES as ENGINES;
+    use crate::pipeline::incarnation::{
+        Bound, NAMES_ASKED, asked_until_answered, bound_for_the_run, bound_over_the_run,
+        bound_to_collection, bound_to_schemas, bound_to_source, collection_to_bind, tables_to_bind,
+        with_incarnation,
+    };
     use crate::plan::test_support::test_plan;
-    use crate::plan::{ExtractionStrategy, KeysetPlan};
+    use crate::plan::{ExtractionStrategy, KeysetPlan, ResolvedRunPlan};
+    use crate::state::FoundTable;
 
     /// A SQL plan and a plan with no stored progress are returned unbound, with no connection made.
     #[test]

@@ -1115,7 +1115,17 @@ qPSokX7fAC0Ku7S5xJe4XfPd
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::gcp_auth::{
+        AdcCredentials, AdcUserTokenLoader, BIGQUERY_SCOPE, BlockingAdcTokenSource, GCS_SCOPE,
+        GOOGLE_TOKEN_URL, MintedToken, SA_ASSERTION_TTL_SECS, ServiceAccountKey,
+        TEST_RSA_PKCS8_PEM, UserCredentials, adc_path, jwt_bearer_grant_body, loader_for,
+        parse_adc_file, parse_token_response, token_still_fresh, urlenc,
+    };
+    use crate::secret::Secret;
+    use reqsign::ProvideCredential;
+    use reqsign::google::Credential as GoogleCredential;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant, SystemTime};
 
     #[test]
     fn urlenc_basic() {
@@ -1907,7 +1917,10 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::gcp_auth::{
+        AdcFile, ServiceAccountKey, parse_authorized_user, parse_service_account,
+    };
+    use crate::secret::Secret;
 
     fn adc(cred_type: &str) -> AdcFile {
         AdcFile {
@@ -1942,10 +1955,18 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod token_endpoint_tests {
-    use super::*;
+    use crate::error::retry::MAX_TRANSIENT_RETRIES;
+    use crate::gcp_auth::{
+        AdcCredentials, BlockingAdcTokenSource, GrantFailure, SharedToken, TEST_RSA_PKCS8_PEM,
+        TRANSIENT_STOP_MEMORY, after_failed_attempt, isolated_loader_for_test, parse_adc_file,
+        parse_token_response, send_failed, token_status_is_transient,
+    };
     use crate::test_stub::http::{
         SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
     };
+    use anyhow::Result;
+    use reqsign::ProvideCredential;
+    use std::time::{Duration, Instant};
 
     type Mint = fn(AdcCredentials) -> Result<String>;
 

@@ -135,11 +135,11 @@ fn postgres_reads(src: Kind, tgt: Kind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::ColumnOverrides;
+    use crate::source::postgres::PostgresEngine;
     use crate::types::override_table::{
         PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, override_is_read, resolve_column,
     };
+    use crate::types::{ColumnOverrides, EngineTypes, RivetType};
 
     /// The text of the refusal `resolve_column` raises for a pair the table does not read.
     fn refusal_message(

@@ -286,8 +286,13 @@ fn throttle_sleep_us(throttle_ms: u64, rows: usize, configured: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::tuning::SourceTuning;
+    use crate::source::batch_controller::{
+        AdaptiveBatchController, BYTES_PER_MB, CapRule, FirstBatch, Held, MAX_HELD_BYTES,
+        throttle_sleep_us,
+    };
+    use crate::sql::dialect::{PROBE_BATCH_SIZE, SqlEngine, cap_floors};
+    use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
+    use crate::tuning::{ADAPTIVE_SAMPLE_INTERVAL, SourceTuning};
 
     fn tuning(adaptive: bool, throttle_ms: u64) -> SourceTuning {
         let mut t = SourceTuning::from_config(None);

@@ -78,7 +78,8 @@ fn cause_by_number(code: u32) -> ConnectCause {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::ConnectCause;
+    use crate::mssql::dial::{cause_by_number, cause_of};
     use ConnectCause::{DatabaseUnknown, LoginRefused, NoAnswer, Other, PortClosed, TlsFailed};
 
     /// The number of a refused login fixes its cause; a number rivet does not know leaves the cause open.

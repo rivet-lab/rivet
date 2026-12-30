@@ -532,15 +532,29 @@ pub(crate) fn foreign_twin_test(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, PriorRun};
     use crate::source::engine_interface::SlotMove;
-    use crate::source::postgres::cdc;
+    use crate::source::postgres::cdc::PgChangeStream;
+    use crate::source::postgres::cdc::slot::SlotPlugin;
+    use crate::source::postgres::cdc::window::parse_lsn;
+    use crate::source::postgres::pgoutput::Assembler;
+    use crate::source::postgres::pgoutput_stream::{
+        BinaryPeek, PgoutputReader, SkippedPublication, SlotRef, keep_columns, new_slot_plugin,
+        sends_binary, server_too_old,
+    };
+    use crate::source::postgres::publication::server_version_num;
     use crate::source::postgres::slot_move::{
         check_for_an_interrupted_move, holding_slot, move_slot, step_failed,
     };
-    use postgres::NoTls;
+    use crate::source::postgres::table_names::TableNames;
+    use crate::source::postgres::{cdc, publication, retyped};
+    use postgres::error::SqlState;
+    use postgres::types::Type;
+    use postgres::{Client, NoTls};
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::Arc;
 
     const CONN: &str = "postgresql://rivet:rivet@127.0.0.1:5434/rivet";
 

@@ -739,9 +739,13 @@ fn print_report_pretty(report: &RepairReport) {
 #[cfg(any(test, feature = "testkit"))]
 /// Fixtures the repair tests share with the tests that grade a repair over the real engines.
 pub mod test_support {
-    use super::*;
     use crate::error::Result;
+    use crate::manifest::{MANIFEST_FILENAME, ManifestPart, PartStatus, RunManifest};
     use crate::pipeline::commit::chunk_part_filename;
+    use crate::pipeline::repair_cmd::record_repair_parts_in_manifest;
+    use crate::plan::{ExtractionStrategy, RepairAction, RepairPlan, ResolvedRunPlan};
+    use crate::state::StateStore;
+    use anyhow::OrCode as _;
 
     /// Write an `(id BIGINT, v TEXT)` parquet part at `dir/name` and return its write-side keyed checksums.
     pub fn write_part(
@@ -940,11 +944,22 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::manifest::{
+        MANIFEST_FILENAME, ManifestPart, ManifestStatus, PartStatus, RunManifest,
+    };
     use crate::pipeline::chunked;
     use crate::pipeline::commit::chunk_part_filename;
     use crate::pipeline::repair_cmd::test_support::*;
-    use crate::plan::{PartitionKind, PartitionResult, ReconcileReport};
+    use crate::pipeline::repair_cmd::{
+        RepairOutputFormat, RepairReportSource, clear_a_settled_reconcile_failure, execute_repair,
+        finish_repair_manifest, fold_repair_checksums, load_or_build_reconcile,
+        manifest_update_failure, record_repair_parts_in_manifest, relabel_repair_chunk_index,
+        require_destination_manifest, require_finished_export, run_repair_command, settle_repair,
+        superseded_parts,
+    };
+    use crate::plan::{PartitionKind, PartitionResult, ReconcileReport, RepairPlan};
+    use crate::state::StateStore;
+    use std::collections::BTreeMap;
 
     /// The command refuses an export the config does not name, before any report, source or state is opened.
     #[test]

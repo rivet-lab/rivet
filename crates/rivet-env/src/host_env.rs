@@ -201,7 +201,9 @@ pub fn remove(name: impl AsRef<str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::host_env::{EnvVar, remove, set, why_unreadable};
+    use std::env::VarError;
+    use std::ffi::OsString;
 
     /// `var_os` returns the overlay's value for a variable and nothing once it is removed.
     #[test]

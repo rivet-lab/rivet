@@ -400,7 +400,9 @@ impl Loads<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::load_journal_store::{LoadRecord, TargetTable};
+    use std::collections::HashSet;
 
     /// Only a successful load that consumed runs makes a table rivet's own.
     #[test]

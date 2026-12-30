@@ -1,22 +1,25 @@
 //! The load orchestrator graded over the fake loader and the real warehouse dialects.
 
 #[cfg(test)]
-use crate::error::Result;
-use crate::load;
-use crate::load::ledger::ledger_status;
-use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
-use crate::load::partition_budget::budgeted_uris;
-use crate::load::result::Work;
-use crate::load::staging::{
-    bucket_writers, cleanup_target_leased, maybe_gc_orphans, still_writing,
-};
-use crate::state::{LoadRecord, StateStore};
 use rivet_load::facade::load::orchestrate::*;
 
 mod load_ledger_tests {
     use crate::load_tests::orchestrate::live_only_decisions;
+    use rivet_load::facade::load::orchestrate::{
+        IncrementalReport, LedgerSignal, LegLedger, LoadCtx, LoadJob, RebaselineAction,
+        aggregate_load_failures, build_missing_base, cdc_ok_line, cdc_work, execute_load,
+        failures_of, full_leg, hand_off_state, holds_whole_table_pass, load_incremental_job,
+        load_one_cdc_base, open_state, ownership_after_leg, rebaseline_action, rebaseline_refusal,
+        rebaseline_shape, rebuild_note, reconnect, require_pk, resolve_run_id, take_table_lease,
+        up_to_date_line,
+    };
 
-    use super::*;
+    use crate::error::Result;
+    use crate::load;
+    use crate::load::ledger::ownership_of;
+    use crate::load::result::Work;
+    use crate::load::staging::{bucket_writers, cleanup_target_leased};
+    use crate::state::{LoadRecord, StateStore};
 
     #[test]
     fn the_shared_pool_helpers_keep_state_leases_and_failures() {
@@ -3411,18 +3414,31 @@ mod load_ledger_tests {
 
 /// The DECISIONS the live-only load orchestrator makes, graded offline.
 mod live_only_decisions {
-    use super::*;
     use crate::destination::gcs::GcsStore;
+    use crate::load;
+    use crate::load::ledger::{closing_status, ledger_load_id, ledger_status};
+    use crate::load::partition_budget::budgeted_uris;
     use crate::load::pin::{
         late_runs_refusal, late_runs_stop, respelled_refusal, respelled_stop,
         runs_loaded_with_the_pin, runs_older_than, skipped_runs_note,
     };
     use crate::load::staging::{
-        CleanupVerdict, cleanup_target, cleanup_verdict, ledger_says_active, prefix_has_active_run,
-        prefix_is_active,
+        CleanupVerdict, cleanup_target, cleanup_target_leased, cleanup_verdict, ledger_says_active,
+        maybe_gc_orphans, prefix_has_active_run, prefix_is_active, still_writing,
     };
     use crate::load_tests::orchestrate;
+    use crate::state::StateStore;
     use load::plan::{CdcLayout, LoadMode, LoadPlan};
+    use rivet_load::facade::load::orchestrate::{
+        LoadCtx, LoadInputs, LogPass, SplitRuns, active_run_note, append_passes, cdc_done_line,
+        cdc_ok_line, cleanable_runs, closing_record_applies, conflicting_source_ident,
+        consumable_run_ids, full_done_line, generate_run_id, needs_source_engine, no_outcome_error,
+        no_success_note, prepare_load, rebaseline_stop, remaining_run_ids, require_pk,
+        runs_by_pass, snapshot_over_full_table, snapshot_over_full_table_refusal,
+        snapshot_over_full_table_stop, source_conflict_refusal, spec_manifest_column_drift,
+        split_runs, take_table_lease, up_to_date_label, whole_pass_into_buffer_note,
+        whole_table_run_joins_the_log, whole_table_run_note,
+    };
 
     /// `ledger_status`: a `Refused` stop, however deep under context, is `refused`; anything else is `failed`.
     #[test]
@@ -5361,7 +5377,8 @@ mod address_tests {
 }
 
 mod checkpoint_keys_tests {
-    use super::*;
+    use crate::load;
+    use rivet_load::facade::load::orchestrate::refuse_unloadable_checkpoint_keys;
 
     /// A config with one CDC export `orders` of `source_type`, its checkpoint `./o.ckpt` holding `idt`.
     fn cfg_with_ckpt(
@@ -5446,10 +5463,10 @@ mod checkpoint_keys_tests {
 }
 
 mod filled_columns_tests {
-    use super::*;
     use crate::load::plan::{LoadMode, LoadTarget};
     use crate::manifest::{ColumnFill, RunManifest};
     use crate::types::FillValue;
+    use rivet_load::facade::load::orchestrate::filled_specs;
 
     /// A run that says `column`'s earlier rows hold `value`.
     fn said(column: &str, value: &str) -> (String, RunManifest) {

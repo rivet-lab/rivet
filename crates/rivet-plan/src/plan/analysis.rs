@@ -755,9 +755,17 @@ mod tests {
         );
     }
 
-    use super::*;
     use crate::config::ExportConfig;
+    use crate::plan::analysis::{
+        assemble_diagnostic, check_connection_limit, check_dense_surrogate_cost,
+        check_missing_checkpoint, check_oversized_chunk, check_parallel_memory_risk,
+        check_sparse_range, choose_row_estimate, chunk_sparsity_from_counts, collect_warnings,
+        compute_verdict, derive_strategy, derive_strategy_resolved, diagnose_mode_str,
+        is_whole_table_mode, overlay_measured_rows, recommend_parallelism,
+    };
     use crate::plan::diagnostic;
+    use crate::plan::diagnostic::{HealthVerdict, Severity};
+    use crate::source::preflight::{ProbeFacts, Reading};
 
     fn cfg(extra_yaml: &str) -> ExportConfig {
         let yaml = format!(

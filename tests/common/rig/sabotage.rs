@@ -385,7 +385,10 @@ impl Rig {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Damage, Rig, Said, Stopped, Survived, damaged, not_a_failed_validation, not_the_edit,
+        parquet_rows, said, stopped, survived,
+    };
 
     fn ended(exit: i32, stderr: &str) -> Said {
         use std::os::unix::process::ExitStatusExt as _;

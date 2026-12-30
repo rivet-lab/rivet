@@ -1068,7 +1068,9 @@ mod introspection_tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::{
+        oracle_feature_missing, unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns,
+    };
 
     /// The shared source seams: a missing build feature, the unsafe-mapping refusal every engine raises, the per-value ceiling, and a column list that changed under the read.
     #[test]
@@ -1249,12 +1251,15 @@ mod missing_relation_tests {
 
 #[cfg(test)]
 mod override_probe_tests {
-    use super::*;
     use crate::config::SourceType;
-    use crate::error::{CodedError, codes};
+    use crate::error::{CodedError, Result, codes};
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-    use crate::types::RivetType;
+    use crate::source::{
+        ProbeDone, query, refuse_override_wire_mismatch, refuse_unbuildable_override,
+    };
+    use crate::types::{ColumnOverrides, RivetType};
     use arrow::datatypes::Schema;
+    use arrow::record_batch::RecordBatch;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -1583,10 +1588,12 @@ mod json_declared_tests {
 
 #[cfg(test)]
 mod read_export_tests {
-    use super::*;
-    use crate::error::{CodedError, codes};
+    use crate::error::{CodedError, Result, codes};
     use crate::source::catalog::scripted::ScriptedSource;
-    use arrow::datatypes::Schema;
+    use crate::source::{BatchSink, Described, ExportRequest, code_read_failure, read_export};
+    use crate::types::ColumnOverrides;
+    use arrow::datatypes::{Schema, SchemaRef};
+    use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
 
     /// A sink whose `0` step fails: `schema`, `batch` or none.

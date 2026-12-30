@@ -237,7 +237,11 @@ mod tls_gate_tests {
 
 #[cfg(test)]
 mod answered_tests {
-    use super::*;
+    use crate::config::SourceType;
+    use crate::config::dial::{LOGIN_WAIT, answered, source_answered};
+    use crate::error::Surface;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     const URL: &str = "postgresql://u:p@127.0.0.1:1/db";
 

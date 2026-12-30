@@ -599,9 +599,20 @@ impl Delivery {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{DestinationConfig, DestinationType};
+    use crate::destination::Destination;
     use crate::destination::local::LocalDestination;
+    use crate::error::Result;
+    use crate::journal::PlanSnapshot;
+    use crate::manifest::{
+        ColumnChecksum, MANIFEST_FILENAME, ManifestPart, ManifestStatus, PartStatus, RunManifest,
+        SUCCESS_FILENAME, run_unique_manifest_name, success_marker_body,
+    };
+    use crate::pipeline::manifest_writer::{
+        Commit, Delivery, ManifestBuilder, Marker, is_unmarked, landed,
+        record_committed_part_with_fingerprint, record_run_schema_fingerprint, unmarked_record,
+        write_manifest, write_manifest_as, write_manifest_staged,
+    };
 
     fn plan_snapshot() -> PlanSnapshot {
         PlanSnapshot {

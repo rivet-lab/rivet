@@ -318,7 +318,9 @@ pub(crate) fn message_parts(line: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::postgres::td_line::{
+        LineOp, RawColumn, columns, message_parts, tokenize, truncate_relations,
+    };
 
     fn cell(name: &str, typ: &str, value: &str, quoted: bool) -> RawColumn {
         RawColumn {

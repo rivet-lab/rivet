@@ -47,8 +47,8 @@ pub(crate) fn scaffold_full(info: &TableInfo, engine: crate::config::SourceType)
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::init::ColumnInfo;
+    use crate::init::catalog_replay::{scaffold_full, scaffold_strategy};
+    use crate::init::{ColumnInfo, TableInfo};
 
     fn c(name: &str, ty: &str, pk: bool) -> ColumnInfo {
         ColumnInfo {

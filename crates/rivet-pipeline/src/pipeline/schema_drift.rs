@@ -447,7 +447,16 @@ fn hold_or_refuse(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::SchemaDriftPolicy;
+    use crate::pipeline::schema_drift::{
+        BaselineOf, check_and_persist, check_from_cdc_mappings, check_from_sink_schema,
+        check_from_type_mappings, delivered_columns, drift_lines, is_upgrade_label_migration,
+        judge_mappings, migrate_baseline, migrate_upgrade_labels, recall_windowed_probe,
+        refuse_open_drift,
+    };
+    use crate::pipeline::summary::RunSummary;
+    use crate::plan::ResolvedRunPlan;
+    use crate::state::{PendingBaselines, SchemaChange, SchemaColumn, StateStore};
 
     fn col(name: &str, ty: &str) -> SchemaColumn {
         SchemaColumn {

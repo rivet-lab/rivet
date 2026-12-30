@@ -169,7 +169,7 @@ impl Semaphore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::resource::{RssPeakSampler, Semaphore};
 
     #[test]
     fn rss_peak_sampler_seed_is_lower_bound() {

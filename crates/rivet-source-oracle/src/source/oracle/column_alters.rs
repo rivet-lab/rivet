@@ -258,7 +258,8 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::column_alters::{alter_of, keeps_values, type_at};
+    use crate::source::oracle::ddl::tokens;
 
     /// One statement as `renamed | dropped | added | retyped`.
     fn shown(sql: &str) -> String {

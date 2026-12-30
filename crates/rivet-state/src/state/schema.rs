@@ -229,7 +229,8 @@ pub fn schema_change_between(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::schema::{PendingBaselines, SchemaColumn, schema_fingerprint};
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")
