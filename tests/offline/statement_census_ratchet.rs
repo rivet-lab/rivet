@@ -95,7 +95,7 @@ const INSERT_PIN: usize = 1445; // ratchet-pin: statement-insert (review 2027-02
 // 793 -> 791 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
 // 791 -> 785 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 785 -> 784 (2026-12-26): the cells of the removed batch memory policies are gone.
-const DROP_PIN: usize = 783; // ratchet-pin: statement-drop (review 2027-02-01)
+const DROP_PIN: usize = 782; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

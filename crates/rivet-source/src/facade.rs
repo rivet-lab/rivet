@@ -67,6 +67,9 @@ pub mod source {
                 GuardUnit, MovedIn, PartitionGuard, split_move,
             };
         }
+        pub mod row_log {
+            pub use crate::source::cdc::row_log::{LoggedRows, RowLog};
+        }
         pub mod spill {
             pub use crate::source::cdc::spill::{decode_event, encode_event};
         }
