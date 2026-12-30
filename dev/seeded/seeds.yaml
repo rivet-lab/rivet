@@ -13033,6 +13033,25 @@ seeds:
       lib:
         cells: ["lib:the_rows_are_read_over_the_held_connection"]
 
+  - name: cursor-described-again-for-its-nullability
+    class: "a server describes a statement, and is asked to describe the same statement again for another fact of the same answer"
+    history: "2026-12-30 - an incremental export of MySQL and Oracle described its table once for the cursor's type and again for its nullability (#1392)"
+    scope: source
+    switch: cursor-described-again-for-its-nullability
+    engines:
+      postgres:
+        na: "the nullability is a catalog question, not a second description (crates/rivet-source-pg)"
+      mysql:
+        na: "the kept description is one shared type, graded by the lib cell; the request count of a MySQL run varies by one (crates/rivet-source-mysql)"
+      mssql:
+        na: "the description the types come from holds no nullability, so sp_describe_first_result_set is asked (crates/rivet-source-mssql)"
+      oracle:
+        cells: [not_null_cursor_delivers_once_oracle]
+      mongo:
+        na: "a collection has no described columns (crates/rivet-source-mongo)"
+      lib:
+        cells: ["lib:a_kept_description_answers_the_next_question_about_its_statement_once"]
+
   - name: types-asked-before-a-read-that-tells-them
     class: "a run asks the source for the types of a statement and then sends the same statement to read it"
     history: "2026-12-27 - the type question cost up to 8 of the requests of every plain export"

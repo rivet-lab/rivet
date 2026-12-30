@@ -242,8 +242,19 @@ fn a_nullable_cursor_of_an_oracle_query_is_refused_bare_and_quoted() {
     }
 }
 
-/// A NOT NULL cursor column delivers every row once and nothing the second time.
-fn not_null_cursor_delivers_once(engine: SqlEngine) {
+/// The fewest requests that three runs of a new `rig` send, each delivering the ids 1 to 3.
+fn fewest_requests(rig: impl Fn() -> Rig) -> usize {
+    let sent = (0..3).map(|_| {
+        let (rig, forward) = rig().behind_a_forward();
+        rig.run_ok();
+        assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3]);
+        forward.requests()
+    });
+    sent.min().expect("three runs")
+}
+
+/// A NOT NULL cursor column delivers every row once and nothing the second time, for at most `more` requests beyond a full export of the table.
+fn not_null_cursor_delivers_once(engine: SqlEngine, more: usize) {
     let (table, _guard) = seeded(engine, timestamp(engine), "NOT NULL", false);
     let (c, _) = names(engine);
     let rig = incremental(engine, &table, &[&format!("cursor_column: {c}")]);
@@ -256,6 +267,13 @@ fn not_null_cursor_delivers_once(engine: SqlEngine) {
         files_with_extension(&rig.out_dir(), "parquet").len(),
         parts,
         "second run wrote a part"
+    );
+    let whole = fewest_requests(|| engine.rig(&table));
+    let asked = fewest_requests(|| incremental(engine, &table, &[&format!("cursor_column: {c}")]));
+    assert!(whole > 0, "the read went past the forwarder");
+    assert!(
+        asked <= whole + more,
+        "a full export takes {whole} requests, one with a cursor {asked}"
     );
 }
 
@@ -460,26 +478,26 @@ fn a_mysql_time_cursor_delivers_each_row_once_mysql() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn not_null_cursor_delivers_once_postgres() {
-    not_null_cursor_delivers_once(SqlEngine::Pg);
+    not_null_cursor_delivers_once(SqlEngine::Pg, 7);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn not_null_cursor_delivers_once_mysql() {
-    not_null_cursor_delivers_once(SqlEngine::Mysql);
+    not_null_cursor_delivers_once(SqlEngine::Mysql, 4);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn not_null_cursor_delivers_once_mssql() {
-    not_null_cursor_delivers_once(SqlEngine::Mssql);
+    not_null_cursor_delivers_once(SqlEngine::Mssql, 4);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn not_null_cursor_delivers_once_oracle() {
-    not_null_cursor_delivers_once(SqlEngine::Oracle);
+    not_null_cursor_delivers_once(SqlEngine::Oracle, 2);
 }
 
 #[test]

@@ -112,6 +112,29 @@ pub trait Catalog {
     fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>>;
 }
 
+/// What the server said of the last statement it described, for the next question about the same statement.
+#[derive(Debug)]
+pub struct LastDescribed<T>(Option<(String, T)>);
+
+impl<T> Default for LastDescribed<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> LastDescribed<T> {
+    /// Keep `described` of `query` for one question.
+    pub fn keep(&mut self, query: &str, described: T) {
+        self.0 = Some((query.to_string(), described));
+    }
+
+    /// What was said of `query`, when it was the last statement described and nobody has asked since.
+    pub fn take(&mut self, query: &str) -> Option<T> {
+        let kept = self.0.take().filter(|(of, _)| of == query);
+        seeded!("cursor-described-again-for-its-nullability", None, kept).map(|(_, said)| said)
+    }
+}
+
 /// The primary key of `relation` for a record of the run, or `None` when the table has none, the engine does not say, or the read failed (the failure is logged).
 pub fn primary_key_of(
     catalog: &mut dyn Catalog,
@@ -179,6 +202,24 @@ mod tests {
         assert_eq!(
             primary_key_of(&mut failing, "e", TableName::written("t")),
             None
+        );
+    }
+
+    /// A description answers one more question, and only about its own statement.
+    #[test]
+    fn a_kept_description_answers_the_next_question_about_its_statement_once() {
+        let mut last = LastDescribed::default();
+        assert_eq!(last.take("a"), None, "nothing was described");
+        last.keep("a", 1);
+        last.keep("b", 2);
+        assert_eq!(last.take("b"), Some(2));
+        assert_eq!(last.take("b"), None, "it was asked");
+        last.keep("a", 3);
+        assert_eq!(last.take("b"), None, "another statement");
+        assert_eq!(
+            last.take("a"),
+            None,
+            "a question about another came between"
         );
     }
 

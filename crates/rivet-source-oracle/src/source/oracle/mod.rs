@@ -512,6 +512,8 @@ struct Projection {
     finer: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
+    /// The description of `sql`, when it is the export query as it stands.
+    metas: Option<Vec<Metadata>>,
 }
 
 impl Projection {
@@ -526,6 +528,7 @@ impl Projection {
 
 pub struct OracleSource {
     conn: Connection,
+    described: crate::source::catalog::LastDescribed<(Projection, Vec<Metadata>)>,
 }
 
 /// The described columns finer than a microsecond by name.
@@ -565,6 +568,7 @@ impl OracleSource {
     /// Connect to `oracle://user:pass@host:port/service`, honouring the shared TLS config.
     pub fn connect_with_tls(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         Ok(Self {
+            described: Default::default(),
             conn: connect(url, tls)?,
         })
     }
@@ -635,6 +639,16 @@ impl OracleSource {
         Ok(stmt.out_metadata().to_vec())
     }
 
+    /// `query` re-projected, with the description of the statement rivet fetches for it.
+    fn fetched(&self, query: &str) -> Result<(Projection, Vec<Metadata>)> {
+        let mut projection = self.projected(query)?;
+        let metas = match projection.metas.take() {
+            Some(metas) => metas,
+            None => self.describe(&projection.sql)?,
+        };
+        Ok((projection, metas))
+    }
+
     /// `query` re-projected so every column is one the row decoder reads correctly.
     fn projected(&self, query: &str) -> Result<Projection> {
         let metas = self.describe(query)?;
@@ -678,6 +692,7 @@ impl OracleSource {
             date_columns,
             finer: finer_timestamps(&metas),
             empty_flags,
+            metas: (!rewritten).then_some(metas),
         })
     }
 }
@@ -1135,13 +1150,14 @@ impl Catalog for OracleSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        let projection = self.projected(query)?;
-        let metas = self.describe(&projection.sql)?;
-        arrow_convert::oracle_type_mappings(
+        let (projection, metas) = self.fetched(query)?;
+        let mappings = arrow_convert::oracle_type_mappings(
             described_columns(&metas, projection.native.len())?,
             &projection.native,
             column_overrides,
-        )
+        );
+        self.described.keep(query, (projection, metas));
+        mappings
     }
 
     fn statement_mappings(
@@ -1255,8 +1271,10 @@ impl Catalog for OracleSource {
 impl OracleSource {
     /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
     fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        let projection = self.projected(query)?;
-        let metas = self.describe(&projection.sql)?;
+        let (projection, metas) = match self.described.take(query) {
+            Some(fetched) => fetched,
+            None => self.fetched(query)?,
+        };
         let described = metas
             .iter()
             .take(projection.native.len())
