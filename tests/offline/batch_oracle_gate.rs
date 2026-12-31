@@ -39,16 +39,7 @@ fn batch_files() -> Vec<PathBuf> {
             continue;
         }
         let src = fs::read_to_string(&p).unwrap_or_default();
-        let cdc_shaped = [
-            "mysql_cdc(",
-            "pg_cdc(",
-            "mssql_cdc(",
-            "mongo_cdc(",
-            "mode: cdc",
-        ]
-        .iter()
-        .any(|m| src.contains(m));
-        if !cdc_shaped {
+        if !crate::capture_markers::cdc_shaped(&src) {
             out.push(p);
         }
     }

@@ -1046,7 +1046,12 @@ fn show_runs(config: &str, running_only: bool, last: usize, json: bool) -> Resul
         };
         println!(
             "{:<28} {:<20} {:<11} {:<25} {:<25} {}",
-            r.run_id, r.export_name, r.status, r.started_at, finished, r.prefix
+            crate::redact::one_line(&r.run_id),
+            crate::redact::one_line(&r.export_name),
+            r.status,
+            r.started_at,
+            finished,
+            crate::redact::one_line(&r.prefix)
         );
     }
     if running_only {

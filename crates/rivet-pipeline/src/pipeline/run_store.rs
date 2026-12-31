@@ -71,6 +71,7 @@ impl<'a> RunStore<'a> {
                 Progression::Incremental { last_value } => {
                     if let Err(e) = self.state.progression().record_committed_incremental(
                         &self.plan.export_name,
+                        &self.plan.source.state_key(),
                         &last_value,
                         &self.summary.run_id,
                     ) {
@@ -85,6 +86,7 @@ impl<'a> RunStore<'a> {
                     chunked::record_chunked_commit(
                         self.state,
                         &self.plan.export_name,
+                        &self.plan.source.state_key(),
                         &self.summary.run_id,
                     );
                 }
@@ -238,7 +240,10 @@ mod tests {
             .commit()
             .unwrap();
 
-        let prog = state.progression().get_progression("orders").unwrap();
+        let prog = state
+            .progression()
+            .get_progression("orders", &plan.source.state_key())
+            .unwrap();
         let boundary = prog.committed.expect("committed boundary written");
         assert_eq!(boundary.strategy, "incremental");
         assert_eq!(boundary.cursor.as_deref(), Some("42"));
@@ -273,7 +278,10 @@ mod tests {
             .commit()
             .unwrap();
 
-        let prog = state.progression().get_progression("orders").unwrap();
+        let prog = state
+            .progression()
+            .get_progression("orders", &plan.source.state_key())
+            .unwrap();
         let boundary = prog.committed.expect("committed boundary written");
         assert_eq!(boundary.strategy, "chunked");
         assert_eq!(
@@ -307,7 +315,10 @@ mod tests {
                 .as_deref(),
             Some("99")
         );
-        let prog = state.progression().get_progression("orders").unwrap();
+        let prog = state
+            .progression()
+            .get_progression("orders", &plan.source.state_key())
+            .unwrap();
         let boundary = prog.committed.expect("committed boundary written");
         assert_eq!(boundary.cursor.as_deref(), Some("99"));
     }
@@ -332,7 +343,10 @@ mod tests {
             .commit()
             .unwrap();
 
-        let prog = state.progression().get_progression("orders").unwrap();
+        let prog = state
+            .progression()
+            .get_progression("orders", &plan.source.state_key())
+            .unwrap();
         assert!(
             prog.committed.is_none(),
             "empty chunk_task → no committed boundary"
