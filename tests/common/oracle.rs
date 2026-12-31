@@ -253,3 +253,13 @@ impl Drop for OracleLogonUser {
         });
     }
 }
+
+/// Run several statements in ONE transaction on one connection.
+pub fn ora_tx(stmts: &[String]) {
+    let conn = ora_conn();
+    for s in stmts {
+        conn.execute(s, &[])
+            .unwrap_or_else(|e| panic!("{s}: {e:?}"));
+    }
+    conn.commit().unwrap();
+}

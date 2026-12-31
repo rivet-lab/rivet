@@ -607,14 +607,14 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::manifest::{
         ExtractionMetadata, ManifestDestination, ManifestPart, ManifestSource, PartStatus,
     };
 
     /// A minimal `Success` manifest with one committed part of `rows` rows and, optionally, a probed `source_row_count`.
-    fn manifest(run: &str, rows: i64, source: Option<i64>) -> RunManifest {
+    pub(crate) fn manifest(run: &str, rows: i64, source: Option<i64>) -> RunManifest {
         RunManifest {
             split_window: None,
             checksum_render: None,

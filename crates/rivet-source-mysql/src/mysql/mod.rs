@@ -131,7 +131,7 @@ impl MysqlSource {
         warn_proxy_kind(proxy_kind);
         Self {
             pool,
-            at: dial::address(url),
+            at: crate::source::silence::address(url),
             proxy_kind,
             described: Default::default(),
             session: std::sync::Arc::new(SessionPlan {

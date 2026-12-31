@@ -116,6 +116,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("snowflake_rest", "the Snowflake REST client"),
     ("snowflake", "the Snowflake target"),
     ("clickhouse", "the ClickHouse target"),
+    ("iceberg", "the Iceberg target"),
     (
         "targets",
         "the target assembly: the one place a `load:` target becomes its warehouse and loader",

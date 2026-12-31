@@ -146,6 +146,7 @@ labelled_enum! {
         Bigquery => "bigquery",
         Snowflake => "snowflake",
         Clickhouse => "clickhouse",
+        Iceberg => "iceberg",
     }
 }
 
@@ -156,6 +157,7 @@ impl WarehouseKind {
             LoadTarget::Bigquery { .. } => WarehouseKind::Bigquery,
             LoadTarget::Snowflake { .. } => WarehouseKind::Snowflake,
             LoadTarget::Clickhouse { .. } => WarehouseKind::Clickhouse,
+            LoadTarget::Iceberg => WarehouseKind::Iceberg,
         }
     }
 }
@@ -193,17 +195,6 @@ pub enum Coverage {
     Absent(&'static str),
 }
 
-/// The stand's answer for a source engine; a new variant fails to compile until it is answered.
-pub fn engine_coverage(engine: SourceType) -> Coverage {
-    match engine {
-        SourceType::Postgres
-        | SourceType::Mysql
-        | SourceType::Mssql
-        | SourceType::Oracle
-        | SourceType::Mongo => Coverage::Stand,
-    }
-}
-
 /// The stand's answer for a destination type; a new variant fails to compile until it is answered.
 pub fn destination_coverage(destination: DestinationType) -> Coverage {
     match destination {
@@ -217,6 +208,7 @@ pub fn destination_coverage(destination: DestinationType) -> Coverage {
 pub fn warehouse_coverage(warehouse: WarehouseKind) -> Coverage {
     match warehouse {
         WarehouseKind::Clickhouse => Coverage::Stand,
+        WarehouseKind::Iceberg => Coverage::Absent("files at the destination, no service"),
         WarehouseKind::Bigquery => {
             Coverage::Absent("cloud only; graded offline through bq_rest::stand")
         }

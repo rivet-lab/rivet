@@ -588,11 +588,12 @@ pub fn ledger_load_statuses(cfg: &std::path::Path, target_table: &str) -> Vec<St
     StateDb::next_to_config(cfg).load_statuses(target_table)
 }
 
-/// `(status, rows_loaded)` of every load whose target table is `table` (bare or qualified, any case), oldest first, from the backend the run used.
+/// `(status, rows_loaded)` of every load whose target table is `table` (bare or qualified, any case; a table at an address by the name it is loaded under), oldest first, from the backend the run used.
 pub fn ledger_loads(cfg: &std::path::Path, table: &str) -> Vec<(String, i64)> {
     StateDb::next_to_config(cfg)
         .rows(
-            "SELECT target_table, status, rows_loaded FROM load_run ORDER BY finished_at",
+            "SELECT CASE WHEN target_table LIKE '%://%' THEN export_name ELSE target_table END, \
+             status, rows_loaded FROM load_run ORDER BY finished_at",
             &[],
         )
         .iter()

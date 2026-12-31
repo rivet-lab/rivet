@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::common::need::*;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
+use rivet::config::SourceType;
 
 const SECRET: &str = "SECRET-";
 
@@ -162,9 +163,8 @@ fn changes(parts: &[arrow::record_batch::RecordBatch]) -> Vec<(String, i64, Stri
     out.into_iter().map(|(_, c)| c).collect()
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
+/// No value the login may not read is in a delivered change, a baseline file or the log of a run.
+pub(crate) fn a_stream_hides_what_the_login_may_not_read() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let table = unique_name("cg");
     let _table = MysqlCdcTable(table.clone());
@@ -3546,3 +3546,65 @@ pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
         });
     }
 }
+
+/// A stream under a login that may read some columns delivers no value of the others.
+fn a_stream_under_column_grants_hides_the_rest(kind: SourceType) {
+    match kind {
+        SourceType::Postgres => {
+            crate::live_cdc_column_grants_postgres::a_stream_hides_what_the_login_may_not_read()
+        }
+        SourceType::Mysql => a_stream_hides_what_the_login_may_not_read(),
+        SourceType::Mssql => {
+            crate::live_cdc_column_grants_mssql::a_stream_hides_what_the_login_may_not_read()
+        }
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => {
+            crate::live_cdc_column_grants_oracle::a_stream_hides_what_the_login_may_not_read()
+        }
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => unreachable!("this build has no Oracle source"),
+        SourceType::Mongo => {
+            crate::live_cdc_column_grants_mongo::a_stream_hides_what_the_login_may_not_read()
+        }
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_under_column_grants_hides_the_rest(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_under_column_grants_hides_the_rest(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_under_column_grants_hides_the_rest(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_under_column_grants_hides_the_rest(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_under_column_grants_hides_the_rest(SourceType::Mongo)
+}
+
+// @generated end

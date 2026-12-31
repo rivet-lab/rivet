@@ -136,10 +136,9 @@ impl EngineInterface for MongoEngine {
                 url,
                 cfg.tls.as_ref(),
                 cfg.checkpoint.as_deref(),
-                mongo::DocumentText {
-                    canonical: opts.canonical_json,
-                    verify: opts.verify_json,
-                },
+                opts.mongo
+                    .as_ref()
+                    .map_or_else(mongo::DocumentText::default, mongo::DocumentText::of),
                 cfg.drain,
                 &opts.configured_tables,
                 &opts.keyed_tables,

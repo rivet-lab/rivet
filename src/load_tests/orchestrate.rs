@@ -1603,6 +1603,37 @@ mod load_ledger_tests {
         Cycle::observed(err, &writes, state, &format!("db.{}", plan.table))
     }
 
+    /// Into a target that takes merges a whole-table run makes the table where there is none and is merged into one that is there.
+    #[test]
+    fn a_whole_table_run_is_merged_into_a_table_that_is_there() {
+        use load::plan::{CdcLayout, LoadMode};
+        let mut seen = Vec::new();
+        for kind in [load::ObjectKind::Absent, load::ObjectKind::Table] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = plan_of(&dir, "m", LoadMode::Incremental, CdcLayout::LogAndView);
+            stage_incremental_run(&dir, "r-1", "2026-10-20T00:00:00Z", None);
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("m", kind)
+                .that_merges();
+            let writes = fake.writes();
+            let mut job = cdc_job(&dir, &state, &plan);
+            (job.mode, job.loader) = (LoadMode::Incremental, Box::new(fake));
+            let order = load::cdc::CompactOrder::Cdc(crate::config::SourceType::Postgres);
+            let report = load::merge::load_by_merge(job, &["id".to_string()], &order, false);
+            let rows = report.unwrap().map(|r| r.rows_appended);
+            seen.push((rows, writes.borrow().clone()));
+        }
+        let wrote = |what: &str| (Some(1), vec![format!("merge m {what}")]);
+        assert_eq!(
+            seen,
+            [
+                wrote("whole Some(1) changes 0"),
+                wrote("whole None changes 1")
+            ]
+        );
+    }
+
     /// A base an empty baseline left out is built unless the buffer that held delivered rows is gone too.
     #[test]
     fn a_left_out_base_is_built_unless_its_delivered_buffer_is_gone() {

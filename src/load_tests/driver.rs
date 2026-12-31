@@ -152,6 +152,25 @@ pub(crate) struct FakeLoader {
     server: String,
 }
 
+impl crate::load::merge::MergeControl for FakeLoader {
+    fn is_rivets(&self) -> Result<bool> {
+        Ok(self.held.says_rivets == Some(true))
+    }
+    fn merge(
+        &self,
+        table: &str,
+        change: &crate::load::merge::Merge<'_>,
+    ) -> Result<crate::load::merge::Merged> {
+        let whole = change.whole.as_ref().map(Vec::len);
+        let runs = change.changes.len();
+        self.wrote(format!("merge {table} whole {whole:?} changes {runs}"));
+        Ok(crate::load::merge::Merged {
+            rows: self.rows,
+            hidden: 0,
+        })
+    }
+}
+
 impl renamed::RenameControl for FakeLoader {
     fn tables_with_rows(&self, table: &str) -> Vec<String> {
         vec![format!("{table}__changes"), table.to_string()]
@@ -177,6 +196,8 @@ pub(crate) struct Held {
     counts: RefCell<std::collections::HashMap<String, u64>>,
     overlap: Option<(u64, u64)>,
     prior_changes: bool,
+    /// Whether a table that takes merges says rivet made it; no such table when unset.
+    says_rivets: Option<bool>,
 }
 
 /// What the load asked of the fake.
@@ -215,6 +236,12 @@ impl FakeLoader {
     /// The same warehouse, answering at `server`.
     pub(crate) fn at(mut self, server: &str) -> Self {
         self.server = server.into();
+        self
+    }
+
+    /// A loader of a target that takes merges, whose tables say rivet made them.
+    pub(crate) fn that_merges(mut self) -> Self {
+        self.held.says_rivets = Some(true);
         self
     }
 
@@ -322,6 +349,11 @@ impl ShapeControl for FakeLoader {
 impl TargetLoader for FakeLoader {
     fn shape(&self) -> Option<&dyn ShapeControl> {
         if self.log.shapeless { None } else { Some(self) }
+    }
+
+    fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
+        let table: &dyn crate::load::merge::MergeControl = self;
+        self.held.says_rivets.map(|_| table)
     }
 
     fn renames(&self) -> Option<&dyn renamed::RenameControl> {
@@ -1217,6 +1249,10 @@ fn a_rename_that_loses_rows_is_reported() {
             None
         }
 
+        fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
+            None
+        }
+
         fn renames(&self) -> Option<&dyn renamed::RenameControl> {
             None
         }
@@ -1443,6 +1479,22 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
         .is_err(),
         "a probe that will not answer is not a free name"
     );
+}
+
+/// A table that itself says rivet made it is rivet's whatever the ledger knows, and one that does not say so is refused.
+#[test]
+fn a_table_that_says_rivet_made_it_needs_no_ledger_row() {
+    let table = |says| {
+        let mut held = FakeLoader::default().with_kind("t", ObjectKind::Table);
+        held.held.says_rivets = Some(says);
+        held
+    };
+    for ownership in [Ownership::Foreign, Ownership::Unreadable] {
+        let ask = |says| ensure_target_own(&table(says), "t", true, ownership.clone());
+        ask(true).expect("the table vouches for itself");
+        assert!(ask(false).is_err(), "{ownership:?}");
+    }
+    ensure_target_own(&table(false), "t", true, Ownership::Own).expect("the ledger vouches");
 }
 
 /// The buffer append asks the same question.
