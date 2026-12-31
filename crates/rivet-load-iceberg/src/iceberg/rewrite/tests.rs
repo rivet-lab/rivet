@@ -332,15 +332,15 @@ fn a_value_that_does_not_fit_is_refused() {
 #[test]
 fn a_column_named_as_the_lineage_is_kept() {
     let d = Dir::new();
-    let columns = |ids: Vec<i64>, own: Vec<i64>| -> Vec<(&str, ArrayRef)> {
+    let columns = |ids: Vec<i64>, own: Vec<&str>| -> Vec<(&str, ArrayRef)> {
         vec![
             ("id", Arc::new(Int64Array::from(ids))),
-            ("_row_id", Arc::new(Int64Array::from(own))),
+            ("_row_id", Arc::new(StringArray::from(own))),
         ]
     };
-    let base = d.file("a.parquet", columns(vec![1, 2], vec![100, 200]));
+    let base = d.file("a.parquet", columns(vec![1, 2], vec!["x", "y"]));
     d.load(Some(&[base]), &[], 2);
-    d.load(None, &[d.file("b.parquet", columns(vec![2], vec![300]))], 1);
+    d.load(None, &[d.file("b.parquet", columns(vec![2], vec!["z"]))], 1);
     d.loader.rewrite().unwrap();
     let held = d.held();
     let written = held.paths().find(|p| p.contains("/data/compact-")).unwrap();
@@ -348,10 +348,7 @@ fn a_column_named_as_the_lineage_is_kept() {
     let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
     assert_eq!(reader.schema().fields().len(), 2);
     let batch = reader.build().unwrap().next().unwrap().unwrap();
-    assert_eq!(
-        batch["_row_id"].as_primitive::<Int64Type>().values(),
-        &[100]
-    );
+    assert_eq!(batch["_row_id"].as_string::<i32>().value(0), "x");
 }
 
 /// A whole-table run is known through later merges, and forgotten once another run has taken the table's place.
