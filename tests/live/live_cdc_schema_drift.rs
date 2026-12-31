@@ -2049,7 +2049,10 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 rows.iter().map(|r| r.get(0)).collect()
             };
             let per_row = |t: &str, name: &str| {
-                format!("ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()")
+                format!(
+                    "BEGIN; UPDATE {t} SET v = v + 1 WHERE id = 1; COMMIT; \
+                     ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()"
+                )
             };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
             let on = |slot: fn(CdcScenario) -> CdcScenario| {
@@ -2244,7 +2247,7 @@ fn the_neighbour_reads_on(mut scn: CdcScenario, exec: &dyn Fn(&str), made: &[&st
     assert_eq!(cells, want, "after `{after}`");
 }
 
-/// The CDC row `cdc_neighbour_of_a_retyped_column` on the source `kind`.
+/// The CDC row `cdc_neighbour_of_a_retyped_column` on the source `kind`. Fix cell of #2151 (postgres).
 fn a_neighbour_of_a_retyped_column_reads_on(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v INT";
     needs_stream::<()>(kind);

@@ -277,6 +277,12 @@ pub(crate) fn unmanifested_verdict(
     })
 }
 
+/// Whether nothing at all lies at `dest`.
+pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
+    let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
+    Ok(listing.is_empty())
+}
+
 /// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
     let pages = state

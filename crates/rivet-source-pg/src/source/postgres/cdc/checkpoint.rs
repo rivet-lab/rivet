@@ -489,6 +489,7 @@ mod tests {
             checkpoint: Some(file),
             position: Some(&position),
             prior: Default::default(),
+            anew: false,
             export_args: None,
         });
         assert_eq!(anchored.checkpoint, Some(file));

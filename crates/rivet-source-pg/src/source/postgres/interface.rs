@@ -102,7 +102,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
-        drop(cdc::PgChangeStream::open(
+        let mut stream = cdc::PgChangeStream::open(
             anchor.source.url,
             slot_of(anchor),
             anchor.prior,
@@ -113,7 +113,14 @@ impl EngineInterface for PostgresEngine {
             None,
             Confirmed::from(anchor),
             None,
-        )?);
+        )?;
+        if seeded!(
+            "pg-changes-before-the-baseline-replayed",
+            false,
+            anchor.anew
+        ) {
+            cdc::window::skip_to_now(&mut stream, anchor.position)?;
+        }
         Ok(())
     }
 
