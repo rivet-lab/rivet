@@ -21,7 +21,8 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 180 -> 178 (2026-12-29): MongoDB left the hand lists of the runner that is gone.
 // 178 -> 176 (2026-12-31): both CDC gates read the CDC constructors from the rig.
 // 176 -> 92 (2026-12-31): outside the gate the tools and tests take their engines from the product or the stand registry; a code location (`file.rs::fn`) and a test oracle (`duckdb_oracle`) no longer count as an engine.
-const ENGINE_LIST_CEILING: u64 = 92; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 92 -> 88 (2026-12-31): ADR-0043 H9, the two live files on a `json` override take their engines from the harness and keep one case list per engine.
+const ENGINE_LIST_CEILING: u64 = 88; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 // 14 -> 13 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
