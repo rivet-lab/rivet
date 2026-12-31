@@ -22,10 +22,10 @@ pub(super) fn history_sql(capture_instance: &str, from: Option<&str>) -> String 
     format!(
         "SELECT CONVERT(varchar(24), h.ddl_lsn, 1), h.ddl_command \
            FROM cdc.ddl_history h JOIN cdc.change_tables ct ON ct.object_id = h.object_id \
-          WHERE ct.capture_instance = '{ci}' AND h.ddl_lsn > {from} \
+          WHERE ct.capture_instance = {ci} AND h.ddl_lsn > {from} \
             AND h.ddl_command COLLATE Latin1_General_CI_AS LIKE N'%switch%' \
           ORDER BY h.ddl_lsn",
-        ci = capture_instance.replace('\'', "''"),
+        ci = crate::mssql::instance_catalog::literal(capture_instance),
     )
 }
 

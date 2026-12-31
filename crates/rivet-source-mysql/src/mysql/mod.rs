@@ -1115,19 +1115,13 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
-        let schema = schema.map_or("DATABASE()".to_string(), |s| {
-            format!("'{}'", s.replace('\'', "''"))
-        });
-        let sql = format!(
-            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
-             AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
-            name.replace('\'', "''")
-        );
+        let sql = "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
+             AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-            guard.conn().query(sql).my()
+            guard.conn().exec(sql, (schema, name)).my()
         })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }

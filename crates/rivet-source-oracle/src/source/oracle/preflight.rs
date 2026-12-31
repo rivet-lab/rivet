@@ -82,9 +82,10 @@ fn facts_oracle(
         return Err(fail);
     }
 
+    let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Oracle, base_query);
     let base_table_owned = strip_select_star_from(base_query)
         .map(std::borrow::Cow::Borrowed)
-        .or_else(|| table_from_simple_query(base_query));
+        .or_else(|| table_from_simple_query(&read));
     let base_table = base_table_owned.as_deref();
     let whole_table = strip_select_star_from(base_query);
     let unfiltered_table = whole_table_relation(base_table, base_query);

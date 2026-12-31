@@ -79,6 +79,9 @@ pub fn sql_query_text(data: &[u8]) {
     };
     let _ = crate::sql::strip_select_star_from(query);
     drop(crate::sql::row_set(query));
+    for engine in crate::sql::dialect::SqlEngine::ALL {
+        drop(crate::sql::shared_text(engine, query));
+    }
     drop(crate::sql::outer_from_relation(query));
     drop(crate::sql::single_relation(query, true));
     drop(crate::sql::single_relation(query, false));
