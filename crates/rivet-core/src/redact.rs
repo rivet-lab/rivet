@@ -806,7 +806,7 @@ mod tests {
     #[test]
     fn one_line_escapes_every_break_and_keeps_the_rest() {
         assert_eq!(one_line("a\nb\tc\rd\u{1b}"), r"a\nb\tc\u{0d}d\u{1b}");
-        assert_eq!(one_line("заказы ✓"), "заказы ✓");
+        assert_eq!(one_line("größe ✓"), "größe ✓");
     }
 
     #[test]
