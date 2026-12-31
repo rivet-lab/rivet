@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -4119,7 +4119,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-config"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "base64 0.23.1",
@@ -4146,7 +4146,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-core"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "aho-corasick",
  "arrow",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-delivery"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "bytes",
@@ -4214,18 +4214,18 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-env"
-version = "0.34.0"
+version = "0.35.0"
 
 [[package]]
 name = "rivet-cli-error"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "rivet-cli-load"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "bytes",
@@ -4246,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-load-bigquery"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "chrono",
  "log",
@@ -4263,7 +4263,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-load-clickhouse"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "base64 0.23.1",
@@ -4283,7 +4283,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-load-snowflake"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "base64 0.23.1",
  "jsonwebtoken",
@@ -4303,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-pipeline"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -4340,7 +4340,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-plan"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "chrono",
@@ -4363,7 +4363,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-source"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -4387,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-source-mongo"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "futures-util",
@@ -4405,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-source-mssql"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "bigdecimal",
@@ -4426,7 +4426,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-source-mysql"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "bigdecimal",
@@ -4448,7 +4448,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-source-oracle"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "chrono",
@@ -4466,7 +4466,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-source-pg"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "bigdecimal",
@@ -4491,7 +4491,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cli-state"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "arrow",
  "chrono",

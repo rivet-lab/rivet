@@ -990,6 +990,14 @@ exports:
 
 
 # ── CDC fixtures ───────────────────────────────────────────────────────────────
+def _name_columns_in_binlog(work: Path) -> None:
+    """Set binlog_row_metadata to FULL and keep the value found for the teardown."""
+    was = mysql("-N", "-B", root=True, sql="SELECT @@GLOBAL.binlog_row_metadata;")
+    was.check("read binlog_row_metadata")
+    shell.atomic_write(work / "binlog_row_metadata.was", was.stdout.strip())
+    mysql(root=True, sql="SET GLOBAL binlog_row_metadata = 'FULL';").check("name the columns in row events")
+
+
 def fixture_cdc(work: Path) -> None:
     """Pin a checkpoint at the CURRENT binlog position, then make a small,
     deterministic backlog after it.
@@ -999,14 +1007,11 @@ def fixture_cdc(work: Path) -> None:
     exactly three rows and exits inside the recording window. Without the
     anchor, rivet would tail from "now" and the GIF would record nothing.
     """
-    was = mysql("-N", "-B", root=True, sql="SELECT @@GLOBAL.binlog_row_metadata;")
-    was.check("read binlog_row_metadata")
-    shell.atomic_write(work / "binlog_row_metadata.was", was.stdout.strip())
+    _name_columns_in_binlog(work)
     mysql(root=True, sql="""
         GRANT REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'rivet'@'%';
-        SET GLOBAL binlog_row_metadata = 'FULL';
         FLUSH PRIVILEGES;
-    """).check("grant the binlog privileges and name the columns in row events")
+    """).check("grant the binlog privileges")
 
     # Read the position AS THE TAPE'S USER, so a grant that did not take effect
     # surfaces here rather than as ERROR 1227 halfway through the recording.
@@ -1029,7 +1034,7 @@ def fixture_cdc(work: Path) -> None:
 
     mysql(sql="""
         UPDATE content_items SET view_count = view_count + 1 WHERE id = 1;
-        UPDATE content_items SET status = 'published'        WHERE id = 2;
+        UPDATE content_items SET status = IF(status = 'published', 'draft', 'published') WHERE id = 2;
         UPDATE content_items SET view_count = view_count + 1 WHERE id = 3;
     """).check("seed the CDC backlog (3 UPDATEs)")
 
@@ -1045,6 +1050,7 @@ def fixture_cdc_teardown(work: Path) -> None:
 def fixture_error_cdc_access(work: Path) -> None:
     # A SELECT-only user with no REPLICATION grant, so the tape can show the
     # actionable permission error. Root does the user management — rivet cannot.
+    _name_columns_in_binlog(work)
     mysql(root=True, sql="""
         CREATE USER IF NOT EXISTS 'rivet_noperm'@'%' IDENTIFIED BY 'x';
         GRANT SELECT ON rivet.* TO 'rivet_noperm'@'%';
@@ -1053,6 +1059,7 @@ def fixture_error_cdc_access(work: Path) -> None:
 
 
 def fixture_error_cdc_access_teardown(work: Path) -> None:
+    fixture_cdc_teardown(work)
     dropped = mysql(root=True, sql="DROP USER IF EXISTS 'rivet_noperm'@'%';")
     if not dropped.ok:
         warn("error-cdc-access teardown: DROP USER returned non-zero (tolerated)")
@@ -1075,13 +1082,13 @@ exports:
     query: "SELECT id, title, status, view_count FROM content_items LIMIT 50000"
     mode: full
     format: parquet
-    destination: {type: local, path: ./output}
+    destination: {type: local, path: ./output/content_items/snapshot}
   - name: content_items_cdc
     table: content_items
     mode: cdc
     format: parquet
     cdc: {checkpoint: ./cdc.ckpt, until_current: true}
-    destination: {type: local, path: ./output}
+    destination: {type: local, path: ./output/content_items/cdc}
 """,
     )
 
@@ -1115,7 +1122,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("error-config-typo", fixture_error_config_typo, _noop),
     Scenario("error-connection", fixture_error_connection, _noop),
     Scenario("cdc", fixture_cdc, fixture_cdc_teardown, alone=True),
-    Scenario("error-cdc-access", fixture_error_cdc_access, fixture_error_cdc_access_teardown),
+    Scenario("error-cdc-access", fixture_error_cdc_access, fixture_error_cdc_access_teardown, alone=True),
     Scenario("cdc-parallel", fixture_cdc_parallel, fixture_cdc_teardown, alone=True),
     # Opt-in: extra infrastructure the default run must not require.
     Scenario("pool-detect", fixture_pool_detect, _noop, opt_in=True,

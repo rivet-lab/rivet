@@ -1,1 +1,0 @@
-- **Windows is not a supported platform; the docs no longer suggest installing on it.** Pre-built binaries are published for macOS and Linux only; nothing in rivet changes. **What to do:** nothing.

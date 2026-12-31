@@ -89,6 +89,24 @@ older release wrote has none, and such a part stays declared without a checksum.
 the two columns. The copy it leaves behind restores v40, and the previous release refuses a v41 state until
 that copy is put back ("Rolling back an upgrade").
 
+## The server a run was loaded into (v42)
+
+`load_run.target_server` and `loaded_source_run.target_server` name the server a run was loaded into: the
+lowercase host and port of `load.url` for ClickHouse, the account for Snowflake, and nothing for BigQuery,
+whose table name already holds the project. A run loaded into one server no longer counts as loaded into
+another. The v42 migration keeps every row and leaves its server empty, and an empty server counts as the
+one the next load writes to. `rivet state loads` shows the server, and `rivet state move-target` records
+that a server has a new address. The copy the migration leaves behind restores v41, and the previous release
+refuses a v42 state until that copy is put back ("Rolling back an upgrade").
+
+## The slot position rivet confirmed (v43)
+
+`cdc_slot_position` holds, per export and stream, the last position of a PostgreSQL CDC slot that rivet
+confirmed. A stream without a `checkpoint:` whose slot stands past that position is refused with
+`RIVET_SOURCE_CDC_LOG_GAP`: another reader took the changes between. `rivet state reset` for the export
+accepts the loss. The v43 migration only adds the table, empty. The copy it leaves behind restores v42, and
+the previous release refuses a v43 state until that copy is put back ("Rolling back an upgrade").
+
 ## An upgrade beside a live run of the older release
 
 A migration changes the schema under every process that has the state open, and the older release

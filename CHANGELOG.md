@@ -2,9 +2,469 @@
 
 ## Unreleased
 
-- **An Oracle CDC run asks the source's dictionary for less.** Builds after 0.34.0 list, up to three times per run, which rights to mine the redo log the login holds, and that list reads more of the dictionary than all the other questions of an idle run. **Now** the server is asked to compile a block that names what the capture mines with, which it does only for a login that holds every right; the rights are listed only when one is missing, to name it. The read of a table's keys also starts from the table instead of from all constraints of the database. The same logins are refused, with the same message.
+## 0.35.0 — 2026-12-31
 
-- **A PostgreSQL CDC run over many tables asks the source's catalog for less.** Builds after 0.34.0 looked each captured table's name up in the catalog six times per run (0.34.0: once), and two checks read the list of all tables of the database once per connection, so a run over 20 tables read about 1.7 times the catalog rows 0.34.0 read, and more still in a database with many other tables. **Now** each of the run's looks at the catalog resolves all its names in one statement, and those checks read the captured tables only. The same tables are captured or refused, with one exception: a schema named like `pgatemp1` is no longer taken for a temporary one, so its tables can be captured.
+rivet 0.35.0 loads into ClickHouse as a supported target, streams Oracle CDC into ClickHouse and BigQuery, reads new
+PostgreSQL slots through `pgoutput`, and takes far fewer connections, requests and megabytes for the same work. Most of
+the other entries fix runs that exited 0 with data missing, doubled or wrong. Each entry says what to do.
+
+### Before you upgrade
+
+- **The way back needs the copy of the state.** The first command of this release moves the state database from v39 to
+  v43, and 0.34.0 refuses it afterwards. rivet writes a copy first (`.rivet_state.db.v39.<UTC>.bak`, or the PostgreSQL
+  schema `rivet_state_backup_v39`). The steps back are in
+  [docs/reference/state.md](https://github.com/rivet-lab/rivet/blob/main/docs/reference/state.md#rolling-back-an-upgrade). End every run of the older release first,
+  and do not change the source login, host name or export name in the same step as the upgrade.
+- **A PostgreSQL CDC slot that this release creates cannot be read by 0.34.0.** On PostgreSQL 14 and newer it uses
+  `pgoutput` and a publication. Slots in use keep their plugin. The CDC account needs `CREATE` on the database and
+  ownership of the tables, or the publication made once by their owner.
+- **Two PostgreSQL CDC configs must not share one slot.** A stream whose slot another reader moved is now refused (exit 5),
+  also without a `checkpoint:`. Give each config its own `slot:`. Machines that take turns on one slot need one state
+  database.
+- **CDC logins should get one more grant.** MySQL: `PROCESS`, and Oracle: `SELECT` on `sys.ecol$`; without it the stream
+  stops when a column is added with a default. Oracle: `SELECT` on `v_$pdb_incarnation`; without it every run warns that
+  it cannot see a rewound database. SQL Server, for a table with computed columns and a login that is not `db_owner`:
+  `VIEW DEFINITION` on the table; without it the stream stops.
+- **CDC on MySQL, PostgreSQL, SQL Server and Oracle puts large transactions on disk.** Leave room beside the checkpoint for up
+  to two copies of the largest one, or set `RIVET_CDC_SPILL_DIR`; `RIVET_CDC_SPILL_DIR=0` keeps the old limits.
+- **A scheduled `rivet check` or `rivet doctor` can turn red over an export that `rivet run` or `rivet load` refused
+  anyway.** Both now ask what the run asks, stored progress and warehouse settings included.
+- **More runs stop with exit 5 where they went on over a changed source:** a table that was renamed, replaced, dropped and
+  created again, emptied and filled again or had a partition switched, a renamed export, a lost state database, a missing
+  warehouse table, a change stream whose table got another PRIMARY KEY. The message names the command that goes on, most often `rivet state accept`.
+- **Some exit codes changed.** A source host that does not resolve, and a connection cut in the middle of a read, exit 2
+  (retry). The entries under "Errors, exit codes and retries" list the rest.
+- **Configs that need an edit:** `parallel` above 64 is refused. `--resume` over a `mode: chunked` export without
+  `chunk_checkpoint: true` is refused. Tuning profiles still run and warn what to write instead.
+- **A BigQuery table with row access policies** needs `roles/bigquery.dataOwner` for the loading account and a policy with
+  `FILTER USING (TRUE)`, or a full load is refused.
+- **Building from source needs Rust 1.95.**
+
+### Known issue
+
+- **`rivet load` into Snowflake can lose the rows of a table whose name differs from another one only by letter case.**
+  Snowflake keeps an unquoted name in upper case, so `Orders` and `ORDERS` of one config are one table there.
+  `rivet check` passes, and `rivet load` can exit 0 with the rows of one of them missing. 0.36 fixes it. Until then, give
+  one of the two exports another `name:` (its warehouse table takes that name) and a `prefix:` of its own, if it is read
+  by `query:`; otherwise put one of them in a config of its own whose `load:` block names another schema. Then run and
+  load both again.
+
+### New
+
+- **An S3-compatible store inside a company could not be used by its DNS name.** Up to 0.34.0 a destination
+  `endpoint:` with credentials was accepted only on this machine (`localhost`, `127.0.0.1`), and every other
+  host was refused when the config was read. **Now** `destination.allow_remote_endpoint: true` allows the host
+  the config names; `destination.ca_file:` trusts the private CA that signed its certificate; and an `http://`
+  address on another host also needs `destination.allow_plaintext: true`. The same settings work for GCS and
+  Azure. Without them nothing changes: such a config is still refused. **What to do:** nothing, or add
+  `allow_remote_endpoint: true` beside the `endpoint:` of your own store.
+  When such a store does not answer, `rivet doctor` now names the `endpoint:` of the config; for GCS and Azure
+  it used to name the host of Google or Microsoft. When the host name of a store does not resolve, `doctor`,
+  `check` and the first warning of `run` say `cannot resolve host` and name the setting to correct; it used
+  to be a word at the end of a long line, and `doctor` did not say it. Retries and exit codes stay.
+
+- **MongoDB `parallel: N` could not continue a run.** `source.mongo.resume: true` with `parallel: N` was
+  refused by the config check, so an export that continues past its last `_id` read on one connection, and a
+  parallel export that was interrupted read the whole collection again. **Now** the two work together: a run
+  splits only the new documents over the workers, records every finished range, and after a crash the next run
+  adopts the finished ranges and reads the rest, each document once. A plain `parallel: N` export also records
+  how far it read, as `parallel: 1` already did, so `resume: true` added later continues instead of reading
+  the collection again. **What to do:** nothing; to use it, set both. A run interrupted at `parallel: 1` is
+  finished at `parallel: 1` before `parallel` goes up (`RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED`).
+- **A MongoDB run opens one driver client.** Each worker opened its own client with its own pool and monitoring
+  connections: `parallel: 4` made 21 connections. **Now** one process shares one client per connection URL, and
+  a run opens `parallel` connections and two more: 6. `maxPoolSize` in the URL therefore caps the whole process
+  and no longer each worker; without it the driver's cap of 10 is not applied. **What to do:** if the URL sets
+  `maxPoolSize` below `parallel`, raise it, or the workers wait for each other.
+- **Behaviour change: parts of a parallel MongoDB run are named as on the SQL engines.** The name is
+  `<export>_<run id stamp>_pk_w<range>_<page>.<fmt>`; it was
+  `<export>_<ms-timestamp>_<pid>_<nonce>_w<worker>_keyset<page>.<fmt>`. **What to do:** nothing unless a script
+  matches the old names; read the parts `manifest.json` lists.
+
+- **Batch exports of Oracle and MongoDB had no check of the built values against the source.** PostgreSQL,
+  MySQL and SQL Server compare every batch with a second read of the source cells before it is written; on
+  Oracle and MongoDB a value changed while the batch was built would have been delivered at exit 0, and
+  `run --validate`, `--reconcile` and `validate --depth full` would not have seen it. No such change is known
+  to have happened. **Now** Oracle reads every cell a second time, by code of its own, and MongoDB compares
+  the texts with the built columns; a difference stops the run with `RIVET_INTERNAL_VALUE_CONVERTER`, exit 6.
+  A nanosecond `timestamp_ns` column is still outside the check, as on the other engines. An Oracle batch
+  export takes longer for it, 4.1 s instead of 3.2 s for a million rows of a local server; MongoDB takes
+  the same time as before. **What to do:** nothing.
+- **New `source.mongo.verify_json`, off by default, reads every MongoDB document back from its JSON text.**
+  The always-on check starts from the finished text; with `verify_json: true` rivet also reads each text
+  back and compares it with the document, in batch and in `mode: cdc`, and stops the run on a difference,
+  naming the `_id` and the field. A million small documents of a local server take 11.8 s
+  instead of 6.6 s with it. **What to do:** set it where the time is worth the check.
+
+- **A row inserted into `<table>__changes` to correct an incremental load could stay hidden.** The
+  view and `rivet compact` pick the greatest cursor per key, so a corrected row with the same or an
+  older `cursor_column` value lost to the wrong one. **Now** such a row can carry `__pos` (the cursor
+  value it replaces, as text) and `__seq` (1 or more, above every `__seq` the log holds): it wins
+  over every version up to that cursor. The next load with a greater cursor wins over it, and so does
+  a whole table read again. **What to do:** nothing; an existing view takes the
+  new order at its next load.
+
+- **`rivet load` into ClickHouse is GA.** It was a preview since 0.30.0. It is checked on ClickHouse 24.8, 25.8, 26.3,
+  26.8 and 26.10, on one server and on two replicas: every documented column type from every source, and the full,
+  incremental and CDC loads. The ClickHouse Cloud service is not tested. **What to do:** nothing.
+
+- **An Oracle CDC stream loads into ClickHouse and BigQuery.** `rivet load` refused every `mode: cdc` Oracle
+  export under a `load:` block, and `rivet init` wrote none. **Now** the snapshot and the changes
+  load into `<table>__changes`, ordered by commit SCN and the change's order within it, behind the
+  `<table>` view, and `rivet init --mode cdc` writes the block when a ClickHouse or BigQuery target is named.
+  In BigQuery the default is a base table and a buffer that `rivet compact` merges, as for the other
+  engines. Snowflake still refuses with `RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED`; the message now
+  names the warehouse. **What to do:** to load a stream, add a ClickHouse or BigQuery `load:` block; the table
+  lands as `<SCHEMA>_<TABLE>` with upper-case columns, so an explicit `pk:` is `[ID]`, not `[id]`.
+
+### Change data capture
+
+- **Two PostgreSQL CDC configs on one slot could each lose changes, exit 0.** A slot gives every change
+  to one reader. With a `checkpoint:` the stream whose changes the other had taken was refused; without
+  one nothing was compared, in every release with PostgreSQL CDC. `rivet init --mode cdc` for a whole
+  schema wrote such configs: run in two directories, or to stdout, it gave both the same slot and no
+  `checkpoint:`. **Now** rivet also records the last position it confirmed in the state database, and a
+  stream whose slot stands past it is refused with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) by `run`, `check`
+  and `doctor`. `rivet init` writes `checkpoint:` for a whole-schema stream too. **What to do:** give each
+  config its own `slot:`, and re-baseline a refused stream. If you moved the slot by hand, or accept the
+  loss, run `rivet state reset` for the export and it goes on from the slot. Machines that take turns on
+  one slot need one state database (`RIVET_STATE_URL`), or the one that waited is refused. A lost state
+  database cannot tell that changes are missing. The state schema moves to v43, so rivet 0.34.0 and
+  older no longer open the state; the copy the upgrade writes is described in docs/reference/state.md.
+
+- **MySQL and MariaDB CDC described every column again for each changed row.** **Now** it does so
+  once for a table, and 200,000 changes are read in 1.7 s instead of 2.1 s. Values are the same.
+  **What to do:** nothing.
+
+- **CDC on Oracle held every change of a commit SCN, and so every change of a transaction, in memory.** One transaction
+  of 600,000 rows took 970 MB and one of 1,200,000 rows took 1,925 MB. **Now** the first 5,000 rows or 16 MiB stay in
+  memory and more goes to a file under `.rivet-spill` beside the checkpoint, as on MySQL and PostgreSQL: 73 and 75 MB,
+  with the same files and in the same order. A transaction is still one part, and the position moves after the part and
+  its manifest, as before. A large transaction takes about 4% longer. **Behaviour change:** `RIVET_CDC_SPILL_DIR` unset
+  or empty now spills on Oracle, and a directory named there is used (Oracle ignored the variable), so a transaction past
+  `RIVET_CDC_MAX_TX_ROWS` or `RIVET_CDC_MAX_TX_BYTES` is delivered instead of refused; `RIVET_CDC_SPILL_DIR=0` restores
+  the refusal. **What to do:** leave free disk beside the checkpoint for the largest transaction, or point
+  `RIVET_CDC_SPILL_DIR` at a directory with room; if the directory cannot be used, rivet warns and keeps the changes in
+  memory.
+
+- **Oracle CDC asked LogMiner three questions for every column of every change.** On a wide table
+  nearly all of the capture time went there (0.34.0 does this too). **Now** rivet reads the SQL text
+  LogMiner prints for the change, once, and asks column by column only when that text has a shape it
+  does not know. The delivered values are the same. **What to do:** nothing.
+
+- **CDC on SQL Server held every change of a poll, and so every change of a large transaction, in memory, twice.** One
+  transaction of 200,000 changes took 904 MB. **Now** the first 5,000 rows or 16 MiB stay in memory and more goes to a
+  file under `.rivet-spill` beside the checkpoint, as on MySQL and PostgreSQL: one transaction of 600,000 rows takes
+  74 MB and one of 1,200,000 rows 79 MB. A transaction is still one part, and the position moves after the part and its
+  manifest, as before. **Behaviour change:** `RIVET_CDC_SPILL_DIR` unset or empty now spills on SQL Server, so a poll
+  past `RIVET_CDC_MAX_TX_ROWS` or `RIVET_CDC_MAX_TX_BYTES` is delivered instead of refused; `RIVET_CDC_SPILL_DIR=0`
+  restores the refusal. **What to do:** leave free disk beside the checkpoint for the largest transaction, or point
+  `RIVET_CDC_SPILL_DIR` at a directory with room; if the directory cannot be used, rivet warns and keeps the changes in
+  memory.
+
+- **CDC on PostgreSQL held every change of a slot read, and so every change of a transaction, in memory.** One
+  transaction of 600,000 rows took 991 MB through `pgoutput` and 1,859 MB through `test_decoding`, one of 1,200,000 rows
+  took 1,954 MB and was refused through `test_decoding` (`RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE`), and 600,000 small
+  changes took 173 and 280 MB. **Now** the first 5,000 rows or 16 MiB stay in memory and the rest waits in a file under
+  `.rivet-spill` beside the checkpoint, as on MySQL: 82 and 83 MB for 600,000 rows, 89 and 95 MB for 1,200,000, 74 and
+  87 MB for small changes, with the same files. A transaction is still one part, nothing of it reaches the destination
+  before its COMMIT, and the slot moves after the part and its manifest, as before. A large transaction takes about 10%
+  longer through `pgoutput` and about 17% longer through `test_decoding`. **Behaviour change:** `RIVET_CDC_SPILL_DIR`
+  unset or empty now spills on PostgreSQL (it used to mean off), so a transaction past `RIVET_CDC_MAX_TX_ROWS` or
+  `RIVET_CDC_MAX_TX_BYTES` is delivered instead of refused; `RIVET_CDC_SPILL_DIR=0` restores the refusal. **What to do:**
+  leave free disk beside the checkpoint for two copies of the largest transaction, or point `RIVET_CDC_SPILL_DIR` at a
+  directory with room; if the directory cannot be used, rivet warns and keeps the changes in memory.
+
+- **PostgreSQL CDC asked the server's catalog about every captured table on its own.** A run read the
+  column types, the column marks and the primary key of each table with separate questions, most of
+  them in two round trips, so a run of many tables over a slow link spent most of its time waiting.
+  **Now** one question answers for all captured tables, and a question is one round trip: a quiet run
+  of 20 tables sends 48 statements instead of 278, and over a link of 40 ms it takes 2.7 s instead of
+  18.5 s. What is delivered is unchanged. **What to do:** nothing.
+
+- **MongoDB CDC over a collection that does not exist, a misspelled `table:` for one, ended with exit 0 and 0 rows on
+  every run, and `rivet check` and `rivet doctor` said good; at most the run logged a warning.** **Now** `run`, `rivet
+  cdc`, `check` and `doctor` end with `RIVET_SOURCE_COLLECTION_NOT_FOUND`, exit 1. **What to do:** correct the name. If
+  the stream starts before the application's first write, create the collection first: `db.createCollection("orders")`.
+
+- **A CDC stream carries a renamed column on PostgreSQL, MySQL and Oracle, and stops where a column was replaced or rewritten (behaviour
+  change).** The log has no change of a row for `RENAME COLUMN`, for `DROP COLUMN` and `ADD COLUMN` of one name, or for
+  a type change that alters values (`ALTER COLUMN ... TYPE ... USING`, `MODIFY` to fewer fraction digits). The stream went on, exit 0: after a rename every row not changed since was NULL
+  under the new name, after the other two it kept the old values. **Now** the manifest names a rename in
+  `renamed_columns` and `rivet load` renames the ClickHouse or BigQuery column (with a load into Snowflake the run
+  stops). A replaced column, and a rewrite the type in the warehouse would hide, stop `run`, `check` and `doctor` with
+  `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5). **What to do:** re-baseline the stream, or run `rivet state accept -c
+  <config> --export <name>` when what the delivered rows hold is right. A rename read before the upgrade is not
+  noticed: re-baseline the stream. MySQL and Oracle number no column, so there the run reads the `ALTER TABLE`
+  statements of the log when the table was altered since the last run.
+- **SQL Server CDC stops at a captured column dropped and added again under its name.** The capture instance kept
+  the dropped column, so no later value arrived, exit 0. **Now** the run stops with `RIVET_SOURCE_CDC_PREREQUISITE`
+  (exit 1): enable a new capture instance, point `cdc.capture_instance` at it and re-baseline.
+- **`rivet load` no longer advises `MODIFY COLUMN` alone after a type change.** It converts the values the table holds,
+  which is not what the source did after `USING` or a rounded decimal. The refusal now names the re-baseline too.
+
+- **A column added with a default reaches the rows that were there before (behaviour change).** `ALTER TABLE ...
+  ADD COLUMN x int DEFAULT 7` gives every row a value, and PostgreSQL, MySQL and Oracle log no change for it. A CDC
+  stream went on, exit 0, and every row not changed since stayed NULL in the destination while the source held 7.
+  **Now** the run reads that value from the source's catalog, `rivet load` gives it to the ClickHouse column, and the
+  manifest names it in `filled_columns` for other readers. MySQL needs `GRANT PROCESS`, Oracle `GRANT SELECT ON
+  sys.ecol$` for that read. Where every row has a value of its own (`random()`, identity, `serial`, generated), where the
+  login may not read the value, and for a load into BigQuery or Snowflake, `run`, `check` and `doctor` stop with
+  `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5). A nullable column without a default passes as before; so does
+  MongoDB, and SQL Server already stopped at every added column. **What to do:** give the CDC login the grant above.
+  After a stop, re-baseline the stream, or run `rivet state accept -c <config> --export <name>` to go on with NULL in
+  those rows. A column added this way before the upgrade is not noticed if a run has read it since: re-baseline the
+  stream to fill it.
+
+- **A continuous CDC run over a silent table now ends, and no longer leads to a false log gap (behaviour change).**
+  With `rivet cdc --stream` or `cdc.until_current: false` a MySQL or MongoDB run stayed up over a silent table for
+  ever. Its checkpoint stayed at the last change of the captured tables, and changes below the `rollover` stayed in
+  memory. After a restart, once the server had dropped the older log, the run stopped with
+  `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) although nothing was lost. **Now** the run ends with exit 0 after 60 seconds
+  without a change of its tables, writes what it holds and moves the checkpoint to the end of the log it read.
+  SQL Server, whose unbounded run already ended at the end of the log, moves the checkpoint there too. PostgreSQL
+  was not affected; Oracle has no continuous mode.
+  **What to do:** run a continuous export under a supervisor that restarts it after exit 0 as well.
+
+- **`rivet cdc` named another cause than `rivet run` for a login that may not read the change log.** MySQL without
+  `REPLICATION SLAVE` ended with no code, after it had written a new checkpoint; Oracle without `SELECT_CATALOG_ROLE`
+  ended with `RIVET_SOURCE_QUERY_FAILED`. **Now** both stop with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1), as `check`,
+  `doctor` and `run` do, and write nothing. **What to do:** grant the rights `docs/reference/cdc.md` lists for the
+  engine.
+
+- **SQL Server CDC delivers the values of computed columns.** The server writes NULL for a computed
+  column, persisted or not, into the change table, so every inserted, updated or deleted row carried
+  NULL there at exit 0, and a table keyed by one could not be loaded. **Now** rivet has the server
+  compute the column from the stored columns of the same change. **What to do:** a login that is not
+  `db_owner` needs `GRANT VIEW DEFINITION` on each table with such a column; without it `run`, `check`
+  and `doctor` stop with `RIVET_SOURCE_CDC_PREREQUISITE` and print the statement. A formula the server
+  cannot compute for a stored change (a division by zero) stops the stream the same way. Rows already
+  delivered with NULL stay so until they change again or the stream is re-baselined.
+
+- **A new PostgreSQL CDC stream over a table with a `GENERATED ... STORED` column keeps its values.** On PostgreSQL 18
+  rivet's publication sends such columns. PostgreSQL 14 to 17 cannot send them through `pgoutput`, so a new stream over
+  such a table gets a `test_decoding` slot there, as in 0.34.0. **What to do:** nothing for a slot rivet creates. A
+  `pgoutput` slot made by hand for such a table is refused with `RIVET_SOURCE_CDC_PREREQUISITE`, which names the steps.
+
+- **A MySQL CDC run on a replica with `log_replica_updates = OFF` could deliver nothing and exit 0** when the
+  server did not answer the check that refuses such a replica. In every version through 0.34.0. The same held for the other
+  checks before the binlog is read, where a later check still stopped the run. **Now** a check that got no
+  answer stops the run; a server or an account that cannot answer it at all is treated as before.
+
+- **`rivet check` passed a change stream whose login may not read the change log, and `rivet run` refused it.** Behaviour
+  change. MySQL without `REPLICATION SLAVE` or `REPLICATION CLIENT`, MongoDB without `changeStream`, SQL Server without
+  SELECT on the `cdc` schema or outside the gating role, Oracle without `LOGMINING`, `DBMS_LOGMNR` or one of the `V_$`
+  views. On Oracle even `run` passed while there was nothing to mine, and the first run with a change failed. **Now**
+  `check`, `doctor` and `run` ask for the rights first and stop with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1), which names
+  what is missing. Before, `run` gave no code (MySQL, MongoDB, SQL Server), `RIVET_SOURCE_QUERY_FAILED` (Oracle) or, for
+  a SQL Server login outside the gating role, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) with the advice to re-baseline.
+  **What to do:** grant the rights `docs/reference/cdc.md` lists for the engine.
+
+- **Garbled change data ended a PostgreSQL or Oracle CDC run without a code.** A `pgoutput` message or array that claimed
+  more items than it held made rivet ask for gigabytes of memory and abort; a mined Oracle number or time zone offset
+  far outside what Oracle stores overflowed. A healthy server sends no such data: random bytes found it, not a run. **Now**
+  the run stops with `RIVET_INTERNAL_SOURCE_INVARIANT` or `RIVET_SOURCE_CDC_CELL_UNSUPPORTED`. **What to do:** nothing.
+
+- **A SQL Server CDC run beside an `ALTER TABLE` could deliver a column as NULL and exit 0.** The
+  catalog reads of the open joined the CDC tables with the table's columns, so beside an `ALTER` of
+  the captured table the server could end them as a deadlock victim (error 1205). When that happened
+  to the check that the capture instance holds every column, the check was skipped: an instance that
+  lacked a column delivered it as NULL and the checkpoint moved on. In every version through 0.34.0.
+  **Now** each read takes the locks of one table at a time, a read the server still ends as the victim
+  is run again (its own CDC functions read both tables), and a check the server did not answer stops
+  the run (exit 2, retry) before anything is read; the next run goes on with nothing lost. **What to do:** nothing; a run whose log shows `code=1205` and still succeeded is
+  worth a re-baseline if a column was added to that table.
+- **A deadlock or a lost connection in a CDC run no longer comes with the advice to set CDC up.** The
+  error clears on its own and the exit code already says so (2, retry).
+
+- **Under `columns_from: grants` a CDC run names the columns it leaves out.** A column added to a captured table
+  that the account may not `SELECT` was left out of the output without a word. It is still left out and the run
+  still exits 0, but on PostgreSQL and SQL Server `run`, `check` and `doctor` now warn with the names, and on MySQL
+  a run does once it reads a change of the table (#1855). Oracle has no column grants.
+
+- **Behaviour change: `rivet check`, `rivet doctor` and `rivet plan` ask what a CDC stream has stored, and
+  whether its server can serve it, as `rivet run` does.** The run and the read-only commands each kept their
+  own list of refusals, in their own order. So `check` and `doctor` said a stream was fine while the next run
+  stopped: a checkpoint file another export holds (`RIVET_SOURCE_CDC_CHECKPOINT_SHARED`), a table that comes
+  back over an old baseline (`RIVET_STATE_CDC_TABLE_REJOINED`), a source table dropped and created again, a
+  checkpoint or slot that is gone, a checkpoint of another server (`RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT`), a
+  log that no longer reaches back to the checkpoint (`RIVET_SOURCE_CDC_LOG_GAP`), a server that cannot serve
+  CDC (`RIVET_SOURCE_CDC_PREREQUISITE`), a SQL Server capture instance of another table. And they refused a
+  stream the run goes on with: one whose baseline was taken before its `chunk_column` was changed. **Now**
+  there is one list in one order, `run` cannot start a stream that did not pass it, and all four commands stop
+  with the same code. A refused run is always a failed run in `rivet metrics` and the run report; one refused
+  over its checkpoint or baseline used to leave no row. On PostgreSQL a table dropped and created again stops
+  a stream with a baseline with `RIVET_SOURCE_CDC_TRUNCATED`, as on the other engines; it was
+  `RIVET_SOURCE_CDC_LOG_GAP`. `check` and `doctor` still write nothing, on the server or in the checkpoint; on
+  MySQL and MongoDB they also read the part of the log the next run will read, for the removal of a captured
+  table (at most 256 MB of binlog on MySQL, 60 seconds on MongoDB). What only the changes themselves tell (a
+  value rivet cannot read, a TRUNCATE on PostgreSQL and Oracle) still stops the run alone. **What to do:** a
+  scheduled `check` or `doctor` that was green over such a stream now exits as the run does; follow the remedy
+  it prints.
+
+- **MySQL CDC with `columns_from: grants` no longer stops on an `ALTER` that changes no column.** Behaviour change. Any
+  statement that named a captured table, an added index included, ended the run with `RIVET_SOURCE_CDC_UNDECODABLE`
+  (exit 5), a re-run stopped at the same place, and only a new baseline got past it. **Now** the stream reads past a
+  statement when every part of it is known to leave the columns and the stored values as they were: an index added,
+  renamed, hidden or dropped, `ANALYZE` and `OPTIMIZE TABLE`, table options such as a comment, and a nullable column
+  added without a default. A column renamed, dropped, retyped or added with a default, a change of the primary key and a
+  table swap still stop it. A stream already stopped at such a statement goes on at its next run, without a new baseline.
+
+- **Behaviour change: a CDC value written before its column's type was altered lands as the server converts it.**
+  When a column was altered between a write and the run that read it, the change could be delivered as its log
+  form read by the new type, at exit 0: on PostgreSQL a `uuid` or `bytea` turned into text gave raw bytes and a
+  `timestamptz` lost its offset; on MySQL a `DATE` turned into text gained ` 00:00:00` and a `FLOAT` its long
+  digits; on SQL Server the same happened between the `ALTER` and the capture job's own. **Now** PostgreSQL casts
+  the value itself, MySQL's conversions are reproduced where that is exact, and a SQL Server run waits for the
+  capture job. A value that cannot be had this way stops the run with `RIVET_SOURCE_CDC_CELL_UNSUPPORTED`, or
+  with `RIVET_SOURCE_CDC_PREREQUISITE` when the capture job does not catch up in a minute. **What to do after
+  such a stop:** alter the column back, run until the stream has caught up, alter it again; or start the capture
+  job. Cost: one more catalog read per captured table a run on PostgreSQL, one query at open on MySQL, one per
+  poll that holds changes on SQL Server. Oracle refused such a change before, and MongoDB delivers it as written;
+  neither is changed.
+
+- **CDC held every change of a part, and on MySQL every change of a transaction, in memory until the part was written.** One MySQL transaction of 600,000 rows of about 550 bytes took 1,950 MB, a transaction past 2 GiB of buffer was refused (`RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE`), and small transactions took about 320 MB. **Now** a table's changes go into its open part in portions of 5,000 rows or 16 MiB, on every engine, and the MySQL reader keeps only the first portion of an uncommitted transaction in memory: the rest waits for the COMMIT in a file under `.rivet-spill` beside the checkpoint (600,000 rows now take 88 MB, 1,200,000 rows 94 MB, small transactions 80 MB). A transaction is still one part, nothing of it reaches the destination before its COMMIT, and the position moves after the part and its manifest, as before. **Behaviour change on MySQL:** `RIVET_CDC_SPILL_DIR` unset or empty now spills (it used to mean off), so a transaction past `RIVET_CDC_MAX_TX_ROWS` or `RIVET_CDC_MAX_TX_BYTES` is delivered instead of refused; `RIVET_CDC_SPILL_DIR=0` restores the refusal. PostgreSQL and SQL Server spill the same way (their own entries). A prepared XA branch that touches no captured table no longer stops the stream when part of it was spilled. A part whose rows compress badly is written with a row group per about 64 MiB of buffered data, so its file is slightly larger. A transaction that moves rows to other key values keeps the moved rows in memory until its COMMIT and is refused past the same caps. **What to do:** on MySQL leave free disk beside the checkpoint for the largest transaction (an updated row takes its before and after images plus about a fifth, 1.4 KB for a 550-byte row), or point `RIVET_CDC_SPILL_DIR` at a directory with room; if the directory cannot be used, rivet warns and keeps the transaction in memory. Every record of that file carries a checksum: a record the disk changed stops the run with `RIVET_INTERNAL_SPILL` (exit 6) and an unmoved position. A CDC run that stops because the temporary directory is full now names that directory.
+
+- **`rivet cdc` to stdout reported a log gap on a quiet source when nothing was lost.** Printed to stdout, a
+  run kept its `--checkpoint` at the last change it had printed, even after it had read the log to its end.
+  Once the server dropped that older log (MySQL binlogs, MongoDB oplog, SQL Server change tables), the next
+  run stopped with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) and asked for a re-baseline. Runs that write files
+  were not affected on SQL Server, and since this release are not on MySQL and MongoDB. **Now** both outputs
+  end a run through the same code: the checkpoint moves to the end of the log read. A run to stdout is also
+  refused when the source began to log only a part of each row while it ran, as a run to files already was.
+  This holds for the default bounded run; `--stream` has its own entry.
+  **What to do:** nothing.
+
+- **PostgreSQL CDC: the commands a refusal prints can be run as printed.** Some of them left a part for the reader to fill in. A refusal of a `pgoutput` slot that asked to drop it printed `pg_drop_replication_slot(...)`; the refusal of a `TRUNCATE` printed `'<slot>'` and `'<lsn past the truncate>'`, a position the server shows only through a peek of the slot; `rivet doctor` printed `'<slot>'` for a slot that holds back too much WAL; and the notice that an interrupted `rivet state move-slot` has to be finished named the command without its arguments. **Now** each names the slot, and `move-slot` is printed with the `-c` and `-e` of the run. After a `TRUNCATE` the statement holds the position right after the transaction that truncated, so no later change is passed over. The warning about deletes that carry only a key prints the `ALTER TABLE` for each table, and the warning about a publication that could not be dropped names it.
+
+- **PostgreSQL CDC: the way out printed for a value under a renamed or dropped type left out one step.** On a stream with a `cdc.checkpoint` file the printed steps ended in a second refusal, `RIVET_SOURCE_CDC_LOG_GAP`, because the old checkpoint was still there. **Now** the text of `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` also says to delete the checkpoint file. **What to do:** nothing; if you stopped at that second refusal, follow its own steps.
+
+- **An Oracle CDC run refuses a checkpoint from before its pluggable database was rewound.** After a
+  flashback or point-in-time recovery of one pluggable database, `rivet run` exited 0 and the
+  destination kept the changes the database no longer had. **Now** the checkpoint records the
+  database's incarnation and the run is refused with `RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT` (exit 5).
+  **What to do:** `GRANT SELECT ON v_$pdb_incarnation TO <capture user> CONTAINER = ALL`; without it
+  every run and `rivet doctor` warn that a rewind cannot be seen.
+
+- **Oracle CDC passed over rows written by a direct-path insert.** `INSERT /*+ APPEND */`, a `MERGE` with that hint and
+  `FORALL` with `APPEND_VALUES` are filed by LogMiner under a name of their own, which rivet did not read: the run exited 0
+  and its checkpoint moved past them. **Now** they are delivered as inserts. **What to do:** if a captured table is loaded
+  this way, re-baseline the stream.
+- **Oracle CDC passed over DDL that moves rows without row changes.** After a `DROP PARTITION`, an `EXCHANGE PARTITION`, a
+  `MOVE ... INCLUDING ROWS`, a `TRUNCATE ... CASCADE` of a parent, a `TRUNCATE CLUSTER`, or a captured table dropped and created again, the run
+  exited 0 and the destination kept rows the source no longer had. **Now** the run stops with `RIVET_SOURCE_CDC_TRUNCATED`
+  (exit 5), as after a `TRUNCATE`, and an operation LogMiner names that rivet does not know stops it with
+  `RIVET_SOURCE_CDC_UNDECODABLE`.
+
+- **Oracle CDC passed over a `TRUNCATE` of a captured table on Oracle 21c.** The run exited 0 and the
+  removed rows stayed in the destination: that server's LogMiner gives a DDL no commit SCN, and rivet
+  dropped such a row. **Now** the run stops with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5), as it already did on
+  26ai. **What to do:** if a captured table on a 21c server was truncated, re-baseline the stream.
+
+- **Oracle CDC no longer skips commits whose redo was not on disk yet.** A run opened while
+  sessions used `COMMIT WRITE NOWAIT` (or `COMMIT_WAIT = NOWAIT`) could pass their last commits, exit
+  0 and never deliver those rows. **Now** each run waits for the log writer before it mines. **What
+  to do:** nothing to configure; a stream over such a source should be re-baselined once, because
+  rows skipped by an earlier version are not delivered later.
+
+- **An Oracle UPDATE that changes nothing no longer stops the stream.** Oracle writes no row id
+  into the redo of an UPDATE that sets a trailing NULL column to NULL and changes no other value.
+  Every run then stopped with `RIVET_SOURCE_CDC_UNDECODABLE` ("no row id") until the stream was
+  re-baselined. **Now** such a change is delivered as an ordinary update: it moves no key, so
+  the row id is not needed. A missing row id on a change that did alter the row is still refused.
+
+- **BREAKING: a new PostgreSQL CDC slot on PostgreSQL 14 and newer is read through a publication.** rivet parsed the text of `test_decoding`, which PostgreSQL ships as an example plugin, and it received the changes of every table. **Now** a slot rivet creates on 14 and newer uses `pgoutput`: typed binary values, and only the captured tables. rivet creates the publication (`cdc.publication`, default: the slot name) when its account has `CREATE` on the database and owns the tables; otherwise the run stops with `RIVET_SOURCE_CDC_PREREQUISITE` and prints the statement. A table with no replica identity is not published, because PostgreSQL would then refuse the application's `UPDATE` and `DELETE` on it; the run asks for `REPLICA IDENTITY FULL` first. PostgreSQL 12 and 13, materialized views and whole-database streams keep `test_decoding`. An existing `pgoutput` slot, refused until now, is read as well. **What to do:** nothing for a slot in use today, it keeps its plugin; `rivet state move-slot -c <config> -e <export>` moves it to `pgoutput` at the position it holds, with no re-baseline. A move that was cut short loses nothing and is finished by the same command; a slot of another database is refused. rivet 0.34.0 and older refuse a `pgoutput` slot, so a stream started or moved by this release cannot go back to them. For a new stream under a least-privilege account, run the printed `CREATE PUBLICATION` once as the owner of the tables.
+
+- **Fix: a first CDC run whose baseline wrote parts and then failed keeps its anchor.** When the baseline of a
+  first `mode: cdc` run wrote its parts and then stopped (its `manifest.json` could not be written, or a later
+  chunk failed), rivet dropped the replication slot or the checkpoint it had just created. The next run started
+  from a new point and exited 0, and a row deleted at the source in between stayed in the first run's parts with
+  no delete after it. **Now** the slot or checkpoint stays, the run says so, and the next run captures every
+  change made since. A run that wrote no part still releases what it created. On PostgreSQL a kept slot holds WAL
+  until a run succeeds; to give the export up, run the command the warning prints.
+
+- **A CDC run over a dropped table is refused by code, and the message says that its rows stay in the
+  destination.** On MySQL a captured table, or its database, that was gone when the next run started
+  ended the run with the raw driver error (`ERROR 1146`, `ERROR 1049`) and no code. SQL Server ended it
+  as the generic `RIVET_SOURCE_QUERY_FAILED`, or advised setting `table:` to a name made up from the
+  capture instance's name. PostgreSQL named only a wrong `table:`. **Now** all three
+  are `RIVET_SOURCE_TABLE_NOT_FOUND`,
+  exit 1 as before, and say what to do with the table and its rows; docs/reference/cdc-failure-modes.md
+  has a row of its own for it. **What to do:** nothing; an alert that matched the raw text should match
+  the code.
+
+- **A CDC stream kept reading after another table took a captured table's name.** When `t` was renamed away or dropped and another table was renamed or created as `t`, the log carried no row change for it, so the run ended with exit 0 while the destination kept the old table's rows and missed the rows the new one already held. This happened on MySQL and MongoDB after a rename, and on PostgreSQL and Oracle after a rename or a drop and create, in every release with CDC; SQL Server already refused it. **Now** the run stops with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5) before it reads past the swap. The cut-over of gh-ost and pt-online-schema-change on MySQL is read on. On PostgreSQL and Oracle the first run after the upgrade records which tables the stream reads, so a swap made before that run is not noticed. **What to do:** re-baseline the stream as the message says; on a PostgreSQL `test_decoding` slot, when the new table is a copy with the same rows, run `rivet state accept -c <config> --export <name>` instead.
+
+- **A SQL Server CDC stream passed over `ALTER TABLE ... SWITCH` in silence.** Behaviour change. The
+  server moves the rows of a switched partition, or of a whole table, with no row in the change
+  table, so every run ended with exit 0 while the destination kept the rows switched out and never
+  got the rows switched in. Every release with SQL Server CDC did this. **Now** rivet reads the
+  statement from `cdc.ddl_history` (one more query per batch read) and stops with
+  `RIVET_SOURCE_CDC_TRUNCATED` (exit 5) on every run until the stream is re-baselined, as MySQL
+  already does for `DROP PARTITION` and `EXCHANGE PARTITION`. A login that may not read
+  `cdc.ddl_history` still reads the stream, and every run warns that the check is off. **What to do:**
+  re-baseline a table that had a `SWITCH` since its last baseline, also one from before this
+  release, which is not reported once the checkpoint is past it. To forbid it, enable a partitioned
+  table with `@allow_partition_switch = 0`.
+
+- **MySQL CDC: a change written before its column was altered could land as another value when the
+  column's character set is not UTF-8, exit 0.** Three cases: `ENUM` or `SET` labels outside ASCII
+  (`latin1` `ENUM('a','é')`) were read from the catalog, so a change written before they were
+  reordered took the wrong label; a text column retyped to `VARBINARY` or `BLOB` delivered the UTF-8 of
+  its text and not the bytes the column holds; and a binary column retyped to such a text column
+  delivered its raw bytes. **Now** each lands as the server's own conversion makes it. A run that meets
+  a binary column, or a text or label in such a character set, opens one more connection and asks once
+  for the table's columns. **What to do:** re-baseline a stream where one of these happened.
+
+- **A CDC change read after its column was altered could land as another value, exit 0.** Four
+  cases: text written into an integer column retyped while a run was open (`until_current: false`)
+  was read as a number, so `007` landed as 7 (PostgreSQL, MySQL, SQL Server); a value written
+  before `DROP COLUMN` and `ADD COLUMN` landed in the added column (PostgreSQL, MySQL); on MySQL a
+  change written before `ENUM` or `SET` labels were reordered took the label at the old index; and
+  on MySQL a change written before a type change was decoded by the new type (`MEDIUMINT` -1 as
+  16777215 in a `BIGINT`, an `ENUM` label as its index in a `VARCHAR`). **Now** each cell is decoded
+  by the type and the labels it was written under, an open run continues a retyped column in a new
+  part under its new type, and a change whose column was replaced by another is refused as
+  `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5). **A `RENAME COLUMN` between a write and the run that
+  reads it is refused too**, because the log is the same after a rename and after a drop and an
+  add; before, the older values landed under the new name. **What to do:** on that refusal add the
+  old column back with the type it had, run until the export has caught up, then drop it again:
+  every change is delivered under the name it was written by. Values already landed wrong are
+  corrected by a re-baseline.
+
+- **MySQL CDC delivered the text of a column in a character set other than UTF-8 as its raw bytes.** A
+  `latin1`, `cp1251`, `gbk`, `sjis`, `utf16` or any other such column streamed `é` as the text `\xe9`, at
+  exit 0 and with no override, while the snapshot and the batch export delivered `é`. **Now** the stream
+  delivers the same UTF-8 text, by the server's own conversion. A run that meets such a column opens one
+  more connection and reads the characters of each set once. **What to do:** re-baseline a stream that
+  captures such a column; its `__changes` rows written before this version keep the raw bytes.
+- **MySQL CDC delivered bytes that are not UTF-8 in a column declared `text` as the text of their hex
+  (`\xdeadbeef`), where the batch export refuses them.** **Now** the stream refuses them too, with
+  `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5). **What to do:** declare the column `binary`.
+
+- **A change stream delivered another value than the batch export of the same row, or refused a value the
+  batch export delivers.** An integer past 2^53 under a `float8` override (2^24 under `float4`) was rounded
+  on PostgreSQL, MySQL, SQL Server and Oracle. On MySQL, under `text`, a zero or partial date was NULL, a
+  `BIT` was `true` or a number and a `FLOAT` `0.1` was `0.10000000149011612`; a double inside a `JSON`
+  column was `1e+19` for MySQL's `1e19`, with no override at all. An Oracle `BINARY_FLOAT` `0.1` was
+  `0.100000001` under `text` or `float8`, and an Oracle `RAW` under `text` was `\x0f8f` for the batch `0F8F`. A `columns:` key in another case than its column was ignored.
+  **Now** the integer is refused with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5), the key with
+  `RIVET_CONFIG_COLUMN_OVERRIDE_CASE` (exit 1), and the other values are the batch export's. **What to
+  do:** declare a refused integer `decimal(20,0)` or remove its override. A `__changes` table that holds the
+  old spellings keeps them; re-baseline the stream if you compare them with new rows.
+- **`columns: {c: text}` over a PostgreSQL date, time, timestamp or array, or a SQL Server `datetime2`,
+  `datetimeoffset`, `datetime` or `smalldatetime`, stopped every CDC export (exit 1), and an Oracle `DATE`
+  only the Julian calendar holds stopped the stream (exit 5).** **Now** the baseline and the stream deliver
+  the server's own text, as the batch export does. A PostgreSQL date before year 1 or past year 9999 is
+  also delivered by the stream, with or without `text`. **What to do:** nothing.
+- **A batch export delivered a PostgreSQL 17 infinite `interval` as a duration of 178956970 years, where
+  the change stream delivers `infinity`.** **Now** both deliver `infinity` or `-infinity`. **What to do:**
+  nothing.
+- **A PostgreSQL `int2vector` or `oidvector` column stopped the change stream (exit 5), while the batch
+  export delivers it as a list of integers.** **Now** the stream delivers the same list. **What to do:**
+  nothing.
+
+- **A PostgreSQL CDC value written under a type whose name another type took afterwards was read by the new type and delivered wrong at exit 0, in every release that reads domains in the stream.** A change is written with the NAME of its column's type, and rivet read that name against the catalog as it is now. With a domain renamed, dropped or shadowed through `search_path`, an int `42` arrived as `0`, a text `hello` as `false`, a text `007` as `7`, and the bytes `0102ff` as the bytes of their hex spelling. The same held for an array of such a type, for a name an enum or a composite type took, for a column renamed or dropped after the write, and for a type replaced while a run with `until_current: false` was reading. **Now** a value whose type name its column does not hold, and which the two types read differently, is delivered as the server's text into a text column; for any other column rivet asks the server for the name with its schema and reads the value by that type when its catalog row has not changed since the slot's unread changes began. Otherwise the run stops with `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5), naming the table, the column and the type name; no change is lost, they stay in the slot. A `boolean` cell is read only as `t`, `true`, `f` or `false`, and a `bytea` cell only as `\x` followed by hex. **Behaviour change:** a run that delivered such a value at exit 0 now delivers the right one or exits 5, and a `date` domain column retyped to `text` delivers `2024-01-02`, not `2024-01-02 00:00:00`, for the changes written before. A table with a domain column costs one more catalog read per run; so does one with an enum or another type of your own; a batch that holds a value in doubt is read from the slot a second time, with one catalog read per name; and with `until_current: false` a table with such columns costs two catalog reads per batch. None of these grows with the number of rows. **What to do:** follow the printed text: free the name, create a domain of that name over its old base type for one run (and a column of the old name and type, if the table no longer has it), and re-run, which delivers every change; or re-baseline, which delivers the rows as they are now without the changes between. Rows written before the upgrade are not rewritten.
 
 - **An Oracle export survives a signal that arrives while it waits for rows.** A process stopped and continued (`SIGSTOP` and `SIGCONT`, Ctrl-Z and `fg`) had its socket read broken off, and the run ended with `oracle: stream operation failed: Interrupted system call (os error 4)`, exit 1, without the rows of that read. **Now** the read goes on where it was and delivers every row once, also in an export that has already written files. Oracle only; exports from the other engines and CDC runs were not affected.
 
@@ -13,6 +473,1105 @@
 - **A quiet MySQL or MongoDB source is no longer refused as a log gap when nothing was lost.** A CDC run kept its checkpoint at the last change it had read, so on MySQL binlogs with no row change, and on MongoDB writes to other databases only, left it behind; once the server dropped that older log the next run stopped with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) and asked for a re-baseline. **Now** a bounded run (`until_current: true`, the default) that read the log to its end moves the checkpoint there: on MySQL when the log has moved to a newer binlog, on MongoDB on every run. SQL Server and Oracle already did. A gap is still refused when the log dropped had not been read by a run, whether it held a change or not, because rivet cannot know: keep the retention above the run cadence. On MySQL such a checkpoint records when its binlog was started (`file_started`) and is refused with `RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT` when a `RESET MASTER` put another file under that name. **Upgrade:** old checkpoints resume as before, and 0.34.0 reads the new ones.
 
 - **A PostgreSQL CDC run no longer leaves its slot short of the last transaction it read.** When a run read a change, then a logical message (every CDC run of the same database writes one), then a transaction with no row for the export, its slot and checkpoint stopped at the message, and the server kept that WAL until the next run. **Now** both stop at the last transaction read. No row was lost or repeated before, and the rows delivered are the same.
+
+### `rivet load` and `rivet compact`
+
+- **`rivet load` of a change stream could serve an old version of a row beside the new one after the source table's
+  PRIMARY KEY changed.** With `load.pk: auto`, a row updated before the key change stayed in the warehouse under its old
+  values when the new key took the updated column in, and the load exited 0: on BigQuery and Snowflake, and on ClickHouse
+  when the runs before and after the change waited for one load. 0.34.0 does it too. **Now** the load is refused before any
+  write (`RIVET_LOAD_TARGET_OBJECT_CONFLICT`, exit 5) and names both keys, and `rivet compact` does not merge by the new
+  key until the table is loaded again. The refusal does not read the rows, so it also comes when no updated column is in
+  the key. **What to do:** after a key change, drop `<table>__changes` and `<table>`, set a new `destination.prefix`,
+  `rivet run`, `rivet load`; the export needs `cdc.initial: snapshot` or `cdc.backfill:`. A table that an older rivet
+  loaded across a key change is not reported: load it again the same way.
+
+- **A continued keyset export lost rows when a run was killed between its manifest and the end of its
+  record.** For `mode: chunked` with `keyset_incremental: true`, and for MongoDB with `resume: true`, the next
+  run went on under the id of the killed run. When `rivet load` had taken that run in between, it skipped the
+  id from then on, so the new rows stood in the files, every command exited 0, and the rows never reached the
+  warehouse. With `cleanup_source: true` the next run stopped with `RIVET_DEST_COMMITTED_PART_GONE` instead.
+  Seen on 0.34.0 with PostgreSQL, MySQL, SQL Server, Oracle and MongoDB. **Now** a run whose success manifest is
+  published is over: the next run stores the key it ended at, records it as finished, writes a missing run copy
+  and `_SUCCESS`, and reads the new rows under an id of its own. The same holds for a loaded run whose files
+  the load removed. With `--validate`, a published run that does not pass is closed too and its rows are read
+  again. A change from `parallel: 1` to a higher `parallel` after such a kill is no longer refused. **What to
+  do:** if a run of such an export was killed and `rivet load` ran before the next run, compare the row counts
+  of the source and the warehouse; where rows are missing, run
+  `rivet state reset -c <config> --export <export>`, then `rivet run` and `rivet load`.
+
+- **`rivet load` could leave rows out of a second ClickHouse server, exit 0.** The state database recorded
+  a load under `database.table` without the server, so a run loaded into one server counted as loaded into
+  every other. After `load.url` was changed to a server that held an older copy of the table, and when one
+  state fed two servers, an `incremental`, `keyset_incremental` or CDC load delivered only the runs no
+  server had, and `rivet state loads` could not tell the two apart. A table of the same name that rivet
+  had never written on the second server was overwritten. This held in every release with `rivet load`.
+  **Now** each load is recorded with its server (the host and port of `load.url`, or the Snowflake
+  account), a second server without the table gets every run whose files are still staged, and one that
+  holds the table with no load on record is refused with `RIVET_LOAD_TARGET_NOT_RIVETS` (exit 5).
+  `rivet state loads` has a `server` column, and `rivet state move-target` tells the ledger that a server
+  has a new address. **What to do:** with one server, nothing: the first load that delivers a run after the
+  upgrade writes its server into the older records of that table. If you change `load.url` to another
+  address of the same server, the next load is refused once; run the `rivet state move-target` line it
+  prints. If one state has fed two servers, load into the one that has every row first; the other is then
+  refused, and dropping its table there lets the next load deliver every run that is still staged. The state
+  schema moves to v42, so rivet 0.34.0 and older no longer open the state; the copy the upgrade writes
+  is described in docs/reference/state.md.
+
+- **A load into ClickHouse held each file whole in memory, and a connection that broke while a file
+  was being sent failed the load.** **Now** rivet sends a file while it reads it from the store, so
+  the memory of a load does not follow the size of the files, and an insert whose connection broke
+  before the end of the file is sent again, up to five attempts: ClickHouse inserts nothing from
+  half a file. An insert whose answer was lost is still not repeated. **What to do:** nothing.
+
+- **`rivet load` with `cleanup_source: true` could lose the first load of a table.** The staged files were
+  deleted before the state database recorded their runs as loaded. When that record was then lost (the state
+  database was locked or unreachable, or the process was killed in between), the next load refused the table as
+  one rivet had no record of, and following its advice, drop the table and load again, delivered only the newer
+  runs of an incremental, `keyset_incremental` or CDC export, exit 0. **Now** the files are deleted only after
+  the runs are recorded as loaded. If the record cannot be written, the load says so, keeps the files, and the
+  next load delivers those runs again. The refusal (`RIVET_LOAD_TARGET_NOT_RIVETS`, exit 5) now says that an
+  earlier rivet load into the table started writing and is not recorded as finished. **What to do:** nothing,
+  unless a table was refused this way under an earlier version with `cleanup_source: true`: then keep the table
+  until you have checked that the staged files of its first load are still there, and export again if they are not.
+
+- **`rivet load` into ClickHouse could delete the table of another export and say `LOAD OK`.** Behaviour change. A
+  whole-table load fills `<table>__rivet_swap` and swaps it in, but rivet did not reserve that name: with exports loading
+  into `orders` and `orders__rivet_swap`, a second load could stop with `RIVET_LOAD_COUNT_MISMATCH` or, for
+  `rivet load -e orders`, dropped the other export's table and exited 0. **Now** the load stops before any write with
+  `RIVET_LOAD_TARGET_COLLISION` (exit 1). The same check now also covers a load of one export (`-e`, `--table`) whose
+  change log or scratch table is the target of an export left out of the selection, on every warehouse. Each warehouse
+  reserves only the names it uses, so `<table>__rivet_staging`, `<table>__changes__staging` and
+  `<table>__changes__merging` are free on ClickHouse and the first two on Snowflake. **What to do:** give the export
+  another `table:`.
+
+- **Three hints of `rivet load` could not be followed as written.** After a run that stopped, `load`
+  said "run `rivet run` first" although that run stops again; it printed "not up to date" and "up to
+  date" side by side; and it advised to rename a view, which some warehouses refuse and which leaves
+  the view reading a table by its old name. **Now** it says that the stopped run's message names the
+  way on, prints "nothing to load, no staged run is Success", and tells to drop such a view and then
+  its change log. Exit codes and the `--json` document are unchanged. **What to do:**
+  nothing.
+
+- **A `rivet load` that could not append took the table away from its readers.** The first append after a full load renames `<table>` to `<table>__changes` and puts a view in its place. The ClickHouse loader checked the column types, the partition and the parts only after that rename: a source column that changed its type after the first load made the load stop with `RIVET_LOAD_TARGET_OBJECT_CONFLICT`, exit 5, "Nothing was written", with `<table>` gone. **Now** it checks before the rename and a refused load leaves the table as it was; the printed `ALTER TABLE` or restart names that table. On every warehouse the view is now built right after the rename, so a load the warehouse itself rejects leaves `<table>` serving the rows it had. **What to do:** if an earlier load left you with `<table>__changes` and no `<table>`, do what its refusal printed and run `rivet load` again: it builds the view.
+
+- **An export that continues past its last key loaded under `layout: base_buffer` with exit 0, but its base table was never created.** Behaviour change. It concerns MongoDB `source.mongo.resume: true` and `mode: chunked` with `keyset_incremental: true`, into BigQuery with `layout: base_buffer` written and into Snowflake, where that layout is the default. Every run went to the buffer `<table>__changes`, so `rivet compact` stopped with `RIVET_LOAD_COMPACT_BASE_MISSING`. **Now** the run that reads from the first key creates `<table>`, and later runs go to the buffer. A load of changes alone whose base does not exist is refused before anything is written (`RIVET_LOAD_TARGET_MISSING`, exit 5). **What to do** for an export already in this state: drop `<table>__changes`, run `rivet state reset -c <config> --export <export>`, then `rivet run` and `rivet load`.
+- **A CDC stream with neither `cdc.backfill:` nor `cdc.initial: snapshot`, loaded into BigQuery with `layout: base_buffer` written, reported `CDC LOAD OK` with no base table.** Behaviour change. Its changes stayed in `<table>__changes`, `rivet compact` stopped with `RIVET_LOAD_COMPACT_BASE_MISSING`, and the rows the source already held were not in BigQuery. **Now** the load is refused before anything is written (`RIVET_LOAD_TARGET_MISSING`, exit 5). Snowflake refuses such a config when it is read, as before. **What to do:** add `cdc.initial: snapshot` or `cdc.backfill:` and follow the message, or write `load.layout: log_view` to keep only the changes.
+
+- **A `rivet load` into a ClickHouse database with `ENGINE = Replicated` left the rows on one replica.** Such a database copies table definitions to every replica, but the rows only of replicated tables, and rivet created plain `MergeTree` ones: the other replicas served the table empty, exit 0. **Now** rivet creates `ReplicatedMergeTree` / `ReplicatedReplacingMergeTree` tables there. Other databases, ClickHouse Cloud included, are created as before. **What to do:** a `mode: full` export needs nothing, its next load replaces the table. An incremental or CDC export whose `<table>__changes` was created as a plain table there is refused with `RIVET_LOAD_TARGET_OBJECT_CONFLICT`, exit 5, before anything is written: drop the change log and its view once and start the export over, as the message says.
+
+- **A `rivet load` into ClickHouse could store wrong numbers after a source column changed its type.** For an export with `keyset_incremental: true` (and a MongoDB `resume: true` one) rivet did not compare the existing `<table>__changes` with the columns it was about to insert, so ClickHouse converted the values itself: with a column widened from `int` to `bigint`, 5000000000 arrived as 705032704, exit 0. **Now** such a load is refused with `RIVET_LOAD_TARGET_OBJECT_CONFLICT`, exit 5, before anything is written, and prints the `ALTER TABLE ... MODIFY COLUMN` that lets it go on, as `mode: incremental` and CDC exports already did. **What to do:** if a source column of such an export was widened since its first load, compare that column with the source; if values differ, start the export over (`rivet state reset`, drop the change log and its view, `rivet run`, `rivet load`).
+
+- **An incremental table could serve an old version of a row after the export read the table again.** After
+  `rivet state reset` (or a lost state DB) the next run holds the whole table, and `rivet load` appends it to
+  `<table>__changes` beside the rows already there. A row that changed at the source without a new cursor value
+  was then held twice with one cursor value, and the current-state view picked either version: on ClickHouse the
+  old one, once ClickHouse had merged the log, with exit 0. It hit every row of an export whose cursor is its key
+  (`keyset_incremental`, a MongoDB `resume` export, `cursor_column: id`).
+  **Now** the rows of such a run are ranked over the ones the log holds (by `__seq`, NULL until now), and at an equal
+  cursor value the view serves them. ClickHouse writes the rank with the rows, so the load needs no new grant; BigQuery
+  and Snowflake run one `UPDATE` of the log per whole pass. A load of new rows only does neither. Runs that wait for one
+  load are appended one whole pass at a time.
+  A `keyset_incremental` or `resume` run of rivet 0.34 or older does not say in its manifest that it continued an
+  earlier one, and is loaded as a whole pass would be.
+  **What to do:** nothing for the next loads. A table whose log already holds such a pair is repaired by
+  `rivet state reset`, `rivet run` and `rivet load` with this version.
+
+- **A `rivet load` into ClickHouse Cloud, or into a replicated ClickHouse table, lost the rows of a part equal to another one.** These engines drop an insert whose content equals an earlier insert into the same table. A table whose rows repeat (no key, or a `query:` that leaves the key out) can export several equal parts, and only one of them landed: 0.34.0 and earlier printed `LOAD OK` with the full count, exit 0. **Now** rivet turns that check off for its own inserts (`insert_deduplicate=0`, and a different `insert_deduplication_token` on each request, because ClickHouse 26.2 and newer ignore the first), and every declared part lands. A change log keeps one version per key as before, so a part sent twice still changes nothing. A plain `MergeTree` table never dropped such parts. **What to do:** load the table again with `rivet load` after a new `rivet run`; a ClickHouse user whose profile makes `insert_deduplicate` read-only needs that constraint removed.
+
+- **A second CDC baseline loaded over a change log that held only the first one kept rows the source had deleted, exit 0.** Behaviour change. `rivet load` refuses a new baseline while `<table>__changes` still holds earlier rows (`RIVET_LOAD_REBASELINE_OVER_CHANGES`, exit 5), but it asked only for changes, so a log with nothing but the first baseline counted as empty. A row deleted at the source between the two baselines then stayed live in the view. **Now** any row of an earlier load stops the new baseline before anything is written, in ClickHouse, BigQuery and Snowflake. **What to do:** as the message says, `TRUNCATE` the change log it names, then run the same `rivet load` again. If that load stops after it wrote some rows, the next one is refused in the same way: truncate the log once more.
+
+- **A load whose warehouse table was gone made a new one holding only the newest changes, exit 0.** Behaviour change. After the table was dropped, or `load.database` was changed, `rivet load` of an incremental, `keyset_incremental`, MongoDB `resume` or CDC export created the table again from the runs it had not loaded yet and printed `LOAD OK`; with no new run it printed `up to date` over a table that did not exist. `cleanup_source: true`, which `rivet init` writes, had already removed the files of the earlier runs, so their rows were nowhere in the warehouse. **Now** the load is refused before any write (`RIVET_LOAD_TARGET_MISSING`, exit 5) when the table is missing, runs of this export were loaded before, and their files are not among the ones this load reads. A run that delivers the whole table again, a changed database whose staged files are all still there, and a full load go on as before. A table that is there and empty is loaded with a warning. The check reads the load ledger, so a load without a state database does not make it. **What to do:** put the table or the database back and load again; or deliver the whole table again: `rivet state reset -c <config> --export <name>`, `rivet run`, `rivet load`, and for a CDC export a new `destination.prefix` (not one inside the old prefix), `rivet run`, `rivet load`. Not covered: in the base+buffer layout a dropped `<table>__changes` beside a base that is still there, because `rivet compact` drops that buffer itself.
+
+- **A whole-table load replaced the table before it compared the row count.** Since whole-table loads first shipped, ClickHouse exchanged the new table in and BigQuery overwrote the target before the count the runs declare was checked, and ClickHouse summed the Parquet footers instead of asking the server. When the staged files held other rows than the manifest declares, the load failed with `RIVET_LOAD_COUNT_MISMATCH` (exit 3) but the table already served the partial data. Snowflake already counted first. **Now** every warehouse lands the load beside the table (`<table>__rivet_swap` on ClickHouse, `<table>__rivet_staging` on BigQuery, the existing staging table on Snowflake), compares the warehouse's own row count with the count the runs declare, and replaces the table only when they match; on a mismatch the staged copy is dropped, the table keeps what it held, and the message says so with both counts. The code and exit are unchanged. On BigQuery every full load now fills `<table>__rivet_staging` and swaps it in with one zero-copy `CREATE OR REPLACE TABLE … CLONE`, as loads of several jobs already did: the table's description, friendly name, labels, table expiry and column descriptions are carried over (a load of several jobs lost them, and every load lost the column descriptions), table IAM is kept, the creation time becomes the load's, `INFORMATION_SCHEMA.TABLES` says `table_type = 'CLONE'` instead of `'BASE TABLE'`. Table settings rivet does not read (such as a primary key, default collation or resource tags) are not carried over. A load of several jobs or with renamed columns used `<table>__staging` until now and dropped whatever held that name; rivet no longer touches it, so a leftover of a load killed before the upgrade can be dropped by hand. The staged BigQuery copy is created without `expiration_days`, so rows older than it are counted too; the table takes the expiry as before. An append (incremental or cdc) load still compares its count after the append. **What to do:** nothing; the loading account needs the right to create and drop `<table>__rivet_staging` in the BigQuery dataset, which loads of several jobs already used. If the table has row access policies, see the next entry.
+- **A whole-table load into BigQuery erased the table's row access policies.** Every full load replaced the table without them, exit 0, and every reader of the table then saw every row. The policies, with their filters and grantees, are now put on the staged copy after its rows are counted and replace the table together with the rows; while the copy fills, its rows are hidden from everyone but the loading account. A table without row access policies loads as before and needs no new right. **What to do:** if a table has row access policies, grant the loading account `roles/bigquery.dataOwner` on the dataset (or a role with `bigquery.rowAccessPolicies.list`, `getIamPolicy`, `create`, `setIamPolicy` and `delete`) and a policy with `FILTER USING (TRUE)` on the table. Without the rights the load is refused before any write (`RIVET_LOAD_WAREHOUSE_ACCESS_DENIED`); without the policy BigQuery refuses the replacement; the table keeps its rows and policies either way. Policies erased by an earlier load are not restored: create them again.
+
+- **A load whose run had lost one part of its manifest loaded the rest and failed afterwards, leaving a partial table.** Behaviour change. `rivet load` refused a run only when none of the parts its `manifest.json` names was under the prefix; with some parts gone it printed the full `expected_rows`, loaded the parts it found and stopped at the row-count check with `RIVET_LOAD_COUNT_MISMATCH` (exit 3) after the warehouse already held the partial rows (a PostgreSQL export of 3,000,000 rows with one part deleted left 2,820,000 rows in ClickHouse). `select_load_keys` also returned the whole prefix listing when a manifest declared parts and none resolved. **Now** the load refuses before it writes anything when any committed part a selected run's manifest names is not under the prefix: `RIVET_LOAD_RUN_NOT_LOADABLE`, exit 5, naming the run, each missing part (the first eight, then a count) that no row was written and the remedy for the export's mode, on every warehouse and load mode; a full load keeps serving the table it served, an append loads nothing. The part selection never takes a file the manifest does not name. A run that exported no rows, a run whose parts are all present, and a prefix that also holds other runs' parts load as before. A run that a newer whole-table run supersedes is recorded as loaded and never read, so its lost parts stop no load, not even when all of them are gone (refused before). State and tables written before the upgrade are not touched: a table loaded earlier stays as it is, and the load ledger of an append is unchanged. **What to do:** a full or chunked export is re-exported with `rivet run`, then load; an export that continues past a stored cursor or key (incremental, `keyset_incremental`, MongoDB `resume`) does not read the lost rows again and its lost run can stay selected under the same prefix, so set a new `destination.prefix`, run `rivet state reset -c <config> --export <name>`, then `rivet run`, then load (the whole table is delivered again and lands beside the rows already loaded; a load keyed on `pk:` serves one row per key); a cdc export cannot read its lost change events again, so set a new `destination.prefix` (not one inside the old prefix), keep `cdc.backfill:` as `rivet init` wrote it (an export without one needs `cdc.initial: snapshot`), then `rivet run` and load: the run takes a new baseline (over a change log that already holds changes that load is refused once and prints the `TRUNCATE` to run first; over a log that holds only an earlier baseline it is not refused, so TRUNCATE `<table>__changes` yourself if rows were deleted at the source). Verified into ClickHouse on PostgreSQL, MySQL, SQL Server, Oracle and MongoDB: delete a part, load refused with the table unchanged, then the remedy of the mode and a load serve the source.
+
+### Batch exports, stored progress and `--resume`
+
+- **A MongoDB sub-document whose key names an extended JSON type was changed or stopped the run.** Since
+  MongoDB support began, a stored `{"$numberLong": "5"}` was delivered as `5`, and
+  `{"$numberLong": "5", "note": "x"}` as `5` too, without `note` and at exit 0; one that does not parse, such as
+  `{"$date": "no"}`, ended the run with `RIVET_SOURCE_QUERY_FAILED`. In `mode: cdc` such a document in any
+  collection of the database stopped every run. All keys of extended JSON were concerned (`$oid`, `$date`,
+  `$binary`, `$uuid` and the others), in batch and CDC. **Now** every document is delivered as it is stored.
+  Real numbers, dates and ids are delivered as before. **What to do:** nothing, unless a collection holds such
+  sub-documents: export it again, and expect the sub-document where a plain value stood.
+
+- **A CSV part could lose its last rows when the temporary disk filled up.** The last bytes of a
+  part were written while its file was being closed, where a full disk went unnoticed: the part
+  reached the destination cut, and its manifest named every row. **Now** the export stops with
+  `RIVET_RUN_PART_NOT_WRITTEN` and delivers no such part. Parquet was not affected. **What to
+  do:** nothing; a CSV part written while the disk was full holds fewer lines than its manifest
+  says, and exporting it again repairs it.
+
+- **`--resume` over a delivery whose files were taken away no longer claims that the prefix holds `_SUCCESS`.** The
+  refusal `RIVET_DEST_COMMITTED_PART_GONE` said so even when a later failed run had removed the marker or the whole
+  prefix was empty. **Now** it says that parts of the last successful run are gone or changed, and names them. The
+  exit code (5) and the way out are the same. **What to do:** nothing.
+
+- **An interrupted run is no longer started over beside its own parts when the server is written another way (all
+  engines).** A checkpointed export (range chunks, `chunk_by_key`, MongoDB `resume: true`) killed under `127.0.0.1` and
+  run again under `localhost`, a DNS name or a container's host name read the whole table again into the same
+  destination at exit 0: 60 rows for 40 keys. v0.34.0 does this too. **Now** that run stops with
+  `RIVET_STATE_CURSOR_SOURCE_RESPELLED` (exit 5) before it reads or writes, as an export that holds a cursor already
+  did. **What to do:** if both are one server, `rivet state accept -c <config> --export <name>` and run again: the
+  interrupted run is finished and each row is delivered once. For an interrupted `rivet apply --pool --split` put
+  the old address back, run it once with `--resume`, then change the address. If they are two servers, give each a destination of its
+  own. Exports with their own destinations, and an interrupted run followed by a finished one, are not affected.
+- **`rivet state accept` no longer moves the progress of a run that is still going.** While a run on the source the
+  progress is held on is alive, the command stops with `RIVET_STATE_RUN_IN_PROGRESS` (exit 2). **What to do:** wait
+  for the run to finish and repeat the command.
+- **A `partition_by` export stopped by `RIVET_STATE_CURSOR_SOURCE_RESPELLED` can be continued.** The refusal named
+  `rivet state accept`, which refused partitioned exports, and `rivet state reset` left the refusal in place. **Now**
+  `rivet state accept -c <config> --export <name>` moves the progress of every partition, and `--export
+  <name>__2026-01-01` that of one. **What to do:** nothing beyond the command the message names.
+
+- **Rows could be missing from the warehouse after a state error nobody saw.** This took an export with `keyset_incremental: true` and a state database that did not take the write that clears the resume point at the end of a run. Rivet dropped that error and exited 0. The next run then continued the finished run under its old id, and a `rivet load` that had already loaded that id skipped the new rows, also with exit 0. **Now** the first run exits 1, prints the state error and says to repair the state database. Its files and its manifest stay valid, and the next run is a run of its own. **What to do:** nothing, unless you see the message.
+
+- **A live run in another container keeps its lease.** Two containers with one host name (`network_mode: host`,
+  `hostNetwork: true`, or the same `hostname:`) and one PostgreSQL state: the second run looked for the first
+  run's process in its own container, did not find it, took the lease and exported beside it. Both could exit 0
+  with every row in the folder twice. **Now** the second run waits up to `--lock-wait`, as it does for a run on
+  another host. A run that died in another container frees its lease within 30 seconds; a restart in the same
+  container, or on the same host outside containers, still starts at once. Right after the upgrade, the lease
+  of a killed run of an older release also takes up to 30 seconds to become free.
+
+- **A `keyset_incremental` run killed in its last moment lost the next run's new rows, exit 0.** A run
+  whose process died after the manifest was written and before the state cleared its resume point was
+  continued by the next run under the same run id. If `rivet load` had taken that run in between, it
+  skipped the new rows as already loaded. MongoDB `resume: true` lost them the same way, and a parallel
+  `chunk_checkpoint` export delivered changed rows one run late; v0.34.0 does the same. **Now** a run recorded as
+  a success is never continued: the next run starts a run of its own from the stored cursor. **What to
+  do:** nothing on an export that was not killed; where rows are missing, run
+  `rivet state reset -c <config> --export <name>`, then `run` and `load`.
+
+- **A full or failing disk at the start of a state upgrade was reported as another rivet process
+  (`RIVET_STATE_MIGRATION_LOCKED`, exit 2, "wait and retry").** **Now** only a lock that is really
+  held is reported so. A disk error stops with `RIVET_STATE_BACKEND_FAILED`, exit 1, and names the
+  state database and the error SQLite gave; nothing is migrated, as before. **What to do:** free
+  or repair the disk that holds the state database, then run again.
+
+- **A `partition_by` export, or a unit of `rivet apply --pool --split`, read its own decimal as schema drift on PostgreSQL
+  and SQL Server.** With `on_schema_drift: fail` and a `numeric(p,s)` / `decimal(p,s)` column the first run stopped with
+  `RIVET_RUN_SCHEMA_DRIFT` (exit 4) over an unchanged table, and so did every later one; with `warn` the first run named
+  a column `retyped`. In 0.34.0 a SQL Server `datetime2(7)`, `datetimeoffset(7)` or `time(7)` column did the same. The
+  modes were `full`, `incremental` and `chunk_by_key`. **Now** the columns are read as the files get them. **What to
+  do:** nothing; the columns an earlier version stored are corrected without a stop.
+- **Behaviour change: `on_schema_drift` sees a decimal changed in a `chunk_column` export with `partition_by` or
+  `--split`.** On PostgreSQL a `numeric(10,2)` made `numeric(12,4)`, and on SQL Server a precision changed at the same
+  scale, passed `check` and `run` with exit 0 under `fail`. **Now** both answer `RIVET_RUN_SCHEMA_DRIFT` (exit 4).
+  **What to do:** review the change, then set `on_schema_drift: warn` to accept it.
+
+- **Behaviour change: `quality:` is graded over the whole export after a crash and under `--split`.** A run
+  stopped part-way and continued (`rivet run`, `run --resume`, `apply --resume`) checked `null_ratio_max` and
+  `unique_columns` only on the rows it read itself. A NULL or a repeated value in the parts of the stopped run
+  ended in `quality: pass`, exit 0 and `_SUCCESS`. **Now** the continued run reads the earlier Parquet parts
+  back, only the columns the rules name, and grades all rows. CSV does not tell NULL from an empty string, so a
+  continued CSV run with one of these two rules ends with the new code `RIVET_RUN_QUALITY_UNVERIFIED`, as does
+  a part that cannot be read. **What to do:** run the export again from the start, without `--resume`.
+  `rivet apply --pool --split` graded each unit alone: a value repeated in two units and `row_count_max` passed,
+  and `row_count_min` failed a good export. **Now** the last unit to finish grades the whole export. When a rule
+  fails, all units are recorded failed, so `rivet load` reads none of them and `--resume` exports them again.
+- **`rivet apply --pool --split --resume` runs a failed unit again when an earlier run of it had succeeded.** It
+  took the older success for the unit's result, skipped it, and wrote `_SUCCESS` with exit 0.
+
+- **A run continued after a crash records the checksum of every part.** With `chunk_checkpoint: true` (range
+  chunks and keyset) and for MongoDB with `resume: true`, the parts written before the crash were declared in
+  `manifest.json` with an empty `content_md5` and `content_fingerprint`, so `rivet validate` checked them by
+  size only and failed under `verify: content` with `RIVET_VERIFY_CONTENT_UNMET`. **Now** rivet keeps the
+  checksums of each part it writes in the state database and the continued run declares them, on every
+  destination. The state schema gets two columns for them (see "Before you upgrade"). **What
+  to do:** nothing; a part an older release wrote before the upgrade stays without a checksum.
+
+- **A power loss right after a successful run could lose rows from a local destination, at exit 0.**
+  Local files (parts, `manifest.json`, `_SUCCESS`) and the `cdc.checkpoint` file were renamed into
+  place without waiting for the disk, while the stored cursor or position was already on it: after
+  the restart a part was empty and the next run continued past its rows, in `mode: cdc` and
+  `mode: incremental`, on every source. On some file systems the checkpoint itself came back empty
+  and the next run refused it. **Now** each of these files and its name are on the disk before
+  progress is stored. A run that writes very many small parts, or `rivet cdc --checkpoint` printing
+  very many small transactions, waits for the disk once per file; other runs take the same time.
+  **What to do:** nothing.
+
+- **A parallel keyset run with a damaged checkpoint no longer loses rows.** With `chunk_checkpoint: true` and
+  `parallel:` over 1, a crashed run is continued from the key ranges kept in the state (`keyset_range`). When
+  those rows had been edited or damaged so that a range was missing, left a hole, or was marked done with no
+  part behind it, the next run read only what was left and exited 0 with rows missing. **Now** the run compares
+  the ranges with each other and with the parts they logged. If they do not cover the whole table, it warns,
+  removes the parts of the interrupted run and reads the table again; a range marked done with no part is read
+  again alone. An ordinary crash is continued as before.
+
+- **A number at its limit could be stopped there without a word.** Seven places kept such a number and went on.
+  **Now** they say so: `tuning.lock_timeout_s` past 9223372036854775 is refused when the config is read
+  (`RIVET_CONFIG_VALUE_OUT_OF_RANGE`), as `tuning.statement_timeout_s` already was, and so is
+  `destination.oneshot_budget_mb` past 8796093022207 and a chunked export with `tuning.max_retries` 4294967295; a load into BigQuery or
+  Snowflake whose table holds fewer rows after the append than before it stops with
+  `RIVET_LOAD_COUNT_MISMATCH` and says that something else removed rows, where it used to count zero rows
+  added; a source validation names a column that the source holds fewer non-NULL values of than the run wrote
+  as NULL, where it used to pass; a MongoDB checkpoint whose `ord` has no next value is refused
+  (`RIVET_SOURCE_CDC_CHECKPOINT_INVALID`), where two changes used to get one place. **What to do:** nothing.
+- **A resumed chunked run could be tried again after it had written new parts.** When a resume set aside
+  parts of the earlier run, rivet still counted them as adopted, so the guard against a second try that would
+  write the same rows twice saw fewer new parts than there were. **Now** a part that is set aside leaves both
+  counts. **What to do:** nothing.
+- **`rivet init` sampled a key of almost the full bigint range over half of it.** The width of the range was
+  cut at the largest 64-bit number. **Now** the density probe reads its windows from the first key to the
+  last one. **What to do:** nothing.
+
+- **A decision reads the runs of the config's own source, not of every config that uses the same export name.** Two
+  configs that read two databases, share one state and name an export alike judged by each other's runs.
+  `rivet validate` reported a lost delivery (`RIVET_VERIFY_DELIVERY_ABSENT`, exit 3) for a database that never
+  delivered to that prefix; `rivet check` and `rivet plan` estimated rows, and `apply --pool` durations, from the
+  other table; a refused first CDC run kept its replication slot and checkpoint because the other database had
+  delivered. **Now** each of them reads the runs of the source the config names. A run whose source an older release
+  did not record still counts for every source. `metrics`, `state files` and `journal` list the runs of every source
+  under the export's name, as before. **What to do:** nothing.
+
+- **The files of a stopped run stayed for good when something else closed its record.** Behaviour change. The
+  next `full`, `incremental` or `chunked` run removes the unpublished part files a dead run left, but it only
+  looked at runs still recorded as `running`. A `time_window` or `cdc` run, a run into another destination and
+  `rivet state finish-run` close that record without removing files, so no later run looked again: after a killed
+  full run, a `time_window` run and a full run, 40 rows of the killed run stayed that no manifest names. `rivet
+  load` was right (it reads the manifests), a reader of the whole folder counted them twice. **Now** the next
+  run that removes such files, into the same destination, also removes those. The rule for what may be removed
+  is unchanged: a part that a published manifest names stays. **What to do:** nothing. Files left before the
+  upgrade are removed only when no `full`, `incremental` or `chunked` run has run there since.
+
+- **A `rivet repair --execute` that could not update `manifest.json` could not be run again.** The chunk was marked repaired
+  before the manifest was written, so after a refused write or a crash between the two `rivet reconcile` said that all
+  partitions match, `rivet repair` found nothing to repair, and the manifest kept naming the old rows. **Now** the chunk is
+  marked repaired only once `manifest.json` names its new parts. **What to do:** when a repair stops with
+  `RIVET_DEST_MANIFEST_NOT_WRITTEN` or `RIVET_DEST_CONTROL_ARTIFACT_INVALID`, remove the cause and run it again. For a
+  repair that stopped this way under an earlier release, run the export again.
+
+- **A state upgrade that could not be stored was reported as done.** When a newer rivet migrated an
+  older SQLite state (`.rivet_state.db`) and the last step, the `COMMIT`, failed, the error was
+  dropped and the command went on. It happens when the state is not in WAL mode (a state put back
+  from a `.bak` copy, or a filesystem without WAL) and another program keeps it open for reading for
+  more than about 10 seconds, or when the disk fills up at that moment. `rivet state finish-run`
+  then printed that the run was stamped, exit 0, and nothing was stored; `rivet run` stopped with
+  `RIVET_STATE_NOT_WRITABLE` and a wrong cause. **Now** the command stops with
+  `RIVET_STATE_MIGRATION_LOCKED` (exit 2, retryable) for a reader and `RIVET_STATE_BACKEND_FAILED`
+  for any other cause, the state stays as it was, and the copy made for the upgrade is deleted.
+  **What to do:** after an upgrade over such a state, check `rivet state show`; a command that names
+  a program keeping the state open is run again once that program is closed.
+
+- **An export that continues past an id could skip a row committed late and said nothing.** `mode: incremental` on an id cursor and `keyset_incremental: true` read only values above the last one read. A transaction takes its id before it commits, so a row can appear after a run under a lower id; it is never exported, and the run exits 0, on PostgreSQL, MySQL, SQL Server and Oracle. A date/time cursor without `settle` already warned. **Now** `rivet check` and `rivet run` warn for an id too, and name what misses nothing. What is exported has not changed. **What to do:** use `mode: cdc` when no row may be missed, or `mode: incremental` with `settle: { column: <the row's insert time>, after: <longer than your longest write transaction> }`, which also ends the warning.
+
+- **Two databases no longer share one stored position when the source password holds `;pwd=` or `;password=`; before,
+  rows could be lost at exit 0 (all engines).** `rivet` cut the server out of the URL after it masked the password, and
+  the mask took the `@` and the server with it. A PostgreSQL URL with a raw `/`, `?` or `#` in the password and an `@`
+  in the query was cut the same way. Two configs with the same export name and such a password then shared one cursor:
+  the second delivered only the rows above the first one's cursor. v0.34.0 does this too. **Now** each server and
+  database has its own position. **What to do:** nothing for other URLs, their stored position is found as before. For
+  the URLs above the first run after the update stops with `RIVET_STATE_CURSOR_SOURCE_RESPELLED` (exit 5) when the
+  export holds a cursor or an interrupted run: `rivet state accept -c <config> --export <name>` moves it and the next
+  run continues; this also holds when the password was percent-encoded, changed or moved to the structured fields
+  first. A `rivet load` before that run stops with `RIVET_LOAD_SPEC_MISSING`; run the export first. If two
+  databases did share a position, run the second one in full.
+- **A URL that can be read as two different servers is refused with `RIVET_CONFIG_SOURCE_URL_INVALID` (exit 1).** For
+  example `u:1234;pwd=y@host`, or a PostgreSQL password with a raw `/` followed by a second `@`. Such a URL could store
+  the position of one server under the name of another. The SQL Server form `host:1433;database=db;user=u@srv;password=p`
+  is refused with the same text; it could not connect before either. **What to do:** percent-encode `@ / ? # ;` in the
+  user and the password, or use the structured fields.
+- **`--resume` no longer exports a complete export again because another source's run failed.** Two sources that share an
+  export name and a state database shared one run history, so when the run of the second was killed or failed, `rivet run
+  --resume` and `rivet apply --resume` of the first wrote all its rows a second time (exit 0). **Now** the history is
+  read per source, and the complete export is refused with `RIVET_DEST_ALREADY_COMPLETE` (exit 5) or skipped by `apply`.
+  This also holds for a failed run whose URL named another host. **What to do:** nothing; to export again, run without
+  `--resume`.
+
+- **A MongoDB export with `source.mongo.resume: true` skipped a document written late and said nothing.** A document that appears after a run with an `_id` below the last one that run read (two processes making ObjectIds in one second, a transaction that commits late) is never exported, and every run exits 0; this has been so since `resume` was added. **Now** `rivet check` and `rivet run` warn about it and name the ways that miss nothing. What is exported has not changed. **What to do:** use `mode: cdc` (it needs a replica set) when no document may be missed, or remove `resume` to read the whole collection every run.
+
+- **A repeated incremental run told the operator to delete rows it would not read again.** Every second run of
+  `mode: incremental`, `keyset_incremental: true` or MongoDB `resume: true` into the same prefix warned that a
+  prior run had completed there and said "clear the prefix (or use a new one) before re-running". Such a run reads
+  only what lies past its stored cursor, so clearing the prefix before a load lost the earlier rows, at exit 0.
+  **Now** a run that continues from a stored cursor does not print this warning; a run that reads the whole table
+  again still does. **What to do:** nothing; do not clear the prefix of such an export before its rows are loaded.
+
+- **A run no longer refuses because another run removed a file from the same local directory.** Two runs
+  that write into one local directory, such as the parts of one export under `apply --pool --split`, could
+  stop with `RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE` and exit 1 after a crash: one removed what its crashed
+  run had left while the other was reading the directory. No row was lost or repeated. **Now** a file that
+  is gone by the time it is looked at is passed over, and every other error of the directory still stops the
+  run; two runs that clear the same staging files at once no longer warn that a file could not be removed.
+  S3, GCS and Azure were not affected. **What to do:** nothing.
+
+- **SQL Server: a planning read stopped by `tuning.statement_timeout_s` now says so, and the next read gets its
+  own answer.** The small reads that split a table between the workers of `parallel` with `chunk_by_key` (row count,
+  first and last key, range bounds) stop at that budget. On SQL Server the stop was reported as
+  `RIVET_SOURCE_QUERY_FAILED`, which does not name the setting, and the next such read on the same connection could
+  come back empty with no error. **Now** the code is `RIVET_SOURCE_STATEMENT_TIMEOUT`, as on the other engines, and
+  the connection is closed and opened again before it is used. **What to do:** nothing; if the run still stops
+  there, raise `tuning.statement_timeout_s`.
+
+- **`rivet init` on PostgreSQL could write a config that exports another table than the one it was asked for.**
+  A table of the schema `public` was always written without its schema. When the login's `search_path` finds a table
+  of the same name in another schema first, `rivet run` read that one, at exit 0. **Now** such a table is written as
+  `public.<table>`; so is one whose `search_path` leaves `public` out, where the config used to fail. A table that
+  the login finds by its bare name is written as before. **What to do:** nothing, if only one schema holds the name.
+  Otherwise compare `table:` in the configs `init` wrote with the table you meant. A config made again reads
+  `public.<table>`: an incremental export refuses the old progress by `RIVET_STATE_CURSOR_STREAM_MISMATCH`, and
+  `rivet load` puts the rows in the table `public_<table>`.
+
+- **A PostgreSQL `numeric` whose precision the catalog does not tell can be declared `decimal(p,s)` again.** Since 0.34.0 `check` and `run` refused that declaration with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) for a column declared `numeric` without precision and for any `numeric` a `query:` computes, casts, joins or reads through a CTE; the CAST the message advised was refused too, and the config `rivet init` writes for such a column (`decimal(38,18)`) did not run. **Now** the column is delivered as the declared decimal, as 0.33.0 did, on a batch export, the CDC baseline and the change stream. A value the decimal cannot hold (more fraction digits, more digits than the precision, `NaN`, `Infinity`) stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) and is never rounded. Without a declaration the column is still the server's text. **What to do:** nothing; a `columns:` line removed because of the refusal can be put back.
+
+- **A `table:` written without a schema is now planned as the login reads it; before, a chunked export could lose rows
+  at exit 0 (PostgreSQL, SQL Server).** When `public` (or `dbo`) and the login's own schema both held a table of that
+  name, `rivet` looked up the chunk key in `public` / `dbo` while the export read the login's table. A `chunk_by_key`
+  column that is unique in the first and repeats in the second was accepted, and the repeated rows beyond a page
+  boundary were skipped: `check` said good and the run exited 0. On SQL Server a nullable `cursor_column` was accepted
+  the same way, and a decimal could take the scale of the other table. **Now** every catalog question is asked about
+  the table the login's `SELECT` finds: such a key is refused with `RIVET_PLAN_CHUNK_KEY_UNUSABLE`, such a cursor with
+  `RIVET_PLAN_CURSOR_NULLABLE`, and a table that only the login's schema holds can be chunked. A chunked export of a
+  keyless table that names no key is refused too, as it always was with the schema written; it used to be split by the
+  other table's key. MySQL and Oracle were not affected. **What to do:** if an export names its table without a
+  schema, pages by a key or a cursor, and the same name exists in two schemas, run it again in full after the update.
+  Writing `table: schema.table` avoids the problem on older versions.
+- **A MySQL URL without a database no longer crashes `check` and `run` of a chunked export (exit 101).** **Now**
+  `table: db.table` is exported, and a bare `table:` is refused with `RIVET_CONFIG_SOURCE_URL_INVALID`, which says
+  to write the database in `table:` or in `source.url`.
+
+- **An incremental export went on from the old position after its source table was dropped and created again.**
+  When the new rows reached past the stored cursor, a run delivered only those, skipped the rows
+  below it and ended with exit 0. **Now** the stored progress names each table the query reads by
+  the number the source's catalog gives it, on PostgreSQL, SQL Server and Oracle: `run`, `check` and
+  `plan` of an `incremental` or `keyset_incremental` export stop with
+  `RIVET_STATE_CURSOR_STREAM_MISMATCH`, and an interrupted chunked or keyset run with
+  `RIVET_STATE_RUN_SHAPE_CHANGED` (exit 5), whose text names the table and the command that abandons the run. **What to
+  do:** `rivet state accept -c <config> --export <name>` takes the new table and goes on from the
+  cursor (rows below it are not delivered); `rivet state reset` starts over with a full pass, whose
+  load replaces the warehouse rows that have the same key and leaves the ones the new table no
+  longer holds. An export over a table that is rebuilt every night stops after each rebuild: run
+  `rivet state accept` at the end of the rebuild job, or rebuild with `TRUNCATE` and `INSERT`. Not
+  noticed: a table behind a view, and any table on MySQL. The first run after the upgrade records
+  the number.
+
+- **An export run again after a crash could leave the same rows in the destination twice.** An `incremental`, range-chunked or keyset run that was killed after it had written a part left that part, and the next run read the same rows into a new one; a resumed `chunk_checkpoint: true` run left the part of a chunk it read again. `manifest.json` named each row once, so `rivet load` was right, and a reader that takes every file under the prefix (an external table, Spark, a DuckDB glob) counted the rows twice.
+  **Now** the next run removes the parts of a dead run that no published manifest names before it reads their rows again, as `mode: full` already did, on every source engine. The parts of a checkpointed run it continues stay, and `--resume` moves the part of a chunk it reads again to `_quarantine/<run_id>/`. A keyset run that starts afresh because `parallel` changed between one worker and several removes the parts of the run it does not continue.
+  **What stays:** a `time_window` run keeps the files of a dead run, because the window has moved on and the next run does not read all of their rows. A run on another state database does not know the dead run. A part that cannot be removed stops the run with `RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE`, now also in these modes. The name of a chunk part keeps its form; the first 8 of its 16 hex digits now say which run wrote it. See #1447 and #1477.
+
+- **An incremental export over a source table that was emptied and filled again said it was up to date.**
+  The stored cursor stood past every row, so no new row was ever delivered, at exit 0. **Now** a run
+  of an `incremental`, `keyset_incremental` or MongoDB `resume` export that reads no row looks for one
+  at or past its cursor, and `rivet check` and `rivet plan` do too; when the source holds none, they
+  stop with `RIVET_STATE_CURSOR_PAST_SOURCE` (exit 5) and the cursor is kept. Deleting only the newest
+  row stops the export as well. **What to do:** after such a delete, `rivet state accept -c <config>
+  --export <name>` moves the cursor back to the newest row left; after a refill, `rivet state reset`
+  starts over with a full pass, whose load replaces the warehouse rows that have the same key. Not
+  noticed: a refill that already reached past the cursor, and an emptied source of a `query:` that
+  reads more than one table or renames its cursor column.
+
+- **An export whose `name:` was edited read its whole table again.** Progress is stored under the
+  export's name, so an `incremental`, `keyset_incremental` or MongoDB `resume` export found none
+  under the new name, delivered every row once more beside the parts of the old name, and exited 0.
+  **Now** the run, `rivet check` and `rivet plan` stop with `RIVET_STATE_EXPORT_RENAMED` (exit 5)
+  when a name the config no longer declares holds a cursor for the same rows delivered to the same
+  destination. **What to do:** `rivet state accept -c <config> --export <new name>` moves the
+  progress; an export with `partition_by`, and a `query:` export that `rivet load` loads, need the
+  old name back or a destination of their own. A rename made together with an edit of the query or
+  the destination is not noticed.
+
+- **An export whose state database was lost read its whole table again.** An `incremental`,
+  `keyset_incremental` or MongoDB `resume` export over an empty state delivered every row once more
+  beside the parts its earlier runs left, printed a warning and exited 0. **Now** the run,
+  `rivet check` and `rivet plan` read the manifests at the destination when the state has no record
+  of the export, and stop with `RIVET_STATE_PROGRESS_LOST` (exit 5) when one names a cursor.
+  **What to do:** put the state database back; or `rivet state accept -c <config> --export <name>`
+  takes the cursor from the manifest (not with `partition_by` or a `load:` block); or empty the
+  destination for a full pass. A container that keeps no state between runs needs
+  `RIVET_STATE_URL`. Not noticed under a `{date}` destination on a later day, nor after
+  `cleanup_source` removed the staged files.
+
+- **Behaviour change: a run whose parts a manifest names has delivered its data.** A run ends with three
+  writes: `manifest.json`, its copy `manifest-<run id>.json` and `_SUCCESS`. When the second or the third
+  failed, the run was handled as if it had delivered nothing: the incremental cursor stayed, and a CDC first
+  snapshot was not recorded done, so the next run took the same rows again. But a manifest that said `success`
+  was already there, and `rivet load` counted the rows twice. **Now** the cursor moves, the snapshot is
+  recorded done, the load spec is recorded, and the next run of the export first writes what is missing, a run
+  that finds nothing new under `skip_empty: true` included. If the copy still cannot be written, that next run
+  stops before it reads anything. The failed run still exits non-zero, by the new code
+  `RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN` (it was `RIVET_DEST_MANIFEST_NOT_WRITTEN`, or no code on a CDC
+  stream); its summary and notification still say failed, `rivet state` says success and keeps the reason.
+  When `--validate` or `--reconcile` fails too, the exit is theirs. When `manifest.json` itself cannot be
+  written, nothing changes: the next run takes the rows again. `rivet apply --pool --split` that cannot write
+  the marker of the whole prefix now exits by that code; it used to warn and exit 0. `rivet repair --execute`
+  no longer says then that the repaired parts are untracked, and running it again writes the marker. **What to
+  do:** restore write access to the destination and run again.
+
+- **A new login in the source URL could make a run read another table from the old position, with exit 0.**
+  A table named without a schema is looked up in the login's own schema first on PostgreSQL (`$user`),
+  SQL Server (its default schema) and Oracle (the user). After only the login changed, an incremental run
+  delivered just the rows of the other table above the old cursor, and an interrupted chunked run was
+  finished with the other table's rows; through 0.34.0. **Now** the stored progress names the schema of
+  each table the query reads: a run, `check`, `plan` or `state accept` that finds one in another schema
+  stops with `RIVET_STATE_CURSOR_STREAM_MISMATCH`, and `run`, `reconcile` and `repair` of an unfinished
+  or finished chunked run with `RIVET_STATE_RUN_SHAPE_CHANGED` (exit 5). A new password, or a login that
+  finds the same table, continues as before. **What to do:** nothing for a normal rotation; if you
+  switch to a login with its own schema, write `table: schema.name`. The first run after the upgrade
+  records the schema, so change the login after that run, not together with the upgrade.
+
+- **Behaviour change: a run that does not pass `--reconcile` is a failed run everywhere.** Until now it exited
+  3 (or 1 when the count could not be taken) but was recorded a success: `_SUCCESS` was written, the manifest,
+  `rivet state` and notifications said `success`, and `rivet load` took the run and refused
+  (`RIVET_LOAD_SOURCE_FILE_MISMATCH`). **Now** it is recorded failed, leaves no `_SUCCESS`, and `rivet load`
+  keeps to the runs that passed. `rivet repair --execute` that brings the rows to the count the run failed on
+  makes its manifest a success that `rivet load` reads; `rivet state` keeps the failure. **What to do:**
+  nothing for new runs. If you loaded such runs with `allow_source_drift: true`, run without `--reconcile`:
+  the option now reaches only manifests that earlier versions wrote. A manifest an earlier version wrote after
+  a failed `--reconcile` still says `success`: run the export again.
+- **Behaviour change: `--reconcile` no longer counts the snapshot of a CDC export.** The count was taken after
+  the snapshot was read, so on a table that is being written the first run failed (exit 3), and the next was
+  refused (exit 5). **Now** the run warns that nothing is counted there and goes on to the change stream,
+  which delivers the rows written meanwhile. **What to do:** nothing; to check the captured parts use `rivet
+  validate`.
+
+- **An `incremental` export on a date/time cursor with no `settle` window now warns that it can lose rows.** The strict `WHERE cursor > last` filter never exports a row that is re-updated within the same timestamp as the stored high-water mark, or committed late with a stamp at or below it, and the next run exits 0 with `rows: 0`; this is true on every engine and unchanged since `settle` was added. **Now** `rivet check` and `rivet run` each print one WARN per export when the cursor (or every column of a coalesce cursor) is a date or timestamp and `settle` is not set, naming the cursor and recommending `settle: { after: <longer than your longest write transaction> }`. It is a warning only: no exit code, filter, cursor or exported row changes, and integer and sequence cursors print nothing new. **What to do:** add `settle` to the export, see `docs/modes/incremental.md` (Settle window); or ignore the WARN if the cursor is strictly distinct and written once.
+
+- **`rivet repair --execute` wrote into a prefix whose export was not finished, and reported success.** After a chunked run was killed before it finished, `repair --execute` re-exported every mismatched chunk, wrote the parts, logged one WARN that the manifest was missing, printed `executed N` and exited 0; a later `run --resume` then left those parts beside its own as duplicates. When an older run's `manifest.json` was still at the prefix, the repair also wrote into that manifest: it then declared `row_count` and `parts` no run had written, `rivet validate` exited 0, and the dataset held duplicate rows. **Now** `repair` refuses an export whose latest chunk run is unfinished (crashed or interrupted) with `RIVET_STATE_CHUNK_RUN_UNFINISHED` (exit 5, the refusal a plain run gives), and a finished export with no `manifest.json` at the prefix with `RIVET_DEST_MANIFEST_MISSING` (exit 1); it checks before it re-exports a chunk or writes a part, changing nothing at the destination and no chunk state. A crashed run that wrote no manifest is therefore refused with the first code, whose remedy is `rivet run --resume`; `RIVET_DEST_MANIFEST_MISSING` is for a finished export whose manifest is gone. A finished latest run whose `manifest.json` is an older run's (its manifest write failed) is not refused: repair stays additive (ADR-0009 RR5), warns, and exits 0, as before. The plan without `--execute` refuses the same way when it has chunks to repair, so the dry run reads the state and the destination (the head of `manifest.json`) and needs destination access. A repair whose manifest update fails after the parts are written (an unparseable `manifest.json`, a refused write) now ends with a coded error, e.g. `RIVET_DEST_CONTROL_ARTIFACT_INVALID` or `RIVET_DEST_MANIFEST_NOT_WRITTEN`, exits non-zero (never 2, since the parts are written and a default in-process repair rerun finds nothing left to repair; an old `--report <file>` would export those chunks again) and prints no report of success, where it logged a WARN and exited 0. A finished run that has a manifest repairs as before; nothing written before the upgrade changes. **What to do:** finish the export first (`rivet run --resume`, or `rivet state reset-chunks` to abandon it), then run `rivet repair` again.
+
+- **Fix (chunked, `chunk_checkpoint: true`)**: a chunk whose attempt failed (for example a dropped source connection with `tuning.max_retries: 0`) and that the same run claimed again and completed no longer fails the run. Before, every chunk ended `completed` but the run exited 1 or 3 with `RIVET_RUN_UNITS_FAILED`, wrote no manifest, and left its chunk run `in_progress`. The failure of a chunk is now dropped only when the settled chunk tasks show that chunk completed; a chunk still failed, and a state write that failed, fail the run as before. Both the sequential (`parallel: 1`) and the parallel checkpoint runners (see #1092). The plain parallel runner without `chunk_checkpoint` still retries no chunk; one retry policy for every chunk shape is not in this release.
+
+- **`--resume` over a finished destination prefix follows one verdict of what the prefix holds (ADR-0041 step 2: `apply --resume`, `apply --pool --resume` and `run --resume` of batch exports).** Behaviour change. Before, `_SUCCESS` alone decided: a finished export was skipped, or refused with `RIVET_DEST_ALREADY_COMPLETE`, even when a part its `manifest.json` names had been removed, and `apply --resume` skipped a finished `incremental` or `keyset_incremental` export, so rows appended since were never delivered (see #1342). **Now** the prefix's `_SUCCESS`, `manifest.json` and listing, and the state's record of the export's runs, are read once and classified:
+  - a cursor export (`incremental`, `keyset_incremental`, MongoDB `mode: full` with `resume: true` and `page_size`) whose last run finished runs and delivers the rows past its cursor, under `apply --resume` as under `run --resume`;
+  - a finished export whose current `manifest.json` names a part that is gone or changed size is refused with `RIVET_DEST_COMMITTED_PART_GONE` (exit 5), also with `--force` and also after a later run failed, naming each part and its recorded range (the chunk's keys, a keyset page's keys, or for `incremental` the run's cursor range). For a cursor export only the parts of the last run are checked: parts of earlier runs may have been consumed and deleted on purpose (see #1359, #1364). A run that delivered no row does not switch the check off: the parts of the last run that delivered at least one part are checked, from its `manifest-<run_id>.json` copy. A later run that wrote parts and then failed (or was killed) does not hide the last delivery: its parts are checked from that run's `manifest-<run_id>.json` copy;
+  - a prefix with no `manifest.json` where the state records a successful run of the export (its delivery was removed) is refused with `RIVET_DEST_COMMITTED_PART_GONE`; before, `--resume` ran over it;
+  - a prefix holding the `manifest.json` of another export is refused with the new code `RIVET_DEST_PREFIX_FOREIGN_EXPORT` (exit 5);
+  - a prefix whose marker, manifest or listing cannot be read is refused with `RIVET_DEST_PREFIX_UNLISTABLE` instead of being taken for an empty prefix; a role that resumes now needs `GET` on `manifest.json` and `LIST` beside `HEAD`;
+  - `--resume` on a `mode: chunked` export without `chunk_checkpoint` (range or keyset) is refused with `RIVET_CLI_OPTION_UNSUPPORTED` (exit 1): it has nothing to continue. **Upgrade break:** `apply --resume` over a config holding such an export used to skip it once finished and exit 0; it now exits 1 (the other exports still run). Set `chunk_checkpoint: true` on it, or drop `--resume`;
+  - a bare `_SUCCESS` with no `manifest.json` no longer counts as finished: the export runs, unless the state records a success there (then it is the refusal above).
+
+  CDC exports keep their own checkpoint and guards under `--resume`; this verdict does not yet decide for them. Each export under `--resume` costs one `HEAD _SUCCESS`, one `HEAD` and `GET manifest.json` and one `LIST` of the prefix (before: one `HEAD`), plus one `HEAD` and `GET` of the last delivery's `manifest-<run_id>.json` when `manifest.json` is no longer that delivery; a stdout destination costs none.
+
+  **What to do:** for a gone part, run `rivet state reset -c <config> --export <name>`, then `rivet run -c <config> --export <name>` without `--resume`; that run reads every row again beside the parts already there, so point the export at a fresh prefix first to keep one copy of each row. For a keyset export without the checkpoint, drop `--resume` or set `chunk_checkpoint: true`. This verdict stores nothing of its own.
+
+- **A stopped run left a staged `.tmp` file or its published parts behind, and the next `mode: full` run delivered every row twice.** Behaviour change. A run killed between a part's staged copy and its rename left a hidden `.{part}.{pid}-{nonce}.{seq}.tmp` in the local output directory that nothing removed; a `mode: full` run that died after publishing a part left that part beside the next run's, so the destination held every row twice. **Now** a local destination stages into `.{part}.{pid}-{nonce}.{seq}.lk.tmp`, holds a lock on it until the rename, and removes the `.lk.tmp` files of writers that are gone before its first write into a directory; a `.tmp` of the earlier shape, which an older release may still be writing, is never touched. A `mode: full` run removes, before it reads, the parts of every earlier run of the same export and source that the state records as `running`, that was written by a release that stops on a lost lease, and that no published manifest names: a part named by `manifest.json` or by that run's own `manifest-<run>.json`, a part of a run that published a manifest (a run whose status row could not be closed after it finished stays `running` yet is whole), and every part when a manifest or `_SUCCESS` cannot be read, are kept and named in a WARN. A `running` row written before rows carried a source has no mark either, so it keeps its parts with the same WARN. The removal happens before the run opens its own row, so a run that is refused afterwards (a column check, `--strict`, a cross-shape prefix) has already removed the dead run's parts and the dead run is closed only after; it logs `removed N part(s) of dead run ...`. **Also behaviour change:** a batch run whose export lease is taken over while it is stalled past the lease TTL (a PostgreSQL state store) now stops with `RIVET_STATE_RUN_LEASE_LOST` (exit 2), publishes no manifest and no `_SUCCESS`, and removes the parts it wrote; the lease is checked once after the data is read and again immediately before the manifest is written, and a stall that outlasts the TTL between that last check and the manifest write (milliseconds on a local directory, seconds on a cloud destination) is not caught, because a conditional write on the destination is not part of this release; before, it finished, overwrote the manifest of the run that took over with its own, left that run's parts beside it unnamed, and exited 0. If the destination cannot be listed the run stops with `RIVET_DEST_DEAD_RUN_PART_UNREMOVABLE` and the dead run stays recorded; if a part cannot be removed the run stops with the same code naming each file left, and the dead run stays recorded as running, so the next run looks again and removes them once the destination allows it. State and files written before the upgrade: state schema v40 adds `run_status.stops_on_lost_lease` (the migration keeps the usual copy, `.rivet_state.db.v39.<UTC>.bak` or the PostgreSQL schema `rivet_state_backup_v39`, and `docs/reference/state.md` "Rolling back an upgrade" restores it); a row written before it has no mark, so a dead `running` run left by an older release keeps its parts, outside every manifest, with a WARN naming them, as it did before this release, and a reader that globs the directory sees their rows twice until they are deleted by hand; finished runs, runs of other exports or sources, runs whose manifest is published and incremental, range and keyset exports' parts are untouched; a `.tmp` of the earlier shape left by a dead old run is not removed and is deleted by hand. **Mixed versions:** a run of an older release that is live holds the export lease, so the first run of this release waits for it and removes nothing; an older run that stalls past the lease TTL and is taken over by this release has no lost-lease stop, so when it resumes it publishes a manifest naming every part it wrote (verified: 40 of 40 rows named), because this release keeps its parts. Finish or stop every run of the older release on an export, and run the export again to publish a whole manifest. **What to do:** nothing; on the stops above, restore list access and run again, or delete the files the message names.
+
+### `check`, `doctor`, `plan` and `validate` say what `run` says
+
+- **`rivet doctor`, `rivet check` and `rivet plan` failed with `database is locked` beside a live `rivet run`.** With the
+  SQLite state (`.rivet_state.db`), a run that was writing its progress at that moment made the command stop at once,
+  without the 10 second wait rivet promises for a busy state, so a healthy export was reported as broken. New in v0.34.0.
+  The run itself delivered, and no data was touched. **Now** the command waits for its turn at the state, as
+  `run` does. **What to do:** nothing.
+
+- **`rivet validate` passed an export whose first run was cut off.** Behaviour change. A run killed before it wrote its manifest leaves parts and no `manifest.json`, and `validate` reported `legacy_run`, exit 0, at every depth, although the state records the run as unfinished. The same held for the baseline of a CDC export, and a table that `apply --pool --split` read as range units was reported `PASSED` when one unit had finished and another was killed. **Now** `validate` exits 3 with the new code `RIVET_VERIFY_DELIVERY_UNFINISHED`, naming the run, when the state records at that destination that the newest run of the export (or of its CDC baseline), or a `--split` unit of an export whose `_SUCCESS` is not there yet, is still open, was cut off, or failed and left files. A `validate` beside a first run that is still going gets the same answer. A prefix the state records no run at stays `legacy_run`, exit 0 (ADR-0041, owner decision 5). **What to do:** run the export again, or wait for the run, then validate.
+
+- **Behaviour change: `rivet check` refuses a `load:` block that `rivet load` would refuse after the run.** It
+  said "Looks good" over a `partition` on a column the warehouse cannot partition by (for one, a config an earlier
+  `rivet init` wrote over a SQL Server `datetime2(7)`), a `partition`, `cluster_by` or `pk` column the export does
+  not deliver, a destination the target cannot read, or a dated prefix. `rivet run` then succeeded and `rivet load`
+  stopped. **Now** `check` plans the load from the columns the source delivers and ends with the code and the reason
+  of `rivet load`, exit 1, in every mode and for each table of a CDC stream; it also prints the notes of that plan.
+  `rivet run` does not change. **What to do:** correct the `load:` block as the message says, or run `rivet check`
+  with `--export` for the exports you load.
+
+- **Behaviour change: `rivet init` proposes a warehouse partition only on a column the load can partition by.**
+  It picked the column by the name of its catalog type, so for a SQL Server `datetime2` or `datetimeoffset`
+  finer than a microsecond (the default scale is 7) into BigQuery, and for an Oracle `TIMESTAMP(7..9)`, with or
+  without a time zone, into BigQuery, ClickHouse or Snowflake, it wrote a `load.partition` that `rivet load` of the same
+  config refused with `RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED`. **Now** init asks the warehouse's own partition
+  rule about the type the column is delivered as. A column the load refuses is left out: the next suitable
+  column is proposed, or none, and a comment in the config says why. Other scaffolds do not change. **What to
+  do** with a config an earlier release wrote and `rivet load` refuses: delete its `partition:` line, or keep
+  it and declare the column `timestamp` (`timestamp_tz` with a time zone) under the export's `columns:`, which
+  drops the digits below a microsecond.
+
+- **`rivet doctor` said good over an export that PostgreSQL or MySQL refuses to read, and `rivet plan` named
+  `RIVET_PLAN_SOURCE_UNREADABLE`.** A misspelled `query:` or an unknown column on both, and on PostgreSQL a table the
+  login has no `SELECT` on. **Now** both end with `RIVET_SOURCE_QUERY_FAILED` and exit 1, as `rivet check` and
+  `rivet run` do, and as SQL Server and Oracle already did. **What to do:** correct the query, or grant the right the
+  message names; a script that matches the old code of `rivet plan` must expect the new one.
+- **PostgreSQL: a parallel `keyset_incremental` export on a key rivet cannot read ahead (a `real` one) passed
+  `rivet check`, `rivet doctor` and `rivet plan`, and `rivet run` refused it.** **Now** all four end with
+  `RIVET_SOURCE_PROBE_UNREADABLE`, exit 5. **What to do:** remove `parallel:` from the export, or page on another key.
+- **`columns_from: grants` with a `query:` that reads a column the account may not `SELECT`, on PostgreSQL and MySQL:
+  `rivet check` named `RIVET_SOURCE_QUERY_FAILED`, `rivet run` `RIVET_SOURCE_COLUMNS_UNREADABLE`.** **Now** `check`,
+  `doctor` and `plan` name the code of the run, exit 1. **What to do:** grant the column, or leave it out of the query.
+- **MySQL: `rivet check --strict` refused a readable `query:` under `columns_from: grants` that `rivet run --strict`
+  delivers.** **Now** it passes, and `rivet check` no longer warns that the type report failed.
+
+- **`rivet check` and `rivet plan` said good over a bucket or container that does not exist, and `rivet run` then
+  refused it.** `rivet doctor` failed with the general `RIVET_CLI_PREFLIGHT_FAILED`. **Now** all four end with
+  `RIVET_DEST_CONTAINER_NOT_FOUND` for S3, GCS and Azure, batch and CDC. A store that does not answer or refuses the
+  credentials is a warning of `check` and `plan`, and their exit code stays 0, so a CI job without access to the
+  bucket still passes. **What to do:** create the bucket, or correct `destination.bucket`.
+
+- **`rivet check` said good over `RIVET_STATE_URL=sqlite:<new file>` while the file beside the config held the state,
+  and `rivet run` then refused it.** `rivet doctor` printed the reason and failed with the general
+  `RIVET_CLI_PREFLIGHT_FAILED`, exit 1. **Now** both end with `RIVET_STATE_URL_LEAVES_STATE_BEHIND`, exit 5, as `plan` and
+  `run` do. **What to do:** copy the state to the new file as the message says, or unset `RIVET_STATE_URL`.
+
+- **Behaviour change: under `on_schema_drift: fail`, `rivet check`, `rivet doctor` and `rivet plan` refuse a table changed since the last run, as `rivet run` does.**
+  They passed over a column added, dropped or retyped, and `run` then stopped with `RIVET_RUN_SCHEMA_DRIFT` (exit 4),
+  in most modes after it had read the table and written its files. **Now** all four compare the columns before a row is
+  read, for batch exports and for `mode: cdc`, and a refused run leaves no new file. A run with no new rows is compared
+  too; on PostgreSQL and MySQL it used to pass. **What to do:** review the columns the message counts, then set
+  `on_schema_drift: warn` to accept them.
+- **Behaviour change: `on_schema_drift: fail` refuses when the stored columns cannot be read.** `run` logged
+  `schema tracking error` and exported a changed table with exit 0. **Now** `check`, `doctor`, `plan` and `run` answer
+  `RIVET_STATE_RECORD_UNREADABLE` (exit 1). A batch export under `warn` or `continue` goes on as before. **What to do:**
+  restore the state database from its backup, or for a batch export set `warn` for one run to record the columns anew.
+- **SQL Server: `rivet load` keeps the digits of a decimal that a `query:` reads through a join or an expression.**
+  The warehouse column was made as `decimal(38,0)`, so ClickHouse stored 1.25 as 1 at exit 0; the Parquet files held the
+  right values. A `datetime2(7)` read the same way landed at microseconds. **Now** rivet asks the server for the type of
+  each column of the statement. **What to do:** run and load a `full` or `chunked` export once, which replaces the table.
+  An `incremental` export stops before it writes to the old table (`RIVET_LOAD_TARGET_OBJECT_CONFLICT`, or
+  `RIVET_LOAD_COLUMN_UNIT_CHANGED` for the time column): drop the table and its `__changes` log, then `rivet state reset`,
+  `rivet run` and `rivet load`, since the digits already lost come back only from the source.
+- **SQL Server: such a `query:` no longer reads its own decimals and 100 ns times as schema drift.**
+  Under `on_schema_drift: fail` the first run already stopped with `RIVET_RUN_SCHEMA_DRIFT`. `rivet check --type-report`
+  now shows the type the files get, and a decimal column whose first batch is all NULL is written with its declared
+  scale; it was `decimal(38,0)`. **What to do:** nothing, or accept the change once with `on_schema_drift: warn` where
+  the message names such a column after the upgrade.
+- **Behaviour change: `rivet check`, `rivet doctor` and `rivet plan` refuse a `columns:` key spelled in another case than its column.**
+  `run` stopped with `RIVET_CONFIG_COLUMN_OVERRIDE_CASE` and the others said good; on Oracle `plan` named another code.
+  **Now** all four give that code (exit 1) before a row is read. **What to do:** spell the key as the message does.
+- **A table dropped since the last run has one code in every command.** After an incremental run that stored a cursor,
+  `check`, `doctor` and `plan` answered `RIVET_SOURCE_QUERY_FAILED` where `run` answers `RIVET_SOURCE_TABLE_NOT_FOUND`.
+  Over a dropped MongoDB collection `doctor` passed and `plan` answered `RIVET_PLAN_SOURCE_UNREADABLE`. **Now** each gives
+  the code of `run` (exit 1). **What to do:** nothing, or change a script that matches the old code.
+
+- **SQL Server CDC: `rivet check` warns of a `text`, `ntext` or `image` column.** The change table holds no value for
+  these types on a delete, so `rivet run` stops at the first one with `RIVET_SOURCE_CDC_PREREQUISITE`, which could be
+  weeks after the start. **Now** `check`, `doctor` and `plan` name the columns and the remedy in a warning; the exit code
+  stays 0, because a stream without deletes is delivered whole. **What to do:** convert the columns before the first
+  delete, as the warning says.
+
+- **`rivet check`, `rivet doctor` and `rivet plan` said good over stored progress that `rivet run` then refused.**
+  They were a state database the run cannot write, a stored cursor past the last value the destination's manifest
+  names, a cursor of another key under `keyset_incremental`, an interrupted chunked run whose settings changed or
+  whose stored windows are broken, an interrupted sequential run under `parallel:`, and a prefix that holds the
+  manifest of the other kind of export, batch or CDC. A stored cursor of another type ended with
+  `RIVET_SOURCE_QUERY_FAILED` and exit 1 there, where `run` names the cursor. **Now** the four commands give one
+  answer, one error code and one exit code; nothing is written by the first three. **What to do:** nothing; a CI
+  job that passed over such a state now fails at `check`, and the error names the command that repairs it.
+- **A destination that names `{partition}` without `partition_by:` passed `check`, `doctor` and `plan`.** **Now**
+  they refuse it with `RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED`, as `run` does. **What to do:** add
+  `partition_by:` or remove the token.
+
+- **Behaviour change: `rivet check` and `rivet doctor` refuse a `mode: cdc` export whose server is not set up for CDC,
+  by the code `rivet run` stops with.** `check` passed over a MySQL server that writes no binary log and over an
+  Oracle database without minimal supplemental logging or ARCHIVELOG, and the run then failed. **Now** all three
+  answer `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1). On a SQL Server database where CDC is not enabled the run
+  failed with a driver error and no code; it now ends as `RIVET_SOURCE_CDC_PREREQUISITE` and names
+  `sys.sp_cdc_enable_db`. `doctor` also passed over a dropped SQL Server table while its capture instance still stood.
+  **What to do:** apply the statement the message names, then run again.
+- **Behaviour change: a CDC export over a table that does not exist ends as `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1)
+  in `check`, `doctor` and `run`**, on PostgreSQL, MySQL, SQL Server and Oracle, as a batch export does. It
+  was `RIVET_SOURCE_CDC_PREREQUISITE`, the code of a server that is not set up for CDC. On Oracle a table the account may not read is answered the same way.
+  **What to do:** a script that matches the old code for a missing table has to match the new one.
+
+- **`rivet check --strict` refused a MongoDB account that `rivet run --strict` delivered for.** Under
+  `source.columns_from: grants` the type report of `check` read the base collection, which an account granted
+  only a view may not read, so the check ended `RIVET_CLI_PREFLIGHT_FAILED` (exit 1) while the run read the view
+  and exited 0. **Now** the report reads the view the run reads. An account that can also read the base
+  collection is refused by both commands, as before. **What to do:** nothing.
+
+- **`rivet check` and `rivet doctor` passed a PostgreSQL change stream that its first `rivet run` refused.** Behaviour
+  change. The first run creates the replication slot and its publication, and only then learned that it may not: the table
+  has no primary key and no replica identity (or a deferrable key, or `REPLICA IDENTITY NOTHING`), the publication named by
+  `cdc.publication` lacks the table or an operation, or the account may not publish the table or read a slot. **Now**
+  `check` and `doctor` ask the same questions, read only, and stop with the same `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1),
+  also for a table added later to a stream. A `run` whose account lacks `REPLICATION` stops with that code too; it had
+  none. **What to do:** nothing for a stream that already runs; for a new one follow the statement in the message.
+
+- **`rivet check` said a MySQL query with a `NULL` literal column was good, and `rivet run` then refused it.**
+  Under `mode: full` the run sends the query itself, and `check` asked about the query as a derived table, where
+  MySQL stores a literal in a column of another type: `NULL` became binary text and `1` an `INT` instead of the
+  `BIGINT` the run delivers. **Now** `check`, `doctor` and `plan` describe the statement the run sends, so
+  `SELECT NULL AS g` ends with `RIVET_TYPE_UNSAFE_MAPPING` everywhere, `check --type-report` names the type in the
+  file, and a first run with `on_schema_drift: fail` over a query with a number literal no longer stops with a
+  drift that did not happen. A chunked, incremental or time-window run reads a derived table and is unchanged.
+  **What to do:** nothing; a `NULL` column needs a `columns:` entry, as the run already said.
+
+- **`rivet check` and `rivet doctor` said five more kinds of export were good, or named another error, and
+  `rivet run` then refused them.** They were a `cursor_column` spelled in another case, a `settle.column` the
+  table does not have, an Oracle cursor finer than a microsecond, a change stream whose `load.pk` names a column
+  the table does not have, and a MongoDB export with `query:` instead of `table:`. **Now** `check`, `doctor`,
+  `plan` and `run` give one answer, one error code and one exit code. When a probe of `check` fails over a
+  config `run` refuses, `check` names the refusal of `run`. **What to do:** nothing; a CI job that passed on such
+  a config now fails at `check`.
+- **`rivet plan` exited 0 over an `s3`, `gcs` or `azure` destination without `bucket`, and `rivet doctor` named a
+  failed probe instead of the missing setting.** **Now** the config is refused when it is read, so every command
+  answers `RIVET_CONFIG_DESTINATION_SETTING_MISSING`. `rivet check --strict` over a MySQL URL without a database
+  names the URL, as `rivet run` does. **What to do:** nothing.
+
+- **`rivet check` and `rivet doctor` said an export was good and `rivet run` then refused it.** This held for a
+  NULL or a sparse `chunk_column`, `chunk_by_days` on an integer column, a `time_column` the table does not
+  have, a `quality` or `row_hash` rule on a missing column, and a source column named `_rivet_row_hash`; on a
+  change stream, for a missing `row_hash` column and a source column named `__op`, `__pos`, `__seq` or
+  `__is_deleted`. `rivet plan` caught only the chunk settings. **Now** all four commands ask one function, so
+  they give one answer, one error code and one exit code. To do so `check` and `doctor` send the queries
+  `run` sends before its first row: the smallest and the largest `chunk_column` value and a search for a NULL,
+  which reads the whole table when the column is nullable and has no index. **What to do:** nothing; a CI job
+  that passed on such a config now fails at `check`.
+- **A change stream with `row_hash` over a table that has a column `_rivet_row_hash` wrote two columns of that
+  name into one file, at exit 0.** **Now** the stream is refused with
+  `RIVET_CONFIG_META_COLUMN_COLLISION`, as a batch export is. **What to do:** rename the source column, or turn
+  `meta_columns.row_hash` off.
+- **`row_hash` with a column list refused an empty table on PostgreSQL and MySQL.** **Now** the run passes and
+  delivers no rows, as on the other engines. **What to do:** nothing.
+- **An Oracle change stream could not read a table with a column whose name is lower case or starts with an
+  underscore.** The run stopped with ORA-00911, or with a `RIVET_SOURCE_CDC_UNDECODABLE` that blamed the
+  supplemental logging. **Now** the changes are delivered. **What to do:** nothing.
+
+- **`rivet init` writes a decimal that `rivet run` accepts for a column whose scale is larger than its precision or
+  negative.** `NUMBER(5,7)` was written as `decimal(5,7)` and `numeric(5,-2)` on PostgreSQL as `decimal(5,2046)`,
+  which the run refused, and `NUMBER(36,-2)` on Oracle as `decimal(38,18)`, too small for its values. **Now** the line is
+  `decimal(7,7)`, `decimal(7,0)` and `decimal(38,0)`; a column that no such decimal holds gets no line and is exported
+  as text. **What to do:** nothing; correct such a line by hand in a config an earlier `init` wrote.
+
+- **`rivet validate` said `PASSED` and did not say that it had compared nothing for some parts.** A manifest of an
+  older version can hold parts without a fingerprint. **Now** `--depth full` prints a warning,
+  `RIVET_VERIFY_CHECKSUM_NOT_RECORDED`, with the number of such parts, in text and in JSON. The verdict and the exit
+  code do not change. **What to do:** nothing.
+
+- **`rivet validate` passed some damaged files.** Behaviour change. On a store that lists no MD5 (local disk, S3) a
+  file changed after the run, with its size kept, could still give `PASSED` and exit 0: a changed cell in a CSV part,
+  a damaged footer or `_rivet_row_hash` cell in a Parquet part, a damaged change file of a CDC export. A few changes
+  crashed the command (exit 101). **Now** `rivet validate` at `--depth full` (the default) compares every part it reads
+  with the fingerprint the run recorded in the manifest, before it opens the part, and stops with
+  `RIVET_VERIFY_PART_CHECKSUM_MISMATCH` (exit 3). Damage that was already found as `RIVET_VERIFY_VALUE_CHECKSUM`,
+  `RIVET_VERIFY_PART_ROW_COUNT` or `RIVET_VERIFY_CDC_POSITION` gets this code too, with the same exit. No part is read
+  more often than before. **What to do:** restore the file from a backup, or export it again.
+
+- **`rivet check --target clickhouse` names the type a plain Parquet load really reads a time of day as.** Behaviour change (small, `check` output only). Before, the report said `Int64` whole seconds; ClickHouse 24.8 and 26.8 read the column as a `DateTime64` on 1970-01-01. The report and its note now say so. `rivet load` declares the column itself and is unchanged.
+
+- **A refused `tls:` option is no longer introduced as a TLS handshake failure.** `rivet run` with
+  `tls.ca_file` on an Oracle source printed "TLS handshake failed" before the refusal, though it had
+  not connected. **Now** only the refusal is printed, with the same code. **What to do:** nothing.
+
+- **`rivet validate` said `PASSED` when it could not read the manifest of an earlier run.** Behaviour change. Every run
+  leaves its own `manifest-<run_id>.json` beside `manifest.json`. When the store did not return one (no read access, an
+  outage), `rivet validate` left it out: for an incremental export whose last run had no new rows it checked no part at
+  all, printed `PASSED` and exited 0, even with a part of the earlier run gone. **Now** it prints `FAILED`, names the copy
+  (`RIVET_VERIFY_MANIFEST_READ_ERROR`) and stops with `RIVET_VALIDATE_UNVERIFIED` (exit 1), as it already did for a CDC
+  export. `run --validate` is unchanged: it judges the run it ends and does not fail over the copy of an earlier one.
+  **What to do:** give the key read access to the whole prefix, or use `rivet validate --depth light`, which reads
+  `manifest.json` and `_SUCCESS` only.
+
+- **`parallel` takes at most 64.** One worker is one source connection and one thread, so a much larger number never helped: with `parallel: 10000` a key-ordered export of 20,000 rows on PostgreSQL had not ended after 40 seconds, and with `4294967295` it hung or aborted while it reserved memory for the workers. **Now** a larger number is refused before the source is opened, with `RIVET_CONFIG_VALUE_OUT_OF_RANGE`, on every engine and in every mode. **What to do:** a config with more than 64 workers has to lower the number. That includes an export split by `chunk_column` and a MongoDB export, which ran before because they start no more workers than they have chunks or ranges.
+
+- **`run --validate` said `validated: pass` when the store did not let it read the manifest back.** Behaviour change. When
+  S3, GCS or Azure took the parts and then refused or dropped the read of `manifest.json` (a key that may write and not
+  read, an outage), the run printed `validated: pass`, wrote `_SUCCESS` and exited 0, while `rivet validate` failed the same
+  prefix. **Now** such a run prints `validated: FAIL`, writes no `_SUCCESS` and stops with `RIVET_VALIDATE_UNVERIFIED`
+  (exit 1, or 2 when the store may answer on a retry), as `docs/reference/cli.md` already said. Like every run that does not
+  pass `--validate`, it leaves the incremental cursor where it was, so the next run delivers the same rows again. **What to
+  do:** give the key read access to the destination, or run without `--validate`.
+
+- **`rivet doctor` no longer takes a word in your own path for the store's answer.** When an S3, GCS or Azure destination could not be reached, a prefix that held `403`, `token` or `credential` (`day403/`, `token_events/`) made doctor report `auth error` and advise checking the credentials, and a prefix with `404` or `not found` made it report a missing bucket; the cause was the network. Doctor now reads the store's typed answer and rivet's own code first, and searches the rest of the text without paths and URLs. Exit codes do not change. The same mistake is fixed in two more places: a failed MySQL run on a table such as `orders_3024` is no longer grouped as `statement_timeout`, and a BigQuery partition error on a table such as `events_4000` no longer gets the advice about the 4,000-partition limit.
+
+- **A megabyte, second or worker setting too large for 64-bit arithmetic was accepted and turned into another number.** `tuning.max_value_mb: 17592186044416` became a ceiling of 0 MB and refused every value, `parquet.target_row_group_mb` wrote groups of 1000 rows, and MySQL `tuning.statement_timeout_s: 18446744073709552` became 384 milliseconds. **Now** the config is refused before the source is opened, with `RIVET_CONFIG_VALUE_OUT_OF_RANGE`, for `tuning.batch_size_memory_mb`, `tuning.max_batch_memory_mb`, `tuning.max_value_mb`, `tuning.statement_timeout_s`, `parquet.target_row_group_mb`, `parquet.max_row_group_mb`, `chunk_size_memory_mb` and `parallel`, on every engine. The refusal names the largest value the setting takes. **What to do:** nothing, unless a config sets one of them past that value.
+
+- **`check` and `run` read the source catalog through one module, so both judge the same answer the same way.** The type mappings, primary key, readable columns, nullability, sub-microsecond columns and native column types were seven separate methods on the source, five of them with a default body that an engine could forget to override. They are now one catalog read that gives an answer, no answer, or a stop; a refusal keeps its code, text and exit class unchanged, and the five methods every engine must answer (`source_type`, `readable_columns`, `harm_counters`, `server_context`, `primary_key`) have no default body. No statement is added to any engine's catalog reads. One stop changes: on Oracle, a type probe whose re-described statement returns fewer columns than the original (a column left the table between the two) used to panic and now stops with `RIVET_SOURCE_COLUMNS_CHANGED_UNDER_READ`, the code the export path raises for the same race. **What to do:** nothing.
+
+- **Every command refuses a chunked export over a table that does not exist as `RIVET_SOURCE_TABLE_NOT_FOUND`, the code `rivet check` already gave.** Behaviour change in the verdict. Before:
+  - On MySQL, SQL Server and Oracle, a `mode: chunked` export whose `table:` does not exist (`chunk_by_key:`, or one that relies on the table's key) ended at `rivet run` and `rivet plan` as `RIVET_PLAN_CHUNK_KEY_UNUSABLE`, blaming a key on a table that is not there; with an explicit `chunk_column:` it ended `RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER`.
+  - On MySQL, SQL Server and Oracle, `rivet reconcile`, `rivet repair`, `rivet state accept` and the `--pool --split` planning ended the same way (`RIVET_PLAN_CHUNK_KEY_UNUSABLE` or `RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER`). On PostgreSQL they ended `RIVET_PLAN_SOURCE_UNREADABLE`, and an explicit `chunk_column:` let them plan past the missing table.
+
+  **Now** an absent table ends `check`, `plan`, `run`, `doctor`, `reconcile`, `repair`, `state accept` and the split as `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1), on all four engines, for a `chunk_by_key:`, key-paged or range-sliced `chunk_column:` export (a `chunk_by_days:` window plan does not read the table while planning and is refused by `run` as before). The planning reads one row of the table when its catalog probe finds no key and no integer column; any other error of that read leaves the verdict as before. On Oracle, an existing table the account may not `SELECT` is also answered ORA-00942 and so ends as not found, as `rivet check` already said. **What to do:** correct the export's `table:` (or its schema), or remove the export from `exports:` if the table was dropped on purpose. A script that matched `RIVET_PLAN_CHUNK_KEY_UNUSABLE`, `RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER` or `RIVET_PLAN_SOURCE_UNREADABLE` for a missing table now matches `RIVET_SOURCE_TABLE_NOT_FOUND`. `reconcile` and `state accept` on a non-chunked export over a missing table also end `RIVET_SOURCE_TABLE_NOT_FOUND` now, as `run` did. A PostgreSQL table the search_path reaches but the planner's catalog probe (which looks in `public`) misses is no longer called missing: before, `check`, `plan`, `run` and `doctor` of a `chunk_by_key:` or key-paged export over it said `RIVET_SOURCE_TABLE_NOT_FOUND`; now every command says `RIVET_PLAN_SOURCE_UNREADABLE` and asks to qualify the table as `schema.table`. With an explicit `chunk_column:` it plans as before.
+
+### Speed, memory and load on the source
+
+- **MongoDB exports spent most of their time building the JSON text of each document through two trees in memory.**
+  **Now** the text is written straight from the bytes the server sent, in batch and in `mode: cdc`: a million small
+  documents of a local server take about 6.3 s instead of 9.4 s, at the same peak memory. The text, its field order
+  and the refusals are the same, with `json: canonical` and `verify_json` too. **What to do:** nothing.
+
+- **A finished file is no longer read again to compute its checksums.** rivet wrote a part to the
+  temporary directory and then read all of it back for the fingerprint and MD5 of the manifest,
+  about a fifth of the time of a big CSV export. **Now** both are taken while the part is
+  written, and the values are the same. An upload check now also catches a temporary file that
+  changed on disk between writing and sending. **What to do:** nothing.
+
+- **An incremental PostgreSQL export asked for the description of its table three times in every run.**
+  The cursor check, the column check and the read each asked on their own, and each asked the
+  catalog again for the digits of NUMERIC columns. **Now** the table is described once, the read tells
+  its own types, and the other catalog questions take one exchange each: 15 exchanges a table
+  instead of 31. Twenty small tables over a network with 40 ms of delay take 13.8 s instead of 29.0 s.
+  Values, file types and refusals stay the same. **What to do:** nothing.
+
+- **Every SQL Server CDC export opened up to eight source connections in its first run and three in
+  each run after it.** A capture instance holds one table, so 150 tables opened 1,200 connections and
+  then 450. **Now** the CDC exports of a run ask and read over the connections the run keeps: the same
+  150 tables open 2 in every run, and send 5,420 requests instead of 13,501 in the first run and
+  3,169 instead of 5,850 later. With `--parallel-exports` 40 tables open 34 instead of 322 and 122.
+  On the other engines a CDC export hands on its metadata connection only. **What to do:** nothing.
+
+- **A Parquet row group ends once the file writer holds 64 MB for it (behaviour change).** A row group ended at a row
+  count worked out from the column types, or at 1,048,576 rows without a `parquet:` block, so on tables with many
+  columns or poorly compressible values the writer held the whole file: 100,000 rows of 120 columns peaked at about
+  430 MB on PostgreSQL, MySQL, SQL Server and Oracle. **Now** the group also ends by the memory it really takes, and
+  that table peaks at 116 to 138 MB; four large tables exported at once take about 340 MB and not 870. The rows, their
+  order and their values are the same; a large file has more row groups. An ordinary table of 1,000,000 rows gives the
+  same file as before. A `target_row_group_mb` below 64 lowers the bound and one above 128 raises it.
+  `max_row_group_mb` now bounds a group under `fixed_rows` as well, as its description said. **What to do:** nothing;
+  for groups larger than 64 MB in the writer set `target_row_group_mb` above 128.
+
+- **An Oracle table with a JSON, CLOB, BLOB, object or VECTOR column was read sixteen rows a
+  request, and any other table five hundred.** A million rows with a JSON column took more than
+  62,000 requests, so a source 20 ms away reached the 300-second statement limit (0.34.0 does this
+  too). **Now** every Oracle table is read `batch_size` rows a request, and rivet takes the rows in
+  while the answer is still arriving, so long values do not raise its memory. **What to do:**
+  nothing.
+
+- **PostgreSQL exports copied values they only needed to read.** Every integer cell built the name of its type for a
+  message that is almost never printed, and every `uuid`, `bytea`, enum and `numeric` cell was copied or turned into
+  text on its way to the file. **Now** they are read in place. The files hold the same values. **What to do:** nothing.
+
+- **`--parallel-export-processes` started a process for every export at once.** A config of 150
+  tables opened up to 282 source connections at the same time on SQL Server, and on PostgreSQL
+  with `max_connections = 100` a run could end with most tables refused. **Now** at most 16
+  processes run at once, the bound `--parallel-exports` has, and the next export starts when any
+  one ends, so a very large table does not hold the small ones back. The same bound holds inside
+  a wave of `rivet apply`. A CDC export with `until_current: false` is not counted, because it may
+  run until it is stopped. **What to do:** nothing.
+
+- **A run opens far fewer source connections and asks the source far less.** Every export opened two source connections
+  of its own (six on MongoDB) and asked the same questions again. **Now** the exports of a run hand their connections
+  on, a read tells its own column types, and a question takes one exchange. For 20 small tables read in turn:
+
+  | Source | Connections before | now | Requests before | now |
+  |---|---|---|---|---|
+  | PostgreSQL | 40 | 1 | 1,360 | 233 |
+  | MySQL | 40 | 1 | 665 | 174 |
+  | SQL Server | 40 | 1 | 800 | 171 |
+  | Oracle | 40 | 1 | 860 | 128 |
+  | MongoDB | 120 | 3 | 548 | 148 |
+
+  This holds for `rivet run`, `--parallel-exports`, `rivet apply`, `--pool`, and for the baselines of a CDC export with
+  `initial: snapshot`. A connection is closed as soon as no export waits for it. On PostgreSQL 12 to 14 each export
+  still opens its own. Values, file types and the recorded server settings stay the same. `rivet run --strict` on a
+  query the source refuses now says that the read was refused, with the same code and exit. **What to do:** nothing.
+
+- **An export holds one megabyte of rows, not a batch of up to 32 MB, on every engine (behaviour change).** rivet kept
+  the rows of a whole batch in memory before writing them out. That cost 50 to 90 MB at the peak and, on tables whose
+  rows turn wide after narrow ones, several hundred: 200,000 short rows followed by rows of 48 KB peaked at 813 MB on
+  MySQL and 820 MB on SQL Server. **Now** rows are written out as soon as they are 1 MB, whatever `batch_size` and
+  `batch_size_memory_mb` say, and that table takes 57 MB and 54 MB. An export of 1,000,000 ordinary rows peaks at about
+  110 MB and is faster on all five engines. `batch_size_memory_mb` still sizes `batch_size`, which is what one request
+  asks a PostgreSQL server for; raising it no longer raises memory. Files split by `max_file_size` end closer to that
+  size, so a table may be split at other rows than before. `rivet plan` no longer prints an estimate of batch memory.
+  **What to do:** nothing; a `batch_size` that was lowered only to save memory can be removed.
+
+- **Tuning profiles are gone, and eight settings stay.** A profile chose seven values at once, and its pauses did not relieve the source: beside a client of 200 short queries a second they left that client's latency where it was on PostgreSQL, MySQL, SQL Server and Oracle, and in an unpaged read they kept the source's snapshot open longer. **Now** `source.tuning` and `exports[].tuning` hold `batch_size`, `batch_size_memory_mb`, `statement_timeout_s`, `lock_timeout_s`, `max_retries`, `throttle_ms`, `max_value_mb` and `adaptive`, with the limits of `balanced` as plain defaults and no pause (`throttle_ms: 0`, it was 50). A config that names `profile`, `environment`, `max_batch_memory_mb`, `on_batch_memory_exceeded`, `memory_threshold_mb`, `min_parallel` or `retry_backoff_ms` still runs and warns once what to write instead: `profile: fast` works as before, `profile: safe` keeps its batches of 2,000 rows and takes the defaults for the rest, `max_batch_memory_mb` is read as `batch_size_memory_mb` where it is the lower limit. MongoDB takes `batch_size_memory_mb` as its batch limit, 32 MB where neither it nor `batch_size` is set (it was 256). `RIVET_CONFIG_BATCH_MEMORY_EXCEEDED` is gone with the policy that raised it. **What to do:** replace the settings the warning names; if a run must stay slow on purpose, write `throttle_ms` yourself, with `mode: chunked`.
+- **`rivet init` writes `parallel: 2` for a large table.** It wrote 4 from 5 million rows on. The number of workers is what the other sessions of the source feel, and the third and fourth worker save little time ([numbers](docs/reference/tuning.md#what-relieves-a-busy-source)). **Now** a table of 500,000 rows or more gets 2. **What to do:** nothing for an existing config, it keeps its value; raise `parallel` on a read replica or in a night window.
+
+- **`tuning.statement_timeout_s` and `tuning.lock_timeout_s` hold for the statement that reads the column types too,
+  and SQL Server stops a silent query.** A run over a table another session held locked waited until the lock was
+  gone, whatever the limit, on PostgreSQL, MySQL and SQL Server. MySQL ran a `query:` with an aggregate once without
+  any limit before the read. SQL Server compared the time only when a row arrived, so a query that sent none was never
+  stopped; one stopped at its limit is now cancelled on the server too. **Now** each ends at the limit: a lock wait
+  with exit 2, a statement with exit 1. `lock_timeout_s` works on MySQL, where it did nothing: it is the session's
+  `lock_wait_timeout`, 30 s by default. **What to do:** raise `lock_timeout_s` if your MySQL tables stay under
+  `ALTER TABLE` or `LOCK TABLES` for longer than 30 s during a run.
+
+- **`parallel` with `chunk_by_key` opens one source connection per worker.** It opened a new one for every key
+  range, up to 16 per worker: `parallel: 4` cost PostgreSQL, MySQL, SQL Server and Oracle 66 connections in a run.
+  **Now** a worker takes the next range on the connection it has, 6 connections in all: one per worker, the
+  planner's and the runner's. A connection whose range failed is not used again. **What to do:** nothing.
+
+- **`tuning.throttle_ms` pauses a chunked or keyset export between its chunks and pages, not inside them.** The pause
+  ran while the read was open, so each chunk held its transaction or query on the source for the whole pause: a
+  1 M row chunk took about 7 s instead of 2 s on PostgreSQL, and under `profile: safe` it hit its own
+  `statement_timeout_s` on MySQL, SQL Server and Oracle. **Now** a chunk is read without pauses and the same time is
+  waited after it, with nothing open. A MongoDB export with `source.mongo.page_size` now pauses between its pages too,
+  where the setting did nothing before: about 0.1 s per 100,000 documents at the default.
+  `mode: full`, `incremental` and `time_window` are unchanged: their pause still falls inside the one open read.
+  **What to do:** nothing; to slow an unpaged export, use `mode: chunked`.
+
+- **A PostgreSQL export reads through the wire protocol instead of `FETCH`, in portions of up to 50,000 rows
+  (behaviour change).** The server holds the rows of one `FETCH` in `work_mem`, so rivet had to ask for few rows at a
+  time, and a table whose first rows are narrow and later ones wide still went through temp files on the source (see
+  #1861). **Now** a portion is sized by rivet's own memory budget (`batch_size_memory_mb`, 32 MB by default) from the
+  width of the rows just read. The server writes no temp files for the read, and an export over a slow network makes
+  fewer round trips. The default `batch_size` on PostgreSQL is 50,000 rows, was 10,000; other engines keep 10,000. rivet
+  itself does not hold a portion whole (see the entry on batches of one megabyte). **What to do:** nothing.
+
+### Errors, exit codes and retries
+
+- **A store name with a silent address no longer costs 30 seconds per connection.** When the name of an object store
+  had several addresses and one of them did not answer, every new connection could wait 30 s for it before it tried
+  the next. **Now** a connection to S3, GCS or Azure is given up after 10 s, shared by the addresses of the name: with
+  two addresses the live one is reached after 5 s. When the only address is silent, `rivet run` fails after about 9
+  minutes instead of 25. **What to do:** nothing.
+
+- **`rivet check`, `rivet doctor` and other commands on MongoDB could end before the driver had closed its change
+  stream: the cursor stayed open at the server until its idle timeout, and now and then a panic of the driver was
+  printed (the exit code stayed right).** **Now** a session waits for its cursors to close, at most 2 seconds.
+
+- **A run stopped with a panic when the system could not start its memory-sampling thread.** The exit code was 101 and nothing was exported. **Now** the run goes on, warns that the sampler did not start, and reports the peak memory from its first and last reading. **What to do:** nothing.
+
+- **`rivet apply` read a config with an upper-case extension as a plan.** `rivet apply RIVET.YAML` failed because the file is not a plan artifact, while `rivet.yaml` was read as a config. **Now** `.yaml` and `.yml` name a config in any letter case. **What to do:** nothing.
+
+- **A server that accepts the connection and stays silent no longer holds rivet without end
+  (behaviour change).** PostgreSQL (source and state store), MySQL and Oracle waited for as long
+  as the socket stayed open, for example behind a dead proxy or a stuck listener. One connect now
+  waits at most 60 seconds for the login, then fails with `RIVET_SOURCE_CONNECT_FAILED`, "no answer
+  from host:port", and is retried as before. SQL Server (15 s) and MongoDB (10 s) already had a
+  bound. An address that does not take the TCP connection at all is given up after 15 seconds
+  instead of about 135 on PostgreSQL, MySQL, SQL Server and Oracle. If your server needs longer
+  to wake up, set `connect_timeout=<seconds>` in a PostgreSQL URL or
+  `tcp_connect_timeout_ms=<milliseconds>` in a MySQL URL: a value over 60 seconds is also the
+  longest wait for the login.
+
+- **A PostgreSQL export stopped by `tuning.statement_timeout_s` could end without naming the limit.** When the
+  server took longer than the limit to start the statement, it stopped it right after that start, and rivet
+  reported `RIVET_SOURCE_QUERY_FAILED` with `current transaction is aborted`. **Now** such a run ends with
+  `RIVET_SOURCE_STATEMENT_TIMEOUT` and names the limit, as every other run over it does. The exit code is the
+  same. **What to do:** nothing.
+
+- **What to do about a failed connect depended on the command.** Up to 0.34.0 a wrong password, a missing database or a TLS failure came with advice from `rivet run` and `rivet doctor` of a batch export only; `rivet check`, `rivet plan` and change capture printed the driver's words alone, and the same failure could carry another label on another engine. **Now** each engine names one of eight causes (login refused, database unknown, host unknown, port closed, no answer, TLS failed, server busy, other), and every command prints the same sentence, the same advice and the driver's words in brackets, under `RIVET_SOURCE_CONNECT_FAILED`. The texts of `rivet doctor` changed with it: a missing database is `Source unknown database` (`unknown service` on Oracle), a TLS failure `Source TLS error`. **What to do:** nothing, unless a script matches the old words.
+
+- **Behaviour change: exits and codes of a failed connect follow its cause.** `rivet plan` over a source that is starting, full, silent or cuts the connection exits 2 where it exited 1, as `rivet run` already did. An Oracle account that is locked or may not open a session, and an Oracle connection cut or closed at connect, are `RIVET_SOURCE_CONNECT_FAILED` where they were `RIVET_SOURCE_QUERY_FAILED`; an Oracle connection lost during a statement is `RIVET_SOURCE_QUERY_FAILED` where it was `RIVET_SOURCE_CONNECT_FAILED`. A chunked export by key that cannot connect is `RIVET_SOURCE_CONNECT_FAILED` where it was `RIVET_PLAN_SOURCE_UNREADABLE`. **What to do:** a scheduler that keys on these codes reads the new one.
+
+- **The run history grouped a failed connect by its words.** `error_class` was empty or wrong when the driver worded the failure in its own way. **Now** it follows the cause: `source_auth`, `database_not_found` (new), `connection`, `tls`. **What to do:** nothing.
+
+- **A refusal could hide its cause or change from run to run.** An environment variable that was set but held bytes that are not UTF-8 text was reported as `is not set`. `invalid max_file_size` did not say what a valid value is. With several wrong `columns:` entries or failing `null_ratio_max` columns, each run named them in another order, and `rivet check` reported a warehouse check that had crashed as a slow warehouse. **Now** the message names the real cause, and the order is by column name. **What to do:** nothing.
+- **A failed export could be missing from the final error of `--parallel-export-processes`.** An export whose process could not be started was left out when another failed export's message contained its name. **Now** every failed export is listed. **What to do:** nothing.
+
+- **The refusal of a value a decimal cannot hold names its column and the way out (PostgreSQL, MySQL).** A `NaN` or an infinity under a PostgreSQL `numeric` said `unsupported NaN/infinity payload (column idx 1)`, and a value with too many fraction digits or too many digits said `cannot parse DECIMAL ...` or `overflow scaling integer ...` with no column. **Now** each names the column, the value and what to declare. The code (`RIVET_SOURCE_VALUE_UNREPRESENTABLE`), the exit code 5 and the values delivered are unchanged. **What to do:** nothing.
+
+- **A cut connection to the source was called a wrong password.** When SQL Server closed the login without an answer, `rivet run` and `rivet doctor` said "auth error" and sent the operator to check the login, and a cut inside the TLS handshake sent him to the certificate. **Now** a failure whose type says the connection was cut is a "connectivity error" on every engine, with advice about the host, the port and the tunnel; a refused password and an untrusted certificate keep their own advice. **What to do:** nothing.
+
+- **A PostgreSQL export stopped by `tuning.statement_timeout_s` did not name the setting.** It ended with `RIVET_SOURCE_QUERY_FAILED` and the server's words, where MySQL, SQL Server and Oracle named the limit. **Now** it is `RIVET_SOURCE_STATEMENT_TIMEOUT` on all four, with what to change; still exit 1 and no retry. On MySQL and MariaDB the timeout is known by the server's error number only.
+
+- **A damaged MongoDB resume token was reported as a missing replica set.** A CDC run whose checkpoint file was damaged began its message with the setup hint about replica sets and rights. **Now** the message says that the resume token in the checkpoint is damaged and how to start the stream again; `RIVET_SOURCE_CDC_CHECKPOINT_INVALID`, exit 5, also when the token is not hex at all.
+
+- **The findings of `rivet validate` are in the code reference.** The 24 `RIVET_VERIFY_*` codes it prints had no row in `docs/reference/errors.md`. **Now** each has one, with what to do, and the text of a failed run in the run history begins with its code.
+
+- **A missing `query_file` was reported without its name.** The run said only `No such file or directory`. **Now** the message names the export and the path; still `RIVET_CONFIG_FILE_UNREADABLE`, exit 1.
+
+- **MySQL ERROR 1236 had one answer for three causes.** A CDC stream the server ended because another reader took its `server_id`, and a checkpoint past the end of the server's binlog, both stopped with the server's raw words. **Now** the first is `RIVET_SOURCE_CDC_PREREQUISITE`, exit 1, and names `cdc.server_id`; the second is `RIVET_SOURCE_CDC_LOG_GAP`, exit 5, as a purged binlog already was. **Behaviour change:** a scheduler that read exit 1 for a checkpoint past the end of the log now reads exit 5.
+
+- **Whether a failure is tried again was read from the words of its message.** An error whose type rivet did not know was searched for about seventy phrases (`connection reset`, `timed out`, `deadlock`, `ORA-03113`, ...), so an operator's own name or a driver's new wording could turn a retry on or off. **Now** only the type decides: the server's error number or SQLSTATE, the kind of the socket error, or the verdict of the client that failed; an error none of them names is final, exit 1. **What to do:** nothing.
+
+- **A SQL Server connection cut while the rows are being read is tried again.** It ended the run at once with `RIVET_SOURCE_QUERY_FAILED`, exit 1 and no retry, where PostgreSQL, MySQL, MongoDB and Oracle opened a new connection. **Now** the run retries within `tuning.max_retries` and delivers every row once; a cut that outlasts the retries exits 2. **Behaviour change:** a scheduler that read exit 1 there now reads exit 2.
+
+- **A SQL Server login the server closes without an answer is tried again.** It exited 1 with no retry; a login cut inside the TLS handshake already exited 2 by its words. **Now** both exit 2, because rivet sees that the server closed the socket; a certificate it does not trust still exits 1 at once.
+
+- **A BigQuery job that ran past the service's time limit is final.** Its message says `timed out`, so `rivet load` exited 2 and a scheduler ran the same job again. BigQuery gives the reason `timeout`, which it does not list as worth a retry. **Now** the load exits 1, `RIVET_LOAD_WAREHOUSE_REJECTED`.
+
+- **Some failures had no `RIVET_` code, so a script could tell them apart only by their text.** Driver errors met outside the
+  main read, state database errors, file errors, and the stops of `quality:`, `reconcile` and `on_schema_drift: fail` printed words alone.
+  **Now** every failure `rivet` reports after its arguments are read carries a code in `--json-errors` and as a `[CODE]` prefix. New codes: `RIVET_RUN_QUALITY_FAILED`,
+  `RIVET_RUN_RECONCILE_MISMATCH` and `RIVET_RUN_RETRY_WOULD_DUPLICATE` (exit 3, as before), `RIVET_RUN_SCHEMA_DRIFT` (exit 4, as before),
+  `RIVET_RUN_PART_NOT_WRITTEN`, `RIVET_DEST_REQUEST_FAILED`, `RIVET_STATE_RECORD_UNREADABLE`, `RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED`,
+  `RIVET_SOURCE_CDC_LOG_SET_CHANGED`, `RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED` and `RIVET_CONFIG_SOURCE_TLS_REQUIRED`.
+  Seven failures also change their exit code, from 1 or 2 to the class they belong to:
+  - `rivet load`, a staged manifest that is not JSON: 1 to 5 (`RIVET_LOAD_STAGING_OBJECT_UNSAFE`);
+  - `rivet load`, a manifest with a negative row count: 1 to 3 (`RIVET_LOAD_MANIFEST_INCONSISTENT`);
+  - `rivet load`, the warehouse closes the connection without an answer: 1 to 2 (`RIVET_LOAD_WAREHOUSE_UNAVAILABLE`);
+  - `rivet load`, a warehouse answer `rivet` cannot read: 1 to 6 (`RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE`);
+  - MySQL CDC, a binlog event `rivet` cannot decode: 2 to 5 (`RIVET_SOURCE_CDC_UNDECODABLE`);
+  - MongoDB CDC, a damaged resume token in the checkpoint: 2 to 5 (`RIVET_SOURCE_CDC_CHECKPOINT_INVALID`);
+  - Oracle CDC, the redo log set changes under every attempt: 1 to 2 (`RIVET_SOURCE_CDC_LOG_SET_CHANGED`), a hole in it: 1 to 5 (`RIVET_SOURCE_CDC_LOG_GAP`).
+
+  **What to do:** a scheduler that retries exit 2 now retries a cut warehouse connection, and stops on a damaged log or checkpoint
+  instead of repeating a run that cannot succeed. A script that treats a missing `code` as its own case no longer meets it.
+
+- **A state database column of another type than rivet stores there crashed the command.** A value edited by hand or damaged in the SQLite or PostgreSQL state ended `rivet state show`, `run` and the other commands with a panic and exit 101. **Now** the command stops with `RIVET_STATE_BACKEND_FAILED` and names the column. **What to do:** nothing, or repair the named column.
+- **A number past what rivet can count was wrapped or crashed the command.** **Now** the command stops and names
+  it: a manifest whose rows add up past the largest count or whose part ids are used up, a date window past the
+  calendar, and a Google token whose lifetime no clock can hold. A PostgreSQL log position whose first half is
+  over 32 bits is malformed. A log line whose secrets rivet cannot place is masked whole. **What to do:**
+  nothing.
+
+- **An integer overflow in rivet's own code passed in silence.** The release build wrapped the number, so a run
+  could exit 0 with a wrong count or a wrong bound. **Now** the run fails and names the operation, for example
+  `attempt to add with overflow`: exit code 6 from a worker thread, 101 from the main thread. The file being
+  written is not delivered. **What to do:** run it again, and report the message.
+
+- **A query that fails while its rows are being read reports Oracle's own error.** With the driver
+  `oracledb 26.0.0-beta.4` such a query could end in "unknown TTC message type", an invalid UTF-8
+  message, or a crash. **Now** rivet uses `26.0.0-beta.7` and prints the server's error, for example
+  `ORA-01476`. A session ended by the server's idle limit (`ORA-02396`) is now retried as a lost
+  connection. **What to do:** nothing.
+
+- **A failed `rivet run` or `rivet apply` could end with no `RIVET_` code, or with a code that named the wrong cause.** Three cases:
+  - A source query the server refused (a missing column, a division by zero, MySQL error 1054, a session that broke mid-read) ended with `db error: …` and no code.
+  - A destination prefix that refused a write (a local directory without write permission, a bucket policy that denies the write) ended with the OS or store text alone, such as `Operation not permitted (os error 1)`.
+  - `run --strict` reported every cause it could not read column types through as `RIVET_TYPE_UNSAFE_MAPPING` "column types could not be resolved": a missing table, a missing column, an unset `url_env`, a rejected password.
+  **Now** each of these failures carries a code that names its cause.
+  - A refused read is `RIVET_SOURCE_QUERY_FAILED`, the code `rivet check` gives a refused statement. This applies to any failure inside the source's read that had no code, on every engine, including rivet's own (a value the converter cannot hold, a local spill); SQL Server and Oracle already reported their driver errors this way. A column refused under `columns_from: grants` is `RIVET_SOURCE_COLUMNS_UNREADABLE`, or `RIVET_SOURCE_CDC_GRANTS_CHANGED` on a change stream's snapshot, including when the snapshot reads in parallel chunks.
+  - A failed write to the prefix that had no code is `RIVET_DEST_MANIFEST_NOT_WRITTEN` ("restore write access to the destination prefix and run again"); `rivet check` does not write to the destination, so this is the documented destination code rather than one `check` gives. It covers any uncoded write failure (a permission refusal, a store's 5xx, a dropped upload), with the exit the cause had. It applies to a part, the manifest or `_SUCCESS`, also from a change stream and `rivet repair`; `rivet doctor`'s write probe reports as before. A write failure that already had a code, such as `RIVET_DEST_CREDENTIALS_INVALID`, keeps it.
+  - `--strict` stops with the cause itself, as `check --strict` does: `RIVET_SOURCE_TABLE_NOT_FOUND`, `RIVET_SOURCE_QUERY_FAILED`, `RIVET_CONFIG_SECRET_UNSET` or `RIVET_SOURCE_CONNECT_FAILED`.
+  **Exit codes:** an export that runs as one read keeps the exit it had. Two cases change:
+  - Under `--strict`, the exit is now the cause's: exit 2 when it is transient (a dropped or refused connection), where `RIVET_TYPE_UNSAFE_MAPPING` was always 1.
+  - In an export that runs in units (chunked with `chunk_checkpoint: true` or `parallel`, even on one worker, and keyset pages), a unit's failed read or write now decides the run's code and exit, as it already did for an export run as one read: the cause's typed verdict, where the old `RIVET_RUN_UNITS_FAILED` exit was read from the message text. So a PostgreSQL connection dropped mid-read, or SQLSTATE class 53 (out of memory or disk), now exits 2 where it exited 1. A statement the operator cancelled (57014) now exits 1 where it exited 2. When units fail differently, a transient refused read now outranks a permanent failure of another kind. The run then reports `RIVET_SOURCE_QUERY_FAILED` and exits 2, and the message still lists every unit's failure, except when a column refused under `columns_from: grants` decides it: that refusal replaces the list.
+  **What to do:** a script that matched the old text, `RIVET_TYPE_UNSAFE_MAPPING` or `RIVET_RUN_UNITS_FAILED` for these failures should match the codes above. A scheduler that retries on exit 2 now retries these transient causes and no longer retries a cancelled statement. See #917 and #918.
+
+- **`rivet load ... | head` loaded every row, then panicked and exited 6.** A reader that closed the pipe early turned a finished command into a failed one on every command that prints a report (`check`, `plan`, `load`, `state`, `schema` and others, exit 101 or 6). With stderr closed too (`2>&1 | head`), `load` stopped before it loaded a row and a `run` of several exports skipped some of them. **Now** a reader that goes away changes neither the work nor the exit code. A report that stdout did not take for another reason, such as a full disk, ends a finished command with `RIVET_CLI_OUTPUT_UNWRITABLE`, exit 1, instead of a panic. The `stdout` destination still fails the run when its reader goes away, because the rows were not delivered. **What to do:** nothing.
+
+- **Behaviour change: a host name that does not resolve exits 2 (retry), and a name that only holds the letters `dns` no longer does.** On
+  PostgreSQL, MySQL, SQL Server and Oracle `run`, `check` and `doctor` exited 1 over a source host that does not resolve;
+  MongoDB already exited 2. In the other direction, any error whose text held `dns`, such as an unknown function in a
+  schema `dns_log`, was retried with reconnects and exited 2. **Now** the failed connect itself decides: an unresolved
+  host is `RIVET_SOURCE_CONNECT_FAILED`, exit 2, on every engine, and `rivet doctor` ends with
+  `RIVET_CLI_PREFLIGHT_UNVERIFIED` where it ended with `RIVET_CLI_PREFLIGHT_FAILED`. A PostgreSQL state database whose
+  host does not resolve exits 2 on macOS too, as it did on Linux. **What to do:** a scheduler that read exit 1 as "the
+  config is wrong" now retries; a host typed wrong shows `cannot resolve host` on each attempt until `url:` is fixed.
+- **A failed connect to a warehouse carries a code.** A ClickHouse load or a BigQuery table update that never reached its
+  host ends with `RIVET_LOAD_WAREHOUSE_UNAVAILABLE` (exit 2), a TLS handshake that failed there with
+  `RIVET_LOAD_WAREHOUSE_REJECTED` (exit 1) and advice that names the keys of that warehouse, and a Secret Manager read
+  with `RIVET_CONFIG_GCP_SECRET_UNREADABLE`. The exit codes are the ones of 0.34.0. **What to do:** nothing.
+
+### Install, build and docs
+
+- **Docs: identical rows give the same content across releases, not the same bytes.** The docs promised byte-identical parts, and so one `content_fingerprint`, for the same rows in every release. Where Parquet pages are cut follows the size of the portions read from the source, so an upgrade can write the same rows in other bytes. The promise is now the content, schema and rows; the release gate reads both releases' parts with DuckDB. Equal fingerprints still mean one file. **What to do:** dedup re-extracted rows on the key; if you skip parts by `content_fingerprint`, a part with a new fingerprint can hold rows you already loaded.
+
+- **The MCP tool `mysql_key_metrics` failed on MySQL 5.7, 8.0 and 8.4**
+  (`Unknown table 'GLOBAL_STATUS' in information_schema`). **Now** it reads the counters with
+  `SHOW GLOBAL STATUS`. **What to do:** nothing.
+
+- **`pgbouncer_pools` and `pgbouncer_stats` of `rivet-mcp` answer with the console's rows.** They
+  failed on every pgBouncer: its admin console takes the simple query protocol only, and the tools
+  used the extended one.
+
+- **The PostgreSQL rollback block could move another state's copy into this state.** A database holds one `rivet_state_backup_v<old version>` copy per old version, and a migration keeps a copy that already exists, so with two rivet states in one database (schemas reached through `search_path`) the second state has no copy and the documented block moved the first state's tables into it. **Now** the block in `docs/reference/state.md` stops without changing anything when another schema of the database holds a rivet state too, or when the connection's schema holds none; the page states the one-copy-per-database limit. The SQLite steps take the state file from the config (`.rivet_state.db` beside it, or `RIVET_STATE_URL=sqlite:<path>`) and pick the copy by its UTC time, and the CDC line says per engine what a rollback returns: a PostgreSQL slot stays where the server has it, and the `cdc.checkpoint` file of MySQL, SQL Server, MongoDB and Oracle is not touched by the restore. **What to do:** before upgrading a database that holds more than one rivet state, dump each state schema (`pg_dump -n <schema>`) and roll back from that dump; copy each `cdc.checkpoint` file aside before upgrading if a rollback should return the stream too.
+
+- **Cloud destinations run on OpenDAL 0.60 and `reqsign` 0.21.** Nothing to change in a config: the same credential fields sign the same way, a named credential is still used or refused and never replaced by another identity, and TLS still trusts the public roots compiled into the binary (plus `load.ca_file`), not the machine's store. The ambient AWS chain (no `aws_profile`, no key fields) now also reads SSO sessions, `credential_process` and ECS task roles. Three security advisories leave the dependency tree with the update (`rsa` RUSTSEC-2023-0071, `quick-xml` RUSTSEC-2026-0194 and RUSTSEC-2026-0195). **What to do:** nothing.
+- **Breaking (extension seam): `AdcUserTokenLoader` implements `reqsign::ProvideCredential` instead of `reqsign::GoogleTokenLoad`.** `reqsign` 0.21 has no `GoogleTokenLoad`. **What to do:** a crate that plugs the loader into `GoogleTokenLoader::with_customized_token_loader` builds a `reqsign::Signer` with it instead.
+- **An anonymous GCS destination stores a partition directory under its own name.** With `allow_anonymous: true` (an emulator) an object of `day=2024-01-01/` landed as `day%3D2024-01-01/`. Signed GCS destinations were never affected. See #1388. **What to do:** nothing; an emulator bucket written by an older version keeps the old names, so empty it before the next run.
+
+- **Building from source needs Rust 1.95 or newer.** The minimum was 1.94. **Now** `cargo install
+  rivet-cli` on 1.94 stops with cargo's own message about the required version, and the released
+  binaries, wheels and Docker image are built with Rust 1.101. **What to do:** run `rustup update`
+  before `cargo install`; nothing if you use a released binary, a wheel or the image.
+
+- **rivet is now a workspace of internal crates.** The `rivet` binary, its commands, exit codes and files are not
+  changed by it. `cargo install rivet-cli` works as before: each release also publishes the internal crates
+  (`rivet-cli-core`, `rivet-cli-config` and so on) at the version of `rivet-cli`. They have no stable API. One visible
+  change: log lines of the moved modules carry the targets `rivet_core::<module>` and
+  `rivet_pipeline::pipeline::<module>` where 0.34.0 printed `rivet::<module>`. **What to do:** if you filter logs by
+  target, name them too, for example `RUST_LOG=rivet=info,rivet_core=info,rivet_pipeline=info`; do not depend on the
+  internal crates.
+
+- **Windows is not a supported platform; the docs no longer suggest installing on it.** Pre-built binaries are published for macOS and Linux only; nothing in rivet changes. **What to do:** nothing.
+
+### Tests and release tooling
+
+- **What was wrong.** Inside the test harness only: the full nightly run compared the number of live runs its oracle did not grade in full with ceilings kept by hand, so every new test could move a number someone had to update. **Now** there are no numbers: every such run fails the nightly by name, and the oracle grades the cases it used to pass over (an empty source, `settle:`, a load of a multi-table capture). **What to do:** nothing.
+
+- **Harness: the GitHub half of the release gate stopped before its first test.** The live tests had grown past the
+  70-minute plan of a slice, and the self-test that should have said so planned the wrong number of slices. **Now** the
+  live tests run in nine slices instead of seven, and the self-test plans the declared ones. **What to do:** nothing.
+
+- **Harness: a live test of two loads of one table missed the lease it waits for.** Since the table
+  lease names the server, the test found no holder and failed on every run. **Now** it reads the
+  lease of the table on any server. **What to do:** nothing.
+
+- **Harness: the nightly MongoDB jobs lacked the second ClickHouse server that four load tests need.**
+  The tests failed on every MongoDB version before they reached rivet. **Now** the `mongo` stack
+  starts it. **What to do:** nothing.
+
+- **The gate holds each engine to recorded costs.** The performance stage compares only with the previous release, so a cost that both releases have, or that grows a little each time, stayed green. A new stage, `perf reference`, measures the source connections, requests, reads and peak memory of a whole-table export, twenty small tables, a keyset export and a CDC run on every engine, and fails above the values in `docs/bench/perf-reference.json`. The cells of the comparison with the previous release that were empty (Oracle and MongoDB batch, connections and harm) are filled, and one that counts connections per CDC table is added. **What to do:** nothing; harness only.
+
+- **The rig oracle compares a MongoDB document whole.** Until now it compared `_id` alone, so a changed field in a delivered document passed it. Documents that change while a run reads them are owed as they were or as they are. It also grades tables without a primary key in seven live tests, a load over runs that never finished, and that `rivet load` never loads a `cdc.backfill` recipe beside its stream. Product behaviour does not change. **What to do:** nothing.
+
+- **The rig oracle grades 61 runs of the live suite it used to skip.** They are the pooled loads into ClickHouse and the S3 exports written through a store that withholds an object. Product behaviour does not change. **What to do:** nothing.
+
+- **Two nightly tests no longer depend on how fast the runner is.** The schema drift test of a split export records the times it needs instead of hoping for them, and the full E2E run is dealt into six legs instead of five, because one leg reached its 90 minute limit on a machine half as fast as usual. Product behaviour does not change. **What to do:** nothing.
+
+- **The self-test of the recall time limit no longer fails on a busy machine.** It looked for a killed process at once, and a loaded runner can show it for some milliseconds more; it now waits up to 10 seconds. Product behaviour does not change. **What to do:** nothing.
+
+- **A seeded recall whose test runner hangs ends and says where it hung.** Each nextest call of `make seeded-recall` now has a limit of one hour; past it the call is stopped with every process it started, their states and stacks are printed, and its cells read `HUNG`. Product behaviour does not change. **What to do:** nothing.
+
+- **The nightly fuzz run builds again, and the regular CI now lints its entry points.** A lint added on 2026-12-27 refused 15 lines of `src/fuzz.rs`, which no other job compiles, so none of the nine targets ran on 2026-12-28. The nightly fuzz job also tests the driver forks that rivet ships; until now it tested the crates.io versions and reported a panic that a shipped rivet does not have. The SQL Server test of `rivet init` over nothing exportable now scans a database of its own, where the table changes of other tests cannot deadlock it. Product behaviour does not change. **What to do:** nothing.
+
+- **More of the release gate runs on GitHub's runners instead of the devbox.** 21 seeded defects, the ten tests that fill a volume (a tmpfs on Linux), the PostgreSQL 18 governor test and the two memory stages (`flat rss`, `memory within budget`) run in the hosted half; the memory stages have a runner of their own and leave the measured island. The fix cells run in three parts by what a cell needs: 502 of 510 on GitHub, the ones that need a warehouse on the devbox. The upgrade cells that kill an old release mid-run read smaller pages, so the kill has a wider window. **What to do:** nothing.
+
+- **The gate loads the value matrix of all five engines into BigQuery and Snowflake at once.** The stage `no silent null load cloud` ran the engines one after another; it now runs up to `--engine-parallel` of them side by side, each with its own server, run id, dataset and staged files, and the gate's timing table shows the minutes of each engine. The cells and their verdicts do not change: on the local stand, 5,454 cells grade the same both ways. **What to do:** nothing.
+
+- **The gate no longer grades a measurement it could not read.** A wall or CPU time that cannot be read (a decimal comma from the machine's locale) read as 0.00 s and passed every time comparison; it now fails its cell, and the measured run has a fixed locale. A Snowflake read refused for a spent credit quota ended the whole NULL-load run with a traceback; it is now NOT GRADED, as the same refusal of `rivet load` already was. The first CDC run on MySQL and Oracle is timed over a table older than a second, because a run waits out the second of a table's last ALTER. Two seeded defects of PostgreSQL CDC name cells that see them. **What to do:** nothing.
+
+- **Harness only: the release gate compares Parquet parts with the previous release by content.** The differential against the previous release compared the parts' byte fingerprints, which also follow where pages are cut, so a PostgreSQL export read in other portions was red with every value equal. DuckDB now reads both sides: schema, footer metadata, column storage (compression, encodings, statistics), every row, duplicates counted, and the row order in each file. File and part counts, the manifest and CSV bytes are compared as before. No product change. **What to do:** nothing.
+
+- **Harness only: the full no-silent-null tier runs in the hosted half of the release gate, one stage per engine.** It measures nothing, yet it ran alone on the whole machine in the island (60 minutes on the devbox in the 0.34.0 cycle). Its five stages are dealt over the live slices of the hosted half; the grid, the oracle and the verdict of each cell are unchanged. No product change. **What to do:** nothing.
+
+- **Harness only: gate cells that were never graded on GitHub now run.** `no_secret_in_output` reads the ambient identities from the crates reqsign 0.21 split into and plants the metadata address each of them takes from the environment; `no_silent_null_cdc` turns change data capture on in the SQL Server database before it adds a table. A refused configuration no longer counts as a login the server refused, so 36 SQL Server cells of `state reset`, `state accept` and `state reset-chunks`, which connect to no source, read as not applicable like on the other engines. No product change. **What to do:** nothing.
+
+- **Harness only: a Nightly Gate part with an unacknowledged red is a red job, and `make open-defects` passes when no defect is open.** A part's job ended green whatever it graded and only the last job of the run was red; each part now grades itself with the verdict job's own rule. `make open-defects` ended with exit 2 once the last recorded defect was fixed; an empty ledger beside a tree without `open_defect_` cells is now a pass, and a recorded cell that did not run is still not one. No product change. **What to do:** nothing.
+
+- **Harness only: the replica topologies, the engine matrix, the live-only coverage, the upgrades from older releases and a new operator walk run in the hosted half of the release gate.** Each has a runner with a stand of its own beside the live slices. The upgrade cells that load into BigQuery or stage on real GCS are stages of their own on the devbox. A live test that only compares a value with a cloud target no longer counts as one that needs the cloud, so 73 more live tests run there too. The operator walk repeats every journey and its breakages with the previous release and with the new binary, and is red where the new one does worse. The other stages, cells and verdicts are unchanged, except that an upgrade with an empty state now expects the refusal `RIVET_STATE_PROGRESS_LOST` and its way out. The engine matrix also catches up with the tree: its type table is graded cell by cell against the seed literals, in Parquet and in CSV; its corrupted-file cell checks the part's checksum and the value checksum; it reads S3 parts through DuckDB and its GCS emulator without credentials. The runner of one slice starts only the servers of its own stack. The graded binary is built on Ubuntu 22.04, where the engine matrix runs too, because MongoDB 8 refuses to start on the kernel of the newer runner image. A SQL Server upgrade cell expects `RIVET_LOAD_COLUMN_UNIT_CHANGED` only over a state written before 0.34.0, the release that began to record nanoseconds. A destination login that no command takes to its store (a GCS key file, which goes to Google's fixed address) reads as not applicable in `no_secret_in_output`, not as ungraded. The upgrade cells reach the GCS emulator without a login, and their table names stay under the 30 bytes Oracle's LogMiner reads. The engine matrix leaves its BigQuery cells to a devbox stage of their own, `engine matrix cloud`. The live-only coverage check measures every crate of the workspace, not only the root one. 88 exclusions from mutation testing that this disproved are gone: unit tests catch their mutants. A GitHub runner on AWS swaps to compressed memory, not to a file: with a file the machine is lost. No product change. **What to do:** nothing.
+
+- **Harness only: one GitHub workflow runs every part of the release gate that hosted runners can.** `.github/workflows/pre-release-gate.yml`, started for one commit, builds the graded binary once, hands it by its SHA-256 to the hosted half and to the Nightly Gate parts, runs the seeded recall of the same commit, and ends in one verdict. `python3 -m dev.pytools.release --halves` takes the hosted half from its run on `main` as from a `gate-hosted.yml` run, under the same checks. No product change. **What to do:** nothing.
+
+- **The nightly fuzz run builds again.** It uses an older pinned nightly compiler, which refused one export of the config crate that the project's own compiler accepts, so none of the eight targets ran on 2026-12-27. Only the crate that uses that export sees it now. Product behaviour does not change. **What to do:** nothing.
+
+- **The Sunday run of every live test is split into three jobs, and one PostgreSQL pause test no longer fails on a short stall.** The one job had outgrown its limit of 5 hours and was cancelled with 286 of 4,393 tests not run. The pause test let the server drop a session after half a second of silence, so any stall of the machine failed it; the limit is now 2.5 seconds and the pause 3. The check of what a refused run leaves behind no longer counts the staging file of a killed or still running run, which that run or the next one removes. Product behaviour does not change. **What to do:** nothing.
+
+- **The unit test of a host that cannot resolve no longer fails when one DNS reply is lost.** Its client gave up after 5 seconds, the time a resolver waits for a single reply, so the test saw a timeout instead of an unknown host. The limit of the test client is now 60 seconds. Product behaviour does not change. **What to do:** nothing.
+
+- **The live check of the lock limit no longer fails on a SQL Server whose own timer runs fast.** A server started on a busy virtual machine can count its ticks several times too fast until it is restarted, so it ended a wait of 1 second after 0.3 to 0.6 seconds. The check now reads the limit the session holds and the error the wait ends with, on PostgreSQL and MySQL the error beside the length of the wait. Product behaviour does not change. **What to do:** nothing.
+
+- **A PostgreSQL catalog-cost test no longer fails beside other tests.** The live test that counts the catalog rows one CDC session open reads takes the least of three opens: DDL of a neighbouring test makes a session re-read its catalog. Product behaviour does not change. **What to do:** nothing.
+
+- **Two unit tests of the SQLite state's write queue count the sibling's writes instead of seconds.** They failed on a runner with a slow disk, where one write alone takes most of the 2 or 3 seconds allowed. A replan now fails the test when more than 20 writes of the sibling pass it, whatever they cost. Product behaviour does not change. **What to do:** nothing.
+
+- **Harness only: a stalled SQL Server capture job stays stalled, and 13 accepted-red rows that turned green are gone.** On a fresh server the CDC cleanup job could empty the LSN map after the fixture had stopped the capture job, and the fixture then started it again; an older captured table now holds the map. `the_live_matrix_agrees` no longer lists the pairs that #1871 and #1898 closed. The journeys that read a plan file compare its config path in canonical form, so they pass where the temporary directory is behind a symlink (macOS). No product change. **What to do:** nothing.
+
+- **Harness only: the full live suite on the release build runs on Sundays, not every night.** Every test of the `live-full` job of `nightly-live.yml` also runs that night in `e2e` (debug build) or in the hosted gate half (release build). **Now** `live-full` runs the whole suite on Sundays or when dispatched with `full`, and on the other nights only what the hosted gate half does not run in release: every test binary but `live_suite`, and the live cells of the gate's devbox half. `nightly_structure.py narrow` derives that list from the gate's own placement. The evidence ledger is recorded by a job of its own (`nightly_evidence.py`) from E2E, `live-full` and the newest hosted gate run, and loses no row. No product change.
+
+- **Harness only: `main` is graded by day as well, and one nightly repeat is gone.** The `nightly-live.yml` cron, which GitHub starts around 10:40 UTC, grades `main` as it is then; it is skipped only when a dispatched run of the last 20 h graded the same commit and none of its jobs was cancelled or lost its runner. `gate-hosted.yml` gets a second daily start. The Nightly Gate part `oracle-scenarios` (`make release-oracle-nightly`) is removed: slice 0 of the hosted gate half runs the same stages with the previous-release comparison on top. No product change. **What to do:** nothing.
+
+- **Harness only: Nightly Recall deals its seeds into shards by the seconds the last green runs took and keeps seeds that share cells together.** The plan job reads the logs of the last three green runs; when it cannot, it deals by cell counts as before. Every hosted seed is still graded once, on the same cells. **What to do:** nothing.
+
+- **Harness: the nightly CDC lanes on PostgreSQL 13 and 17 and MySQL 8.4 tell the live cells which server version they started.** Since #1699 every cell checks the version of its server; the lanes set the version for the start step alone, so all 106 cells refused the server as a stranger. The MongoDB lanes start Azurite and the state PostgreSQL that `no_debris_and_an_equal_rerun_after_every_stop_mongo` declares.
+
+- **Harness only: the Oracle stand service loads its seed once.** The image ran every `.sql` file under its init directory, so the two seed files `10-seed-load.sql` loads into `RIVET` ran a second time as `SYS` in the CDB root. They are mounted as `.seed` now, which the image skips. **What to do:** nothing; an existing `oracle` container keeps its `SYS` copy until it is recreated.
+
+- **Harness only: `stand_seed --load-absent` counts a whole seeded table once and counts eight tables at a time.** A table that is short, empty or unreadable is still counted again where it is judged, and after any load every table is. **What to do:** nothing.
+
+- **Harness only: the DuckDB rig oracle parses the type ledger with libyaml.** Each grading read the ledger with the pure Python YAML parser, 0.23 s; it now takes 0.04 s, so 80 live cells run in 104 s instead of 119 s. The oracle compares the same things. **What to do:** nothing.
+
+- **Harness: the PostgreSQL cells that count the catalog tuples of one CDC session open measure one at a time.** Beside a neighbour creating a thousand tables a session re-reads its catalog, so a cell counted 749 to 1208 tuples where the open itself reads 140, and went red.
+
+- **Harness only: the `smoke` jobs of Nightly Live run one small stand per source engine.** Each of the five jobs starts only its engine's servers, ClickHouse, the DuckDB reader and fake-gcs (stacks `smoke-<engine>` in `docker-compose.yaml`) and runs init, the batch modes, CDC and the load into ClickHouse. The full nightly suite is unchanged. No product change. **What to do:** nothing.
+
+- **Harness: the two MySQL spatial stream-upgrade cells run the pinned 0.32.1 release, not the previous one.** They prove that rows streamed in the old form keep it across an upgrade. 0.34.0 already streams the new form, so with it as the previous release one cell was red on every full gate slice and the other no longer crossed the change.
+
+- **Harness only: the SQL Server and Oracle servers of the stand take less memory.** Every SQL Server keeps its caches under 768 MB (`max server memory`, set in `dev/mssql/stand-init.sql`) and Oracle a 1 GB SGA (was 1.5 GB, set in `dev/oracle/init/02-logminer.sh`), both at first boot. Since every server of an engine loads the full seed, a hosted 16 GB runner ran out of memory. No product change. **What to do:** nothing; recreate a SQL Server or Oracle stand container (`docker compose rm -sfv <service>`, then `up`) to take the limits.
+
+- **Harness only: `stand_seed --load-absent` grades the bytes the seed tables hold as well as the counts, through one read-back, and refuses a partly held seed file with its remedy.** The grade read counts only, so a seed a latin1 client stored double-encoded, with the right counts, exited 0. After the load it now reads, from the seed tables themselves, the stored bytes of the first non-ASCII text cell each SQL seed file writes (the row found by its first column's value) through the loader's own client (`engines.sql`), and compares them with the seed file's text sent as hex and cast to the column's declared type by the same server; a mismatch, a missing row or a missing table is a `SEED NOT LOADED` line. One read-back loop (`read_back_seeded`) grades every running seeded entry, `init`, `setup_script` and `replication`, so the CI callers no longer run `--read-back-seeded` or `--read-back` after `--load-absent`; a named service that is not running is a problem, not silence. A seed file whose tables the server holds only in part is not reloaded and prints the tables to drop and the command to run again; when a count of that file cannot be read, it says so and names no table to drop. The Mongo seed (JavaScript) has no text-cell read. A patch of `run_hook` or `run_script` now reaches `load_absent`. No product change. **What to do:** nothing.
+
+- **Harness only: `stand_seed --load-absent` exits 1 when a table of a running `init` entry's seed does not hold the row count the seed writes, where it used to exit 0 over a server holding none of it.** On a stand whose containers were created from an older checkout, the first boot seeded only `array_matrix`, so the loader judged `seeds/postgres.sql` held (one of its tables held rows), loaded nothing, printed nothing and exited 0 while `users`, `orders`, `events` and the other tables held 0 rows. After the load, each running `init` entry is graded by `read_back`, the comparison `--read-back` makes: every table of its seed is counted on the server and must equal the count the seed writes; a count that differs, 0 or unreadable, is a `SEED NOT LOADED` line and exit 1, and a fault in one entry is its own line beside the grade of the others. A `setup_script` or `replication` entry is not graded here, and a file the server partly holds is still not reloaded. No product change. **What to do:** nothing.
+
+- **Harness only: `stand_seed --load-absent` loads each entry the way its `loaded_by` says, and a SQL Server that holds no `rivet` database yet takes its seed.** The loader opened every SQL Server seed with `-d rivet`, so a server whose first boot had not created the database (`mssql-governor`, `mssql-ag-primary`, `mssql-ag-secondary` on a stand started before the seeded entrypoint) refused the login with "Cannot open database rivet requested by the login", and the loader ignored `loaded_by`, so it also loaded `seeds/mssql.sql` straight into the availability-group pair and into a replication standby. Now the init files the entry's compose service mounts into its image's init hook besides its seed files (`dev/mssql/stand-init.sql` for SQL Server, read from the compose file, not listed by hand) run in the engine's maintenance database (`master`) before a seed file, and a refusal of one is the entry's refusal, with no seed loaded after it; a `setup_script` entry runs its script once per script, and only when no server the registry says the script seeds (the availability-group primary and secondary) holds a table of the seed, so a primary that holds tables is never dropped and recreated because the secondary reads empty, and the script runs in the compose project of the entry (`RIVET_AG_PROJECT`); a `replication` entry is left to its primary. The SQL Server read-back counted a schema-qualified table (`ext.bigint_pk_dual_ts`) as `dbo.ext.bigint_pk_dual_ts`, which the server refuses, so every `ext.*` table of `seeds/mssql.sql` read back as no readable count; a qualified name is now counted as spelled. `stand_seed --self-test` grades each loader the registry names against a server that holds no database. No product change. **What to do:** nothing.
+
+- **Harness only: a stand entry's readiness is one answer owned by the entry, and a port held by another server is DOWN naming both identities (ADR-0043 H2, PR 1).** A live test used to call a service up when anything accepted on its port, so a tunnel or a stale container answering on it passed. **Now** the entry reads the server's own version (the MySQL greeting, the PostgreSQL `server_version`, the MongoDB `buildInfo`) and refuses one that is not its compose image's version, for the replicas, the Mongo replica-set members and the state Postgres as well; every container of both compose files declares a healthcheck. No product change. **What to do:** the next `docker compose up -d` recreates the root containers that gained a healthcheck once.
+
+- **Harness only: Mongo has one seed, `seeds/mongo.js`, loaded at first boot by every Mongo container (ADR-0043 H14 step 2, slice 4).** It replaces `seeds/mongo_seed.py`, the `seed: cells` entries of `mongo-rs`, `mongo-auth`, `mongo-auth-rs` and `mongos`, and the host-side `mongoimport` of `legacy_stand`; `seed: cells` no longer exists. Every row-holding seeded container is healthy only once its seed is loaded and its last step has written the `rivet_seeded` marker, so a seed that failed or was killed at first boot leaves the container unhealthy after a restart instead of serving partial data: a table comment (PostgreSQL, MySQL, Oracle, the MySQL statement-truth stand, on `st_meta.targets`, outside every case), the document `rivet_seeded.done` (Mongo, `mongos` included) or the file `/var/opt/mssql/.rivet-seeded`, written as the last step of the one Python script `dev/mssql/seed_entrypoint.py` (the SQL Server images carry `python3`; `pr_ready` refuses any new `.sh` or `.bash`) that every SQL Server container mounts and runs. Each engine's healthcheck is one shared compose anchor `x-<key>-seeded-health` derived from one probe template per engine form in `dev/stand/registry.yaml`, and `one_seed_guard` fails for a service whose healthcheck is not an anchor of its engine, an anchor whose whole healthcheck mapping is not the derived one, a seed whose last non-blank line is not exactly the marker line, a `seed.files` entry the service does not mount, a seed mount the server does not read, an init mount name outside `[0-9a-z_.-]`, a seed that goes on after an error (`ON_ERROR_STOP` off in any spelling, `:on error ignore`), a file inside a seed directory mount named outside the same set and an init-mounting service without an `x-stand` entry. `loaded_by: replication|setup_script` skips no health check: a standby must wait healthy on a seeded entry of the same engine and files and name it in its command, and a setup script must name its container and end by writing the marker (the availability-group pair is unhealthy until `dev/mssql-ag/setup.sh` has run). The root `mysql` mounts `seeds/wide_rows/mysql.sql` at first boot. `events._id` is built with `NumberLong(String(n))`. The `events.user_id` values change: the batch stand tier drew them modulo 50,000 and the cdc tier modulo 10; every container now draws them modulo `SIZES.users` (150,000), so a golden or cell that reads `events.user_id` of a stand Mongo container is re-read against the one seed. the stand-tier orders shape, the 200k/500k dev/stand sizes and the 10-row CDC seed are gone, dates are deterministic. `make seed-never-healthy` boots a throwaway project per seeded-health row, image and loader (the standby with its primary, the availability-group pair with its setup script) with a failing, a stalled-and-killed and a control seed, asserts the container never turns healthy and the marker reads absent through the engine's own client, and fails a cell as vacuous unless it proves it reached the poison. No product change. **What to do:** nothing; recreate a Mongo stand container (`docker compose rm -sfv <service>`, then `up`) to take the new seed.
+
+- **Harness only: SQL Server and Oracle each have one seed, mounted at first boot by every container of the engine (ADR-0043 H14 step 2, slice 3).** `seeds/mssql.sql` and `seeds/oracle.sql` replace the former common, garbage, init and dev/stand seed files; a SQL Server container runs its seeds at first boot and is healthy only once they are loaded. No product change. **What to do:** nothing; recreate a stand container (`docker compose rm -sfv <service>`, then `up`) to take the new seed.
+
+- **Harness only: the seed-never-healthy cell hung on the SQL Server availability group and graded six cells vacuous, and now every wait of a cell is bounded and each reach proof is a signal the seed prints.** **Before**, the setup script's output was read through a pipe that an orphaned `sqlcmd` held open after the script was killed, so `--boot-timeout` bounded one wait and the AG cells never returned; the MySQL (stmt) poison named no database, Oracle and MySQL 5.7 were judged inside fixed windows shorter than their seed load, and a standby whose primary was down was graded by a client that cannot answer. **Now** `run_setup` writes to a file and kills the script by pid at its limit, every subprocess and wait carries a deadline, the poisoned seed prints `rivet_reached_xk9q` after the object it writes (MySQL prints it through the client's `\!`, which is not buffered), and the cell waits for that signal in the container log. A restart that finds an empty data directory (tmpfs) counts as the seed running again, and a standby is graded by the `unmarked` scenario, where the primary loads its whole seed minus the marker, the standby's client answers with the seed's object and reads the marker absent, and it never turns healthy; the standby has no `fail` or `kill` cell, because no server runs in a replica of a primary that has not finished. The read-back of a killed seed's object waits as long as one seed may take to load, because the SQL Server image runs its seed again after the restart, and a container seen exited is returned with the log read after that, so a poison error written on the way out is never missed. The `--settle` option is gone. A kill cell passes only when `docker compose kill` and `start` both exited 0, each container was a running unfinished seed when killed and its `StartedAt` changed after the restart. A kill cell whose restarted container exits (MySQL 5.7 can refuse the restart on a stale socket lock) is graded by the reached signal printed before the kill, since no client can read from an exited container.
+
+- **The Nightly Gate's `prev-release-compat` part could run past its 240-minute limit, and the run went red with no red cell.** The part ran the measured island and then the seeded recall of the platform rows. **Now** the seeded recall is its own part, `seeded-recall` (`make release-oracle-seeded-recall`, `--island --island-share seeded-recall`), and `prev-release-compat` runs the measured stages only (`--island-share measured`); the same stages run, none twice. **What to do:** nothing.
+
+- **Harness only: the CI stand did not hold the seed's `wide_rows`, so `memory_within_budget` was red on postgres, mysql, mssql and mongo.** `wide_rows` lives in `seeds/wide_rows/{postgres,mysql,mssql}.sql` and `seeds/mongo_seed.py`, every file is named in its stand entry's `seed.files`, and `stand_seed --load-absent` loads each listed file the server holds none of before the read-back; a running entry whose server holds none of its tables now fails the read-back instead of being skipped. No product change. **What to do:** nothing.
+
+- **Harness only: the seeded-recall build did not compile since the `rivet-core` crate split (#1542), so nightly seeded recall graded nothing.** `money_through_f64` and `through_shared_probe` stayed `pub(crate)` in `rivet-core`'s `seeded` module while seed switches in the `rivet-cli` crate call them. **Now** both are `pub` (still behind the `seeded` feature) and the CI Clippy job compiles `cargo check --workspace --all-targets --features seeded`, so a PR that breaks a seed switch is red before merge. No product change. **What to do:** nothing.
+
+- **Harness only: each stand entry names its seed files and a read-back, and a seed is graded by the rows the server holds, not by its loader's exit (ADR-0043 H7, PR 1).** The two Python Mongo seeds and `dev/mongo/seed.js` are one file, `seeds/mongo_seed.py`. No product change. **What to do:** nothing; `python3 -m dev.pytools.stand_seed --read-back <service>` grades a seeded stand entry by hand.
+
+- **Harness only: the 11 hand copies of `rivet_type_matrix` are retired; every stand and gate reader seeds the table from `seeds/generated/<engine>.sql`, generated from `docs/type-capability-matrix.yaml` with one column per ledger row named after its native type (ADR-0043 H12, PR B).**
+  The guard now fails on any file outside `seeds/generated/` that defines the table. `make seed-db`
+  and `python3 -m dev.release_oracle.typed_seed --load <engine>` load it on the stand. No product
+  change. **What to do:** nothing.
+
+- **A docs matrix states an engine capability once: the refused cells of rows that name `needs:` capabilities are derived from the engine capability seam.** In `docs/*-matrix.yaml` rows tagged `needs: [capability ids]`, the cell of an engine the seam refuses is absent: it is derived from the seam's answer, and a hand cell there, an `na` included, is a violation. An engine the seam supports must hold a cell, and that cell's `na` must not name a seam refusal code; an untagged `na` that names a seam code is refused. One generated cell per engine and capability runs the built `rivet check` and expects the seam's code for a refused capability and a run past config validation for a supported one. The hand `na` prose that restated those refusals is gone. Product behaviour does not change. **What to do:** nothing.
+
+- **Harness only: the typed seed of each SQL engine is generated from `docs/type-capability-matrix.yaml` into `seeds/generated/` by `dev/release_oracle/typed_seed.py`, and a guard fails when a committed generated seed differs from the generator or a ledger row has no column (ADR-0043 H12, PR A).** No product change and no existing seed or hand copy changes yet. **What to do:** nothing.
+
+- **Harness only: the stand's containers, ports and DSNs are read from one typed `x-stand` block per compose file, and every published host port and DSN credential is a compose variable with today's value as its default (ADR-0043 H1, PR 1).** No product change. No container is recreated: the compose config hash of every stand service is unchanged. **What to do:** nothing; to move a port, set its `RIVET_<SERVICE>_PORT` in the environment or a `.env` beside the compose file.
+
+- **The Rust rules are enforced by clippy at deny instead of a census ledger.** The eight `[lints.clippy]` lints are `deny` and the sites that predate them carry `#[expect(clippy::<lint>)]` on the narrowest statement, `let` or tail that clippy lets hold it, so a fixed site fails clippy until its attribute is deleted. `make pr-ready` reads added attributes as tokens, in every file under the Rust roots, and refuses any lowering of a clippy lint group, any clippy `allow`/`warn`/`expect` or macro-variable attribute in `src/`, an `allow`/`expect` of `renamed_and_removed_lints`, a denied lint switched off beyond one site elsewhere (an expect on a whole `impl`, `mod` or `trait` included), and a `Cargo.toml`, in any package of the tree, that lowers a denied lint or overrides it with a group entry. Lint flags and lint config in `clippy.toml`, `.cargo/`, the Makefile, workflows, hooks and `dev/` must be declared under `Lint config changed:` in the PR body. The accepted gaps (wildcard matches that cannot be narrowed below their statement, manifests without `[lints.clippy]`, platform-gated code, lint config the declaration cannot parse) are counted in `docs/dev/design-rules.md`. Product behaviour does not change. **What to do:** nothing.
 
 ## 0.34.0 — 2026-12-07
 

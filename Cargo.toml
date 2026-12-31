@@ -147,28 +147,28 @@ suspicious_xor_used_as_pow = "deny"
 verbose_file_reads = "deny"
 
 [workspace.package]
-version = "0.34.0"
+version = "0.35.0"
 
 [workspace.dependencies]
 # The name `anyhow` in every rivet crate is rivet's own error type: no `?` turns a library error into it without a code.
-anyhow = { package = "rivet-cli-error", path = "crates/rivet-error", version = "=0.34.0" }
-rivet-config = { package = "rivet-cli-config", path = "crates/rivet-config", version = "=0.34.0" }
-rivet-core = { package = "rivet-cli-core", path = "crates/rivet-core", version = "=0.34.0" }
-rivet-delivery = { package = "rivet-cli-delivery", path = "crates/rivet-delivery", version = "=0.34.0" }
-rivet-env = { package = "rivet-cli-env", path = "crates/rivet-env", version = "=0.34.0" }
-rivet-load = { package = "rivet-cli-load", path = "crates/rivet-load", version = "=0.34.0" }
-rivet-load-bigquery = { package = "rivet-cli-load-bigquery", path = "crates/rivet-load-bigquery", version = "=0.34.0" }
-rivet-load-clickhouse = { package = "rivet-cli-load-clickhouse", path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
-rivet-load-snowflake = { package = "rivet-cli-load-snowflake", path = "crates/rivet-load-snowflake", version = "=0.34.0" }
-rivet-pipeline = { package = "rivet-cli-pipeline", path = "crates/rivet-pipeline", version = "=0.34.0" }
-rivet-plan = { package = "rivet-cli-plan", path = "crates/rivet-plan", version = "=0.34.0" }
-rivet-source = { package = "rivet-cli-source", path = "crates/rivet-source", version = "=0.34.0" }
-rivet-source-mongo = { package = "rivet-cli-source-mongo", path = "crates/rivet-source-mongo", version = "=0.34.0" }
-rivet-source-mssql = { package = "rivet-cli-source-mssql", path = "crates/rivet-source-mssql", version = "=0.34.0" }
-rivet-source-mysql = { package = "rivet-cli-source-mysql", path = "crates/rivet-source-mysql", version = "=0.34.0" }
-rivet-source-oracle = { package = "rivet-cli-source-oracle", path = "crates/rivet-source-oracle", version = "=0.34.0" }
-rivet-source-pg = { package = "rivet-cli-source-pg", path = "crates/rivet-source-pg", version = "=0.34.0" }
-rivet-state = { package = "rivet-cli-state", path = "crates/rivet-state", version = "=0.34.0" }
+anyhow = { package = "rivet-cli-error", path = "crates/rivet-error", version = "=0.35.0" }
+rivet-config = { package = "rivet-cli-config", path = "crates/rivet-config", version = "=0.35.0" }
+rivet-core = { package = "rivet-cli-core", path = "crates/rivet-core", version = "=0.35.0" }
+rivet-delivery = { package = "rivet-cli-delivery", path = "crates/rivet-delivery", version = "=0.35.0" }
+rivet-env = { package = "rivet-cli-env", path = "crates/rivet-env", version = "=0.35.0" }
+rivet-load = { package = "rivet-cli-load", path = "crates/rivet-load", version = "=0.35.0" }
+rivet-load-bigquery = { package = "rivet-cli-load-bigquery", path = "crates/rivet-load-bigquery", version = "=0.35.0" }
+rivet-load-clickhouse = { package = "rivet-cli-load-clickhouse", path = "crates/rivet-load-clickhouse", version = "=0.35.0" }
+rivet-load-snowflake = { package = "rivet-cli-load-snowflake", path = "crates/rivet-load-snowflake", version = "=0.35.0" }
+rivet-pipeline = { package = "rivet-cli-pipeline", path = "crates/rivet-pipeline", version = "=0.35.0" }
+rivet-plan = { package = "rivet-cli-plan", path = "crates/rivet-plan", version = "=0.35.0" }
+rivet-source = { package = "rivet-cli-source", path = "crates/rivet-source", version = "=0.35.0" }
+rivet-source-mongo = { package = "rivet-cli-source-mongo", path = "crates/rivet-source-mongo", version = "=0.35.0" }
+rivet-source-mssql = { package = "rivet-cli-source-mssql", path = "crates/rivet-source-mssql", version = "=0.35.0" }
+rivet-source-mysql = { package = "rivet-cli-source-mysql", path = "crates/rivet-source-mysql", version = "=0.35.0" }
+rivet-source-oracle = { package = "rivet-cli-source-oracle", path = "crates/rivet-source-oracle", version = "=0.35.0" }
+rivet-source-pg = { package = "rivet-cli-source-pg", path = "crates/rivet-source-pg", version = "=0.35.0" }
+rivet-state = { package = "rivet-cli-state", path = "crates/rivet-state", version = "=0.35.0" }
 
 # The crate layers of ADR-0044, lowest first: a crate name or a glob for a family, and the layers its crates may depend on.
 # `python3 -m dev.pytools.layer_bans --write` generates the rows of deny.toml that refuse every other edge.
