@@ -5741,10 +5741,22 @@ define_scenarios! {
             stem: "a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part",
         }),
     };
+    ContractCleanRunReconcilesAndOwesNoRepair => {
+        matrix: OperatorContract,
+        id: "a_clean_run_reconciles_and_owes_no_repair",
+        what: "`rivet reconcile --format json` over an unchanged source reports every chunk as a match, `--output` writes the same report, and `repair` (from its own audit, from `--report`, as JSON and with `--execute`) plans nothing and leaves every delivered file as it was; MongoDB has no range chunks to reconcile",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reconcile_repair.rs",
+            body: "a_clean_run_reconciles_and_owes_no_repair",
+            stem: "a_clean_run_reconciles_and_owes_no_repair",
+        }),
+    };
     ContractResumeWithNothingInProgress => {
         matrix: OperatorContract,
         id: "resume_with_nothing_in_progress_code",
-        what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; MongoDB has no range chunks",
+        what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; after that run `--resume` is refused as already complete (`RIVET_DEST_ALREADY_COMPLETE`, exit 5); MongoDB has no range chunks",
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::LiveSource(LiveBody {
@@ -8147,6 +8159,30 @@ define_scenarios! {
             stem: "parallel_range_crash_resume_checkpoint",
         }),
     };
+    ResilienceParallelRangeCrashBeforeCommit => {
+        matrix: Resilience,
+        id: "parallel_range_crash_before_commit",
+        what: "`parallel` with `chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume` with another worker count: the chunk runs again (at-least-once), its first part is out of the destination's reach and every id lands once, on both state backends.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "parallel_checkpoint_resume_after_a_crash_before_commit",
+            stem: "parallel_range_crash_before_commit",
+        }),
+    };
+    ResiliencePermanentSqlErrorNotRetried => {
+        matrix: Resilience,
+        id: "permanent_sql_error_not_retried",
+        what: "A query the server cannot parse, with `max_retries: 5`: the run ends at once, records the server's own error and no retry.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_retry_and_faults.rs",
+            body: "a_permanent_sql_error_is_not_retried",
+            stem: "permanent_sql_error_not_retried",
+        }),
+    };
     ResilienceParallelKeysetCrashRecovery => {
         matrix: Resilience,
         id: "parallel_keyset_crash_recovery",
@@ -10352,7 +10388,7 @@ define_scenarios! {
         what: "`format: csv` over the PostgreSQL type matrix: four rows under a header, decimals as text at their scale",
         codes: &[],
         body: Body::External(External {
-            file: "tests/type_roundtrip/postgres_csv_roundtrip.rs",
+            file: "tests/type_roundtrip/csv_roundtrip.rs",
             test: "postgres_type_matrix_csv_decimal_and_row_count",
         }),
     };
@@ -10362,7 +10398,7 @@ define_scenarios! {
         what: "`format: csv` over the MySQL type matrix: decimals as text at their scale",
         codes: &[],
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_csv_roundtrip.rs",
+            file: "tests/type_roundtrip/csv_roundtrip.rs",
             test: "mysql_type_matrix_csv_decimal_text_preserved",
         }),
     };
@@ -10758,7 +10794,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "mysql_edge_json_content_round_trip",
         }),
     };
@@ -10769,7 +10805,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/pg_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "pg_edge_string_extremes_round_trip",
         }),
     };
@@ -10780,7 +10816,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "mysql_edge_string_extremes_round_trip",
         }),
     };

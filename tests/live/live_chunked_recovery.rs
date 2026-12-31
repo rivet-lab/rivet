@@ -37,19 +37,6 @@ use rivet::config::SourceType;
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
-/// Physical row total and distinct `id` count across every Parquet part at the
-/// destination — an EXTERNAL oracle that re-reads the files rather than trusting
-/// rivet's own `file_log`. `physical` pins the at-least-once duplication count
-/// against what the manifest claims (catching a nonce regression → same-second
-/// overwrite, or an additive-within-chunk commit, that the file_log assertions
-/// alone would wave through); `distinct` proves the de-duplicated logical total.
-fn parquet_physical_and_distinct_ids(dir: &std::path::Path) -> (i64, i64) {
-    (
-        i64::try_from(duckdb_total_parquet_rows(dir)).unwrap(),
-        i64::try_from(duckdb_dir_parquet_id_set(dir).len()).unwrap(),
-    )
-}
-
 /// The destination manifest's `column_checksums` (Form B), or `None` when the
 /// key is absent/null (suppressed). Empty array also reads as "no Form B".
 fn manifest_column_checksums(dir: &std::path::Path) -> Option<Vec<serde_json::Value>> {
@@ -426,151 +413,6 @@ fn chunked_checkpoint_resume_suppresses_form_b_so_validate_does_not_false_fail(s
          stdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&res_v.stdout),
         String::from_utf8_lossy(&res_v.stderr)
-    );
-}
-
-// ─── C4: parallel checkpoint — stuck-running recovery via at-least-once ──────
-
-fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(state: &StateCell) {
-    // Parallel-checkpoint variant of C2: panic at `after_chunk_file:0` leaves
-    // chunk 0 in 'running' status (the panic fires AFTER record_file but
-    // BEFORE complete_chunk_task).  We use `parallel: 1` so this scenario is
-    // *deterministic* — with N workers, surviving workers might race past the
-    // pending tasks and finish them before the scope re-raises the panic, and
-    // the test's value comes from the stuck-running recovery, not from
-    // multi-worker concurrency.  Multi-worker concurrency is covered by C3.
-    //
-    // What we're actually testing in this code path:
-    //
-    //   * The parallel worker loop runs even when `parallel: 1` (no
-    //     accidental fall-back to the sequential checkpoint code path).
-    //   * `reset_stale_running_chunk_tasks` correctly recovers the 'running'
-    //     chunk 0 left behind by the panic.
-    //   * At-least-once semantics: chunk 0's pre-crash manifest entry is
-    //     preserved AND the resumed write produces a fresh manifest entry, so
-    //     row totals grow by exactly one chunk's worth of rows.
-    let _stand = state.needs::<(Postgres, DuckDb)>();
-
-    const ROW_COUNT: i64 = 150;
-    const CHUNK_SIZE: i64 = 50;
-    const EXPECTED_CHUNKS: i64 = ROW_COUNT / CHUNK_SIZE;
-
-    let table = seed_pg_numeric_table(ROW_COUNT);
-    let export = unique_name("c4_parallel_stuck_running");
-    let out = tempfile::tempdir().unwrap();
-    let mut rig = state
-        .rig(Rig::pg_batch(&export))
-        .query(&format!(
-            r#"SELECT id, name FROM {table_name}"#,
-            table_name = table.name()
-        ))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line(&format!(r#"chunk_size: {CHUNK_SIZE}"#))
-        .export_line("chunk_checkpoint: true")
-        .export_line("parallel: 1")
-        .dest_path(out.path().to_path_buf());
-    let cfg = rig.config_path();
-
-    // ── Crash run ────────────────────────────────────────────────────────────
-    let crash = rig.run_args_env(
-        &["--export", &export],
-        &[("RIVET_TEST_PANIC_AT", "after_chunk_file:0")],
-    );
-    assert!(
-        !crash.status.success(),
-        "crash run must exit non-zero; stderr:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-
-    // ── Post-crash: chunk 0 stuck in 'running', manifest already has its row ─
-    let run_id = state
-        .db(&cfg)
-        .chunk_run_id(&export)
-        .expect("chunk_run must exist after crash");
-    assert_eq!(
-        state.db(&cfg).chunk_task_status(&run_id, 0).as_deref(),
-        Some("running"),
-        "chunk 0 must be 'running' after crash at after_chunk_file:0 (complete_chunk_task never called)"
-    );
-    assert_eq!(
-        state.db(&cfg).manifest_count(&export),
-        1,
-        "exactly 1 manifest entry must exist after crash (chunk 0 file was recorded before panic)"
-    );
-
-    // No sleep: parts and run_ids are millisecond-stamped (`%3f`), so
-    // back-to-back sub-second runs must not collide — sleeping here would
-    // mask exactly that regression (matrix audit: sleep-masked class).
-
-    // ── Resume with parallel: 2 (exercises both reset path and parallel workers)
-    //
-    // Rewrite the config to use parallel: 2 on resume; this proves that
-    // reset_stale_running_chunk_tasks works regardless of whether the resume
-    // worker count matches the crash worker count.
-    // yaml() borrows, so the variant config comes from the rig itself.
-    // Mutate the RIG, not the file: every rig run re-renders the config, so a
-    // hand-written patch would be silently clobbered by the next run_args and
-    // the resume would run with the ORIGINAL worker count while looking
-    // patched (bughunt find; config_path now refuses hand-edits loudly).
-    rig.replace_export_line("parallel:", "parallel: 2");
-
-    let resume = rig.run_args(&["--export", &export, "--resume"]);
-    assert!(
-        resume.status.success(),
-        "--resume must succeed; stderr:\n{}",
-        String::from_utf8_lossy(&resume.stderr)
-    );
-
-    // ── Final state ──────────────────────────────────────────────────────────
-    assert_eq!(
-        state.db(&cfg).chunk_run_status(&export).as_deref(),
-        Some("completed"),
-        "chunk_run must be 'completed' after resume"
-    );
-
-    let (completed_post, running_post, pending_post, failed_post) =
-        state.db(&cfg).chunk_task_status_counts(&run_id);
-    assert_eq!(
-        completed_post, EXPECTED_CHUNKS,
-        "all {EXPECTED_CHUNKS} chunk_tasks must be 'completed' (got completed={completed_post}, running={running_post}, pending={pending_post}, failed={failed_post})"
-    );
-    assert_eq!(running_post, 0, "no chunk_task should remain 'running'");
-    assert_eq!(pending_post, 0, "no chunk_task should remain 'pending'");
-    assert_eq!(failed_post, 0, "no chunk_task should be 'failed'");
-
-    // At-least-once for chunk 0: pre-crash manifest entry + post-resume entry
-    // for the same chunk index, plus one entry each for chunks 1 and 2.
-    //
-    // Total manifest entries = 2 + 1 + 1 = 4.
-    // Total rows = 50 (chunk 0 first run) + 50 (chunk 0 retry) + 50 + 50 = 200.
-    assert_eq!(
-        state.db(&cfg).manifest_count(&export),
-        EXPECTED_CHUNKS + 1,
-        "{} entries expected (chunk 0 recorded twice due to at-least-once)",
-        EXPECTED_CHUNKS + 1
-    );
-    assert_eq!(
-        state.db(&cfg).manifest_total_rows(&export),
-        ROW_COUNT + CHUNK_SIZE,
-        "total manifest rows must equal seeded + one chunk (chunk 0 counted twice)"
-    );
-
-    let parquet_files = files_with_extension(out.path(), "parquet");
-    assert!(
-        parquet_files.len() >= usize::try_from(EXPECTED_CHUNKS).unwrap(),
-        "at least {EXPECTED_CHUNKS} parquet files must exist; found {}: {parquet_files:?}",
-        parquet_files.len()
-    );
-
-    let (physical, distinct) = parquet_physical_and_distinct_ids(out.path());
-    assert_eq!(
-        physical, ROW_COUNT,
-        "the resume reads chunk 0 again, so its first part must be out of the destination's reach"
-    );
-    assert_eq!(
-        distinct, ROW_COUNT,
-        "{ROW_COUNT} distinct source ids must survive de-duplication (got {distinct}) — a hole is row LOSS"
     );
 }
 
@@ -1701,7 +1543,6 @@ state_cells!(fn chunked_crash_resume_writes_a_complete_destination_manifest);
 state_cells!(fn chunk_checkpoint_resume_closes_the_ledger_row_it_opened);
 state_cells!(fn parallel_chunked_resume_reports_cumulative_total_rows_not_just_this_run);
 state_cells!(fn chunked_checkpoint_resume_suppresses_form_b_so_validate_does_not_false_fail);
-state_cells!(fn parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk);
 state_cells!(fn chunked_sequential_checkpoint_validate_records_validated_metric);
 state_cells!(fn a_failed_chunk_must_fail_the_run_not_ship_a_short_export);
 state_cells!(fn a_failed_chunk_must_fail_the_parallel_run_not_ship_a_short_export);
@@ -1813,8 +1654,23 @@ fn every_chunk_landed_once(state: &StateCell, rig: &Rig, export: &str, chunks: i
 
 /// Crash after chunk 0's file is written and recorded but before its task commits, then `--resume`: chunk 0 runs again and the destination holds every row once. Fix cell of #1795.
 fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
+    a_chunk_recorded_and_not_committed_runs_again(kind, state, None)
+}
+
+/// The same crash on the parallel runner with one worker, so chunk 0 alone is open, then `--resume` with two.
+fn parallel_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: &StateCell) {
+    a_chunk_recorded_and_not_committed_runs_again(kind, state, Some(["parallel: 1", "parallel: 2"]))
+}
+
+/// The body of the two cells above; `workers` is the `parallel:` line of the crashed run and of the resume.
+fn a_chunk_recorded_and_not_committed_runs_again(
+    kind: SourceType,
+    state: &StateCell,
+    workers: Option<[&str; 2]>,
+) {
     let _duckdb = state.needs_source::<DuckDb>(kind);
-    let (_guard, rig, export) = checkpointed_range(kind, state, 150, &[]);
+    let (_guard, mut rig, export) =
+        checkpointed_range(kind, state, 150, workers.as_ref().map_or(&[], |w| &w[..1]));
     let cfg = rig.config_path();
     let run_id = crashed_chunk_run(state, &rig, &export, "after_chunk_file:0");
     assert_eq!(
@@ -1828,6 +1684,9 @@ fn range_checkpoint_resume_after_a_crash_before_commit(kind: SourceType, state: 
         "exactly 1 manifest entry must exist after crash (chunk 0 file was recorded)"
     );
 
+    if let Some([_, resumed]) = workers {
+        rig.replace_export_line("parallel:", resumed);
+    }
     resume_closes_the_chunk_run(state, &rig, &export);
     assert_eq!(
         state.db(&cfg).manifest_count(&export),
@@ -1972,5 +1831,31 @@ fn parallel_range_crash_resume_checkpoint_oracle(state: &StateCell) {
 }
 #[cfg(feature = "oracle")]
 state_cells!(fn parallel_range_crash_resume_checkpoint_oracle);
+
+fn parallel_range_crash_before_commit_postgres(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Postgres);
+    parallel_checkpoint_resume_after_a_crash_before_commit(SourceType::Postgres, state)
+}
+state_cells!(fn parallel_range_crash_before_commit_postgres);
+
+fn parallel_range_crash_before_commit_mysql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mysql);
+    parallel_checkpoint_resume_after_a_crash_before_commit(SourceType::Mysql, state)
+}
+state_cells!(fn parallel_range_crash_before_commit_mysql);
+
+fn parallel_range_crash_before_commit_mssql(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Mssql);
+    parallel_checkpoint_resume_after_a_crash_before_commit(SourceType::Mssql, state)
+}
+state_cells!(fn parallel_range_crash_before_commit_mssql);
+
+#[cfg(feature = "oracle")]
+fn parallel_range_crash_before_commit_oracle(state: &StateCell) {
+    let _driven = Driven::stack(SourceType::Oracle);
+    parallel_checkpoint_resume_after_a_crash_before_commit(SourceType::Oracle, state)
+}
+#[cfg(feature = "oracle")]
+state_cells!(fn parallel_range_crash_before_commit_oracle);
 
 // @generated end

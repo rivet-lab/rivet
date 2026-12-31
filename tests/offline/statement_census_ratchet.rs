@@ -69,7 +69,8 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 988 -> 986 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
 // 986 -> 959 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 959 -> 953 (2026-12-31): ADR-0043 H9, the scenario runner's table statement is written once per engine in dev/stand/registry.yaml.
-const CREATE_TABLE_PIN: usize = 953; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 953 -> 948 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const CREATE_TABLE_PIN: usize = 948; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -85,7 +86,8 @@ const CREATE_TABLE_PIN: usize = 953; // ratchet-pin: statement-create-table (rev
 // 1448 -> 1447 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 1445 -> 1442 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
 // 1442 -> 1383 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
-const INSERT_PIN: usize = 1383; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1383 -> 1378 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const INSERT_PIN: usize = 1378; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -103,7 +105,8 @@ const INSERT_PIN: usize = 1383; // ratchet-pin: statement-insert (review 2027-02
 // 782 -> 780 (2026-12-31): the chunking stand's cleanup drops its tables through their guards.
 // 780 -> 762 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 762 -> 756 (2026-12-31): ADR-0043 H9, the scenario runner's table statement is written once per engine in dev/stand/registry.yaml.
-const DROP_PIN: usize = 756; // ratchet-pin: statement-drop (review 2027-02-01)
+// 756 -> 751 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const DROP_PIN: usize = 751; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.
