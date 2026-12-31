@@ -284,11 +284,27 @@ pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
     })
 }
 
+/// Refuse the parameters of `url`, which would be sent to the server as part of the database's name.
+fn refuse_url_parameters(url: &str) -> Result<()> {
+    let rest = crate::url_text::authority(url).map_or("", |a| a.rest);
+    let Some((_, parameters)) = rest.split_once('?') else {
+        return Ok(());
+    };
+    let first = parameters.split(['=', '&']).next().unwrap_or_default();
+    crate::rivet_bail!(
+        crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+        "mssql: a sqlserver:// url takes no parameters, and this one has `?{first}`. Remove the \
+         `?` and everything after it: TLS is set by `tls:` of the source (`mode`, `ca_file`, \
+         `accept_invalid_certs`). A `?` in the database's own name is written `%3F`"
+    )
+}
+
 impl MssqlSource {
     /// Connect to SQL Server, honouring the shared `TlsConfig`.
     pub fn connect_with_tls(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         crate::source::require_tls_or_loopback(url, tls)?;
         let parts = parse_mssql_url(url)?;
+        refuse_url_parameters(url)?;
         let config = tiberius_config(
             &parts.host,
             parts.port,
@@ -2211,6 +2227,32 @@ mod tests {
             .err()
             .expect("no userinfo is refused, not read from the query");
         assert!(err.to_string().contains("missing user@host"), "{err}");
+    }
+
+    /// A parameter is refused by name before the server is dialled, and its value is not repeated.
+    #[test]
+    fn a_url_with_parameters_is_refused_before_it_is_dialled() {
+        let dial = |tail: &str| {
+            let url = format!("sqlserver://sa:pw@127.0.0.1:1/rivet{tail}");
+            crate::mssql::MssqlSource::connect_with_tls(&url, None)
+                .err()
+                .unwrap()
+        };
+        let refused = dial("?trustServerCertificate=s3cret&x=1");
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(crate::error::codes::CONFIG_SOURCE_URL_INVALID)
+        );
+        let text = refused.to_string();
+        assert!(text.contains("`?trustServerCertificate`"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        for tail in ["", "%3Fx"] {
+            assert_ne!(
+                crate::error::code_of(&dial(tail)),
+                Some(crate::error::codes::CONFIG_SOURCE_URL_INVALID),
+                "{tail}"
+            );
+        }
     }
 
     struct Parts(String, u16, String, String, String);
