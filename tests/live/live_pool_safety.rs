@@ -667,38 +667,67 @@ fn proxysql_admin(sql: &str) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-/// The URL through the default-config ProxySQL to `mysql-tz` (+03:00): user `rivet_tz`, routed to
-/// hostgroup 7, which holds at most two backend connections, so parallel readers share them.
-fn tz_behind_a_multiplexing_proxysql() -> &'static str {
-    let mut root = mysql::Pool::new(MYSQL_TZ_URL.replace("rivet:rivet@", "root:rivet@").as_str())
-        .expect("mysql-tz as root")
-        .get_conn()
-        .expect("mysql-tz conn");
-    mysql::prelude::Queryable::query_drop(
-        &mut root,
-        "CREATE USER IF NOT EXISTS 'rivet_tz'@'%' IDENTIFIED WITH mysql_native_password BY 'rivet'; \
-         GRANT ALL ON rivet.* TO 'rivet_tz'@'%'",
-    )
-    .expect("the proxied user");
-    proxysql_admin(
-        "REPLACE INTO mysql_servers (hostgroup_id, hostname, port, max_connections) \
-           VALUES (7, 'mysql-tz', 3306, 2); \
-         REPLACE INTO mysql_users (username, password, default_hostgroup, max_connections, \
-           active, transaction_persistent) VALUES ('rivet_tz', 'rivet', 7, 100, 1, 1); \
-         LOAD MYSQL SERVERS TO RUNTIME; LOAD MYSQL USERS TO RUNTIME;",
-    );
-    "mysql://rivet_tz:rivet@127.0.0.1:6033/rivet"
+/// Run `sql` on `mysql-tz` as root.
+fn mysql_tz_as_root(sql: &str) {
+    let root = MYSQL_TZ_URL.replace("rivet:rivet@", "root:rivet@");
+    mysql::Conn::new(mysql::Opts::from_url(&root).expect("mysql-tz URL"))
+        .and_then(|mut c| mysql::prelude::Queryable::query_drop(&mut c, sql))
+        .expect("mysql-tz as root");
 }
 
-/// `(count, digest)` of every statement `rivet_tz` sent, read from ProxySQL's digest table.
-fn rivet_tz_digests() -> Vec<(u64, String)> {
-    proxysql_admin(
-        "SELECT count_star, digest_text FROM stats_mysql_query_digest WHERE username = 'rivet_tz'",
-    )
-    .lines()
-    .filter_map(|l| l.split_once('\t'))
-    .map(|(n, d)| (n.parse().unwrap(), d.to_string()))
-    .collect()
+/// A user of the cell's own on `mysql-tz` (+03:00), routed by the default-config ProxySQL to hostgroup 7,
+/// which holds at most two backend connections, so parallel readers share them; dropped from both with the value.
+struct MultiplexedUser(String);
+
+impl MultiplexedUser {
+    fn create() -> Self {
+        let me = Self(unique_name("rivet_tz"));
+        let user = &me.0;
+        mysql_tz_as_root(&format!(
+            "CREATE USER '{user}'@'%' IDENTIFIED WITH mysql_native_password BY 'rivet'; \
+             GRANT ALL ON rivet.* TO '{user}'@'%'"
+        ));
+        proxysql_admin(&format!(
+            "REPLACE INTO mysql_servers (hostgroup_id, hostname, port, max_connections) \
+               VALUES (7, 'mysql-tz', 3306, 2); \
+             REPLACE INTO mysql_users (username, password, default_hostgroup, max_connections, \
+               active, transaction_persistent) VALUES ('{user}', 'rivet', 7, 100, 1, 1); \
+             LOAD MYSQL SERVERS TO RUNTIME; LOAD MYSQL USERS TO RUNTIME;"
+        ));
+        me
+    }
+
+    /// The URL through ProxySQL.
+    fn url(&self) -> String {
+        format!("mysql://{}:rivet@127.0.0.1:6033/rivet", self.0)
+    }
+
+    /// `(count, digest)` of every statement this user sent, read from ProxySQL's digest table.
+    fn digests(&self) -> Vec<(u64, String)> {
+        proxysql_admin(&format!(
+            "SELECT count_star, digest_text FROM stats_mysql_query_digest WHERE username = '{}'",
+            self.0
+        ))
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(n, d)| (n.parse().unwrap(), d.to_string()))
+        .collect()
+    }
+}
+
+impl Drop for MultiplexedUser {
+    fn drop(&mut self) {
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            proxysql_admin(&format!(
+                "DELETE FROM mysql_users WHERE username = '{}'; LOAD MYSQL USERS TO RUNTIME;",
+                self.0
+            ));
+            mysql_tz_as_root(&format!("DROP USER '{}'@'%'", self.0));
+        }));
+        if gone.is_err() {
+            eprintln!("could not drop the proxied user {}", self.0);
+        }
+    }
 }
 
 /// One ProxySQL global counter.
@@ -760,7 +789,8 @@ fn exported_tz_rows(dir: &std::path::Path) -> Vec<(i64, String, String)> {
 #[ignore = "live: requires docker compose stand"]
 fn through_a_multiplexing_proxysql_the_session_is_set_once_per_connection_by_literals() {
     let (_proxysql, mysql_tz) = needs::<(ProxySql, MysqlTz)>();
-    let url = tz_behind_a_multiplexing_proxysql();
+    let user = MultiplexedUser::create();
+    let url = &user.url();
     let mut c = mysql::Pool::new(mysql_tz.url().as_str())
         .unwrap()
         .get_conn()
@@ -780,7 +810,6 @@ fn through_a_multiplexing_proxysql_the_session_is_set_once_per_connection_by_lit
     let _t = TzTable(tbl.clone());
     let source = tz_rows_in_utc(&tbl);
     assert_eq!(source.len(), 2000);
-    let digests_before = rivet_tz_digests();
     let clients_before = proxysql_global("Client_Connections_created");
     let pushed_before = proxysql_global("MyHGM_myconnpoll_push");
     let chunked = |rig: Rig| {
@@ -808,16 +837,10 @@ fn through_a_multiplexing_proxysql_the_session_is_set_once_per_connection_by_lit
     }
 
     let clients = proxysql_global("Client_Connections_created") - clients_before;
-    let before = |d: &str| {
-        digests_before
-            .iter()
-            .find(|(_, x)| x == d)
-            .map_or(0, |(n, _)| *n)
-    };
-    let sets: Vec<(u64, String)> = rivet_tz_digests()
+    let sets: Vec<(u64, String)> = user
+        .digests()
         .into_iter()
-        .map(|(n, d)| (n - before(&d), d))
-        .filter(|(n, d)| *n > 0 && d.starts_with("SET"))
+        .filter(|(_, d)| d.starts_with("SET"))
         .collect();
     for (_, d) in &sets {
         assert!(!d.contains('@'), "a literal SET, never an expression: {d}");

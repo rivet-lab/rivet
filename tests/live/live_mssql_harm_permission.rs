@@ -31,13 +31,13 @@ const LOWPERM_PW: &str = "Rivet_Passw0rd!";
 /// but holds NO server-level `VIEW SERVER STATE` — exactly the principal whose
 /// harm-metric gap doctor must advise about. Server-level logins outlive the
 /// session, so this is an RAII guard: it drops the user and login on `Drop`.
-struct LowPermLogin {
+pub(crate) struct LowPermLogin {
     login: String,
 }
 
 impl LowPermLogin {
-    fn create() -> Self {
-        let login = unique_name("rivet_lowperm");
+    pub(crate) fn create() -> Self {
+        let login = host_unique_name("rivet_lowperm");
         // Idempotent: clear any principal left by a crashed prior run first.
         drop_principal(&login);
         // Server-level login, then a matching rivet-db user with read access.
@@ -52,7 +52,7 @@ impl LowPermLogin {
     }
 
     /// The `sqlserver://` URL that authenticates as this restricted login.
-    fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!(
             "sqlserver://{login}:{LOWPERM_PW}@127.0.0.1:1433/rivet",
             login = self.login

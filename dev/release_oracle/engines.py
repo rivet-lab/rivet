@@ -126,6 +126,70 @@ def rows(engine: str, url: str, table: str) -> int | None:
     return int(nums[-1]) if nums else None
 
 
+OBJECT_MARK = "RIVET_OBJECT"
+
+
+def _listed(kind: str, name: str, source: str) -> str:
+    """One SELECT that prints `name` of every row of `source` as a `kind` line `objects` reads."""
+    return f"SELECT CONCAT(CONCAT('{OBJECT_MARK}:{kind}:', {name}), ':END') AS held FROM {source};\n"
+
+
+class ObjectLists:
+    """Each `SourceEngine` member's listing of what its server holds beside its own system objects, one attribute per member by its key name: relations of the entry's database, databases, accounts (not the logins the servers of an availability group reach each other's endpoint by), and PostgreSQL's replication slots and publications."""
+
+    postgres = "".join((
+        _listed("relation", "CONCAT(n.nspname, '.', c.relname)", "pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname <> 'information_schema' AND left(n.nspname, 3) <> 'pg_' "
+                "AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')"),
+        _listed("slot", "slot_name", "pg_replication_slots"),
+        _listed("publication", "pubname", "pg_publication"),
+        _listed("database", "datname", "pg_database WHERE NOT datistemplate AND datname <> 'postgres'"),
+        _listed("account", "rolname", "pg_roles WHERE left(rolname, 3) <> 'pg_'"),
+    ))
+    mysql = "".join((
+        _listed("relation", "CONCAT(table_schema, '.', table_name)", "information_schema.tables WHERE table_schema = DATABASE() "
+                "OR (DATABASE() IS NULL AND table_schema NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema'))"),
+        _listed("database", "schema_name", "information_schema.schemata WHERE schema_name NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')"),
+        _listed("account", "user", "mysql.user WHERE user <> 'root' AND user NOT LIKE 'mysql.%'"),
+    ))
+    mssql = "SET NOCOUNT ON;\n" + "".join((
+        _listed("relation", "CONCAT(s.name, '.', o.name)", "sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id "
+                "WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 AND s.name <> 'cdc'"),
+        _listed("database", "name", "sys.databases WHERE database_id > 4"),
+        _listed("account", "name", "sys.server_principals WHERE type = 'S' AND principal_id > 1 AND name NOT LIKE '##%' "
+                "AND NOT EXISTS (SELECT 1 FROM sys.server_permissions p WHERE p.class_desc = 'ENDPOINT' AND p.grantee_principal_id = principal_id)"),
+        _listed("account", "name", "sys.database_principals WHERE type = 'S' AND principal_id > 4 AND name <> 'cdc'"),
+    ))
+    oracle = "".join((
+        _listed("relation", "object_name", "user_objects WHERE object_type IN ('TABLE', 'VIEW') AND object_name NOT LIKE 'BIN$%'"),
+        _listed("account", "username", "all_users WHERE oracle_maintained = 'N' AND username <> 'PDBADMIN'"),
+    ))
+    mongo = (
+        f"const held = (kind, name) => print('{OBJECT_MARK}:' + kind + ':' + name + ':END');"
+        "db.getCollectionNames().filter(c => !c.startsWith('system.')).forEach(c => held('relation', c));"
+        "db.adminCommand({listDatabases: 1}).databases.map(d => d.name).filter(d => !['admin', 'config', 'local', 'rivet_seeded'].includes(d)).forEach(d => held('database', d));"
+        "db.getSiblingDB('admin').getCollection('system.users').find().forEach(u => held('account', u.user));"
+    )
+
+
+OBJECT_LISTS: dict[SourceEngine, str] = {e: getattr(ObjectLists, e.value) for e in SourceEngine}
+
+
+def _server_url(engine: str, url: str) -> str:
+    """The URL a listing of the whole server is asked through: on MySQL the image's root account, since `rivet` sees neither the other accounts nor their databases."""
+    u = urlsplit(url)
+    return u._replace(netloc=f"root:rivet@{u.netloc.rpartition('@')[2]}").geturl() if engine == "mysql" and u.username == "rivet" else url
+
+
+def objects(engine: str, url: str) -> list[tuple[str, str]] | None:
+    """(kind, name) of every object the server behind `url` holds, read by the engine's own client; None when the listing was refused, with the refusal printed."""
+    p = sql(engine, _server_url(engine, url), OBJECT_LISTS[SourceEngine(engine)])
+    if not p.ok:
+        print(f"{engine}: the object listing was refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
+        return None
+    return sorted(set(re.findall(rf"{OBJECT_MARK}:(\w+):(.*?):END", p.out)))
+
+
 QUOTE_CLOSE = {"[": "]", "{": "}", "(": ")", "<": ">"}
 
 
