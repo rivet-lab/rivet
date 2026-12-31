@@ -298,7 +298,7 @@ impl RunSummary {
             cursor_high: None,
             from_first_key: None,
             open_mappings: None,
-            pending_baselines: Default::default(),
+            pending_baselines: crate::pipeline::schema_drift::baselines_of(plan),
             open_primary_key: None,
             open_finer_than_microsecond: Vec::new(),
             journal,

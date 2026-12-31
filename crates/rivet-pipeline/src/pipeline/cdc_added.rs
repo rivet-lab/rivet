@@ -341,8 +341,10 @@ pub(super) struct Records {
     pub(super) streamed: String,
     /// What a release up to 0.34.0 recorded of the stream, whatever its destination.
     by_name: String,
-    /// The baseline leg's columns.
+    /// The baseline leg's columns, copied when the leg ended.
     leg: String,
+    /// What the leg's own run records them under.
+    leg_name: String,
     /// The marks the columns had right before the baseline was read.
     marks: String,
 }
@@ -361,7 +363,8 @@ impl Records {
             streamed: format!("{by_name}#streamed {place}"),
             marks: format!("{leg}#marks {place}"),
             by_name,
-            leg,
+            leg: format!("{leg}#baseline {place}"),
+            leg_name: leg,
         }
     }
 
@@ -393,6 +396,18 @@ pub(super) fn keep_baseline_marks(
         return Ok(());
     }
     state.schemas().store_schema(&at.marks, &columns)
+}
+
+/// Keep the columns of the baseline leg just ended, as its run `held` them, for the first run of the stream after it.
+pub(super) fn keep_baseline_columns(
+    state: &StateStore,
+    at: &Records,
+    held: &PendingBaselines,
+) -> Result<()> {
+    match held.effective(state, &at.leg_name)? {
+        Some(columns) => state.schemas().store_schema(&at.leg, &columns),
+        None => Ok(()),
+    }
 }
 
 /// Forget which columns the stream of `table` last read: the baseline just taken holds every column the table has.
@@ -430,6 +445,9 @@ impl Known {
             });
         }
         let mut columns = state.schemas().get_stored_schema(&at.leg)?;
+        if columns.is_none() {
+            columns = state.schemas().get_stored_schema(&at.leg_name)?;
+        }
         let marks = state.schemas().get_stored_schema(&at.marks)?;
         for column in columns.iter_mut().flatten() {
             let of_marks = marks.iter().flatten().find(|m| m.name == column.name);
@@ -560,7 +578,7 @@ fn look_ahead(
     let mut read_before = false;
     for table in &tables {
         let at = Records::of(export, table);
-        for key in [&at.streamed, &at.by_name, &at.leg] {
+        for key in [&at.streamed, &at.by_name, &at.leg, &at.leg_name] {
             read_before |= state.schemas().get_stored_schema(key)?.is_some();
         }
     }

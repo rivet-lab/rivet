@@ -87,8 +87,17 @@ pub(super) fn refuse_open_drift(
         &plan.export_name,
         (mappings, BaselineOf::by(plan)),
         SchemaDriftPolicy::Fail,
-        &mut PendingBaselines::default(),
+        &mut baselines_of(plan),
         summary,
+    )
+}
+
+/// The schema baselines of the source `plan` reads and the destination it delivers to.
+pub(super) fn baselines_of(plan: &ResolvedRunPlan) -> PendingBaselines {
+    let written = plan.destination_written.clone();
+    PendingBaselines::of(
+        &plan.source.state_key(),
+        &written.unwrap_or_else(|| plan.destination.uri()),
     )
 }
 
@@ -187,7 +196,7 @@ pub(super) fn recall_windowed_probe(
     if plan.catalog_query.is_none() || seeded!("windowed-probe-not-recalled", true, false) {
         return;
     }
-    let stored = match state.schemas().get_stored_schema(&plan.export_name) {
+    let stored = match baselines_of(plan).effective(state, &plan.export_name) {
         Ok(Some(stored)) if stored != delivered_columns(mappings) => stored,
         _ => return,
     };
