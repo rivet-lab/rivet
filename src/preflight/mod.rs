@@ -547,7 +547,7 @@ fn print_report_json_with_diagnostic(
 
 fn print_diagnostic(diag: &ExportDiagnostic) {
     println!();
-    println!("Export: {}", diag.export_name);
+    println!("Export: {}", crate::redact::one_line(&diag.export_name));
     println!("  Strategy:     {}", diag.strategy);
     println!("  Mode:         {}", diag.mode);
     let src_suffix = diag

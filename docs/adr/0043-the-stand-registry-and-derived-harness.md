@@ -1,6 +1,14 @@
 # ADR-0043: The Harness by Derived Axes, Centred on the Stand Registry
 
-- **Status:** Proposed. Only step H0 (the stand census, `tests/offline/stand_census_ratchet.rs`) is implemented at this ADR's date; H1-H15 are the target state.
+- **Status:** Accepted, partly implemented. State of the steps on 2026-12-31:
+  - Done: H0, H1, H2, H3, H4, H6, H7, H8, H12.
+  - H5: the file locks and queues are in; the two gate scripts take their locks after the 0.35.0 gate has run.
+  - H9: `tests/offline/harness_census_ratchet.rs` holds the counts and they only shrink; 176 engine lists, 74 hand cells and 13 sibling families are left.
+  - H10: PR 1 is in; the typed nightly class entry and the offline check of a stale `skip_allow` are open.
+  - H11: 28 of 34 matrices are generated; attestation, cdc-evidence, guarantee, perf, release-gate and type-capability are written by hand.
+  - H13: not started.
+  - H14: steps 1, 2 and 3 are done; step 4 is done for the live cells and the GIF fixtures, `dev/pytools/statement_truth_mysql.py` is left; step 5 is not started.
+  - H15: the registry, its offline checks and the live walks are in, and `dev/release_oracle/operator_walk.py` is a gate stage; of decision 4 the breakages of a step (repeated, skipped, swapped, killed) are generated, the damage to what stands around a walk (`Refuse`, `Stop`, `Takeaway`, `Corrupt`, `Reshape`) and the migration of the old hand chains are open.
 - **Date:** 2026-12-11 (owner approved the direction and decisions 1-7 on 2026-12-11)
 - **Context:** Facts at `origin/main` da28da9c, each re-measured at that commit unless marked **(reported)** (coordinator, not re-measured) or **(estimate)**. The first six counts are the H0 pins and are re-measured by the census test on every offline run.
   - **Measurement scope.** The counts in the steps table that the census does not pin (hand engine lists 74, Python `engine ==` comparisons 312, sibling families 13, `STATE_TABLES` 24 rows, lock-helper call counts, healthcheck counts, the 33 of 69 preflight coverage) are the harness-lens measurements of the draft's revision 2, checked by rivet-verifier at da28da9c; H1-H11 re-measure each one before it is used as a done check.
@@ -163,6 +171,10 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 
 2026-12-19 (H14 step 4, PR 1: the clone helper and the `content_items` writes): `tests/common/sql_engine.rs` `clone_template(kind, template)` is the one clone of a seeded template for every engine, one body with one exhaustive `match` over `SourceType`: PostgreSQL `LIKE ... INCLUDING ALL` and the rows, MySQL `LIKE` and the rows, SQL Server `SELECT * INTO`, Oracle `AS SELECT *`, MongoDB an aggregation with `$out`, each under a name `unique_name` mints (S4). It returns a `SeedClone`, whose `name()` is the one object the cell writes and whose guard drops the copy through the engine's existing table guard (MongoDB: the collection). The two `content_items` cells of `tests/live/live_content_load.rs` read and write a clone (on PostgreSQL); their three lines leave the seed-table write ledger (30 to 27), and the clone's create statement is shared with the other create sites of `sql_engine.rs` (`CREATE TABLE` census 1037 to 1035; `INSERT` unchanged at 1500). Left of the family: `dev/pytools/render_gifs.py` updates the MySQL `content_items` three times; a Python cell has no `SourceType`, so it waits for a decision on how a dev tool reaches the one helper. No cell migrated here has DDL as its subject, so no DDL-subject site is ledgered.
 
+2026-12-31 (H14 step 3, the second half): `python -m dev.pytools.stand_seed --outside-the-seed` lists what every running seeded entry holds, read by the engine's own client (`dev/release_oracle/engines.objects`): tables and views, databases, accounts, and PostgreSQL's replication slots and publications. An object that no seed file, init file or image environment makes and whose name no object-name grammar owns is a problem, and so is a server whose listing shows none of its seed. The CI live stack and the nightly stands run it right after `--load-absent`. It asks the root project and the version stand (`dev/stand/docker-compose.yaml`); read on all 30 seeded entries of the first and all 18 of the second, none held such an object.
+
+2026-12-31 (H14 step 4, owner decision): a table a test makes for itself under a minted name may stay as it is; the statement census only shrinks and has no target of zero. This replaces "probe builder call sites 365 to 0" and "inline statements 0 outside a dated ledger" in the table below. Two counts stay at zero: writes into a shared seed table, and objects left on a server under a fixed name. The live cells that made a fixed table, login or database (`a2_keyset_unique`, `a2_keyset_nullable`, `rivet_lowpriv`, `rivet_si`, `rivet_sqlascii`, `rivet_tz`, `seam_rig`) take a minted one that its guard drops, and the GIF fixtures write a database of their own, `rivet_gif`, that teardown drops. Left: `dev/pytools/statement_truth_mysql.py` writes the `st_ascii` and `st_probe` tables of its own servers; it is a gate script and waits for the 0.35.0 gate.
+
 Amended 2026-12-16 (owner): H14, one seed per engine (owner decision 8). It starts after H7 PR 2; its step 3 needs H6. Step 5 (the perf table) starts after step 2 and the first step-4 PR (the clone helper), and is a **gate behaviour change** (wall time). Each step's counts are read on a fresh `docker compose up` (no `make seed-*`) by a second client, `dev/release_oracle/engines.rows` through `stand_seed.py --read-back-seeded`, and by the offline census.
 
 | H14 step | Change | Done check |
@@ -281,6 +293,15 @@ H15 PR 3 as built (the live walks of J06-J10 and J12-J16). What it settles diffe
 - **J12 pins its state to SQLite** whatever backend is graded, and reads the PostgreSQL copy from the last run on.
 - **The unhappy paths of J07, J09, J13 and J15 wait for the injectors of PR 4;** only J04's are walked.
 - **The walked table has a timestamp without zone** (`seen`), read back from ClickHouse to the microsecond in J06: the type a load most easily gets wrong.
+
+H15 PR 4 as built (the generated breakages of decision 4). What it settles differently from the text below:
+
+- **A second generated cell per journey and engine,** `<journey>_broken_<engine>`, 62 in all (not J08, which has no config, nor J16, which has no source). It breaks one step of one way through the journey: the step runs twice, not at all, after the next one, or dies at a crash point (`RIVET_TEST_PANIC_AT`) and is given again or left as it fell. After that it runs the rest, then the whole journey again.
+- **The oracle asks each command for one of two ends:** exit 0, graded by the default oracle and by a second client against the source as it now is, or one coded refusal, the same on a second try. `may_answer` names the refusals a command can give there; any other code is red. Every Parquet file of a batch destination must be in the manifest of a run, so a part of a dead run is red. At the end the destination or ClickHouse must hold the source. A typed `Reference` of a happy walk is not needed for that: the source itself is the reference.
+- **A refusal that asks for something is walked out of:** a load that died leaves a table the next load refuses to touch (`RIVET_LOAD_TARGET_NOT_RIVETS`); the walk drops it as told, and the load must deliver.
+- **A named crash point must be reached.** `crash_points` derives the points from how the journey starts, the command and its flags; a walk whose command does not die there is red. Points only some engines reach in the same step (the keyset baseline of J07) are left to the journeys where every engine reaches them.
+- **A night walks a share.** A cell prints `RIVET-JOURNEY-SEED`, then one line per breakage, `RIVET-JOURNEY <journey> step <n> <breakage> on <engine>: <ok or RED> <time>`. The share turns with the UTC day, so every breakage has its turn in a few nights. `RIVET_JOURNEY_SEED=<day>` replays a night, `=all` walks everything, `='step 7 Crashed'` walks the lines that hold the words. It replaces the covering array, which has two axes less here: the warehouse is ClickHouse alone and the state backend is the suite's.
+- **Open:** `Refuse`, `Stop`, `Takeaway`, `Corrupt` and `Reshape`, and with them the unhappy paths of J07, J09, J13 and J15.
 
 #### H15 operator journeys (owner 2026-12-18)
 

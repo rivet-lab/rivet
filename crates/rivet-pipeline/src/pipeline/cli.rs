@@ -207,8 +207,8 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     for s in &states {
         println!(
             "{:<30} {:<40} {}",
-            s.export_name,
-            s.last_cursor_value.as_deref().unwrap_or("-"),
+            crate::redact::one_line(&s.export_name),
+            crate::redact::one_line(s.last_cursor_value.as_deref().unwrap_or("-")),
             s.last_run_at.as_deref().unwrap_or("-"),
         );
     }
@@ -221,7 +221,9 @@ pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<
     let state = open_for_export(&config, config_path, export_name)?;
     let entries = select_progression(
         &config,
-        state.progression().list_progression()?,
+        state
+            .progression()
+            .list_progression(&config.source.state_key())?,
         export_name,
     );
     let has_any = entries
@@ -252,7 +254,12 @@ pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<
         };
         println!(
             "{:<30} {:<12} {:<30} {:<25} {:<12} {:<30}",
-            p.export_name, c_mode, c_val, c_at, v_mode, v_val
+            crate::redact::one_line(&p.export_name),
+            c_mode,
+            crate::redact::one_line(&c_val),
+            c_at,
+            v_mode,
+            crate::redact::one_line(&v_val)
         );
     }
     Ok(())
@@ -763,7 +770,14 @@ pub fn show_metrics(
         let run_id = m.run_id.as_deref().unwrap_or(&m.run_at);
         println!(
             "{:<20} {:<10} {:>10} {:>10} {:>8} {:>6} {:>10} {}",
-            m.export_name, m.status, m.total_rows, duration, rss, m.files_produced, bytes, run_id
+            crate::redact::one_line(&m.export_name),
+            m.status,
+            m.total_rows,
+            duration,
+            rss,
+            m.files_produced,
+            bytes,
+            crate::redact::one_line(run_id)
         );
         if let Some(err) = &m.error_message {
             println!("  Error: {}", err);
@@ -828,7 +842,9 @@ pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()
     let n = state
         .chunk_runs()
         .reset_chunk_checkpoint(export_name, &source)?;
-    state.progression().delete_progression(export_name)?;
+    state
+        .progression()
+        .delete_progression(export_name, &source)?;
     println!(
         "Removed {} chunk run record(s) for export '{}'.",
         n, export_name
@@ -969,8 +985,8 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
         println!("No chunk checkpoint data for export '{}'.", export_name);
         return Ok(());
     };
-    println!("export:     {}", export_name);
-    println!("run_id:     {}", run_id);
+    println!("export:     {}", crate::redact::one_line(export_name));
+    println!("run_id:     {}", crate::redact::one_line(&run_id));
     println!("plan_hash:  {}", plan_hash);
     println!("status:     {}", status);
     println!("updated_at: {}", updated_at);
@@ -1061,16 +1077,16 @@ pub fn show_journal(
         };
         println!(
             "\n{icon} {export}  {status}  {dur}",
-            export = journal.export_name,
+            export = crate::redact::one_line(&journal.export_name),
             status = status_str,
             dur = duration_str,
         );
-        println!("  run_id: {}", journal.run_id);
+        println!("  run_id: {}", crate::redact::one_line(&journal.run_id));
         if let Some(message) = acceptance(journal) {
             println!("  accepted: {message}");
         }
 
-        print_files(journal);
+        print!("{}", files_text(journal));
 
         print_findings(journal);
     }
@@ -1078,53 +1094,37 @@ pub fn show_journal(
     Ok(())
 }
 
-/// Print the files a run wrote.
-fn print_files(journal: &crate::journal::RunJournal) {
+/// How much a run wrote and one line for each file; empty when it wrote none.
+fn files_text(journal: &crate::journal::RunJournal) -> String {
     let files = journal.files();
-    if !files.is_empty() {
-        let total_rows: i64 = files
-            .iter()
-            .filter_map(|e| {
-                if let RunEvent::FileWritten { rows, .. } = &e.event {
-                    Some(*rows)
-                } else {
-                    None
-                }
-            })
-            .sum();
-        let total_bytes: u64 = files
-            .iter()
-            .filter_map(|e| {
-                if let RunEvent::FileWritten { bytes, .. } = &e.event {
-                    Some(*bytes)
-                } else {
-                    None
-                }
-            })
-            .sum();
-        println!(
-            "  files:  {}  rows: {}  size: {}",
-            files.len(),
-            total_rows,
-            format_bytes(total_bytes),
-        );
-        for e in &files {
-            if let RunEvent::FileWritten {
-                file_name,
+    let (mut total_rows, mut total_bytes, mut lines) = (0, 0, String::new());
+    for e in &files {
+        if let RunEvent::FileWritten {
+            file_name,
+            rows,
+            bytes,
+            ..
+        } = &e.event
+        {
+            total_rows += rows;
+            total_bytes += bytes;
+            lines.push_str(&format!(
+                "    - {}  ({} rows, {})\n",
+                crate::redact::one_line(file_name),
                 rows,
-                bytes,
-                ..
-            } = &e.event
-            {
-                println!(
-                    "    - {}  ({} rows, {})",
-                    file_name,
-                    rows,
-                    format_bytes(*bytes),
-                );
-            }
+                format_bytes(*bytes),
+            ));
         }
     }
+    if files.is_empty() {
+        return lines;
+    }
+    format!(
+        "  files:  {}  rows: {}  size: {}\n{lines}",
+        files.len(),
+        total_rows,
+        format_bytes(total_bytes),
+    )
 }
 
 /// Print the retries, quality issues, schema changes and error of a run.
@@ -1201,8 +1201,8 @@ pub(crate) fn files_row(
 ) -> String {
     format!(
         "{:<w$} {:<w$} {:>8} {:>10} {}",
-        run_id,
-        file_name,
+        crate::redact::one_line(run_id),
+        crate::redact::one_line(file_name),
         rows,
         bytes,
         created_at,
@@ -1321,6 +1321,27 @@ exports:
     fn boundary_value_dash_when_neither_set() {
         let b = make_boundary(None, None);
         assert_eq!(boundary_value(&b), "-");
+    }
+
+    #[test]
+    fn a_file_named_with_a_line_break_is_one_row() {
+        let mut journal = RunJournal::new("r", "e");
+        assert_eq!(files_text(&journal), "");
+        for (file_name, rows, bytes) in [("a\nb.parquet", 2, 4), ("c.parquet", 3, 5)] {
+            journal.record(RunEvent::FileWritten {
+                file_name: file_name.into(),
+                rows,
+                bytes,
+                part_index: 0,
+            });
+        }
+        assert_eq!(
+            files_text(&journal),
+            "  files:  2  rows: 5  size: 9 B\n    - a\\nb.parquet  (2 rows, 4 B)\n    - c.parquet  (3 rows, 5 B)\n"
+        );
+        let row = files_row("a\nb_1", "a\nb.parquet", 1, "1 B", "now");
+        assert_eq!(row.lines().count(), 1, "{row}");
+        assert!(row.contains(r"a\nb_1") && row.contains(r"a\nb.parquet"));
     }
 
     #[test]
@@ -1761,7 +1782,7 @@ exports:
             state.cursors().update_legacy(name, "7").unwrap();
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
         (dir, config_path, state)
@@ -1822,7 +1843,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a").unwrap();
         assert_eq!(held_names(&state), ["a__x", "ab__2026-01-01", "p"]);
-        let progression = state.progression().list_progression().unwrap();
+        let progression = state.progression().list_progression("").unwrap();
         let names: Vec<&str> = progression.iter().map(|p| p.export_name.as_str()).collect();
         assert_eq!(names, ["a__x", "ab__2026-01-01", "p"]);
     }
@@ -1833,7 +1854,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a__2026-01-02").unwrap();
         assert_eq!(held_names(&state), ["a__2026-01-01", "ab__2026-01-01"]);
-        assert_eq!(state.progression().list_progression().unwrap().len(), 2);
+        assert_eq!(state.progression().list_progression("").unwrap().len(), 2);
     }
 
     #[test]
@@ -1926,7 +1947,7 @@ exports:
             state.cursors().update_legacy(name, "7").unwrap();
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
         let held = || {
@@ -2033,7 +2054,7 @@ exports:
         if boundary {
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
     }
@@ -2083,7 +2104,7 @@ exports:
         );
         let kept: Vec<String> = state
             .progression()
-            .list_progression()
+            .list_progression("")
             .unwrap()
             .into_iter()
             .map(|p| p.export_name)
@@ -2130,7 +2151,7 @@ exports:
         let shown = |export: Option<&str>| -> Vec<String> {
             select_progression(
                 &config,
-                state.progression().list_progression().unwrap(),
+                state.progression().list_progression("").unwrap(),
                 export,
             )
             .into_iter()
@@ -2197,7 +2218,7 @@ exports:
         let other = "postgres://other.host:5432/db";
         state
             .progression()
-            .record_committed_chunked("a", 1, "r")
+            .record_committed_chunked("a", "", 1, "r")
             .unwrap();
         for (name, from) in [("a__2026-01-01", source.as_str()), ("a__2026-01-02", other)] {
             state
@@ -2213,13 +2234,13 @@ exports:
             state.cursors().reset(name, from).unwrap();
             state
                 .progression()
-                .record_committed_chunked(name, 3, "r")
+                .record_committed_chunked(name, "", 3, "r")
                 .unwrap();
         }
         reset_state(&config_path, "a").unwrap();
         let kept: Vec<String> = state
             .progression()
-            .list_progression()
+            .list_progression("")
             .unwrap()
             .into_iter()
             .map(|p| p.export_name)
@@ -2987,7 +3008,7 @@ exports:
         let state = open_state(&dir);
         state
             .progression()
-            .record_committed_incremental("orders", "2025-06-01", "run_001")
+            .record_committed_incremental("orders", "", "2025-06-01", "run_001")
             .unwrap();
         drop(state);
         assert!(show_progression(&config_path, Some("orders")).is_ok());

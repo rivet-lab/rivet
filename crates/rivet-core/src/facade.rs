@@ -160,8 +160,9 @@ pub mod redact {
     pub use crate::redact::routed_logger_for_test;
     pub use crate::redact::{
         LogRoute, coded_line, error_object, errors_logged, has_keyword_password, install_logger,
-        mask_value_in_output, redact_artifact_url, redact_error, redact_keyword_passwords,
-        redact_secrets, redact_url_passwords, redacted_log_line, sanitize_terminal,
+        mask_value_in_output, one_line, redact_artifact_url, redact_error,
+        redact_keyword_passwords, redact_secrets, redact_url_passwords, redacted_log_line,
+        sanitize_terminal,
     };
 }
 pub mod resource {
