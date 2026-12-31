@@ -262,12 +262,12 @@ mod stream {
                 assert!(idle.await.is_err());
                 tokio::time::sleep(PATIENCE.first * 2).await;
             }
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
             io.flush().await.expect("flushed");
             io.shutdown().await.expect("shut down");
             let end = io.read_u8().await.expect_err("the peer saw the end");
             assert_eq!(end.kind(), std::io::ErrorKind::UnexpectedEof);
         });
-        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     /// Without a server nothing is watched.

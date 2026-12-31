@@ -51,13 +51,18 @@ where
     config.connect(Watch { over: tls, server })
 }
 
+/// Whether every host is a name or an address, and there is one.
+fn names_its_hosts(config: &Config) -> bool {
+    let hosts = config.get_hosts();
+    !hosts.is_empty() && hosts.iter().all(|host| matches!(host, Host::Tcp(_)))
+}
+
 /// Connect in plaintext, watched when `server` is given and every host is a name or an address.
 pub(super) fn connect_plain(
     mut config: Config,
     server: Option<Arc<Server>>,
 ) -> Result<Client, Error> {
-    let hosts = config.get_hosts();
-    let named = !hosts.is_empty() && hosts.iter().all(|host| matches!(host, Host::Tcp(_)));
+    let named = names_its_hosts(&config);
     match server {
         Some(server) if named && config.get_ssl_mode() != SslMode::Require => {
             kept_alive(&mut config);
@@ -166,10 +171,10 @@ impl AsyncWrite for PlainStream {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::dial::postgres::watched::{connect_plain, kept_alive};
+    use crate::config::dial::postgres::watched::{connect_plain, kept_alive, names_its_hosts};
     use crate::config::dial::silence::Server;
     use postgres::Config;
-    use std::io::{Read, Write};
+    use std::io::{Read as _, Write as _};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -197,7 +202,7 @@ mod tests {
     }
 
     /// The code of the first message on `peer`, which refuses TLS and then says nothing for a while.
-    fn first_message(mut peer: impl Read + Write) -> u32 {
+    fn first_message(mut peer: std::net::TcpStream) -> u32 {
         let mut head = [0; 8];
         peer.read_exact(&mut head).expect("a first message");
         let [_, _, _, _, a, b, c, d] = head;
@@ -239,14 +244,18 @@ mod tests {
         }
     }
 
-    /// A login over a Unix socket is not watched.
+    /// A Unix socket among the hosts, or no host at all, leaves the login unwatched.
     #[test]
-    fn a_dial_of_a_unix_socket_is_not_watched() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let at = dir.path().join(".s.PGSQL.5432");
-        let listener = std::os::unix::net::UnixListener::bind(at).expect("a socket");
-        let url = format!("host={} user=u", dir.path().display());
-        let hears = move || first_message(listener.accept().expect("a client").0);
-        assert_eq!(dialled(&url, hears), (STARTUP, 0));
+    fn only_named_hosts_are_watched() {
+        for (hosts, named) in [
+            ("host=a", true),
+            ("host=a,127.0.0.1", true),
+            ("host=/run/pg", false),
+            ("host=a,/run/pg", false),
+            ("hostaddr=127.0.0.1", false),
+        ] {
+            let config = format!("{hosts} user=u").parse().expect(hosts);
+            assert_eq!(names_its_hosts(&config), named, "{hosts}");
+        }
     }
 }
