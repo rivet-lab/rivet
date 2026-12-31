@@ -1,0 +1,27 @@
+id: no-engine-term-in-shared-name
+language: rust
+severity: error
+message: "a shared crate names something by one engine's log position or type: the engine answers through the dialect module, the capability seam or EngineInterface, and shared code carries an opaque value (ADR-0042 D5, D7)"
+files:
+  - "crates/rivet-pipeline/src/**/*.rs"
+  - "crates/rivet-plan/src/**/*.rs"
+  - "crates/rivet-source/src/**/*.rs"
+  - "crates/rivet-state/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - kind: identifier
+    - kind: field_identifier
+    - kind: shorthand_field_identifier
+    - kind: type_identifier
+  regex: '(?i:(^|_)(lsn|scn|binlog|gtid|uniqueidentifier|rowversion|rowid|ctid)s?(_|$))|(?:^|[a-z])(Lsn|Scn|Binlog|Gtid|Uniqueidentifier|UniqueIdentifier|Rowversion|RowVersion|Rowid|RowId|Ctid)s?(?:[A-Z]|$)'
+  not:
+    inside:
+      kind: mod_item
+      stopBy: end
+      follows:
+        kind: attribute_item
+        regex: 'cfg\(test\)'
