@@ -262,6 +262,27 @@ impl Warehouse {
         }
     }
 
+    /// Drop `table`, through the second client.
+    pub fn drop_table(&self, table: &str) {
+        let drop = |fq: &str| format!("DROP TABLE {fq}");
+        match self.kind {
+            WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+                panic!("{:?} holds files, not a table to drop", self.kind)
+            }
+            WarehouseKind::ClickHouse => {
+                clickhouse_run_sql_json(&drop(&format!("{}.{table}", self.database())));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                bq.exec(&drop(&format!("`{}.{}.{table}`", bq.project, bq.dataset)));
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                sf.exec(&drop(&sf.fq(table)));
+            }
+        }
+    }
+
     /// The ClickHouse `load:` line over `url`, keyed on `pk`.
     pub fn clickhouse_load_line(&self, url: &str, pk: &str) -> String {
         format!(

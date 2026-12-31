@@ -5,7 +5,8 @@
 //! server's `state_lease`, `load_run` and `pg_stat_activity`, each read by this file.
 //!
 //! Needs postgres, `RIVET_TEST_STATE_URL` (an admin URL on a PostgreSQL server: every test
-//! creates its own database and role there) and BigQuery credentials, or ClickHouse for the walk of a busy table.
+//! creates its own database and role there) and ClickHouse; the lease cells walk BigQuery too where its
+//! credential is here, and the connection and file descriptor budgets are BigQuery's alone.
 
 use crate::common::need::{ClickHouse, FakeGcs, Postgres, PostgresState, needs};
 use crate::common::*;
@@ -101,7 +102,7 @@ impl ScratchState {
     fn lease_holder(inside: &mut postgres::Client, table: &str) -> Option<String> {
         inside
             .query_opt(
-                "SELECT holder FROM state_lease WHERE lease_key LIKE '%.' || $1",
+                "SELECT holder FROM state_lease WHERE split_part(lease_key, '@', 1) LIKE '%.' || $1",
                 &[&table],
             )
             .expect("state_lease")
@@ -153,19 +154,96 @@ impl Drop for ScratchState {
     }
 }
 
+/// Insert the source rows `from..=to` into `table`.
+fn insert_rows(table: &str, from: i64, to: i64) {
+    SqlEngine::Pg.exec(&format!(
+        "INSERT INTO {table} (id, v) SELECT g, md5(g::text) FROM generate_series({from}, {to}) g"
+    ));
+}
+
 /// A source table of `ROWS` rows, its rig landing in this test's bucket prefix and loading into its dataset.
 fn loadable(bq: &BqLive, prefix: &str) -> (String, Rig, Box<dyn std::any::Any>) {
     let pg = SqlEngine::Pg;
     pg.alive();
     let (t, guard) = pg.create(prefix, "id BIGINT PRIMARY KEY, v TEXT");
-    pg.exec(&format!(
-        "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series(1, {ROWS}) g"
-    ));
+    insert_rows(&t, 1, ROWS);
     let rig = pg
         .rig(&t)
         .dest_gcs_live(&bq.bucket, &format!("{}/{t}", bq.prefix))
         .top_line(&bq.load_line(""));
     (t, rig, guard)
+}
+
+/// One export of `ROWS` rows landing in one warehouse, its state in a database of its own.
+struct Leased {
+    w: Warehouse,
+    state: ScratchState,
+    table: String,
+    rig: Rig,
+    _guard: Box<dyn std::any::Any>,
+}
+
+impl Leased {
+    /// Walk `cell` on ClickHouse, and on BigQuery where its credential is here.
+    fn on_each(label: &str, cell: impl Fn(Leased)) {
+        let _stand = needs::<((ClickHouse, FakeGcs), (Postgres, PostgresState))>();
+        for kind in [WarehouseKind::ClickHouse, WarehouseKind::BigQuery] {
+            let Some(state) = ScratchState::create(label) else {
+                return;
+            };
+            let Some(mut w) = Warehouse::of(kind, label) else {
+                continue;
+            };
+            let (table, guard) = SqlEngine::Pg.create(label, "id BIGINT PRIMARY KEY, v TEXT");
+            w.adopt(&table);
+            let rig = w.shape(SqlEngine::Pg.rig(&table).mode("full"), "id");
+            let leased = Leased {
+                w,
+                state,
+                table,
+                rig,
+                _guard: Box::new(guard),
+            };
+            insert_rows(&leased.table, 1, ROWS);
+            cell(leased);
+        }
+    }
+
+    /// The environment of a run or a load over this cell's state, with `more`.
+    fn env<'a>(&self, url: &'a str, more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        [&self.w.load_envs()[..], &[("RIVET_STATE_URL", url)], more].concat()
+    }
+
+    /// Run the export, which must succeed.
+    fn extract(&self, env: &[(&str, &str)]) {
+        let out = self.rig.run_args_env(&[], env);
+        assert!(out.status.success(), "the extract:\n{}", stderr(&out));
+    }
+
+    /// What the warehouse holds under the table, by metadata alone.
+    fn landed(&self) -> String {
+        self.w.fingerprint(&self.rig, &self.table)
+    }
+
+    /// The warehouse table holds every key of the source, once.
+    fn holds_the_source(&self, why: &str) {
+        let keys = self.w.loaded_pairs(&self.table, "id", "id", false);
+        let source: Vec<(i64, i64)> = (1..=source_rows(&self.table)).map(|i| (i, i)).collect();
+        assert_eq!(keys, source, "{:?}: {why}", self.w.kind);
+    }
+
+    /// Load beside this thread and give the lease to another holder once the load is `at` that point.
+    fn load_that_loses_its_lease(&self, at: At, env: &[(&str, &str)]) -> std::process::Output {
+        let stalled = self.rig.twin();
+        let env = [
+            env,
+            &[("RIVET_TEST_PAUSE_AT", "clickhouse_after_part:0:5000")],
+        ]
+        .concat();
+        let load = move || stalled.load_args_env(&["--pool", "1"], &env);
+        let taken = |_: &str| taken_by_another_holder(&self.state, &self.table);
+        stalled_under_its_lease(&self.state, &self.table, at, load, taken).0
+    }
 }
 
 /// The source's own row count.
@@ -230,7 +308,8 @@ fn stopped_at<'s>(
         if running.is_finished() {
             let out = running.join().expect("the load thread");
             panic!(
-                "fixture: the load ended before it was seen at its stop:\n{}",
+                "fixture: the load ended before it was seen at its stop (ledger {:?}):\n{}",
+                state.ledger(table),
                 stderr(&out)
             );
         }
@@ -260,56 +339,48 @@ fn stalled_under_its_lease<T>(
 
 /// A load that cannot open its lease keeper refuses, twice, leaving nothing behind; once it can, it loads the source.
 #[test]
-#[ignore = "live: requires postgres + a PostgreSQL state server + BigQuery creds"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_that_cannot_open_its_lease_keeper_refuses_twice_then_loads() {
-    let Some(bq) = BqLive::from_env("lease_keeper") else {
-        return;
-    };
-    let _stand = needs::<(Postgres, PostgresState)>();
-    let Some(state) = ScratchState::create("lk_refuse") else {
-        return;
-    };
-    let (t, rig, _guard) = loadable(&bq, "lk_refuse");
-    let _cleanup = bq.cleanup(&[&t]);
-    let url = state.url();
-    let env = [("RIVET_STATE_URL", url.as_str())];
-    let out = rig.run_args_env(&[], &env);
-    assert!(out.status.success(), "the extract:\n{}", stderr(&out));
+    Leased::on_each("lk_refuse", |cell| {
+        let url = cell.state.url();
+        let env = cell.env(&url, &[]);
+        cell.extract(&env);
+        let bare = cell.landed();
 
-    // One connection: the worker's own. The keeper's is the second.
-    state.connection_limit(1);
-    for cycle in 1..=2 {
-        let out = rig.load_args_env(&["--pool", "1"], &env);
-        let said = stderr(&out);
-        assert!(
-            !out.status.success(),
-            "cycle {cycle}: a load whose lease nothing renews exited 0:\n{said}"
-        );
-        assert!(
-            said.contains("[RIVET_STATE_LEASE_KEEPER_UNAVAILABLE]"),
-            "cycle {cycle}: refused by its code:\n{said}"
-        );
-        assert_eq!(
-            existing_tables(&bq, &[&t]),
-            Vec::<String>::new(),
-            "cycle {cycle}: nothing is loaded without a kept lease"
-        );
-        assert_eq!(
-            ScratchState::lease_holder(&mut state.inside(), &t),
-            None,
-            "cycle {cycle}: no lease row is left behind"
-        );
-        assert_eq!(
-            state.ledger(&t),
-            Vec::<String>::new(),
-            "cycle {cycle}: no ledger row makes the table rivet's own"
-        );
-    }
+        // One connection: the worker's own. The keeper's is the second.
+        cell.state.connection_limit(1);
+        for cycle in 1..=2 {
+            let out = cell.rig.load_args_env(&["--pool", "1"], &env);
+            let said = stderr(&out);
+            assert!(
+                !out.status.success(),
+                "cycle {cycle}: a load whose lease nothing renews exited 0:\n{said}"
+            );
+            assert!(
+                said.contains("[RIVET_STATE_LEASE_KEEPER_UNAVAILABLE]"),
+                "cycle {cycle}: refused by its code:\n{said}"
+            );
+            assert_eq!(
+                cell.landed(),
+                bare,
+                "cycle {cycle}: nothing is loaded without a kept lease"
+            );
+            assert_eq!(
+                ScratchState::lease_holder(&mut cell.state.inside(), &cell.table),
+                None,
+                "cycle {cycle}: no lease row is left behind"
+            );
+            assert_eq!(
+                cell.state.ledger(&cell.table),
+                Vec::<String>::new(),
+                "cycle {cycle}: no ledger row makes the table rivet's own"
+            );
+        }
 
-    state.connection_limit(-1);
-    rig.load_ok(&["--pool", "1"], &env);
-    let loaded: i64 = bq.read_bq_count(&t).parse().expect("a count");
-    assert_eq!(loaded, source_rows(&t), "with a keeper the table is loaded");
+        cell.state.connection_limit(-1);
+        cell.rig.load_ok(&["--pool", "1"], &env);
+        cell.holds_the_source("with a keeper the table is loaded");
+    });
 }
 
 /// Another holder takes `table`'s lease and the stalled load's TTL (`SHORT_TTL`) passes.
@@ -318,7 +389,7 @@ fn taken_by_another_holder(state: &ScratchState, table: &str) {
         .inside()
         .execute(
             "UPDATE state_lease SET holder = 'elsewhere:1:1', \
-             expires_at = now() + interval '10 minutes' WHERE lease_key LIKE '%.' || $1",
+             expires_at = now() + interval '10 minutes' WHERE split_part(lease_key, '@', 1) LIKE '%.' || $1",
             &[&table],
         )
         .expect("take the lease away");
@@ -340,64 +411,45 @@ fn the_other_holder_ends(state: &ScratchState) {
 
 /// A load stalled past its TTL whose lease another holder took writes nothing, records `refused`, and loads once the lease is free.
 #[test]
-#[ignore = "live: requires postgres + a PostgreSQL state server + BigQuery creds"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_whose_lease_is_taken_mid_load_writes_nothing_and_is_recorded_refused() {
-    let Some(bq) = BqLive::from_env("lease_taken") else {
-        return;
-    };
-    let _stand = needs::<(Postgres, PostgresState)>();
-    let Some(state) = ScratchState::create("lk_taken") else {
-        return;
-    };
-    let (t, rig, _guard) = loadable(&bq, "lk_taken");
-    let _cleanup = bq.cleanup(&[&t]);
-    let url = state.url();
-    let env = [("RIVET_STATE_URL", url.as_str()), SHORT_TTL[0]];
-    let out = rig.run_args_env(&[], &env);
-    assert!(out.status.success(), "the extract:\n{}", stderr(&out));
+    Leased::on_each("lk_taken", |cell| {
+        let url = cell.state.url();
+        let env = cell.env(&url, &SHORT_TTL);
+        cell.extract(&env);
+        let bare = cell.landed();
 
-    let stalled = rig.twin();
-    let (out, ()) = stalled_under_its_lease(
-        &state,
-        &t,
-        At::LeaseTaken,
-        move || stalled.load_args_env(&["--pool", "1"], &env),
-        |_| taken_by_another_holder(&state, &t),
-    );
-    let said = stderr(&out);
-    assert!(
-        !out.status.success(),
-        "a load whose lease another holder took exited 0:\n{said}"
-    );
-    assert_refused(&out, Refused::by_code("RIVET_STATE_LEASE_LOST", 2));
-    assert_eq!(
-        existing_tables(&bq, &[&t]),
-        Vec::<String>::new(),
-        "no warehouse write after the lease was lost"
-    );
-    assert_eq!(state.ledger(&t), vec!["refused".to_string()]);
-    assert_eq!(
-        ScratchState::lease_holder(&mut state.inside(), &t).as_deref(),
-        Some("elsewhere:1:1"),
-        "the other holder's row is not released by the load that lost it"
-    );
-    let again = rig.load_args_env(&["--pool", "1"], &env);
-    assert_refused(&again, Refused::by_code("RIVET_LOAD_TABLE_BUSY", 2));
-    assert_eq!(
-        existing_tables(&bq, &[&t]),
-        Vec::<String>::new(),
-        "a second cycle beside the other holder loads nothing either"
-    );
-    assert_eq!(state.ledger(&t), vec!["refused".to_string()]);
+        let out = cell.load_that_loses_its_lease(At::LeaseTaken, &env);
+        let said = stderr(&out);
+        assert!(
+            !out.status.success(),
+            "a load whose lease another holder took exited 0:\n{said}"
+        );
+        assert_refused(&out, Refused::by_code("RIVET_STATE_LEASE_LOST", 2));
+        assert_eq!(
+            cell.landed(),
+            bare,
+            "no warehouse write after the lease was lost"
+        );
+        assert_eq!(cell.state.ledger(&cell.table), vec!["refused".to_string()]);
+        assert_eq!(
+            ScratchState::lease_holder(&mut cell.state.inside(), &cell.table).as_deref(),
+            Some("elsewhere:1:1"),
+            "the other holder's row is not released by the load that lost it"
+        );
+        let again = cell.rig.load_args_env(&["--pool", "1"], &env);
+        assert_refused(&again, Refused::by_code("RIVET_LOAD_TABLE_BUSY", 2));
+        assert_eq!(
+            cell.landed(),
+            bare,
+            "a second cycle beside the other holder loads nothing either"
+        );
+        assert_eq!(cell.state.ledger(&cell.table), vec!["refused".to_string()]);
 
-    the_other_holder_ends(&state);
-    rig.load_ok(&["--pool", "1"], &env);
-    let loaded: i64 = bq.read_bq_count(&t).parse().expect("a count");
-    assert_eq!(
-        loaded,
-        source_rows(&t),
-        "a refused load is loaded by the next"
-    );
+        the_other_holder_ends(&cell.state);
+        cell.rig.load_ok(&["--pool", "1"], &env);
+        cell.holds_the_source("a refused load is loaded by the next");
+    });
 }
 
 /// A second `rivet load` beside a live one stopped while it holds the table's lease is refused `RIVET_LOAD_TABLE_BUSY` with the retryable exit 2 on both cycles and writes nothing; once the first ends, the same command exits 0 and the table holds the source.
@@ -513,145 +565,91 @@ fn a_load_beside_a_live_one_is_busy_and_walked_out() {
 
 /// A load whose lease another holder took while it was writing the warehouse fails and is recorded `failed`; the table is rivet's own from an earlier success, so the next load finishes the job.
 #[test]
-#[ignore = "live: requires postgres + a PostgreSQL state server + BigQuery creds"]
+#[ignore = "live: requires docker compose stand"]
 fn a_load_whose_lease_is_taken_during_the_write_fails_and_is_recorded_failed() {
-    let Some(bq) = BqLive::from_env("lease_written") else {
-        return;
-    };
-    let _stand = needs::<(Postgres, PostgresState)>();
-    let Some(state) = ScratchState::create("lk_written") else {
-        return;
-    };
-    let (t, rig, _guard) = loadable(&bq, "lk_written");
-    let rig = rig.a_failed_run_may_leave(
-        &[Leftover::LoadAttempt],
-        "the lease is lost after the warehouse write: the load did reach the write",
-    );
-    let _cleanup = bq.cleanup(&[&t]);
-    let url = state.url();
-    let env = [("RIVET_STATE_URL", url.as_str()), SHORT_TTL[0]];
-    let out = rig.run_args_env(&[], &env);
-    assert!(out.status.success(), "the extract:\n{}", stderr(&out));
-    rig.load_ok(&["--pool", "1"], &env);
-    assert_eq!(state.ledger(&t), vec!["success".to_string()]);
-    pg_connect()
-        .batch_execute(&format!(
-            "INSERT INTO {t} (id, v) SELECT g, md5(g::text) FROM generate_series({}, {}) g",
-            ROWS + 1,
-            ROWS + 10
-        ))
-        .expect("rows the second load carries");
-    let out = rig.run_args_env(&[], &env);
-    assert!(
-        out.status.success(),
-        "the second extract:\n{}",
-        stderr(&out)
-    );
+    Leased::on_each("lk_written", |mut cell| {
+        cell.rig = cell.rig.a_failed_run_may_leave(
+            &[Leftover::LoadAttempt],
+            "the lease is lost after the warehouse write: the load did reach the write",
+        );
+        let url = cell.state.url();
+        let env = cell.env(&url, &SHORT_TTL);
+        cell.extract(&env);
+        cell.rig.load_ok(&["--pool", "1"], &env);
+        assert_eq!(cell.state.ledger(&cell.table), vec!["success".to_string()]);
+        insert_rows(&cell.table, ROWS + 1, ROWS + 10);
+        cell.extract(&env);
 
-    let stalled = rig.twin();
-    let (out, ()) = stalled_under_its_lease(
-        &state,
-        &t,
-        At::Writing,
-        move || stalled.load_args_env(&["--pool", "1"], &env),
-        |_| taken_by_another_holder(&state, &t),
-    );
-    let said = stderr(&out);
-    assert!(
-        !out.status.success(),
-        "a load whose lease another holder took during the write exited 0:\n{said}"
-    );
-    assert_eq!(out.status.code(), Some(3), "an integrity failure:\n{said}");
-    assert!(
-        said.contains("[RIVET_LOAD_LEASE_LOST_DURING_WRITE]"),
-        "{said}"
-    );
-    assert!(
-        said.contains("This run's warehouse write is done and is recorded as failed"),
-        "{said}"
-    );
-    assert_eq!(
-        state.ledger(&t),
-        vec!["success".to_string(), "failed".to_string()]
-    );
-    let written: i64 = bq.read_bq_count(&t).parse().expect("a count");
-    assert_eq!(written, source_rows(&t), "the write the message names");
+        let out = cell.load_that_loses_its_lease(At::Writing, &env);
+        let said = stderr(&out);
+        assert!(
+            !out.status.success(),
+            "a load whose lease another holder took during the write exited 0:\n{said}"
+        );
+        assert_eq!(out.status.code(), Some(3), "an integrity failure:\n{said}");
+        assert!(
+            said.contains("[RIVET_LOAD_LEASE_LOST_DURING_WRITE]"),
+            "{said}"
+        );
+        assert!(
+            said.contains("This run's warehouse write is done and is recorded as failed"),
+            "{said}"
+        );
+        assert_eq!(
+            cell.state.ledger(&cell.table),
+            vec!["success".to_string(), "failed".to_string()]
+        );
+        cell.holds_the_source("the write the message names");
 
-    the_other_holder_ends(&state);
-    rig.load_ok(&["--pool", "1"], &env);
-    let loaded: i64 = bq.read_bq_count(&t).parse().expect("a count");
-    assert_eq!(
-        loaded,
-        source_rows(&t),
-        "the table is rivet's own for the next load"
-    );
-    assert_eq!(
-        state.ledger(&t),
-        vec!["success", "failed", "success"],
-        "the third load is recorded on top of the failed second"
-    );
+        the_other_holder_ends(&cell.state);
+        cell.rig.load_ok(&["--pool", "1"], &env);
+        cell.holds_the_source("the table is rivet's own for the next load");
+        assert_eq!(
+            cell.state.ledger(&cell.table),
+            vec!["success", "failed", "success"],
+            "the third load is recorded on top of the failed second"
+        );
+    });
 }
 
 /// A first load whose lease was lost during the write consumed no run: every next load is refused `RIVET_LOAD_TARGET_NOT_RIVETS` with the drop remedy and leaves the table alone, and a load after the drop delivers the source.
 #[test]
-#[ignore = "live: requires postgres + a PostgreSQL state server + BigQuery creds"]
+#[ignore = "live: requires docker compose stand"]
 fn a_first_load_whose_lease_is_taken_during_the_write_leaves_the_table_unowned() {
-    let Some(bq) = BqLive::from_env("lease_first") else {
-        return;
-    };
-    let _stand = needs::<(Postgres, PostgresState)>();
-    let Some(state) = ScratchState::create("lk_first") else {
-        return;
-    };
-    let (t, rig, _guard) = loadable(&bq, "lk_first");
-    let rig = rig.a_failed_run_may_leave(
-        &[Leftover::LoadAttempt],
-        "the lease is lost after the warehouse write: the load did reach the write",
-    );
-    let _cleanup = bq.cleanup(&[&t]);
-    let url = state.url();
-    let env = [("RIVET_STATE_URL", url.as_str()), SHORT_TTL[0]];
-    let out = rig.run_args_env(&[], &env);
-    assert!(out.status.success(), "the extract:\n{}", stderr(&out));
-
-    let stalled = rig.twin();
-    let (out, ()) = stalled_under_its_lease(
-        &state,
-        &t,
-        At::Writing,
-        move || stalled.load_args_env(&["--pool", "1"], &env),
-        |_| taken_by_another_holder(&state, &t),
-    );
-    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
-    assert_eq!(state.ledger(&t), vec!["failed"]);
-    the_other_holder_ends(&state);
-
-    for cycle in 1..=2 {
-        let again = rig.load_args_env(&["--pool", "1"], &env);
-        assert_refused(&again, Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5));
-        let said = stderr(&again);
-        assert!(
-            said.contains("no record of a successful rivet load")
-                && said.contains("load into another table"),
-            "cycle {cycle}: the refusal says why and names the remedy:\n{said}"
+    Leased::on_each("lk_first", |mut cell| {
+        cell.rig = cell.rig.a_failed_run_may_leave(
+            &[Leftover::LoadAttempt],
+            "the lease is lost after the warehouse write: the load did reach the write",
         );
-        let held: i64 = bq.read_bq_count(&t).parse().expect("a count");
+        let url = cell.state.url();
+        let env = cell.env(&url, &SHORT_TTL);
+        cell.extract(&env);
+
+        let out = cell.load_that_loses_its_lease(At::Writing, &env);
+        assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+        assert_eq!(cell.state.ledger(&cell.table), vec!["failed"]);
+        the_other_holder_ends(&cell.state);
+
+        for cycle in 1..=2 {
+            let again = cell.rig.load_args_env(&["--pool", "1"], &env);
+            assert_refused(&again, Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5));
+            let said = stderr(&again);
+            assert!(
+                said.contains("no record of a successful rivet load")
+                    && said.contains("load into another table"),
+                "cycle {cycle}: the refusal says why and names the remedy:\n{said}"
+            );
+            cell.holds_the_source("the table is left as the crashed load wrote it");
+        }
         assert_eq!(
-            held,
-            source_rows(&t),
-            "cycle {cycle}: the table is left as the crashed load wrote it"
+            cell.state.ledger(&cell.table),
+            vec!["failed", "refused", "refused"]
         );
-    }
-    assert_eq!(state.ledger(&t), vec!["failed", "refused", "refused"]);
 
-    bq.exec(&format!("DROP TABLE `{}.{}.{t}`", bq.project, bq.dataset));
-    rig.load_ok(&["--pool", "1"], &env);
-    let loaded: i64 = bq.read_bq_count(&t).parse().expect("a count");
-    assert_eq!(
-        loaded,
-        source_rows(&t),
-        "the drop remedy delivers the source"
-    );
+        cell.w.drop_table(&cell.table);
+        cell.rig.load_ok(&["--pool", "1"], &env);
+        cell.holds_the_source("the drop remedy delivers the source");
+    });
 }
 
 /// `loadable` with `n` tables in one config: the rig, and every table name.
@@ -984,7 +982,7 @@ fn one_lease_between(dataset: &str, label: &str, as_old: fn(&Rig) -> Option<Rig>
     }
 }
 
-/// One keeper renews every lease of its process on one connection, and tells the lease whose row is gone from the one still held.
+/// One keeper renews every lease of its process on one connection, tells the leases whose row is gone or another holder's from the one still held, and never renews for that holder.
 #[test]
 #[ignore = "live: requires a PostgreSQL state server"]
 fn one_keeper_renews_every_lease_and_reports_the_one_that_is_gone() {
@@ -1027,12 +1025,25 @@ fn one_keeper_renews_every_lease_and_reports_the_one_that_is_gone() {
         .execute("DELETE FROM state_lease WHERE lease_key = 'p.d.b'", &[])
         .expect("delete one row");
     assert_eq!(gone, 1);
+    let taken =
+        "SELECT holder || ' ' || expires_at::text FROM state_lease WHERE lease_key = 'p.d.c'";
+    let given = inside
+        .execute(
+            "UPDATE state_lease SET holder = 'other:1:1', expires_at = now() + interval '1 hour' \
+             WHERE lease_key = 'p.d.c'",
+            &[],
+        )
+        .expect("give one row to another holder");
+    assert_eq!(given, 1);
+    let others: String = inside.query_one(taken, &[]).expect("state_lease").get(0);
     std::thread::sleep(std::time::Duration::from_secs(11));
+    let after: String = inside.query_one(taken, &[]).expect("state_lease").get(0);
+    assert_eq!(after, others, "the other holder's row is not this keeper's");
     let held: Vec<bool> = leases.iter().map(|l| l.is_held()).collect();
     assert_eq!(
         held,
-        [true, false, true],
-        "only the lease whose row is gone is lost"
+        [true, false, false],
+        "the leases whose row is gone or another holder's are lost"
     );
 
     drop(leases);
@@ -1041,9 +1052,12 @@ fn one_keeper_renews_every_lease_and_reports_the_one_that_is_gone() {
         1,
         "the keeper's connection ends with its last lease"
     );
-    let left: i64 = inside
-        .query_one("SELECT count(*) FROM state_lease", &[])
+    let left: String = inside
+        .query_one("SELECT string_agg(lease_key, ',') FROM state_lease", &[])
         .expect("state_lease")
         .get(0);
-    assert_eq!(left, 0, "every lease row is released");
+    assert_eq!(
+        left, "p.d.c",
+        "every own row is released, the other's stays"
+    );
 }

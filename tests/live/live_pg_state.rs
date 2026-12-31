@@ -550,6 +550,118 @@ impl Drop for ScratchDb {
     }
 }
 
+/// One row in every table of the SQLite state `db`, each value named after its column; returns the tables with their columns.
+fn fill_every_table(db: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
+    let names = |sql: &str| -> Vec<(String, String)> {
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let tables = names(
+        "SELECT name, type FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    );
+    let mut filled = Vec::new();
+    for (table, _) in tables {
+        let columns = names(&format!(
+            "SELECT name, type FROM pragma_table_info('{table}')"
+        ));
+        let values: Vec<String> = columns
+            .iter()
+            .map(|(column, ty)| match ty.as_str() {
+                "TEXT" => format!("'{table}.{column}'"),
+                "REAL" => "1.5".to_string(),
+                _ => "1".to_string(),
+            })
+            .collect();
+        db.execute_batch(&format!("DELETE FROM \"{table}\""))
+            .unwrap();
+        let sql = format!("INSERT INTO \"{table}\" VALUES ({})", values.join(", "));
+        db.execute_batch(&sql).expect(&sql);
+        filled.push((table, columns.into_iter().map(|(c, _)| c).collect()));
+    }
+    filled
+}
+
+/// `rivet state copy` carries the row of every table of the SQLite state, value for value, but the schema version and the leases.
+#[test]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
+fn pg_a_copied_state_holds_the_row_of_every_table() {
+    let Some(admin_url) = crate::common::pg_state_url() else {
+        return;
+    };
+    let _postgres_state = needs::<PostgresState>();
+    let name = crate::common::unique_name("rivet_copy_all");
+    let Some(target) = ScratchDb::create(&admin_url, &name) else {
+        return;
+    };
+    let rig = crate::common::Rig::pg_batch("not_read");
+    let file = rig.config_path().with_file_name(".rivet_state.db");
+    drop(StateStore::open_at_path(&file).unwrap());
+    let sqlite = rusqlite::Connection::open(&file).unwrap();
+    let version: i64 = sqlite
+        .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+        .unwrap();
+    let filled = fill_every_table(&sqlite);
+    sqlite
+        .execute("UPDATE schema_version SET version = ?1", [version])
+        .unwrap();
+    let copy = ["state", "copy", "--to", &target.url()];
+    let out = rig.cli_env(&copy, &[("RIVET_STATE_URL", "")]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let mut pg = postgres::Client::connect(&target.url(), postgres::NoTls).unwrap();
+    let mut left_out = Vec::new();
+    for (table, columns) in filled {
+        let held = |sql: &str| -> String { sqlite.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let all: Vec<String> = columns
+            .iter()
+            .map(|c| format!("CAST(\"{c}\" AS TEXT)"))
+            .collect();
+        let sql = format!("SELECT {} FROM \"{table}\"", all.join(" || '|' || "));
+        let there = pg.query(sql.as_str(), &[]).unwrap_or_default();
+        match there.as_slice() {
+            [] => left_out.push(table),
+            [row] => {
+                let copied: String = row.get(0);
+                assert_eq!(copied.replace("true", "1"), held(&sql), "{table}");
+            }
+            rows => panic!("{table}: {} rows for one", rows.len()),
+        }
+    }
+    left_out.sort();
+    assert_eq!(
+        left_out,
+        ["schema_version", "state_lease"],
+        "the tables a copy leaves out"
+    );
+}
+
+/// A free chunk of a run that is over is never claimed on PostgreSQL either.
+#[test]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
+fn pg_a_free_chunk_of_a_run_that_is_over_is_never_claimed() {
+    let Some(s) = pg_store() else { return };
+    let run_id = crate::common::unique_name("pg_run_over");
+    s.chunk_runs()
+        .create_chunk_run(&run_id, &run_id, "h", 3)
+        .unwrap();
+    s.chunk_tasks()
+        .insert_chunk_tasks(&run_id, &[(1, 5), (6, 10)])
+        .unwrap();
+    let claim = || s.chunk_tasks().claim_next_chunk_task(&run_id).unwrap();
+    assert_eq!(claim().map(|c| c.0), Some(0));
+    let url = crate::common::pg_state_url().expect("the store above opened on it");
+    let over = postgres::Client::connect(&url, postgres::NoTls)
+        .unwrap()
+        .execute(
+            "UPDATE chunk_run SET status = 'completed' WHERE run_id = $1",
+            &[&run_id],
+        )
+        .unwrap();
+    assert_eq!(over, 1);
+    assert_eq!(claim(), None);
+}
+
 /// PARITY, and the half the roast left open: several writers migrating ONE
 /// Postgres state database at once all succeed.
 ///

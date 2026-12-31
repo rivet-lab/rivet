@@ -87,7 +87,8 @@ const DSN_LITERAL_PIN: usize = 409; // ratchet-pin: stand-dsn-literals (review 2
 // 968 -> 967 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
 // 966 -> 890 (2026-12-31): 19 rows of the scenario registry call one body through generated cells, whose ignore reason names no service.
 // 890 -> 874 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
-const IGNORE_REASON_PIN: usize = 874; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 874 -> 870 (2026-12-31): four lease cells of `rivet load` run on ClickHouse and take the stand by their need.
+const IGNORE_REASON_PIN: usize = 870; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 // 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.

@@ -949,6 +949,23 @@ mod tests {
         );
     }
 
+    /// A free chunk of a run that is over is never claimed.
+    #[test]
+    fn a_free_chunk_of_a_run_that_is_over_is_never_claimed() {
+        let (_dir, s) = store_on_disk();
+        s.chunk_runs()
+            .create_chunk_run("run_over", "orders", "h", 3)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_over", &[(1, 5), (6, 10)])
+            .unwrap();
+        let claim = || s.chunk_tasks().claim_next_chunk_task("run_over").unwrap();
+        assert_eq!(claim().map(|c| c.0), Some(0));
+        s.db.execute("UPDATE chunk_run SET status = 'completed'", &[])
+            .unwrap();
+        assert_eq!(claim(), None);
+    }
+
     /// A chunk that failed for a DETERMINISTIC reason must not be re-claimed.
     #[test]
     fn a_permanently_failed_chunk_is_not_reclaimed() {

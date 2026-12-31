@@ -412,6 +412,43 @@ mod tests {
         assert_eq!(none, None);
     }
 
+    /// A unit of work on Postgres that fails after a write leaves none of it, and the next one commits.
+    #[test]
+    fn pg_a_unit_of_work_that_fails_leaves_nothing_of_it() {
+        let url = match crate::host_env::EnvVar::TestStateUrl.var() {
+            Ok(url) if url.starts_with("postgres") => url,
+            _ => return crate::skip_log::skip_live("RIVET_TEST_STATE_URL names no postgres URL"),
+        };
+        let s = StateStore::open_at_ref(&crate::state::StateRef::Postgres(url.as_str().into()))
+            .unwrap();
+        let name = format!("pg_uow_{}", std::process::id());
+        let write = || {
+            s.db.execute(
+                "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \
+                 VALUES (?1, '1', 'now')",
+                &[name.as_str().into()],
+            )
+        };
+        let held = || {
+            let mut other = crate::state::connect_pg(&url).unwrap();
+            let sql = "SELECT COUNT(*) FROM export_state WHERE export_name = $1";
+            other.query_one(sql, &[&name]).unwrap().get::<_, i64>(0)
+        };
+        let failed: Result<()> = s.db.transaction(|| {
+            write()?;
+            crate::rivet_bail!(codes::STATE_BACKEND_FAILED, "the second half of the work")
+        });
+        assert!(failed.is_err());
+        assert_eq!(held(), 0, "a failed unit of work was committed");
+        s.db.transaction(write).unwrap();
+        assert_eq!(held(), 1);
+        s.db.execute(
+            "DELETE FROM export_state WHERE export_name = ?1",
+            &[name.as_str().into()],
+        )
+        .unwrap();
+    }
+
     /// The Postgres accessor reads every integer width, NULL as None, and refuses a non-integer by name and type.
     #[test]
     fn pg_accessor_reads_every_integer_width_and_refuses_other_types() {
