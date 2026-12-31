@@ -75,6 +75,7 @@ fn is_transient(sf: &SfLive, table: &str) -> Option<bool> {
     .map(|r| r[0].as_str() == Some("YES"))
 }
 
+/// A stream over `table`, spelled as its engine's catalog spells it, with a batch recipe as its baseline.
 fn shape(rig: Rig, table: &str, pk: &str, sf: &SfLive) -> Rig {
     rig.cdc("backfill: auto")
         .also_batch_export("baseline", table, "full")
@@ -92,13 +93,15 @@ fn id_v_stream(engine: SqlEngine, label: &str, sf: &SfLive) -> CdcScenario {
         SqlEngine::Mysql => CdcScenario::mysql_with(label, cols, shaped),
         SqlEngine::Mssql => CdcScenario::mssql_with(label, cols, shaped),
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => CdcScenario::oracle_cols_with(label, cols, shaped),
+        SqlEngine::Oracle => {
+            CdcScenario::oracle_with(label, |r, t| shape(r, &format!("RIVET.{t}"), "ID", sf))
+        }
     }
 }
 
 /// Baseline, a delta of inserts, an update and a delete, a key repeated in the buffer, an insert deleted in the same buffer, then a replay of an already merged buffer from `__merging`: the base ends as the source, once.
 fn snowflake_compact_cycle(mut scn: CdcScenario, key: &str, value: &str, sf: &SfLive) {
-    let table = scn.table.clone();
+    let table = scn.landed();
     let changes = format!("{table}__changes");
     let merging = format!("{table}__changes__merging");
     let saved = format!("{table}__saved");
@@ -229,7 +232,7 @@ fn a_baseline_staged_without_the_flag_lands_live(
     key: &str,
     sf: &SfLive,
 ) {
-    let table = scn.table.clone();
+    let table = scn.landed();
     let _cleanup = sf.cleanup(&[&table]);
     for id in 1..=5 {
         scn.insert(id);
@@ -329,6 +332,262 @@ fn snowflake_compact_cycle_mongo() {
     let _mongo = needs::<MongoRs>();
     let scn = CdcScenario::mongo_with("sfc_mg", |r, t| shape(r, t, "_id", &sf));
     snowflake_compact_cycle(scn, "CAST(_id AS INT)", "CAST(document:v AS INT)", &sf);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + Snowflake creds"]
+fn an_oracle_baseline_staged_without_the_flag_is_live_in_its_snowflake_base() {
+    let Some(sf) = SfLive::from_env("sfb_ora") else {
+        return;
+    };
+    let scn = id_v_stream(SqlEngine::Oracle, "sfb_ora", &sf);
+    a_baseline_staged_without_the_flag_lands_live(scn, "ID", "ID", &sf);
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + Snowflake creds"]
+fn an_oracle_stream_compacts_into_its_snowflake_base() {
+    let Some(sf) = SfLive::from_env("sfc_ora") else {
+        return;
+    };
+    let scn = id_v_stream(SqlEngine::Oracle, "sfc_ora", &sf);
+    snowflake_compact_cycle(scn, "ID", "V", &sf);
+}
+
+/// The `(id, v)` rows of the Oracle table `t`, ordered by id.
+#[cfg(feature = "oracle")]
+fn oracle_pairs(t: &str) -> Vec<(i64, i64)> {
+    ora_text_rows(&format!(
+        "SELECT TO_CHAR(id), TO_CHAR(v) FROM {t} ORDER BY id"
+    ))
+    .iter()
+    .map(|r| {
+        let n = |i: usize| r[i].as_deref().expect("a number").parse().expect("an id");
+        (n(0), n(1))
+    })
+    .collect()
+}
+
+/// A key updated twice in one transaction and across two, a key moved, a key deleted and inserted again, a load that dies after appending (log_view) or two loads before one compact (base_buffer), a column added: Snowflake holds Oracle's rows after each cycle.
+#[cfg(feature = "oracle")]
+fn oracle_changes_keep_their_order(layout: &str) {
+    let Some(sf) = SfLive::from_env("sfo_ora") else {
+        return;
+    };
+    let _oracle = needs::<InTurn<Oracle>>();
+    let mut s = CdcScenario::oracle_with("sfo_ora", |rig, _| {
+        rig.cdc("initial: snapshot")
+            .dest_gcs_live(&sf.bucket, &format!("{}/{layout}", sf.prefix))
+            .top_line(&sf.load_line(&format!(", pk: [ID], layout: {layout}")))
+    });
+    let (t, table) = (s.table.clone(), s.landed());
+    let _cleanup = sf.cleanup(&[&table]);
+    let live = |columns: &str| {
+        sf.read(&format!(
+            "SELECT {columns} FROM {} WHERE NOT COALESCE(__is_deleted, FALSE) ORDER BY ID",
+            sf.fq(&table)
+        ))
+    };
+    let load = |s: &CdcScenario, step: &str| {
+        load_ok(&s.rig);
+        if layout == "base_buffer" {
+            compact_ok(&s.rig);
+        }
+        let landed: Vec<(i64, i64)> = live("ID, V")
+            .iter()
+            .map(|r| (num(&r[0]), num(&r[1])))
+            .collect();
+        assert_eq!(landed, oracle_pairs(&t), "{layout}, {step}");
+    };
+    (1..=5).for_each(|id| s.insert(id));
+    s.rig.run_ok();
+    load(&s, "snapshot");
+
+    s.insert(6);
+    ora_exec(&format!(
+        "BEGIN UPDATE {t} SET v = 30 WHERE id = 3; UPDATE {t} SET v = 31 WHERE id = 3; END;"
+    ));
+    s.sql(&format!("UPDATE {t} SET v = 98 WHERE id = 1"));
+    s.sql(&format!("UPDATE {t} SET v = 97 WHERE id = 1"));
+    ora_exec(&format!(
+        "BEGIN UPDATE {t} SET id = 9 WHERE id = 4; DELETE FROM {t} WHERE id = 2; END;"
+    ));
+    s.rig.run_ok();
+    load(&s, "changes");
+
+    s.insert(2);
+    s.delete(9);
+    s.rig.run_ok();
+    if layout == "log_view" {
+        let crashed = s
+            .rig
+            .load_args_env(&[], &[("RIVET_TEST_PANIC_AT", "load_after_append")]);
+        assert!(!crashed.status.success(), "the hook must stop the load");
+    } else {
+        load_ok(&s.rig);
+        s.sql(&format!("UPDATE {t} SET v = 55 WHERE id IN (2, 5)"));
+        s.rig.run_ok();
+    }
+    load(
+        &s,
+        "a second load of the same rows, or two loads in one buffer",
+    );
+
+    s.sql(&format!("ALTER TABLE {t} ADD (w NUMBER(18))"));
+    s.insert(7);
+    s.sql(&format!("UPDATE {t} SET w = id * 10 WHERE id > 5"));
+    s.rig.run_ok();
+    load(&s, "a column added");
+    let added: Vec<(i64, Option<i64>)> = live("ID, W")
+        .iter()
+        .map(|r| (num(&r[0]), (!r[1].is_null()).then(|| num(&r[1]))))
+        .collect();
+    assert_eq!(
+        added,
+        vec![
+            (1, None),
+            (2, None),
+            (3, None),
+            (5, None),
+            (6, Some(60)),
+            (7, Some(70))
+        ],
+        "{layout}"
+    );
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + Snowflake creds"]
+fn the_order_of_oracle_changes_decides_the_live_snowflake_row() {
+    oracle_changes_keep_their_order("log_view");
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + Snowflake creds"]
+fn the_order_of_oracle_changes_decides_the_snowflake_row_compact_leaves() {
+    oracle_changes_keep_their_order("base_buffer");
+}
+
+/// Every type the Oracle stream captures: a thousand rows the snapshot loads and the same rows the stream loads under a moved key read back equal in Snowflake, before and after the updates and deletes of a third cycle.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + Snowflake creds"]
+fn an_oracle_stream_row_reaches_snowflake_as_the_snapshot_row_does() {
+    let Some(sf) = SfLive::from_env("types_ora") else {
+        return;
+    };
+    let _oracle = needs::<InTurn<Oracle>>();
+    let source = crate::live_cdc_oracledb::type_table();
+    let t = source.name();
+    crate::live_cdc_oracledb::seed_types(t);
+    ora_exec(&format!(
+        "INSERT INTO {t} SELECT 1000 + LEVEL, LEVEL / 8, LEVEL / 1024, LEVEL, LEVEL * 1000003, \
+         LEVEL / 4, LEVEL / 7, DATE '1970-01-01' + LEVEL * 13, \
+         TIMESTAMP '1999-12-31 23:59:59.999999' + NUMTODSINTERVAL(LEVEL * 7919, 'SECOND'), \
+         TIMESTAMP '2024-01-01 00:00:00.123456789' + NUMTODSINTERVAL(LEVEL, 'MINUTE'), \
+         FROM_TZ(TIMESTAMP '2024-03-31 00:30:00.5' + NUMTODSINTERVAL(LEVEL, 'HOUR'), '+05:30'), \
+         TIMESTAMP '2024-10-27 00:30:00.25 +00:00' + NUMTODSINTERVAL(LEVEL, 'HOUR'), \
+         'row ' || LEVEL, N'строка ' || LEVEL, 'c' || MOD(LEVEL, 1000), \
+         HEXTORAW(LPAD(TO_CHAR(LEVEL, 'FMXXXX'), 8, '0')) FROM DUAL CONNECT BY LEVEL <= 1000"
+    ));
+    let rig = Rig::oracle_cdc(t)
+        .cdc("initial: snapshot")
+        .dest_gcs_live(&sf.bucket, &sf.prefix)
+        .top_line(&sf.load_line(", pk: [ID], layout: log_view"));
+    let table = format!("RIVET_{t}");
+    let _cleanup = sf.cleanup(&[&table]);
+    let rows = || {
+        sf.read(&format!(
+            "SELECT * EXCLUDE (ID, BF, BD, __is_deleted), TO_VARCHAR(BF), TO_VARCHAR(BD) \
+             FROM {} WHERE NOT COALESCE(__is_deleted, FALSE) ORDER BY ID",
+            sf.fq(&table)
+        ))
+    };
+    rig.run_ok();
+    load_ok(&rig);
+    let snapshot = rows();
+    assert_eq!(snapshot.len(), 1004);
+    ora_exec(&format!("UPDATE {t} SET id = id + 100000"));
+    rig.run_ok();
+    load_ok(&rig);
+    let gone = sf.read(&format!(
+        "SELECT COUNT(*) FROM {} WHERE __is_deleted AND ID < 100000",
+        sf.fq(&table)
+    ));
+    assert_eq!(
+        num(&gone[0][0]),
+        1004,
+        "every key moved, so every live row came from the stream"
+    );
+    assert_eq!(rows(), snapshot);
+    ora_exec(&format!(
+        "BEGIN DELETE FROM {t} WHERE MOD(id, 5) = 0; \
+         UPDATE {t} SET vc = vc || '!', n_dec = -n_dec, ts9 = NULL WHERE MOD(id, 3) = 0; END;"
+    ));
+    rig.run_ok();
+    load_ok(&rig);
+    let left = ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {t}"));
+    assert_eq!(Some(rows().len().to_string()), left[0][0]);
+}
+
+/// `rivet init --mode cdc` with a Snowflake target, then check and three cycles of run, load and compact as written: the base equals Oracle.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + Snowflake creds"]
+fn an_oracle_config_init_writes_loads_into_snowflake_as_written() {
+    use crate::live_init_delta::rivet_ok_in;
+    let Some(sf) = SfLive::from_env("sfi_ora") else {
+        return;
+    };
+    let _oracle = needs::<Oracle>();
+    let mut s = CdcScenario::oracle_with("sfi_ora", |rig, _| rig);
+    let (t, table) = (s.table.clone(), s.landed());
+    let _cleanup = sf.cleanup(&[&table]);
+    let dir = tempfile::tempdir().expect("config dir");
+    let mut args = vec![
+        "init",
+        "--source",
+        oracle_cdc_url(),
+        "--schema",
+        "RIVET",
+        "--table",
+        &t,
+        "--mode",
+        "cdc",
+        "--gcs-bucket",
+        &sf.bucket,
+        "--output",
+        "rivet.yaml",
+    ];
+    args.extend(sf.init_flags());
+    let said = rivet_ok_in(dir.path(), &args, &[]);
+    assert!(said.contains("rivet compact -c"), "{said}");
+    let written = std::fs::read_to_string(dir.path().join("rivet.yaml")).expect("a config");
+    let _gcs = ConfigGcsPrefixes::of(&written);
+    let rivet = |verb: &str| {
+        let db = [("DATABASE_URL", oracle_cdc_url())];
+        rivet_ok_in(dir.path(), &[verb, "-c", "rivet.yaml"], &db)
+    };
+    (1..=10).for_each(|id| s.insert(id));
+    rivet("check");
+    for cycle in 1..=3 {
+        for verb in ["run", "load", "compact"] {
+            rivet(verb);
+        }
+        let live: Vec<(i64, i64)> = base_rows(&sf, &table, "ID", "V")
+            .into_iter()
+            .filter(|r| !r.2)
+            .map(|r| (r.0, r.1.expect("a value")))
+            .collect();
+        assert_eq!(live, oracle_pairs(&t), "cycle {cycle}");
+        s.insert(10 + cycle);
+        s.update(cycle);
+        s.delete(cycle + 5);
+    }
 }
 
 /// An incremental export under the default layout: the first cycle lands the base, later cycles fill the buffer, and `rivet compact` folds it in.

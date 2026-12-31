@@ -4014,7 +4014,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
       oracle:
-        na: "a CDC load into Snowflake refuses Oracle (Capability::CdcLoad), and the patched rank is the Snowflake one"
+        na: "an Oracle baseline lands in the base and never in the buffer, so no row the patched rank orders has a NULL position; the lib cell grades the rank"
       lib:
         cells: ["lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"]
 
@@ -4033,7 +4033,7 @@ seeds:
       mongo:
         cells: [snowflake_compact_cycle_mongo, "lib:snowflake_takes_a_base_unless_log_view_is_written"]
       oracle:
-        na: "an Oracle cdc export into Snowflake is refused at config load, and an Oracle incremental export reaches the same cdc_layout seam the lib cell grades"
+        cells: [an_oracle_stream_compacts_into_its_snowflake_base, "lib:snowflake_takes_a_base_unless_log_view_is_written"]
       lib:
         cells: ["lib:snowflake_takes_a_base_unless_log_view_is_written"]
 
@@ -4052,7 +4052,7 @@ seeds:
       mongo:
         cells: [snowflake_baseline_without_the_flag_lands_live_mongo, "lib:the_delete_flag_is_false_for_a_row_the_file_does_not_flag"]
       oracle:
-        na: "an Oracle cdc export into Snowflake is refused at config load, and the COPY select the lib cell grades is engine-independent"
+        cells: [an_oracle_baseline_staged_without_the_flag_is_live_in_its_snowflake_base, "lib:the_delete_flag_is_false_for_a_row_the_file_does_not_flag"]
       lib:
         cells: ["lib:the_delete_flag_is_false_for_a_row_the_file_does_not_flag"]
 

@@ -1283,9 +1283,9 @@ mod audit_csv_compression {
         );
     }
 
-    /// An Oracle `mode: cdc` export loads into ClickHouse and BigQuery and is refused under a Snowflake `load:` when the config is read.
+    /// An Oracle `mode: cdc` or `full` export is accepted under a `load:` of every warehouse.
     #[test]
-    fn an_oracle_cdc_export_loads_everywhere_but_snowflake_which_refuses_it() {
+    fn an_oracle_cdc_export_loads_into_every_warehouse() {
         const CLICKHOUSE: &str =
             "clickhouse, url: \"http://localhost:8123\", database: d, user: u, password_env: P";
         const BIGQUERY: &str = "bigquery, project: p, dataset: d";
@@ -1299,40 +1299,19 @@ mod audit_csv_compression {
                  \x20   format: parquet\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
             )
         };
-        let err = Config::from_yaml(&cfg(
-            SNOWFLAKE,
-            "cdc",
-            "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
-        ))
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains(
-                &SourceType::Oracle
-                    .refusal(Capability::CdcLoad(load::LoadTargetKind::Snowflake))
-                    .expect("Oracle refuses a CDC load into Snowflake")
-                    .why
-            ),
-            "{err:#}"
-        );
-        for (target, mode, extra) in [
-            (
-                CLICKHOUSE,
-                "cdc",
-                "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
-            ),
-            (
-                BIGQUERY,
-                "cdc",
-                "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
-            ),
-            (CLICKHOUSE, "full", ""),
-            (BIGQUERY, "full", ""),
-            (SNOWFLAKE, "full", ""),
-        ] {
-            assert!(
-                Config::from_yaml(&cfg(target, mode, extra)).is_ok(),
-                "{mode} into {target}"
-            );
+        for target in [CLICKHOUSE, BIGQUERY, SNOWFLAKE] {
+            for (mode, extra) in [
+                (
+                    "cdc",
+                    "    cdc: { checkpoint: ./c.ckpt, initial: snapshot }\n",
+                ),
+                ("full", ""),
+            ] {
+                assert!(
+                    Config::from_yaml(&cfg(target, mode, extra)).is_ok(),
+                    "{mode} into {target}"
+                );
+            }
         }
     }
 

@@ -13,8 +13,6 @@ pub(crate) struct ScaffoldDecisions {
     pub cdc_without_baseline: bool,
     /// An export runs in a delta mode (`cdc` / `incremental`).
     pub has_delta: bool,
-    /// The `load:` block was left out because the loader refuses this CDC stream.
-    pub load_refused: bool,
     /// A `columns:` line uses the default `decimal(38,18)`.
     pub decimal_review: bool,
     /// Tables left out of the config, in config order.

@@ -1,7 +1,6 @@
 //! docs/cycle-matrix.yaml and its engine cells are the generator's output over the product's axes (ADR-0042 D8, ADR-0043 H11): `dev/pytools/cycle_matrix.py`.
 
 use rivet::capability_for_tests::capability_cells;
-use rivet::config::load::LoadTargetKind;
 use rivet::config::{ExportMode, SourceType};
 use rivet_core::facade::types::target::ExportTarget;
 use std::io::Write as _;
@@ -20,7 +19,6 @@ fn axes() -> serde_json::Value {
     serde_json::json!({
         "modes": ExportMode::ALL.map(ExportMode::as_str),
         "targets": ExportTarget::ALL.map(ExportTarget::label),
-        "load_targets": LoadTargetKind::ALL.map(LoadTargetKind::label),
         "engines": SourceType::ALL.map(SourceType::key_name),
         "refused": refused,
         "stand_needs": crate::need::ENTRIES,

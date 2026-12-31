@@ -584,22 +584,10 @@ impl EngineCapabilities for SourceType {
     }
 
     fn cdc_load(self, target: LoadTargetKind) -> Answer {
-        match self {
-            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+        match target {
+            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Clickhouse => {
                 Answer::Supported
             }
-            SourceType::Oracle => match target {
-                LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => Answer::Supported,
-                LoadTargetKind::Snowflake => Answer::Refused(Refusal::new(
-                    codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                    format!(
-                        "loading an Oracle CDC stream into {} is not supported yet: the \
-                             stream loads into ClickHouse and BigQuery only \
-                             (ADR-0037); load its parts with your own tooling",
-                        target.label()
-                    ),
-                )),
-            },
         }
     }
 
@@ -1018,12 +1006,8 @@ mod tests {
         };
         assert_eq!(refused_by(Capability::RangeSplit), vec![Mongo]);
         assert_eq!(refused_by(Capability::PartitionBy), vec![Mongo]);
-        for (target, engines) in [
-            (LoadTargetKind::Bigquery, vec![]),
-            (LoadTargetKind::Snowflake, vec![Oracle]),
-            (LoadTargetKind::Clickhouse, vec![]),
-        ] {
-            assert_eq!(refused_by(Capability::CdcLoad(target)), engines);
+        for target in LoadTargetKind::ALL {
+            assert_eq!(refused_by(Capability::CdcLoad(target)), vec![]);
         }
         assert_eq!(refused_by(Capability::ContinuousCdc), vec![Oracle]);
         assert_eq!(

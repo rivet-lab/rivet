@@ -1252,9 +1252,7 @@ fn an_oracle_config_init_writes_drives_run_load_compact() {
 }
 
 #[cfg(feature = "oracle")]
-/// Oracle CDC does not load into Snowflake (ADR-0037): init writes no `load:` block with
-/// Snowflake named, says why, and the config it writes passes `check` and captures the
-/// baseline to Parquet.
+/// The config init writes for an Oracle stream passes `check` and captures the baseline to Parquet.
 pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     let t = crate::live_cdc_oracledb::cdc_table(
         "init_cdc_ora",
@@ -1264,8 +1262,10 @@ pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
         ora_exec(&op_sql(t.name(), op));
     }
     let db = [("DATABASE_URL", oracle_cdc_url())];
-    let init = |dir: &std::path::Path, warehouse: &[&str]| {
-        let mut args = vec![
+    let dir = tempfile::tempdir().expect("config dir");
+    rivet_ok_in(
+        dir.path(),
+        &[
             "init",
             "--source",
             oracle_cdc_url(),
@@ -1277,53 +1277,11 @@ pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
             "cdc",
             "--output",
             "rivet.yaml",
-        ];
-        args.extend(warehouse);
-        let said = rivet_ok_in(dir, &args, &[]);
-        let generated = std::fs::read_to_string(dir.join("rivet.yaml")).unwrap();
-        if warehouse.is_empty() {
-            rivet_ok_in(dir, &["check", "-c", "rivet.yaml"], &db);
-        }
-        (said, generated)
-    };
-
-    // Snowflake named: no `load:` block, the reason in the file, no load promised.
-    let wh = tempfile::tempdir().expect("config dir");
-    let (said, generated) = init(
-        wh.path(),
-        &[
-            "--gcs-bucket",
-            "b",
-            "--snowflake-account",
-            "a",
-            "--snowflake-user",
-            "u",
-            "--snowflake-private-key-path",
-            "k.p8",
-            "--snowflake-warehouse",
-            "w",
-            "--snowflake-database",
-            "d",
-            "--snowflake-schema",
-            "s",
-            "--snowflake-storage-integration",
-            "i",
         ],
+        &[],
     );
-    assert!(
-        !said.contains("rivet load    -c") && said.contains("No `load:` block"),
-        "init's next steps must not promise a load:\n{said}"
-    );
-    assert!(
-        !generated.contains("\nload:")
-            && generated.contains("ADR-0037")
-            && generated.contains("initial: snapshot"),
-        "{generated}"
-    );
-
-    // What still works: run writes the baseline to Parquet.
-    let dir = tempfile::tempdir().expect("config dir");
-    let (_, generated) = init(dir.path(), &[]);
+    let generated = std::fs::read_to_string(dir.path().join("rivet.yaml")).unwrap();
+    rivet_ok_in(dir.path(), &["check", "-c", "rivet.yaml"], &db);
     rivet_ok_in(dir.path(), &["run", "-c", "rivet.yaml"], &db);
     let snap = dir
         .path()

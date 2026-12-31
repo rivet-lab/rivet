@@ -571,7 +571,7 @@ fn oracle_cdc_crash_before_the_ack_is_reread_on_resume() {
     let out1 = d.path().join("out1");
     rig(&t, &ckpt, &out1).run_ok();
 
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
+    put(t.name(), 2, 20);
     let crashed = rig(&t, &ckpt, &d.path().join("crash"))
         .run_with_envs(&[("RIVET_TEST_PANIC_AT", "cdc_after_flush_before_ack")]);
     assert!(

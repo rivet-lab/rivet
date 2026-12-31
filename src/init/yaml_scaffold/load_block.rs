@@ -1,7 +1,5 @@
 //! The `load:` block of each warehouse.
 
-use crate::config::capability::EngineCapabilities;
-use crate::config::load::LoadTargetKind;
 use crate::init::InitYamlDestination;
 use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
 use crate::init::yaml_scaffold::yaml_text::yaml_quote_if_needed;
@@ -50,9 +48,6 @@ fn snowflake_layout_lines(compactable: bool, d: &mut ScaffoldDecisions) -> Vec<S
     }
     base_buffer_lines(false, d)
 }
-
-/// The comment that stands in for a `load:` block the config loader would refuse.
-pub(super) const NO_LOAD_BLOCK: &str = "# No `load:` block: ";
 
 /// The `load:` block of a ClickHouse target.
 fn clickhouse_load_lines(url: &str, database: &str, user: Option<&str>) -> Vec<String> {
@@ -118,39 +113,18 @@ fn snowflake_load_lines(
 pub(super) fn load_block_lines(
     dest: &InitYamlDestination,
     compactable: bool,
-    cdc_source: Option<crate::config::SourceType>,
     d: &mut ScaffoldDecisions,
 ) -> Vec<String> {
-    let refused = |target| {
-        cdc_source
-            .and_then(|s| s.refusal(crate::config::capability::Capability::CdcLoad(target)))
-            .map(|r| {
-                vec![
-                    String::new(),
-                    format!("{NO_LOAD_BLOCK}{}.", r.why),
-                    "# `rivet run` still captures every table to Parquet under its `destination:`."
-                        .to_string(),
-                ]
-            })
-    };
     if let (Some(url), Some(database)) = (
         dest.clickhouse_url
             .as_ref()
             .map(crate::secret::Secret::expose),
         dest.clickhouse_database.as_deref(),
     ) {
-        if let Some(lines) = refused(LoadTargetKind::Clickhouse) {
-            d.load_refused = true;
-            return lines;
-        }
         d.has_load = true;
         return clickhouse_load_lines(url, database, dest.clickhouse_user.as_deref());
     }
     if let Some(sf) = &dest.snowflake {
-        if let Some(lines) = refused(LoadTargetKind::Snowflake) {
-            d.load_refused = true;
-            return lines;
-        }
         d.has_load = true;
         return snowflake_load_lines(sf, compactable, d);
     }
@@ -160,10 +134,6 @@ pub(super) fn load_block_lines(
     ) else {
         return Vec::new();
     };
-    if let Some(lines) = refused(LoadTargetKind::Bigquery) {
-        d.load_refused = true;
-        return lines;
-    }
     d.has_load = true;
     let mut lines: Vec<String> = vec![
         String::new(),
@@ -184,7 +154,7 @@ pub(super) fn load_block_lines(
 #[cfg(test)]
 mod tests {
     use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
-    use crate::init::yaml_scaffold::load_block::{NO_LOAD_BLOCK, load_block_lines};
+    use crate::init::yaml_scaffold::load_block::load_block_lines;
     use crate::init::yaml_scaffold::scaffold_table;
     use crate::init::yaml_scaffold::test_support::{col, make_table, pk, scaffold};
     use crate::init::{InitYamlDestination, TableInfo};
@@ -238,7 +208,7 @@ mod tests {
             azure: None,
         };
         assert!(
-            load_block_lines(&bare, true, None, &mut ScaffoldDecisions::default()).is_empty(),
+            load_block_lines(&bare, true, &mut ScaffoldDecisions::default()).is_empty(),
             "no warehouse named, no load block"
         );
 
@@ -247,8 +217,7 @@ mod tests {
             bigquery_dataset: Some("d".into()),
             ..bare
         };
-        let block =
-            load_block_lines(&named, true, None, &mut ScaffoldDecisions::default()).join("\n");
+        let block = load_block_lines(&named, true, &mut ScaffoldDecisions::default()).join("\n");
         for want in [
             "load:",
             "  target: bigquery",
@@ -265,7 +234,7 @@ mod tests {
         );
 
         let overwriting =
-            load_block_lines(&named, false, None, &mut ScaffoldDecisions::default()).join("\n");
+            load_block_lines(&named, false, &mut ScaffoldDecisions::default()).join("\n");
         assert!(
             !overwriting.contains("layout:"),
             "no delta, no layout key: {overwriting}"
@@ -286,8 +255,7 @@ mod tests {
             clickhouse_user: Some("loader".into()),
             ..Default::default()
         };
-        let block =
-            load_block_lines(&dest, true, None, &mut ScaffoldDecisions::default()).join("\n");
+        let block = load_block_lines(&dest, true, &mut ScaffoldDecisions::default()).join("\n");
         for want in [
             "  target: clickhouse",
             "  url: https://ch:8443",
@@ -453,23 +421,6 @@ mod tests {
         assert_eq!(
             crate::plan::load_settings::resolved_layout(&cfg, &cfg.exports[0], None),
             crate::plan::load_settings::CdcLayout::LogAndView
-        );
-    }
-
-    /// An Oracle CDC stream cannot load into Snowflake.
-    #[test]
-    fn a_snowflake_scaffold_of_an_oracle_cdc_stream_has_no_load_block() {
-        let dest = InitYamlDestination {
-            gcs_bucket: Some("b".into()),
-            snowflake: Some(crate::init::InitSnowflakeTarget::default()),
-            ..Default::default()
-        };
-        let mut d = ScaffoldDecisions::default();
-        let lines = load_block_lines(&dest, true, Some(crate::config::SourceType::Oracle), &mut d);
-        assert!(d.load_refused && !d.has_load, "{lines:?}");
-        assert!(
-            lines.iter().any(|l| l.starts_with(NO_LOAD_BLOCK)),
-            "{lines:?}"
         );
     }
 }

@@ -693,7 +693,7 @@ fail-fast = false
 slow-timeout = { period = "300s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'test(/_three_cycles_/) and (test(/bigquery/) or test(/snowflake/))'
+filter = '(test(/_three_cycles_/) and (test(/bigquery/) or test(/snowflake/))) or test(/^live_snowflake_compact::.*oracle/)'
 slow-timeout = { period = "300s", terminate-after = 2 }
 
 [[profile.default.overrides]]

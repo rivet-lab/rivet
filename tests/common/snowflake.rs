@@ -81,6 +81,30 @@ impl SfLive {
         )
     }
 
+    /// The `rivet init` flags that write this target's `load:` block.
+    pub fn init_flags(&self) -> Vec<&str> {
+        let mut flags = vec![
+            "--snowflake-account",
+            &self.account,
+            "--snowflake-user",
+            &self.user,
+            "--snowflake-private-key-path",
+            &self.private_key_path,
+            "--snowflake-warehouse",
+            &self.warehouse,
+            "--snowflake-database",
+            &self.database,
+            "--snowflake-schema",
+            &self.schema,
+            "--snowflake-storage-integration",
+            &self.integration,
+        ];
+        if let Some(role) = &self.role {
+            flags.extend(["--snowflake-role", role]);
+        }
+        flags
+    }
+
     /// The stand's database and schema, which exist.
     pub fn place(&self) -> (&str, &str) {
         (&self.database, &self.schema)

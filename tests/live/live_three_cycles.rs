@@ -572,55 +572,6 @@ fn baseline_objects(rig: &Rig, warehouse: WarehouseKind) -> Vec<String> {
     }
 }
 
-#[cfg(feature = "oracle")]
-/// The body of a fail-loud CDC cell: `load:` into `target` over a stream of `kind` is refused when the config is read, with the code and reason main graded (a preview until ADR-0037), on every attempt, with no part, no run and no warehouse object written.
-fn cdc_load_refused(target: ExportTarget, kind: SourceType) {
-    let target = WarehouseKind::from(target);
-    target.needs_stream::<()>(kind);
-    let Some(mut w) = Warehouse::of(target, "cyc_cdc") else {
-        return;
-    };
-    let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
-    let scn = CdcScenario::seeded(kind, "cyc_cdc", FIRST, &shape);
-    let table = &scn.table;
-    w.adopt(table);
-    let cfg = scn.rig.config_path();
-    let before = w.fingerprint(&scn.rig, table);
-    for attempt in 1..=2 {
-        let out = scn.rig.run_args(&[]);
-        assert_refused(
-            &out,
-            Refused::by_code("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1),
-        );
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            said.contains("loading an Oracle CDC stream into") && said.contains("ADR-0037"),
-            "attempt {attempt}: the refusal names the preview and its ADR:\n{said}"
-        );
-    }
-    assert!(
-        files_with_extension(&scn.rig.out_dir(), "parquet").is_empty(),
-        "a config refused at load writes no part"
-    );
-    match state_url_under_test() {
-        Some(_) => assert!(
-            run_statuses_and_cursor(&cfg, scn.rig.export_name())
-                .0
-                .is_empty(),
-            "a config refused at load records no run"
-        ),
-        None => assert!(
-            !cfg.with_file_name(".rivet_state.db").exists(),
-            "a config refused at load opens no state"
-        ),
-    }
-    assert_eq!(
-        w.fingerprint(&scn.rig, table),
-        before,
-        "a config refused at load touches no warehouse object"
-    );
-}
-
 // @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offline_suite cycle_matrix
 
 #[test]
@@ -1347,7 +1298,7 @@ fn cdc_into_snowflake_three_cycles_mssql() {
 #[test]
 #[ignore = "live: needs Oracle + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_oracle() {
-    cdc_load_refused(ExportTarget::Snowflake, SourceType::Oracle)
+    cdc_cycles(ExportTarget::Snowflake, SourceType::Oracle)
 }
 
 #[test]

@@ -1,10 +1,9 @@
 """docs/cycle-matrix.yaml and its engine cells, generated from the product's axes (ADR-0042 D8, ADR-0043 H11).
 
 A row is one `ExportMode` x one `ExportTarget`; a column is one `SourceType`. A cell is absent where the capability seam
-refuses the row's mode on that engine; a CDC cell into a warehouse `rivet load` writes, for an engine whose stream the seam
-refuses to load, grades that refusal (`oracle: fail_loud`). Every present cell is one generated `#[test]` in
+refuses the row's mode on that engine, or refuses to load its stream into the row's warehouse. Every present cell is one generated `#[test]` in
 tests/live/live_three_cycles.rs that calls its row's one body: `batch_cycles(mode, target, kind)` for a batch mode and
-`cdc_cycles(target, kind)` for the `cdc` mode; a fail-loud cell calls the seam-refusal body `cdc_load_refused(target, kind)`.
+`cdc_cycles(target, kind)` for the `cdc` mode.
 
 The axes come from the compiled product on stdin (tests/offline/cycle_matrix_guard.rs builds them from `ExportMode::ALL`,
 `ExportTarget::ALL`, `LoadTargetKind::ALL`, `SourceType::ALL` and `capability_cells()`); the Rust variant names come from the
@@ -49,9 +48,8 @@ HEADER = """\
 # a column the capability seam refuses that mode on is absent. Every cell calls its row's one body
 # (tests/live/live_three_cycles.rs), `batch_cycles` or `cdc_cycles`: a whole-table mode lands
 # the whole table every cycle, a cursor mode lands nothing on the idle cycle and exactly the delta
-# on the third, a CDC stream lands the snapshot, nothing, then exactly the changes. A CDC cell into
-# a warehouse `rivet load` writes, on an engine whose stream the seam refuses to load, grades that
-# refusal instead (`oracle: fail_loud`, the body `cdc_load_refused`). The warehouse is asked for metadata between cycles and read
+# on the third, a CDC stream lands the snapshot, nothing, then exactly the changes. A stream the
+# seam refuses to load into the warehouse has no cell. The warehouse is asked for metadata between cycles and read
 # for values once, after the last cycle, through a client the loader does not use.
 
 """
@@ -107,7 +105,7 @@ def reason(axes: dict, stand: dict[str, dict], key: str, stream: bool, target: s
 
 
 def cells(root: Path, axes: dict, stand: dict[str, dict] | None = None) -> list[dict]:
-    """Every row: its id, the capability it needs and its cells as `(key, variant, mode, target, fail_loud, gated)`."""
+    """Every row: its id, the capability it needs and its cells as `(key, variant, mode, target, gated)`."""
     modes = named(axes["modes"], variants(root, MODE_TABLE), "modes")
     targets = named(axes["targets"], variants(root, TARGET_TABLE), "targets")
     keyed = {key: variant for variant, key in engines(root)}
@@ -121,20 +119,18 @@ def cells(root: Path, axes: dict, stand: dict[str, dict] | None = None) -> list[
             need = f"mode_{mode}"
             row = {"id": f"cycle_{mode}_{target}", "needs": need, "cells": []}
             for key, kind_v in kinds:
-                if (key, need) in refused:
-                    continue
                 stream = mode == STREAM_MODE
-                fail_loud = stream and target in axes["load_targets"] and (key, f"cdc_load_{target}") in refused
+                if (key, need) in refused or (stream and (key, f"cdc_load_{target}") in refused):
+                    continue
                 body, args = ("batch_cycles", [f"ExportMode::{mode_v}"])
                 if stream:
-                    body, args = ("cdc_load_refused" if fail_loud else "cdc_cycles", [])
+                    body, args = ("cdc_cycles", [])
                 row["cells"].append(
                     {
                         "key": key,
                         "name": f"{mode}_into_{target}_three_cycles_{key}",
                         "body": body,
                         "args": [*args, f"ExportTarget::{target_v}", f"SourceType::{kind_v}"],
-                        "fail_loud": fail_loud,
                         "gated": key in gated,
                         "reason": reason(axes, stand, key, stream, target, target_v),
                     }
@@ -150,8 +146,7 @@ def matrix_text(axes: dict, rows: list[dict]) -> str:
     for row in rows:
         out.append(f"  - id: {row['id']}\n    needs: [{row['needs']}]\n")
         for c in row["cells"]:
-            loud = ", oracle: fail_loud" if c["fail_loud"] else ""
-            out.append(f"    {(c['key'] + ':').ljust(width + 1)} {{ test: {c['name']}{loud} }}\n")
+            out.append(f"    {(c['key'] + ':').ljust(width + 1)} {{ test: {c['name']} }}\n")
         out.append("\n")
     return "".join(out).rstrip("\n") + "\n"
 
@@ -222,16 +217,15 @@ def write(root: Path, axes: dict) -> None:
 
 
 def counts(root: Path, axes: dict) -> dict[str, int]:
-    """The rows, the generated cells and the fail-loud cells."""
+    """The rows and the generated cells."""
     rows = cells(root, axes)
     every = [c for row in rows for c in row["cells"]]
-    return {"rows": len(rows), "cells": len(every), "fail_loud": sum(c["fail_loud"] for c in every)}
+    return {"rows": len(rows), "cells": len(every)}
 
 
 FIXTURE_AXES = {
     "modes": ["full", "cdc"],
     "targets": ["bigquery", "duckdb"],
-    "load_targets": ["bigquery"],
     "engines": ["postgres", "oracle"],
     "refused": [{"engine": "oracle", "capability": "cdc_load_bigquery"}, {"engine": "oracle", "capability": "mode_full"}],
     "stand_needs": [["Postgres", "postgres"], ["PostgresCdc", "postgres-cdc"], ["Oracle", "oracle"], ["DuckDb", "duckdb"]],
@@ -266,19 +260,18 @@ def self_test() -> None:
         assert [s.split(":")[0] for s in stale(root, FIXTURE_AXES)] == [MATRIX, CELLS], stale(root, FIXTURE_AXES)
         write(root, FIXTURE_AXES)
         assert stale(root, FIXTURE_AXES) == [], stale(root, FIXTURE_AXES)
-        assert counts(root, FIXTURE_AXES) == {"rows": 4, "cells": 6, "fail_loud": 1}, counts(root, FIXTURE_AXES)
+        assert counts(root, FIXTURE_AXES) == {"rows": 4, "cells": 5}, counts(root, FIXTURE_AXES)
         matrix = (root / MATRIX).read_text()
         assert "  - id: cycle_full_duckdb\n    needs: [mode_full]\n    postgres: { test: full_into_duckdb_three_cycles_postgres }\n\n" in matrix, matrix
-        assert "    oracle:   { test: cdc_into_bigquery_three_cycles_oracle, oracle: fail_loud }\n" in matrix, matrix
+        assert "cdc_into_bigquery_three_cycles_oracle" not in matrix, "a stream the seam refuses to load has no cell"
         assert "    oracle:   { test: cdc_into_duckdb_three_cycles_oracle }\n" in matrix, matrix
         assert "full_into_duckdb_three_cycles_oracle" not in matrix, "a cell the seam refuses is absent"
         text = (root / CELLS).read_text()
         assert text.startswith(FIXTURE_RS), text
-        cell = '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: needs Oracle + BigQuery creds"]\nfn cdc_into_bigquery_three_cycles_oracle() {\n'
-        assert cell + "    cdc_load_refused(ExportTarget::BigQuery, SourceType::Oracle)\n}\n" in text, text
+        cell = '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: needs Oracle + DuckDb"]\nfn cdc_into_duckdb_three_cycles_oracle() {\n'
+        assert cell + "    cdc_cycles(ExportTarget::DuckDb, SourceType::Oracle)\n}\n" in text, text
         assert '#[ignore = "live: needs Postgres + DuckDb"]\nfn full_into_duckdb_three_cycles_postgres()' in text, text
         assert '#[ignore = "live: needs PostgresCdc + DuckDb"]\nfn cdc_into_duckdb_three_cycles_postgres()' in text, text
-        assert "fn cdc_into_duckdb_three_cycles_oracle() {\n    cdc_cycles(ExportTarget::DuckDb, SourceType::Oracle)\n}\n" in text, text
         wide = "    batch_cycles(\n        ExportMode::Full,\n        ExportTarget::BigQuery,\n        SourceType::Postgres,\n    )\n}\n"
         assert "fn full_into_bigquery_three_cycles_postgres() {\n" + wide in text, text
         assert TEST_FN.findall(region(text) or "") == [r["name"] for r in (c for row in cells(root, FIXTURE_AXES) for c in row["cells"])]
@@ -295,7 +288,7 @@ def self_test() -> None:
         gone = stale(root, FIXTURE_AXES)
         assert len(gone) == 1 and gone[0].startswith(f"{CELLS}:"), "a deleted cell leaves the cell file stale"
         write(root, FIXTURE_AXES)
-        (root / MATRIX).write_text((root / MATRIX).read_text().replace(", oracle: fail_loud", ""))
+        (root / MATRIX).write_text((root / MATRIX).read_text().replace("cdc_into_duckdb_three_cycles_oracle", "x"))
         assert stale(root, FIXTURE_AXES)[0].startswith(f"{MATRIX}:"), "a hand edit of the matrix is stale"
         write(root, FIXTURE_AXES)
         grown = dict(FIXTURE_AXES, refused=[{"engine": "oracle", "capability": "cdc_load_bigquery"}])

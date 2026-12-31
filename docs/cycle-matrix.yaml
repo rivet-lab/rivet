@@ -6,9 +6,8 @@
 # a column the capability seam refuses that mode on is absent. Every cell calls its row's one body
 # (tests/live/live_three_cycles.rs), `batch_cycles` or `cdc_cycles`: a whole-table mode lands
 # the whole table every cycle, a cursor mode lands nothing on the idle cycle and exactly the delta
-# on the third, a CDC stream lands the snapshot, nothing, then exactly the changes. A CDC cell into
-# a warehouse `rivet load` writes, on an engine whose stream the seam refuses to load, grades that
-# refusal instead (`oracle: fail_loud`, the body `cdc_load_refused`). The warehouse is asked for metadata between cycles and read
+# on the third, a CDC stream lands the snapshot, nothing, then exactly the changes. A stream the
+# seam refuses to load into the warehouse has no cell. The warehouse is asked for metadata between cycles and read
 # for values once, after the last cycle, through a client the loader does not use.
 
 axis: SourceType
@@ -152,7 +151,7 @@ scenarios:
     postgres: { test: cdc_into_snowflake_three_cycles_postgres }
     mysql:    { test: cdc_into_snowflake_three_cycles_mysql }
     mssql:    { test: cdc_into_snowflake_three_cycles_mssql }
-    oracle:   { test: cdc_into_snowflake_three_cycles_oracle, oracle: fail_loud }
+    oracle:   { test: cdc_into_snowflake_three_cycles_oracle }
     mongo:    { test: cdc_into_snowflake_three_cycles_mongo }
 
   - id: cycle_cdc_clickhouse
