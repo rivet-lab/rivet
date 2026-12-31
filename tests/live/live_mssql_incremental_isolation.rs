@@ -4,21 +4,21 @@ use crate::common::need::*;
 use crate::common::*;
 use std::collections::BTreeSet;
 
-const SI_DB: &str = "rivet_si";
-
-/// A database with ALLOW_SNAPSHOT_ISOLATION on, created on first use.
-fn snapshot_db() {
+/// A database of the caller's own with ALLOW_SNAPSHOT_ISOLATION on, dropped with the value.
+fn snapshot_db() -> SecondDatabase {
+    let db = SqlEngine::Mssql.scratch_database("rivet_si");
+    let name = &db.name;
     mssql_exec(&format!(
-        "IF DB_ID('{SI_DB}') IS NULL CREATE DATABASE {SI_DB};\nGO\n\
-         ALTER DATABASE {SI_DB} SET ALLOW_SNAPSHOT_ISOLATION ON;"
+        "ALTER DATABASE {name} SET ALLOW_SNAPSHOT_ISOLATION ON;"
     ));
     assert_eq!(
         mssql_query_i64(&format!(
-            "SELECT CAST(snapshot_isolation_state AS INT) FROM sys.databases WHERE name = '{SI_DB}'"
+            "SELECT CAST(snapshot_isolation_state AS INT) FROM sys.databases WHERE name = '{name}'"
         )),
         1,
-        "fixture: {SI_DB} must have ALLOW_SNAPSHOT_ISOLATION ON"
+        "fixture: {name} must have ALLOW_SNAPSHOT_ISOLATION ON"
     );
+    db
 }
 
 /// T-SQL that loops until `cond` holds, or THROWs `what` after `secs` (needs `DECLARE @deadline DATETIME2`).
@@ -111,8 +111,8 @@ fn source_state(table: &str) -> BTreeSet<String> {
 #[ignore = "live: requires docker compose stand"]
 fn mssql_incremental_never_skips_an_update_committed_mid_scan() {
     let (_mssql, _duckdb) = needs::<(Mssql, DuckDb)>();
-    snapshot_db();
-    let (rig, guard, said) = run_across_a_mid_scan_commit(SI_DB);
+    let db = snapshot_db();
+    let (rig, guard, said) = run_across_a_mid_scan_commit(&db.name);
     let source = source_state(guard.name());
     assert_eq!(
         source,

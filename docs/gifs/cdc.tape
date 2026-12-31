@@ -24,7 +24,7 @@ Type `export PATH=$RIVET_BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`
 Enter
 Type "export RUST_LOG=error"
 Enter
-Type "export MYSQL_URL='mysql://rivet:rivet@127.0.0.1:3306/rivet'"
+Type "export MYSQL_URL='mysql://rivet:rivet@127.0.0.1:3306/rivet_gif'"
 Enter
 Type `export PS1='rivet-demo $ '`
 Enter
@@ -54,7 +54,7 @@ Type "# capture changes since the checkpoint into typed Parquet, then exit"
 Enter
 Sleep 1000ms
 
-Type "rivet cdc --source-env MYSQL_URL --table rivet.content_items --checkpoint cdc.ckpt --output ./cdc-out"
+Type "rivet cdc --source-env MYSQL_URL --table rivet_gif.content_items --checkpoint cdc.ckpt --output ./cdc-out"
 Enter
 Sleep 3s
 
