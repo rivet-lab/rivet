@@ -35,6 +35,8 @@ mod edge_bodies;
 mod edge_cases;
 #[path = "type_roundtrip/helpers.rs"]
 mod helpers;
+#[path = "type_roundtrip/iceberg_load.rs"]
+mod iceberg_load;
 #[path = "type_roundtrip/kind_load.rs"]
 mod kind_load;
 #[path = "type_roundtrip/mysql_decimal_auto_resolve.rs"]

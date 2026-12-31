@@ -561,6 +561,23 @@ pub fn run_pg_matrix_export(table_name: &str, format: &str, out_dir: &Path) {
     );
 }
 
+/// Export the canonical PG type matrix as Parquet into `out_dir` and load it as an Iceberg table there.
+pub fn load_matrix_in_place(table_name: &str, out_dir: &Path) {
+    let (_dir, cfg_path, export_name) = pg_matrix_config(table_name, "parquet", out_dir);
+    let config = std::fs::read_to_string(&cfg_path).expect("the config");
+    std::fs::write(&cfg_path, format!("load: {{ target: iceberg }}{config}")).expect("write it");
+    let export = run_rivet_export(&cfg_path, &export_name);
+    let load = rivet_command(&["load"], &[])
+        .arg("--config")
+        .arg(&cfg_path)
+        .output()
+        .expect("spawn rivet load");
+    for out in [export, load] {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "postgres type-matrix iceberg: {said}");
+    }
+}
+
 /// Run the canonical MySQL type-matrix export and write the resulting Parquet
 /// (or CSV) into `out_dir`. See [`run_pg_matrix_export`].
 pub fn run_mysql_matrix_export(table_name: &str, format: &str, out_dir: &Path) {

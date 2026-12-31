@@ -22,6 +22,7 @@ fn section(target: LoadTargetKind, block: &serde_json::Value) -> LoadSection {
             "target": "clickhouse", "url": "https://ch:8443", "database": "d", "user": "u",
             "password_env": "P", "partition": block
         }),
+        LoadTargetKind::Iceberg => serde_json::json!({ "target": "iceberg", "partition": block }),
     };
     serde_json::from_value(load).unwrap()
 }
@@ -32,6 +33,7 @@ fn column(kind: CommonKind, target: LoadTargetKind) -> TargetColumnSpec {
         LoadTargetKind::Bigquery => ExportTarget::BigQuery,
         LoadTargetKind::Snowflake => ExportTarget::Snowflake,
         LoadTargetKind::Clickhouse => ExportTarget::ClickHouse,
+        LoadTargetKind::Iceberg => ExportTarget::Iceberg,
     };
     let read = kind.rivet_type().unwrap_or(RivetType::Decimal {
         precision: 18,
@@ -188,6 +190,7 @@ fn expected(
         LoadTargetKind::Bigquery => bigquery(form, kind, by),
         LoadTargetKind::Snowflake => snowflake(form, kind, by),
         LoadTargetKind::Clickhouse => clickhouse(form, kind, by),
+        LoadTargetKind::Iceberg => None,
     }
 }
 

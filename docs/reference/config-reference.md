@@ -182,7 +182,7 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 
 | Field | Type | Required | Description |
 |-------|------|:--------:|-------------|
-| `target` | `bigquery` \| `snowflake` \| `clickhouse` | **yes** | The warehouse: `bigquery`, `snowflake` or `clickhouse`. |
+| `target` | `bigquery` \| `snowflake` \| `clickhouse` \| `iceberg` | **yes** | The warehouse: `bigquery`, `snowflake` or `clickhouse`; or `iceberg`, an Iceberg v3 table whose data files are the exported parts, its metadata written beside them. |
 | `project` | `string` |  | BigQuery: the project the dataset lives in. |
 | `dataset` | `string` |  | BigQuery: the dataset the tables are created in. |
 | `account` | `string` |  | Snowflake: the account identifier — `myorg-myaccount`, or a locator such as `xy12345.us-east-1`. |

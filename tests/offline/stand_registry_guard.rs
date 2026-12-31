@@ -347,6 +347,7 @@ fn every_load_target_maps_to_its_warehouse_kind() {
             },
             WarehouseKind::Clickhouse,
         ),
+        (LoadTarget::Iceberg, WarehouseKind::Iceberg),
     ];
     for (target, kind) in targets {
         assert_eq!(WarehouseKind::of(&target), kind);
