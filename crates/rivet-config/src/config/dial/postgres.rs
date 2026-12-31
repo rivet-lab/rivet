@@ -346,7 +346,7 @@ mod tests {
         let after = |params: &str| {
             let url = format!("postgresql://u:p@h/db{params}");
             let mut config: postgres::Config = url.parse().unwrap();
-            super::notice_a_lost_peer(&mut config);
+            crate::config::dial::postgres::notice_a_lost_peer(&mut config);
             (
                 config.get_tcp_user_timeout().copied(),
                 config.get_keepalives_idle(),
