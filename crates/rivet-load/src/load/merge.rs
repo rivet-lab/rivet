@@ -160,7 +160,7 @@ fn merge_leg(
 }
 
 /// Load a table by merging its pending runs into it.
-pub(crate) fn load_by_merge(
+pub fn load_by_merge(
     job: LoadJob<'_>,
     pk: &[String],
     order: &CompactOrder,

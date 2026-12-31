@@ -45,6 +45,8 @@ fn a_list_widens_by_its_element() {
         panic!("a list stays a list: {wide:?}");
     };
     assert_eq!((wide[0].id, kept.element_id, ids.last), (1, 2, 2));
+    let narrow = columns_of(&list(DataType::Int32), &wide, true, &mut ids).unwrap();
+    assert_eq!(spelled(&narrow[0].ty), "list<long>");
     let text = columns_of(&list(DataType::Utf8), &wide, true, &mut ids).unwrap_err();
     let text = text.to_string();
     assert!(

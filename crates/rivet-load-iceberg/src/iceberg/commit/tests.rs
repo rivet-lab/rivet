@@ -5,9 +5,10 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 
 use crate::error::{Result, codes, registered_code};
-use crate::iceberg::avro::{Content, manifest, read_manifest, read_manifest_list};
+use crate::iceberg::avro::{Content, Entry, manifest, read_manifest, read_manifest_list};
 use crate::iceberg::commit::{Change, Commit, DataFile, How, Previous, Stamp, commit};
 use crate::iceberg::metadata::TableMetadata;
+use crate::iceberg::vector::Mask;
 
 const AT: &str = "file:///t";
 
@@ -260,7 +261,7 @@ fn a_nanosecond_timestamp_keeps_its_unit() {
 #[test]
 fn each_vector_has_its_own_file() {
     let schema = files_of(&[("id", DataType::Int64)]);
-    let mask = |name: &str| crate::iceberg::vector::Mask {
+    let mask = |name: &str| Mask {
         data_file: name.to_string(),
         rows: [0].into_iter().collect(),
     };
@@ -307,4 +308,55 @@ fn a_missing_current_snapshot_is_refused() {
     c.table.history.current_snapshot_id = None;
     let next = put(Some(&c), How::Append, &schema, &[file("b", 1)], 2).unwrap();
     assert_eq!(listed_rows(&next), [1]);
+}
+
+/// A manifest that keeps vectors states the oldest sequence number among them, not that of one it takes out.
+#[test]
+fn a_manifest_states_its_oldest_kept_sequence_number() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let commit_masks = |on: Option<&Commit>, held: &[Entry], names: &[&str], n| {
+        let masks: Vec<_> = names
+            .iter()
+            .map(|name| Mask {
+                data_file: name.to_string(),
+                rows: [0].into_iter().collect(),
+            })
+            .collect();
+        let previous = on.map(|c| Previous {
+            version: c.version,
+            metadata: &c.table,
+            manifest_list: c.before.last().map(|(_, body)| body.as_slice()),
+        });
+        let change = Change {
+            how: How::Append,
+            schemas: std::slice::from_ref(&schema),
+            files: &[],
+            masks: &masks,
+            vectors: held,
+        };
+        let stamp = Stamp {
+            now_ms: n,
+            snapshot_id: n,
+            uuid: "u",
+        };
+        commit(AT, previous, &change, &stamp).unwrap()
+    };
+    let first = commit_masks(None, &[], &["a", "b", "c"], 1);
+    let vectors = first
+        .before
+        .iter()
+        .find(|(name, _)| name.ends_with("-m1.avro"));
+    let mut held = read_manifest(&vectors.unwrap().1).unwrap();
+    for (entry, sequence) in held.iter_mut().zip([1, 3, 2]) {
+        entry.sequence_number = Some(sequence);
+        entry.file_sequence_number = Some(sequence);
+    }
+    let next = commit_masks(Some(&first), &held, &["a"], 4);
+    let listed = read_manifest_list(&next.before.last().unwrap().1).unwrap();
+    let oldest: Vec<_> = listed
+        .iter()
+        .filter(|m| m.content == Content::Deletes.number())
+        .map(|m| (m.min_sequence_number, m.counts.existing_files_count))
+        .collect();
+    assert_eq!(oldest, [(2, 2)]);
 }

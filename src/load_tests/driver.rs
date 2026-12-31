@@ -159,9 +159,15 @@ impl crate::load::merge::MergeControl for FakeLoader {
     fn merge(
         &self,
         table: &str,
-        _change: &crate::load::merge::Merge<'_>,
+        change: &crate::load::merge::Merge<'_>,
     ) -> Result<crate::load::merge::Merged> {
-        test_bail!("no test merges into {table}")
+        let whole = change.whole.as_ref().map(Vec::len);
+        let runs = change.changes.len();
+        self.wrote(format!("merge {table} whole {whole:?} changes {runs}"));
+        Ok(crate::load::merge::Merged {
+            rows: self.rows,
+            hidden: 0,
+        })
     }
 }
 
@@ -230,6 +236,12 @@ impl FakeLoader {
     /// The same warehouse, answering at `server`.
     pub(crate) fn at(mut self, server: &str) -> Self {
         self.server = server.into();
+        self
+    }
+
+    /// A loader of a target that takes merges, whose tables say rivet made them.
+    pub(crate) fn that_merges(mut self) -> Self {
+        self.held.says_rivets = Some(true);
         self
     }
 

@@ -6,11 +6,12 @@ use arrow::array::{ArrayRef, Int64Array, RecordBatch};
 use parquet::arrow::ArrowWriter;
 
 use crate::error::{codes, registered_code};
-use crate::iceberg::loader::IcebergLoader;
+use crate::iceberg::loader::{IcebergLoader, schemas_of};
+use crate::iceberg::merge::parts_at;
 use crate::iceberg::schema::spelled;
 use crate::load::cdc::{CompactOrder, CursorKey};
 use crate::load::merge::{Merge, MergeControl as _};
-use crate::load::{ObjectKind, TargetLoader as _};
+use crate::load::{ObjectKind, TargetLoader as _, open_store};
 use crate::types::target::{IceType, TargetColumnSpec, TargetStatus, TargetType};
 
 /// A directory with one file of three rows, its loader and the file's address.
@@ -143,4 +144,28 @@ fn a_question_that_needs_sql_is_refused() {
         let code = registered_code(&error.expect("a refusal")).unwrap().id;
         assert_eq!(code, codes::INTERNAL_LOAD_INVARIANT.id);
     }
+}
+
+/// Parts of one schema give it once, and the latest part's schema is the first.
+#[test]
+fn the_latest_schema_of_the_parts_is_first() {
+    let (dir, _, _) = three_rows();
+    let ids: ArrayRef = Arc::new(Int64Array::from(vec![4]));
+    let write = |name: &str, column: &str| {
+        let batch = RecordBatch::try_from_iter([(column, ids.clone())]).unwrap();
+        let file = std::fs::File::create(dir.path().join(name)).unwrap();
+        let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        format!("file://{}/{name}", dir.path().display())
+    };
+    let files = [write("1", "old"), write("2", "old"), write("3", "new")];
+    let to = serde_json::json!({ "type": "local", "path": dir.path() });
+    let store = open_store(&serde_json::from_value(to).unwrap()).unwrap();
+    let parts = parts_at(&store, &files).unwrap();
+    let names: Vec<_> = schemas_of(parts.iter())
+        .iter()
+        .map(|s| s.field(0).name().clone())
+        .collect();
+    assert_eq!(names, ["new", "old"]);
 }

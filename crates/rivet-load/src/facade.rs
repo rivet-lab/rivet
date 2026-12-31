@@ -55,7 +55,7 @@ pub mod load {
         };
     }
     pub mod merge {
-        pub use crate::load::merge::{Merge, MergeControl, Merged};
+        pub use crate::load::merge::{Merge, MergeControl, Merged, load_by_merge};
     }
     pub mod missing_tables {
         pub use crate::load::missing_tables::refuse_missing_table;

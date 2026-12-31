@@ -257,7 +257,8 @@ fn a_file_the_table_holds_is_not_put_in_twice() {
     d.merge(Some(&base), &[&one], &CDC, 2).unwrap();
     d.merge(Some(&base), &[&one, &two], &CDC, 3).unwrap();
     d.holds(&[(1, "b"), (2, "c")]);
-    assert_eq!(d.place().open().unwrap().unwrap().files.len(), 3);
+    let held = d.place().open().unwrap().unwrap();
+    assert_eq!((held.files.len(), held.vectors.len()), (3, 1));
 }
 
 /// A new whole-table run takes the place of what the table holds; one the table holds in part is refused.
@@ -377,14 +378,11 @@ fn a_merge_of_more_keys_than_fit_at_once_goes_in_shares() {
 #[test]
 fn every_key_is_in_one_share() {
     let hashes: Vec<u128> = (0..64_u8).map(|n| super_hash(&[n])).collect();
-    let taken = |nth| {
-        hashes
-            .iter()
-            .filter(|h| Share { nth, of: 3 }.has(**h))
-            .count()
-    };
-    assert_eq!(taken(0) + taken(1) + taken(2), hashes.len());
-    assert!((0..3).all(|nth| taken(nth) > 0));
+    for of in [3, 4] {
+        let taken = |nth| hashes.iter().filter(|h| Share { nth, of }.has(**h)).count();
+        assert_eq!((0..of).map(taken).sum::<usize>(), hashes.len());
+        assert!((0..of).all(|nth| taken(nth) > 0), "{of}");
+    }
     assert!(hashes.iter().all(|h| Share { nth: 0, of: 1 }.has(*h)));
 }
 
@@ -422,7 +420,7 @@ fn only_a_row_group_in_range_is_read() {
     };
     let near = |low: i64, high: i64| {
         let mut changed = Changed::default();
-        for id in [high, low] {
+        for id in [high, low, low] {
             let ids: ArrayRef = Arc::new(Int64Array::from(vec![id]));
             changed.widen(as_rows(&[ids]).unwrap().row(0).as_ref());
         }
