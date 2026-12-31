@@ -2049,7 +2049,10 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 rows.iter().map(|r| r.get(0)).collect()
             };
             let per_row = |t: &str, name: &str| {
-                format!("ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()")
+                format!(
+                    "BEGIN; UPDATE {t} SET v = v + 1 WHERE id = 1; COMMIT; \
+                     ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()"
+                )
             };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
             let on = |slot: fn(CdcScenario) -> CdcScenario| {
@@ -2244,119 +2247,7 @@ fn the_neighbour_reads_on(mut scn: CdcScenario, exec: &dyn Fn(&str), made: &[&st
     assert_eq!(cells, want, "after `{after}`");
 }
 
-/// The cells of the column `d` in the baseline and in the change files of `scn`, NULLs as an empty text.
-fn cells_of_d(scn: &CdcScenario) -> Vec<(String, String)> {
-    let mut parts = read_all_parts(&scn.rig.out_dir().join("snapshot"));
-    parts.extend(read_all_parts(&scn.rig.out_dir()));
-    let rows: usize = parts.iter().map(|b| b.num_rows()).sum();
-    let mut cells = delivered_cells(&parts, "d");
-    assert_eq!(cells.len(), rows, "a delivered row has no value in `d`");
-    cells.sort();
-    cells.dedup();
-    cells
-}
-
-/// A PostgreSQL scenario that takes a baseline, over each kind of slot.
-fn baselined_over_each_slot(label: &str) -> Vec<CdcScenario> {
-    let over: [fn(CdcScenario) -> CdcScenario; 2] = [CdcScenario::on_text_slot, |s| s];
-    let shape = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
-    over.map(|slot| {
-        slot(CdcScenario::pg_with(
-            label,
-            "id BIGINT PRIMARY KEY, v INT",
-            shape,
-        ))
-    })
-    .into_iter()
-    .collect()
-}
-
-/// A change made before the baseline on a slot older than it is not written over the baseline's row. Fix cell of #2151.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_change_older_than_the_baseline_is_not_written_over_it_postgres() {
-    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    for mut scn in baselined_over_each_slot("old_change_pg") {
-        let t = scn.table.clone();
-        scn.insert(1);
-        pg_exec(&format!("ALTER TABLE {t} ADD COLUMN d INT DEFAULT 7"));
-        scn.rig.run_ok();
-        assert_eq!(cells_of_d(&scn), [("1".to_string(), "7".to_string())]);
-        scn.insert(2);
-        scn.rig.run_ok();
-        let want = ["1", "2"].map(|id| (id.to_string(), "7".to_string()));
-        assert_eq!(
-            cells_of_d(&scn),
-            want,
-            "the stream goes on after the baseline"
-        );
-    }
-}
-
-/// The re-baseline that a stop for an unlogged column prescribes delivers every value of the column. Fix cell of #2151.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn the_rebaseline_after_an_unlogged_column_delivers_its_values_postgres() {
-    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    for mut scn in baselined_over_each_slot("old_rebase_pg") {
-        let t = scn.table.clone();
-        scn.insert(1);
-        scn.insert(2);
-        scn.rig.run_ok();
-        pg_exec(&format!("UPDATE {t} SET v = 20 WHERE id = 2"));
-        pg_exec(&format!(
-            "ALTER TABLE {t} ADD COLUMN d TEXT NOT NULL DEFAULT gen_random_uuid()::text"
-        ));
-        let said = scn.rig.run_expect_fail();
-        assert!(
-            said.contains("[RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED]"),
-            "{said}"
-        );
-        follow_rebaseline_remedy(&mut scn.rig, true);
-        let ids: Vec<String> = cells_of_d(&scn).into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ids, ["1", "2"], "one value for each row");
-    }
-}
-
-/// A baseline broken off after its first chunk keeps the slot where it stood: a delete of a row it had read is delivered.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_broken_off_baseline_keeps_the_changes_made_since_postgres() {
-    let _postgres_cdc = needs::<PostgresCdc>();
-    for checkpoint in [true, false] {
-        let recipe = |r: Rig, t: &str| {
-            let r = r
-                .cdc("backfill: auto")
-                .also_batch_export("baseline", t, "chunked")
-                .also_export_line("chunk_column: id")
-                .also_export_line("chunk_size: 1");
-            r.also_export_line(&format!("chunk_checkpoint: {checkpoint}"))
-        };
-        let mut scn = CdcScenario::pg_with("half_base_pg", "id BIGINT PRIMARY KEY, v INT", recipe);
-        let t = scn.table.clone();
-        for id in 1..=3 {
-            scn.insert(id);
-        }
-        let at = if checkpoint {
-            "after_chunk_complete:0"
-        } else {
-            "after_file_write"
-        };
-        let crash = scn.rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", at)]);
-        assert!(!crash.status.success(), "the crash run must not exit 0");
-        assert!(total_parquet_rows(&scn.rig.out_dir().join("snapshot")) > 0);
-        pg_exec(&format!("DELETE FROM {t} WHERE id = 1"));
-        scn.rig.run_ok();
-        let changes = read_all_parts(&scn.rig.out_dir());
-        let deleted = delivered_cells(&changes, "__op");
-        assert!(
-            deleted.contains(&("1".to_string(), "delete".to_string())),
-            "the delete made after the broken-off baseline: {deleted:?}"
-        );
-    }
-}
-
-/// The CDC row `cdc_neighbour_of_a_retyped_column` on the source `kind`.
+/// The CDC row `cdc_neighbour_of_a_retyped_column` on the source `kind`. Fix cell of #2151 (postgres).
 fn a_neighbour_of_a_retyped_column_reads_on(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v INT";
     needs_stream::<()>(kind);

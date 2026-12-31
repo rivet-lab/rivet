@@ -12,6 +12,7 @@ use crate::pipeline::cdc_position::StatePosition;
 use crate::pipeline::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
 use crate::pipeline::finalize;
 use crate::pipeline::planning;
+use crate::pipeline::prefix_gate;
 use crate::source::cdc::PriorRun;
 use crate::source::engine_interface::{
     CdcAnchor, EngineInterface, Engines, KeptConnections, NothingKept, SlotPosition,
@@ -300,11 +301,10 @@ impl<'a> AdmittedStream<'a> {
                 true => crate::destination::dest_for_table(&export.destination, table),
                 false => export.destination.clone(),
             };
-            let held = crate::destination::create_destination(&to)?.list_prefix("")?;
             if seeded!(
                 "pg-anchor-moved-under-a-half-taken-baseline",
                 false,
-                !held.is_empty()
+                !prefix_gate::holds_nothing(&to)?
             ) {
                 return Ok(false);
             }

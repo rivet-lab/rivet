@@ -885,15 +885,6 @@ impl PgChangeStream {
         }
     }
 
-    /// Move the slot past every change committed so far, once a new snapshot sees them all.
-    pub(crate) fn skip_to_now(&mut self, position: Option<&dyn SlotPosition>) -> Result<()> {
-        let now = window::visible_log_end(&mut self.client)?;
-        if let Some(position) = position {
-            position.record(&now)?;
-        }
-        self.advance_slot(&now)
-    }
-
     /// Advance the slot's `confirmed_flush_lsn` to `lsn`, validated to the pg_lsn charset before interpolation.
     fn advance_slot(&mut self, lsn: &str) -> Result<()> {
         if is_malformed_lsn(lsn) {
@@ -917,6 +908,18 @@ impl PgChangeStream {
         self.window.moved = true;
         Ok(())
     }
+}
+
+/// Move the slot of `stream` past every change committed so far, once a new snapshot sees them all.
+pub(crate) fn skip_to_now(
+    stream: &mut PgChangeStream,
+    position: Option<&dyn SlotPosition>,
+) -> Result<()> {
+    let now = window::visible_log_end(&mut stream.client)?;
+    if let Some(position) = position {
+        position.record(&now)?;
+    }
+    stream.advance_slot(&now)
 }
 
 /// Why this server cannot host the drain: `wal_level` below `logical`, or a bounded drain on a standby.

@@ -3413,8 +3413,7 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_change_older_than_the_baseline_is_not_written_over_it_postgres
-          - the_rebaseline_after_an_unlogged_column_delivers_its_values_postgres
+          - a_neighbour_of_a_retyped_column_reads_on_postgres
       mysql:
         na: "the position is a file; a stream that starts over has none and anchors at the present"
       mssql:
@@ -3432,7 +3431,8 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_broken_off_baseline_keeps_the_changes_made_since_postgres
+          - a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_postgres
+          - "lib:a_stream_starts_over_only_where_nothing_of_an_earlier_run_is_left"
       mysql:
         na: "the position is a file; a stream that starts over has none and anchors at the present"
       mssql:
