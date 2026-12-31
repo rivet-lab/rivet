@@ -4974,6 +4974,38 @@ seeds:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_mongo", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
       oracle:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_oracle", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+  - name: closed-state-session-stays-closed
+    class: "a session the PostgreSQL state server closed (a restart, a failover, an idle timeout) is never opened again: the run delivers and exits 5, records no end, and every later first run of an incremental export does the same"
+    history: "2026-12-31 - state walk for 0.36: the state sessions of a live first run ended with pg_terminate_backend on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: closed-state-session-stays-closed
+    engines:
+      postgres:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_postgres, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mysql:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mysql, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mssql:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mssql, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mongo:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mongo, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      oracle:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_oracle, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+  - name: silent-state-server-waited-for
+    class: "a run waits without a limit for a PostgreSQL state server that keeps its connections and answers nothing"
+    history: "2026-12-31 - state walk for 0.36: a frozen state server held `rivet run` for longer than 900 s on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: silent-state-server-waited-for
+    engines:
+      postgres:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mysql:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mssql:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mongo:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      oracle:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"

@@ -42,7 +42,7 @@ pub mod config {
         pub mod postgres {
             pub use crate::config::dial::pg_errors::{POSTGRES, Pg};
             pub use crate::config::dial::postgres::{
-                connect_client, connect_client_noticing, connect_state,
+                connect_client, connect_client_noticing, connect_state, state_unanswered,
             };
         }
     }

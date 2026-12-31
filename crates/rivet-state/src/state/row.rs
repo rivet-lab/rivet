@@ -10,7 +10,7 @@ use anyhow::OrCode as _;
 use crate::state::{Db, StateConn, pg_sql};
 
 /// A bound parameter, dispatched to whichever backend runs the statement.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum StateParam {
     I64(i64),
     OptI64(Option<i64>),
@@ -241,10 +241,12 @@ impl Db {
                 }
                 Ok(out)
             }
-            StateConn::Postgres(client) => {
-                let mut c = client.borrow_mut();
-                let rows = c
-                    .query(&pg_sql(sql), &pg_params(params))
+            StateConn::Postgres(session) => {
+                let (sql, params) = (pg_sql(sql), params.to_vec());
+                let rows = session
+                    .ask(!self.in_tx.get(), move |c| {
+                        c.query(&sql, &pg_params(&params))
+                    })?
                     .pg_as(&codes::STATE_BACKEND_FAILED)?;
                 rows.iter()
                     .map(|row| StateRow::mapped(BackendRow::Postgres(row), &map))
@@ -271,10 +273,12 @@ impl Db {
                 c.execute(sql, rusqlite::params_from_iter(params.iter()))
                     .or_code(&codes::STATE_BACKEND_FAILED)
             }
-            StateConn::Postgres(client) => {
-                let mut c = client.borrow_mut();
-                let rows = c
-                    .execute(&pg_sql(sql), &pg_params(params))
+            StateConn::Postgres(session) => {
+                let (sql, params) = (pg_sql(sql), params.to_vec());
+                let rows = session
+                    .ask(!self.in_tx.get(), move |c| {
+                        c.execute(&sql, &pg_params(&params))
+                    })?
                     .pg_as(&codes::STATE_BACKEND_FAILED)?;
                 Ok(to_usize(rows))
             }
@@ -330,10 +334,12 @@ impl Db {
     fn batch(&self, sql: &str) -> Result<()> {
         match &self.conn {
             StateConn::Sqlite(c) => c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED),
-            StateConn::Postgres(client) => client
-                .borrow_mut()
-                .batch_execute(sql)
-                .pg_as(&codes::STATE_BACKEND_FAILED),
+            StateConn::Postgres(session) => {
+                let sql = sql.to_string();
+                session
+                    .ask(!self.in_tx.get(), move |c| c.batch_execute(&sql))?
+                    .pg_as(&codes::STATE_BACKEND_FAILED)
+            }
         }
     }
 }
@@ -344,8 +350,9 @@ struct OpenTx<'a>(&'a Db);
 impl Drop for OpenTx<'_> {
     /// Roll back when the unit of work did not commit.
     fn drop(&mut self) {
-        if self.0.in_tx.replace(false) {
+        if self.0.in_tx.get() {
             crate::error::best_effort("rolling a transaction back", self.0.batch("ROLLBACK"));
+            self.0.in_tx.set(false);
         }
     }
 }

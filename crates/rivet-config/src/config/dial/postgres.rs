@@ -3,6 +3,7 @@
 use crate::config::dial;
 use crate::config::dial::pg_errors::{POSTGRES, Pg as _};
 use postgres::{Client, NoTls};
+use std::time::Duration;
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::dial::tls::native_tls_builder;
@@ -31,7 +32,30 @@ pub fn connect_client(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
 
 /// [`connect_client`] for the state store at `url`.
 pub fn connect_state(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
-    connect_with(url, tls, Surface::State, |_| {})
+    connect_with(url, tls, Surface::State, notice_a_lost_peer)
+}
+
+/// How long a silent peer of an idle state session is left before the kernel asks it, and how long sent bytes may stay unacknowledged.
+const PEER_IDLE: Duration = Duration::from_secs(30);
+
+/// Let the kernel end a session whose peer is gone, unless the URL sets its own keepalive or timeout.
+fn notice_a_lost_peer(config: &mut postgres::Config) {
+    let driver = postgres::Config::new();
+    let asked = config.get_tcp_user_timeout().is_some()
+        || !config.get_keepalives()
+        || config.get_keepalives_idle() != driver.get_keepalives_idle();
+    if !asked {
+        config.tcp_user_timeout(PEER_IDLE);
+        config.keepalives_idle(PEER_IDLE);
+        config.keepalives_interval(PEER_IDLE / 3);
+        config.keepalives_retries(3);
+    }
+}
+
+/// The failure of a state session with the server at `url` that `met` ended without an answer.
+pub fn state_unanswered(url: &str, met: &std::io::Error) -> anyhow::Error {
+    let said = Said::by(&NO_DRIVER, met);
+    connect_failed(Surface::State, url, ConnectCause::NoAnswer, said)
 }
 
 /// [`connect_client`] with `on_notice` called for every notice the server sends.
@@ -314,5 +338,25 @@ mod tests {
             Some([0, 0, 0, 8, 4, 210, 22, 47]),
             "the first message is the SSLRequest"
         );
+    }
+
+    /// The state session gets its keepalive and its limit on unacknowledged bytes, and a URL that sets one of them keeps its own.
+    #[test]
+    fn a_state_session_notices_a_lost_peer_unless_its_url_says_otherwise() {
+        let after = |params: &str| {
+            let url = format!("postgresql://u:p@h/db{params}");
+            let mut config: postgres::Config = url.parse().unwrap();
+            super::notice_a_lost_peer(&mut config);
+            (
+                config.get_tcp_user_timeout().copied(),
+                config.get_keepalives_idle(),
+            )
+        };
+        let driver = postgres::Config::new().get_keepalives_idle();
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(after(""), (Some(secs(30)), secs(30)));
+        assert_eq!(after("?keepalives=0"), (None, driver));
+        assert_eq!(after("?keepalives_idle=7"), (None, secs(7)));
+        assert_eq!(after("?tcp_user_timeout=9"), (Some(secs(9)), driver));
     }
 }

@@ -27,6 +27,7 @@ use migrations::{migrate, migrate_pg};
 pub(crate) mod for_tests {
     pub use crate::state::migrations::{TABLE_ROLES, TableRole};
 }
+mod pg_session;
 mod progression;
 mod row;
 mod run_aggregate;
@@ -157,8 +158,7 @@ fn state_url_tls(url: &str) -> Result<Option<crate::config::TlsConfig>> {
 /// Internal storage for the active database connection.
 pub(super) enum StateConn {
     Sqlite(rusqlite::Connection),
-    /// postgres::Client requires `&mut self` for queries.
-    Postgres(Box<std::cell::RefCell<postgres::Client>>),
+    Postgres(Box<pg_session::PgSession>),
 }
 
 crate::engine::enum_with_variant_names! {
@@ -449,16 +449,18 @@ impl StateStore {
                 postgres_state_url(text)?
             )
         {
-            let mut client = connect_pg(url)?;
-            client.simple_query("SELECT 1").map_err(|e| {
-                pg_failed(
-                    &format!(
-                        "state(pg): '{}' took the connection and not `SELECT 1`",
-                        crate::redact::redact_secrets(url)
-                    ),
-                    &e,
-                )
-            })?;
+            let session = pg_session::PgSession::open(url)?;
+            session
+                .ask(true, |c| c.simple_query("SELECT 1").map(drop))?
+                .map_err(|e| {
+                    pg_failed(
+                        &format!(
+                            "state(pg): '{}' took the connection and not `SELECT 1`",
+                            crate::redact::redact_secrets(url)
+                        ),
+                        &e,
+                    )
+                })?;
             return Ok(format!(
                 "postgres {}",
                 seeded!(
@@ -551,11 +553,11 @@ impl StateStore {
             );
             });
         }
-        let mut client = connect_pg(url)?;
-        migrate_pg(&mut client)?;
+        let session = pg_session::PgSession::open(url)?;
+        session.ask(false, migrate_pg)??;
         Ok(Self {
             db: Db {
-                conn: StateConn::Postgres(Box::new(std::cell::RefCell::new(client))),
+                conn: StateConn::Postgres(Box::new(session)),
                 state_ref: StateRef::Postgres(url.into()),
                 in_tx: Default::default(),
             },

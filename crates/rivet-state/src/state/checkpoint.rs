@@ -490,11 +490,12 @@ impl ChunkTasks<'_> {
                 tx.commit().or_code(&codes::STATE_BACKEND_FAILED)?;
                 Ok(res)
             }
-            StateConn::Postgres(client) => {
-                let mut client = client.borrow_mut();
-                let rows = client
-                    .query(
-                        "UPDATE chunk_task
+            StateConn::Postgres(session) => {
+                let run_id = run_id.to_string();
+                let rows = session
+                    .ask(!self.store.db.in_tx.get(), move |client| {
+                        client.query(
+                            "UPDATE chunk_task
                          SET status = 'running', attempts = attempts + 1, updated_at = $1
                          WHERE id = (
                              SELECT ct.id FROM chunk_task ct
@@ -510,8 +511,9 @@ impl ChunkTasks<'_> {
                              FOR UPDATE SKIP LOCKED
                          )
                          RETURNING chunk_index, start_key, end_key",
-                        &[&now, &run_id],
-                    )
+                            &[&now, &run_id],
+                        )
+                    })?
                     .map_err(|e| crate::state::pg_failed("state(pg): claim chunk", &e))?;
                 Ok(rows.first().map(|row| (row.get(0), row.get(1), row.get(2))))
             }

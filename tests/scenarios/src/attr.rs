@@ -9243,6 +9243,20 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres" }),
     };
+    SabotageStateSessionsEnded => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_sessions_ended",
+        what: "the sessions of a live first run (full, and `mode: incremental` on the SQL engines) on a PostgreSQL state ended by the server, which takes new ones at once: the run delivers the source, records its end as `success`, and the next run goes on",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_session.rs", body: "a_run_whose_state_sessions_are_ended_records_its_end", stem: "a_run_whose_state_sessions_are_ended_records_its_end" }),
+    };
+    SabotageStateServerSilent => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_silent",
+        what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
     SabotageTakeawaySelectRevoked => {
         matrix: Sabotage,
         id: "takeaway_select_revoked",

@@ -1253,7 +1253,7 @@ pub(crate) mod codes {
         /// A batch run's export lease stopped being its own while it ran, so it publishes no manifest and no `_SUCCESS`.
         pub const STATE_RUN_LEASE_LOST: Code = busy(
             "RIVET_STATE_RUN_LEASE_LOST",
-            "run the export again: another run took over its lease while this one was stalled, and this run published no manifest and no `_SUCCESS`",
+            "run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS`",
         );
         /// `rivet plan` could not read the source it plans over (no connection, a refused login, a missing table or collection).
         pub const PLAN_SOURCE_UNREADABLE: Code = environment(
