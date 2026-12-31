@@ -3545,6 +3545,18 @@ define_scenarios! {
             stem: "an_added_column_the_server_fills_reaches_the_earlier_rows",
         }),
     };
+    CdcNeighbourOfARetypedColumn => {
+        matrix: Cdc,
+        id: "cdc_neighbour_of_a_retyped_column",
+        what: "a column nobody altered stops no stream when another column is retyped and the rows are written anew: PostgreSQL over both slot kinds, where the server writes the definition of its neighbours anew too, and after a VACUUM FULL; MySQL, SQL Server and Oracle; MongoDB carries the value in the `document` column.",
+        codes: &[],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_schema_drift.rs",
+            body: "a_neighbour_of_a_retyped_column_reads_on",
+            stem: "a_neighbour_of_a_retyped_column_reads_on",
+        }),
+    };
     CdcColumnAddedWhileARunIsOpenMssql => {
         matrix: Cdc,
         id: "cdc_column_added_while_a_run_is_open_mssql",
