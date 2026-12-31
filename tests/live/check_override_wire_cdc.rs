@@ -6,6 +6,7 @@
 use crate::check_override_wire::check_and_run_refuse_alike_by;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_axis::delivered;
 use crate::live_int_to_float_override::readback_only;
 use rivet::config::SourceType;
 use std::collections::BTreeSet;
@@ -443,30 +444,11 @@ fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reache
     doctor_calls_an_instance_in_no_catalog_missing_at_once(&scn.table);
 }
 
-/// A stream that names no capture instance is refused by `check` as by `doctor` and the run.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_change_stream_of_no_capture_instance_is_refused_by_check_doctor_and_run() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let mut scn =
-        CdcScenario::mssql_with("cdcw_noci", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
-            r.repoint(&format!("dbo.{t}"))
-        });
-    both_check_spellings_accept(&scn.rig, scn.rig.export_name());
-    scn.rig
-        .replace_cdc_line("capture_instance:", "until_current: true");
-    let want = Refused::by_code("RIVET_CONFIG_MODE_SETTING_INVALID", 1);
-    for command in ["check", "doctor"] {
-        assert_refused(&scn.rig.cli(&[command]), want);
-    }
-    assert_refused(&scn.rig.run(), want);
-}
-
 /// Before the first scan of the capture job the database has no max LSN: `doctor` does not call CDC disabled, the baseline is taken, and the changes since the instance began follow it.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off() {
-    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let (mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let db = unique_name("cdcw_unscanned");
     let on = |sql: &str| mssql_cdc_exec(&format!("USE [{db}]; {sql}"));
     let job = |enabled: u8| {
@@ -482,7 +464,7 @@ fn a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off() {
     ));
     on(
         "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N't', @role_name = NULL, \
-        @capture_instance = N'dbo_t'; INSERT dbo.t VALUES (2, 20);",
+        @capture_instance = N'dbo_t'; INSERT dbo.t (id, v) VALUES (2, 2);",
     );
     let max_lsn =
         format!("USE [{db}]; SELECT CASE WHEN sys.fn_cdc_get_max_lsn() IS NULL THEN 0 ELSE 1 END");
@@ -498,15 +480,11 @@ fn a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off() {
         "{report}"
     );
     rig.run_ok();
-    let ids = |dir: &std::path::Path| {
-        let mut ids = dir_parquet_i64(dir, "id");
-        ids.sort_unstable();
-        ids
-    };
-    assert_eq!(ids(&rig.out_dir().join("snapshot")), [1, 2]);
+    let kind = SourceType::Mssql;
+    assert_eq!(delivered(kind, &rig.out_dir().join("snapshot")), [1, 2]);
 
     on(&format!(
-        "INSERT dbo.t VALUES (3, 30); {} EXEC sys.sp_cdc_start_job @job_type = N'capture';",
+        "INSERT dbo.t (id, v) VALUES (3, 3); {} EXEC sys.sp_cdc_start_job @job_type = N'capture';",
         job(1)
     ));
     let captured = format!("USE [{db}]; SELECT COUNT(*) FROM cdc.dbo_t_CT");
@@ -524,10 +502,8 @@ fn a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off() {
         "the anchor before the instance is no lost position"
     );
     rig.run_ok();
-    let changes: Vec<_> = files_with_extension(&rig.out_dir(), "parquet");
-    assert!(!changes.is_empty(), "the second run delivered the changes");
     assert_eq!(
-        ids(&rig.out_dir()),
+        delivered(kind, &rig.out_dir()),
         [2, 3],
         "every change since the instance began"
     );

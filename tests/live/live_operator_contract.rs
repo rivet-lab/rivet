@@ -5910,6 +5910,25 @@ fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
     }
 }
 
+/// A stream that names no capture instance is refused by `check` as by `doctor` and the run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_change_stream_of_no_capture_instance_is_refused_by_check_doctor_and_run() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let mut scn =
+        CdcScenario::mssql_with("cdcw_noci", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
+            r.repoint(&format!("dbo.{t}"))
+        });
+    assert!(scn.rig.cli(&["check"]).status.success());
+    scn.rig
+        .replace_cdc_line("capture_instance:", "until_current: true");
+    every_command_refuses(
+        &scn.rig,
+        false,
+        Refused::by_code("RIVET_CONFIG_MODE_SETTING_INVALID", 1),
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_query_over_a_mongo_collection_is_refused_by_every_command() {

@@ -1663,15 +1663,15 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
 pub(crate) struct NoCdcDb(String);
 
 impl NoCdcDb {
-    /// A new database `db` with CDC off, whose table `dbo.{table}` holds the row (1, 10).
+    /// A new database `db` with CDC off, whose table `dbo.{table}` holds the row of `id` and `v` 1.
     pub(crate) fn holding(db: &str, table: &str) -> Self {
         mssql_cdc_exec(&format!(
             "IF DB_ID(N'{db}') IS NOT NULL DROP DATABASE [{db}]; CREATE DATABASE [{db}];"
         ));
         let held = Self(db.to_string());
         mssql_cdc_exec(&format!(
-            "USE [{db}]; CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, amount INT); \
-             INSERT INTO dbo.{table} VALUES (1, 10);"
+            "USE [{db}]; CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, v INT, amount INT); \
+             INSERT INTO dbo.{table} (id, v) VALUES (1, 1);"
         ));
         held
     }
