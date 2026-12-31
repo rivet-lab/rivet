@@ -806,7 +806,10 @@ pub fn admit_load_shape(
 ) -> Result<()> {
     build_plans_keyed(cfg, load, reports, keys, SpecFit::Strict, targets)?
         .iter()
-        .try_for_each(LoadPlan::refused)
+        .try_for_each(|plan| {
+            plan.refused()?;
+            crate::load::admit_column_types(&plan.table, &plan.specs)
+        })
 }
 
 /// A column's (Parquet name, warehouse name).

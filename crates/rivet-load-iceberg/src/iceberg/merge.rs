@@ -13,16 +13,16 @@ use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
 use parquet::file::metadata::ParquetMetaData;
 use roaring::RoaringTreemap;
 
-use crate::avro::Entry;
 use crate::change_order::Key;
-use crate::commit::DataFile;
 use crate::error::codes;
+use crate::iceberg::avro::Entry;
+use crate::iceberg::commit::DataFile;
+use crate::iceberg::table::{Held, Place};
+use crate::iceberg::vector::Mask;
 use crate::load::GcsStore;
 use crate::load::cdc::{CompactOrder, SEQ_COLUMN, is_meta_column};
 use crate::load::part_pos::column_batches;
 use crate::load::target_range::map_footers;
-use crate::table::{Held, Place};
-use crate::vector::Mask;
 
 /// Changed keys held in memory at once; a load of more reads the key columns again for each further share.
 const KEYS_AT_ONCE: u64 = 1 << 18;

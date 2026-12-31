@@ -565,7 +565,7 @@ pub fn run_pg_matrix_export(table_name: &str, format: &str, out_dir: &Path) {
 }
 
 /// Export the canonical PG type matrix as Parquet into `out_dir` and load it as an Iceberg table there.
-pub fn load_pg_matrix_as_iceberg(table_name: &str, out_dir: &Path) {
+pub fn load_matrix_in_place(table_name: &str, out_dir: &Path) {
     let (_dir, cfg_path, export_name) = pg_matrix_config(table_name, "parquet", out_dir);
     let config = std::fs::read_to_string(&cfg_path).expect("the config");
     std::fs::write(&cfg_path, format!("load: {{ target: iceberg }}{config}")).expect("write it");

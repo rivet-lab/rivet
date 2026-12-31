@@ -75,6 +75,14 @@ local emulators.
   replaced versions stay. Load a stream every few minutes or hours, not every second.
 - **One load at a time per table.** Of two at once the second stops with
   `RIVET_LOAD_TARGET_OBJECT_CONFLICT` and changes nothing; run it again.
+- **Three types have no place in Iceberg**, so `rivet check` and `rivet load` refuse them with
+  `RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`: an unsigned 64-bit integer (declare `decimal(20,0)` under
+  `columns:`), a decimal of more than 38 digits (declare `text`) and a SQL Server `TIME(7)` (declare
+  `time` or `text`).
+- **A timestamp finer than a microsecond is written as Iceberg's nanosecond type**, which some readers
+  lack: DuckDB 1.5.5 opens no table that has such a column with a time zone (SQL Server
+  `DATETIMEOFFSET(7)`), DuckDB 2.0.1 does, and BigQuery's documentation lists the nanosecond types as
+  not supported. Declare the column `timestamp` or `timestamp_tz` under `columns:` for such a reader.
 - **A renamed column is refused.** Export into a new prefix.
 - **Azure is refused.**
 - **Another program must not write the table.** rivet reads back only what it wrote.

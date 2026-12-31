@@ -1282,7 +1282,7 @@ def self_test() -> int:
             else:
                 raise AssertionError(f"accepted a manifest that should fail with {want!r}")
         wh = {"seeds": [{"name": "w", "scope": "target", "patch": "p.patch", "engines": {
-            "bigquery": {"na": WHY}, "snowflake": {"cells": ["t1"]}, "clickhouse": {"na": WHY}}},
+            "bigquery": {"na": WHY}, "snowflake": {"cells": ["t1"]}, "clickhouse": {"na": WHY}, "iceberg": {"na": WHY}}},
             {"name": "d", "scope": "destination", "patch": "p.patch", "engines": {
                 "local": {"na": WHY}, "s3": {"cells": ["t2"]}, "gcs": {"na": WHY}, "azure": {"na": WHY}, "stdout": {"na": WHY},
                 "lib": {"cells": ["lib:u1"]}}}]}

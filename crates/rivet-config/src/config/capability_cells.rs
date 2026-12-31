@@ -51,6 +51,16 @@ fn connection(target: LoadTargetKind) -> &'static str {
     }
 }
 
+/// The export's `load:` block that lets a stream load with no key, where the target has layouts.
+fn keyless_layout(target: LoadTargetKind) -> &'static str {
+    match target {
+        LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Clickhouse => {
+            "    load: { layout: log_view }\n"
+        }
+        LoadTargetKind::Iceberg => "",
+    }
+}
+
 /// The config yaml that exercises `capability` on `engine`, or `None` for a capability no config reaches.
 pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String> {
     let label = engine.label();
@@ -71,7 +81,7 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
         ),
         Capability::CdcLoad(target) => Some(build(
             "cdc",
-            &format!("{checkpointed}    load: {{ layout: log_view }}\n"),
+            &format!("{checkpointed}{}", keyless_layout(target)),
             &format!(
                 "load: {{ target: {}, {} }}\n",
                 target.label(),

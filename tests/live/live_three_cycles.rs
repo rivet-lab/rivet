@@ -388,6 +388,32 @@ fn changes_wait_for_a_baseline(kind: SourceType, warehouse: WarehouseKind) {
     );
 }
 
+/// A load that dies between its commit and the ledger row leaves a right table, and the next load neither repeats nor loses a change.
+#[test]
+#[ignore = "live: needs PostgresCdc + DuckDb"]
+fn a_load_that_died_after_its_commit_is_taken_up_by_the_next() {
+    let (warehouse, kind) = (WarehouseKind::Iceberg, SourceType::Postgres);
+    warehouse.needs_stream::<()>(kind);
+    let Some(w) = Warehouse::of(warehouse, "cyc_died") else {
+        return;
+    };
+    let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
+    let mut scn = CdcScenario::seeded(kind, "cyc_died", FIRST, &shape);
+    let (table, key) = (scn.landed(), scn.pk());
+    let served = |scn: &CdcScenario| w.pairs(&scn.rig, &table, key, "v", true, false);
+    let dies = [("RIVET_TEST_PANIC_AT", "load_after_append")];
+    for cycle in 1..=3 {
+        scn.insert(FIRST + cycle);
+        scn.settle();
+        scn.rig.run_ok();
+        let died = scn.rig.load_args_env(&[], &dies);
+        assert!(!died.status.success(), "the injected panic stops the load");
+        assert_eq!(served(&scn), scn.id_v_pairs(), "cycle {cycle}, load dead");
+        w.load(&scn.rig);
+        assert_eq!(served(&scn), scn.id_v_pairs(), "cycle {cycle}, loaded");
+    }
+}
+
 /// A CDC stream of `kind`, three cycles into `warehouse`.
 fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
     let Some(mut w) = Warehouse::of(warehouse, "cyc_cdc") else {

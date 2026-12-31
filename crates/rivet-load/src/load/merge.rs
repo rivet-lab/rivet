@@ -14,6 +14,9 @@ use crate::load::{
 
 /// Merging changes by key into `<table>`, on a target that keeps no change log.
 pub trait MergeControl {
+    /// Whether the table itself says rivet made it, so that a ledger row a killed load never wrote is not missed.
+    fn is_rivets(&self) -> Result<bool>;
+
     /// Put `change` into `table` in one commit; a part the table already holds is not put in twice.
     fn merge(&self, table: &str, change: &Merge<'_>) -> Result<Merged>;
 }
@@ -139,7 +142,7 @@ fn merge_leg(
     let done = control.merge(&plan.table, &change)?;
     let table = loader.fqtn(&plan.table);
     check_staged_rows(&table, done.rows, Some(expected_rows), || ())?;
-    crate::test_hook::maybe_panic_at("load_after_append");
+    super::after_append();
     eprintln!(
         "  merge → `{table}`: {} row(s) in the new files, {} older version(s) and deleted row(s) \
          taken out",

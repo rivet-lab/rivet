@@ -9,7 +9,7 @@
 #          sample       SQL literals; sample i of every row lands in table row i (Mongo:
 #                       extended-JSON strings; the row named `_id` holds the id literals)
 #          edges        the row's edge values, beside `sample`: a SQL literal, or a mapping
-#                       {v: LITERAL, x: VERDICT, cdc: VERDICT, bigquery|snowflake|clickhouse: VERDICT}.
+#                       {v: LITERAL, x: VERDICT, cdc: VERDICT, bigquery|snowflake|clickhouse|iceberg: VERDICT}.
 #                       NULL is an implicit edge. A verdict is [NAME!]exact | null | form:TEXT |
 #                       refuse:CODE[@extract|load]: the value as is, NULL by design, the canonical
 #                       text of what lands, or a coded refusal (CODE may be UNCODED). `x` is the
@@ -92,6 +92,7 @@ forms:
       snowflake: text                   # NUMBER stops at 38 digits
       clickhouse: toDecimal256(x, S)    # no overflow check on arithmetic
       duckdb: text                      # DECIMAL stops at 38 digits
+      iceberg: text
   iso8601_duration:
     renderer: iso8601_duration
     recover:
@@ -99,6 +100,7 @@ forms:
       snowflake: text
       clickhouse: text
       duckdb: text
+      iceberg: text
   iso_timestamp_nanos:
     renderer: iso_timestamp_nanos
     recover:
@@ -106,6 +108,7 @@ forms:
       snowflake: CAST(x AS TIMESTAMP_NTZ(9))   # TIMESTAMP_TZ(9) when zoned
       clickhouse: parseDateTime64BestEffort(x, 9)   # holds 1677..2262 only
       duckdb: CAST(x AS TIMESTAMP_NS)
+      iceberg: text
   time_beyond_day:
     renderer: time_beyond_day
     recover:
@@ -113,6 +116,7 @@ forms:
       snowflake: text
       clickhouse: text
       duckdb: text
+      iceberg: text
   uuid36:
     renderer: uuid36
     recover:
@@ -120,6 +124,7 @@ forms:
       snowflake: TO_UUID(x)
       clickhouse: toUUID(x)
       duckdb: CAST(x AS UUID)
+      iceberg: text
   json:
     renderer: engine-produced
     recover:
@@ -127,6 +132,7 @@ forms:
       snowflake: PARSE_JSON(x)
       clickhouse: CAST(x AS JSON)
       duckdb: CAST(x AS JSON)
+      iceberg: text
   hex_wkb:
     renderer: engine-produced
     recover:
@@ -134,6 +140,7 @@ forms:
       snowflake: TO_GEOMETRY(x)
       clickhouse: readWKB*(unhex(x))    # 26.8 has it, 24.8 has none
       duckdb: ST_GeomFromHEXWKB(x)
+      iceberg: text
   hex_bytes:
     renderer: hex_bytes
     recover:
@@ -141,6 +148,7 @@ forms:
       snowflake: TO_BINARY(x, 'HEX')
       clickhouse: unhex(x)
       duckdb: unhex(x)
+      iceberg: text
   inet_text:
     renderer: engine-produced
     recover:
@@ -148,6 +156,7 @@ forms:
       snowflake: PARSE_IP(x, 'INET')
       clickhouse: toIPv6(x)             # addresses only, no CIDR
       duckdb: CAST(x AS INET)
+      iceberg: text
   range_text:
     renderer: engine-produced
     recover:
@@ -155,6 +164,7 @@ forms:
       snowflake: text
       clickhouse: text
       duckdb: text
+      iceberg: text
   xml_text:
     renderer: engine-produced
     recover:
@@ -162,6 +172,7 @@ forms:
       snowflake: PARSE_XML(x, TRUE)
       clickhouse: text
       duckdb: text
+      iceberg: text
   server_text:
     renderer: engine-produced
     recover:
@@ -169,6 +180,7 @@ forms:
       snowflake: text
       clickhouse: text
       duckdb: text
+      iceberg: text
 
 engines:
   postgres:

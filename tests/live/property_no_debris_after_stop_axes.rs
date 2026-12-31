@@ -524,13 +524,15 @@ pub enum Warehouse {
     Bigquery,
     Snowflake,
     Clickhouse,
+    Iceberg,
 }
 
 impl Warehouse {
-    pub const ALL: [Warehouse; 3] = [
+    pub const ALL: [Warehouse; 4] = [
         Warehouse::Bigquery,
         Warehouse::Snowflake,
         Warehouse::Clickhouse,
+        Warehouse::Iceberg,
     ];
 
     /// Its `target:` word.
@@ -539,6 +541,7 @@ impl Warehouse {
             Warehouse::Bigquery => "bigquery",
             Warehouse::Snowflake => "snowflake",
             Warehouse::Clickhouse => "clickhouse",
+            Warehouse::Iceberg => "iceberg",
         }
     }
 
@@ -548,6 +551,9 @@ impl Warehouse {
             Warehouse::Bigquery => Some("BigQuery is a cloud warehouse, the stand has none"),
             Warehouse::Snowflake => Some("Snowflake is a cloud warehouse, the stand has none"),
             Warehouse::Clickhouse => None,
+            Warehouse::Iceberg => Some(
+                "the stop cells load into ClickHouse; live_three_cycles::a_load_that_died_after_its_commit_is_taken_up_by_the_next stops a load that commits files",
+            ),
         }
     }
 
@@ -1087,7 +1093,7 @@ pub fn warehouse_variants(base: &[Cell]) -> Vec<Variant> {
         for w in serving {
             let why_not = match w {
                 Warehouse::Clickhouse => continue,
-                Warehouse::Bigquery | Warehouse::Snowflake => w.off_stand(),
+                Warehouse::Bigquery | Warehouse::Snowflake | Warehouse::Iceberg => w.off_stand(),
             };
             out.push(Variant {
                 base: cell.clone(),

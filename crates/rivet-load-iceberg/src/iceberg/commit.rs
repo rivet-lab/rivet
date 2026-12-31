@@ -6,11 +6,13 @@ use anyhow::{OrCode as _, Result};
 use arrow::datatypes::Schema as ArrowSchema;
 use serde_json::{Map, json};
 
-use crate::avro::{Content, Entry, EntryFile, ManifestFile, NoPartition, manifest, manifest_list};
 use crate::error::codes;
-use crate::metadata::{Snapshot, TableMetadata};
-use crate::schema::{Column, Ids, Schema, StructKind, columns_of, name_mapping};
-use crate::vector::{Mask, Place, puffin};
+use crate::iceberg::avro::{
+    Content, Entry, EntryFile, ManifestFile, NoPartition, manifest, manifest_list,
+};
+use crate::iceberg::metadata::{Snapshot, TableMetadata, WRITER};
+use crate::iceberg::schema::{Column, Ids, Schema, StructKind, columns_of, name_mapping};
+use crate::iceberg::vector::{Mask, Place, puffin};
 
 /// The table property that gives files without field ids the ids of their columns.
 const NAME_MAPPING: &str = "schema.name-mapping.default";
@@ -114,7 +116,7 @@ fn empty_table(location: &str, stamp: &Stamp<'_>) -> TableMetadata {
         next_row_id: 0,
         sort_orders: vec![json!({"order-id": 0, "fields": []})],
         default_sort_order_id: 0,
-        properties: BTreeMap::new(),
+        properties: BTreeMap::from([(WRITER.to_string(), "rivet".to_string())]),
         current_snapshot_id: None,
         refs: BTreeMap::new(),
         snapshots: Vec::new(),
@@ -325,7 +327,7 @@ fn kept_manifests(previous: Option<Previous<'_>>, how: How) -> Result<Vec<Manife
         return Ok(Vec::new());
     };
     match (previous.metadata.current_snapshot(), previous.manifest_list) {
-        (Some(_), Some(bytes)) => crate::avro::read_manifest_list(bytes),
+        (Some(_), Some(bytes)) => crate::iceberg::avro::read_manifest_list(bytes),
         (None, _) if previous.metadata.current_snapshot_id.is_none() => Ok(Vec::new()),
         (Some(_), None) | (None, _) => rivet_bail!(
             codes::LOAD_MANIFEST_INCONSISTENT,

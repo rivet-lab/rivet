@@ -6,19 +6,19 @@ use std::sync::OnceLock;
 use anyhow::Result;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 
-use crate::commit::{Change, DataFile, How};
 use crate::config::DestinationConfig;
 use crate::error::codes;
+use crate::iceberg::commit::{Change, DataFile, How};
+use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
+use crate::iceberg::table::{Held, Place};
+use crate::iceberg::warehouse::Iceberg;
 use crate::load::GcsStore;
 use crate::load::cdc::CompactOrder;
 use crate::load::merge::{Merge, MergeControl, Merged};
 use crate::load::renamed::RenameControl;
 use crate::load::target::Warehouse;
 use crate::load::{CompactReport, ObjectKind, ShapeControl, TargetLoader, check_staged_rows};
-use crate::merge::{Part, Sources, parts_at, rows_in, vectors_of};
-use crate::table::{Held, Place};
 use crate::types::target::{IceType, TargetColumnSpec, TargetType};
-use crate::warehouse::Iceberg;
 
 /// Writes one export's Iceberg table beside its exported files.
 pub struct IcebergLoader {
@@ -151,6 +151,12 @@ impl IcebergLoader {
 }
 
 impl MergeControl for IcebergLoader {
+    fn is_rivets(&self) -> Result<bool> {
+        let place = self.place()?;
+        let version = place.version()?;
+        version.map_or(Ok(false), |v| Ok(place.metadata(v)?.is_rivets()))
+    }
+
     fn merge(&self, _table: &str, change: &Merge<'_>) -> Result<Merged> {
         let place = self.place()?;
         let held = crate::load::before_write(place.open())?;
@@ -350,3 +356,6 @@ impl TargetLoader for IcebergLoader {
         Some(self)
     }
 }
+
+#[cfg(test)]
+mod tests;

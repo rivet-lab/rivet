@@ -699,6 +699,14 @@ fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -
     }
 }
 
+/// `ownership`, or `Own` where the table itself says rivet made it, whatever the ledger knows.
+fn vouched(loader: &dyn TargetLoader, ownership: Ownership) -> Result<Ownership> {
+    match loader.merges() {
+        Some(table) if ownership != Ownership::Own && table.is_rivets()? => Ok(Ownership::Own),
+        Some(_) | None => Ok(ownership),
+    }
+}
+
 /// The question every load asks before its first write.
 pub fn ensure_target_own(
     loader: &dyn TargetLoader,
@@ -706,6 +714,7 @@ pub fn ensure_target_own(
     appends: bool,
     ownership: Ownership,
 ) -> Result<()> {
+    let ownership = vouched(loader, ownership)?;
     if matches!(ownership, Ownership::Own | Ownership::Unknown) {
         return Ok(());
     }
@@ -730,6 +739,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
     match loader.object_kind(table)? {
         ObjectKind::Absent => Ok(()),
         ObjectKind::Table => {
+            let ownership = vouched(loader, ownership)?;
             ensure_own(&fqtn, &ownership, "overwrite", ObjectKind::Table)?;
             let Some(shape) = loader.shape() else {
                 eprintln!("{}", loader.warehouse().shape_unverified_note(&fqtn));
@@ -821,10 +831,18 @@ pub fn validate_specs(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
             );
         }
     }
-    let failed: Vec<&str> = specs
+    admit_column_types(table, specs)
+}
+
+/// Refuses columns the warehouse has no type for, each with the reason and the way out.
+pub(crate) fn admit_column_types(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
+    let failed: Vec<String> = specs
         .iter()
         .filter(|s| s.status == TargetStatus::Fail)
-        .map(|s| s.column_name.as_str())
+        .map(|s| match &s.note {
+            Some(why) => format!("{} ({why})", s.column_name),
+            None => s.column_name.clone(),
+        })
         .collect();
     if !failed.is_empty() {
         crate::rivet_bail!(
@@ -1012,7 +1030,7 @@ fn append_and_view(
     }
 
     build_view(loader)?;
-    crate::test_hook::maybe_panic_at("load_after_append");
+    after_append();
 
     Ok(CdcLoadReport {
         rows_appended,
@@ -1022,6 +1040,11 @@ fn append_and_view(
         source_cleaned: false,
         baseline: None,
     })
+}
+
+/// The point where the target holds the rows and the ledger does not say so yet.
+pub(crate) fn after_append() {
+    crate::test_hook::maybe_panic_at("load_after_append");
 }
 
 /// Everything an append checks before it writes.

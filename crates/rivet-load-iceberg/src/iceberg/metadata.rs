@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::schema::Schema;
+use crate::iceberg::schema::Schema;
+
+/// The table property that says who made the table.
+pub(crate) const WRITER: &str = "written-by";
 
 /// The table's metadata file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,6 +68,11 @@ pub(crate) struct Snapshot {
 }
 
 impl TableMetadata {
+    /// Whether rivet made the table.
+    pub(crate) fn is_rivets(&self) -> bool {
+        self.properties.get(WRITER).is_some_and(|by| by == "rivet")
+    }
+
     /// The snapshot readers see now.
     pub(crate) fn current_snapshot(&self) -> Option<&Snapshot> {
         self.snapshots

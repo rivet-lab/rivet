@@ -3,12 +3,12 @@
 use anyhow::{OrCode as _, Result};
 use roaring::RoaringTreemap;
 
-use crate::avro::{Entry, read_manifest, read_manifest_list};
-use crate::commit::{Change, DataFile, Previous, REMOVED, Stamp, commit, metadata_key};
 use crate::error::codes;
+use crate::iceberg::avro::{Entry, read_manifest, read_manifest_list};
+use crate::iceberg::commit::{Change, DataFile, Previous, REMOVED, Stamp, commit, metadata_key};
+use crate::iceberg::metadata::TableMetadata;
+use crate::iceberg::vector::rows_of;
 use crate::load::GcsStore;
-use crate::metadata::TableMetadata;
-use crate::vector::rows_of;
 
 /// The file that names the current version for readers that open the table by its directory.
 const HINT: &str = "metadata/version-hint.text";
@@ -73,14 +73,18 @@ impl Place<'_> {
             .max())
     }
 
+    /// The metadata of `version`.
+    pub(crate) fn metadata(&self, version: u64) -> Result<TableMetadata> {
+        let body = self.store.read(&self.key(&metadata_key(version))?)?;
+        serde_json::from_slice(&body).or_code(&codes::LOAD_MANIFEST_INCONSISTENT)
+    }
+
     /// The table as it stands, `None` where there is none.
     pub(crate) fn open(&self) -> Result<Option<Held>> {
         let Some(version) = self.version()? else {
             return Ok(None);
         };
-        let body = self.store.read(&self.key(&metadata_key(version))?)?;
-        let metadata: TableMetadata =
-            serde_json::from_slice(&body).or_code(&codes::LOAD_MANIFEST_INCONSISTENT)?;
+        let metadata = self.metadata(version)?;
         let manifest_list = match metadata.current_snapshot() {
             Some(s) => Some(self.read(&s.manifest_list)?),
             None => None,

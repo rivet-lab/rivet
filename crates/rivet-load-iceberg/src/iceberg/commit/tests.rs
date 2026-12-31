@@ -5,9 +5,9 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 
 use super::{Change, Commit, DataFile, How, Previous, Stamp, commit};
-use crate::avro::{read_manifest, read_manifest_list};
 use crate::error::{Result, codes, registered_code};
-use crate::metadata::TableMetadata;
+use crate::iceberg::avro::{read_manifest, read_manifest_list};
+use crate::iceberg::metadata::TableMetadata;
 
 const AT: &str = "file:///t";
 
@@ -256,7 +256,7 @@ fn a_nanosecond_timestamp_keeps_its_unit() {
 #[test]
 fn each_vector_has_its_own_file() {
     let schema = files_of(&[("id", DataType::Int64)]);
-    let mask = |name: &str| crate::vector::Mask {
+    let mask = |name: &str| crate::iceberg::vector::Mask {
         data_file: name.to_string(),
         rows: [0].into_iter().collect(),
     };

@@ -377,6 +377,35 @@ pub fn effective_load(
 }
 
 impl LoadSection {
+    /// A table made of the exported files takes no setting that deletes them or shapes a table elsewhere.
+    pub(crate) fn leaves_the_exported_files_be(
+        &self,
+        exports: &[crate::config::ExportConfig],
+    ) -> crate::error::Result<()> {
+        if !self.target.keeps_the_exported_files() {
+            return Ok(());
+        }
+        for e in exports {
+            let units: Vec<Option<&str>> = match e.multiplex_tables() {
+                Some(tables) => tables.iter().map(|t| Some(t.as_str())).collect(),
+                None => vec![None],
+            };
+            for unit in units {
+                if let Some(setting) = self.overlay(e, unit).shapes_or_deletes() {
+                    crate::config::rule::rule_bail!(
+                        crate::config::rule::ConfigRule::TableOfTheExportedFilesTakesNoSuchSetting,
+                        "export '{}': `load.{setting}` does not fit `target: {}`: the table is \
+                         made of the exported files as they are, so the load deletes none of \
+                         them, lays none of them out again and keeps no change log. Drop the key",
+                        e.name,
+                        self.target.name()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// One export's effective settings: this section, the export's own `load:` block layered over it, then, for a captured `table` of a multiplex stream, that table's `load.tables.<name>` block over both.
     pub fn overlay(
         &self,

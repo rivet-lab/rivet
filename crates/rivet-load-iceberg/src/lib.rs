@@ -28,15 +28,7 @@ extern crate rivet_core;
 
 pub mod facade;
 
-mod avro;
-mod commit;
-mod loader;
-mod merge;
-mod metadata;
-mod schema;
-mod table;
-mod vector;
-mod warehouse;
+mod iceberg;
 
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_core::facade::change_order;

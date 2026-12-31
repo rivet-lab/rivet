@@ -5,7 +5,7 @@ use crate::common::*;
 
 use rivet::types::target::ExportTarget;
 
-use crate::helpers::{PgCleanup, load_pg_matrix_as_iceberg, setup_pg_matrix_table};
+use crate::helpers::{PgCleanup, load_matrix_in_place, setup_pg_matrix_table};
 use crate::kind_load::assert_every_kind_is_read_as_reported;
 
 #[test]
@@ -20,7 +20,7 @@ fn iceberg_validates_postgres_type_matrix_parquet() {
         enum_type,
     };
     let dir = tempfile::tempdir().unwrap();
-    load_pg_matrix_as_iceberg(&table_name, dir.path());
+    load_matrix_in_place(&table_name, dir.path());
 
     let (types, apart) = Warehouse::table_types(dir.path());
     assert_every_kind_is_read_as_reported(&table_name, ExportTarget::Iceberg, &types);
