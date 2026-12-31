@@ -1610,7 +1610,7 @@
       "type": "object",
       "properties": {
         "target": {
-          "description": "The warehouse: `bigquery`, `snowflake` or `clickhouse`.",
+          "description": "The warehouse: `bigquery`, `snowflake` or `clickhouse`; or `iceberg`, an Iceberg v3 table\nwhose data files are the exported parts, its metadata written beside them.",
           "$ref": "#/$defs/LoadTargetKind"
         },
         "project": {
@@ -1797,7 +1797,8 @@
       "enum": [
         "bigquery",
         "snowflake",
-        "clickhouse"
+        "clickhouse",
+        "iceberg"
       ]
     }
   }

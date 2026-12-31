@@ -25,8 +25,9 @@ use crate::pipeline::job::progress::{
     settle_anchor, settle_incremental_cursor,
 };
 use crate::pipeline::job::status::{
-    fail_for_manifest_gap, mark_failed, marker_outlived_its_run, record_what_the_prefix_lacks,
-    refused_to_start, report_an_unmarked_delivery_failed, settle_summary_status,
+    fail_for_manifest_gap, keep_the_reason, mark_failed, marker_outlived_its_run,
+    record_what_the_prefix_lacks, refused_to_start, report_a_stopped_delivery_failed,
+    settle_summary_status,
 };
 use crate::pipeline::open_columns::{TypesFrom, judge_open_columns, read_tells_types};
 use crate::pipeline::single::{refuse_a_cursor_past_the_manifest, run_with_reconnect};
@@ -291,31 +292,13 @@ struct EndedRun<'r> {
 }
 
 impl EndedRun<'_> {
-    /// Record what the run left and grade it: the run's own error first, then the gates.
+    /// Advance the stored progress, grade the run (its own error first, then the gates), store the metrics, and only then print, report and notify the graded outcome.
     fn settle(
         &self,
         summary: &mut RunSummary,
         outcome: &RunOutcome<'_>,
         (reconcile_gate, result): (Result<()>, Result<()>),
     ) -> Result<()> {
-        let (cursor_gate, anchor_gate) = self.record_outcome(summary, outcome);
-        let gates = [
-            validation_gate(summary),
-            reconcile_gate,
-            cursor_gate,
-            anchor_gate,
-        ];
-        let settled = resolve_final_result(outcome.failed, result, outcome.delivery, gates);
-        commit_baselines_of_a_clean_run(self.state, summary, &settled);
-        settled
-    }
-
-    /// Advance the stored progress, store the metrics, write the report and notify; the errors are a cursor that could not be stored and a resume point that could not be cleared.
-    fn record_outcome(
-        &self,
-        summary: &mut RunSummary,
-        outcome: &RunOutcome<'_>,
-    ) -> (Result<()>, Result<()>) {
         let (delivery, kind) = (outcome.delivery, self.kind);
         let late_gap: Option<&str> =
             seeded!("journal-manifest-gap", delivery.not_delivered(), None);
@@ -330,15 +313,26 @@ impl EndedRun<'_> {
             &summary.run_id,
             outcome,
         );
+        let gates = [
+            validation_gate(summary),
+            reconcile_gate,
+            cursor_gate,
+            anchor_gate,
+        ];
+        let settled = resolve_final_result(outcome.failed, result, delivery, gates);
+        keep_the_reason(summary, &settled);
         warn_unrecorded_metrics(
             record_metrics(self.state, summary, self.plan),
             summary,
             kind,
         );
-        report_an_unmarked_delivery_failed(summary, delivery.marker_missing().is_some());
+        commit_baselines_of_a_clean_run(self.state, summary, &settled);
+        report_a_stopped_delivery_failed(summary, &settled);
+        summary.print();
         finalize_run_report(self.config_path, summary, kind);
         crate::notify::maybe_send(self.notifications, summary);
-        (cursor_gate, anchor_gate)
+        summary.told = true;
+        settled
     }
 }
 
@@ -448,7 +442,6 @@ pub(super) fn execute_resolved_plan(
     let journaled = state.journals().store_journal(&summary.journal);
     warn_unstored_journal(journaled, &summary, tail.kind);
 
-    summary.print();
     ledger_finish_owned_runs(state, &plan.export_name, &ledger_run_id, &summary);
     let outcome = RunOutcome {
         failed: published.result.is_err(),

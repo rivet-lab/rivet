@@ -824,7 +824,7 @@ pub fn no_success_note(
 }
 
 /// The part URIs of `runs`, re-read right before the write that loads them.
-fn uris_to_write(
+pub(crate) fn uris_to_write(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     runs: &[(String, crate::manifest::RunManifest)],
@@ -841,7 +841,9 @@ fn superseded_runs(
     match plan.mode {
         load::plan::LoadMode::Full => Ok(Vec::new()),
         load::plan::LoadMode::Incremental => Ok(split_runs(new, plan.layout).superseded),
-        load::plan::LoadMode::Cdc if plan.layout.compacts() => {
+        load::plan::LoadMode::Cdc
+            if plan.layout.compacts() || plan.load.target.keeps_the_exported_files() =>
+        {
             let baseline = new
                 .iter()
                 .filter(|(_, m)| is_baseline_leg(m))
@@ -1660,6 +1662,10 @@ fn cdc_stream_line(report: &load::CdcLoadReport) -> String {
             "{} change row(s) buffered into `{}` — `rivet compact` merges them into `{}`{cleaned}",
             report.rows_appended, report.changes_table, report.target
         ),
+        load::ChangelogTarget::Table => format!(
+            "{} row(s) merged into `{}`{cleaned}",
+            report.rows_appended, report.target
+        ),
         load::ChangelogTarget::View => format!(
             "{} row(s) appended to `{}` | current-state view `{}`{cleaned}",
             report.rows_appended, report.changes_table, report.target
@@ -1750,6 +1756,12 @@ pub fn cdc_done_line(
             integrity.chain_prefix(),
             report.rows_appended,
             report.changes_table,
+            report.target,
+        ),
+        load::ChangelogTarget::Table => format!(
+            "  integrity ✓ {} → merged {} row(s) into {}{cleaned}",
+            integrity.chain_prefix(),
+            report.rows_appended,
             report.target,
         ),
         load::ChangelogTarget::Base => format!(
@@ -1959,6 +1971,10 @@ fn load_one_cdc(
     if plan.layout.compacts() {
         return load_one_cdc_base(job, pk, allow_source_drift);
     }
+    if job.loader.merges().is_some() {
+        let order = load::cdc::CompactOrder::Cdc(engine);
+        return load::merge::load_by_merge(job, pk, &order, allow_source_drift);
+    }
     execute_load(
         job,
         |inputs| {
@@ -2074,6 +2090,12 @@ impl IncrementalReport {
                     "{} rows appended to {} | current-state view {}{}",
                     r.rows_appended,
                     r.changes_table,
+                    r.target,
+                    cleaned_suffix(r.source_cleaned)
+                ),
+                load::ChangelogTarget::Table => format!(
+                    "{} rows merged into {}{}",
+                    r.rows_appended,
                     r.target,
                     cleaned_suffix(r.source_cleaned)
                 ),
@@ -2354,6 +2376,11 @@ fn load_one_incremental(
         overwritten_delta_warning(plan.continued_key, &loads, fqtn, &plan.export_name, config)
     {
         log::warn!(target: "rivet::load::orchestrate", "{warning}");
+    }
+    if job.loader.merges().is_some() {
+        let order = load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(&cursor, &plan.specs));
+        let merged = load::merge::load_by_merge(job, pk, &order, allow_source_drift)?;
+        return Ok(merged.map(IncrementalReport::Changelog));
     }
     load_incremental_job(job, pk, &cursor, allow_source_drift, rebuild_changelog)
 }

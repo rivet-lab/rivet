@@ -10,6 +10,7 @@ pub(crate) mod metrics;
 pub(crate) mod open_columns_check;
 pub(crate) mod plan_warnings;
 pub(crate) mod progress;
+pub(crate) mod refused;
 pub(crate) mod settle;
 pub(crate) mod snapshot_legs;
 pub(crate) mod status;
@@ -54,7 +55,7 @@ pub(super) fn run_export_job(
     if let Some(sessions) = opts.sessions {
         sessions.wait_no_more(1);
     }
-    if let Err(e) = load_spec::declared_overrides(config, export).and_then(|overrides| {
+    let recorded = load_spec::declared_overrides(config, export).and_then(|overrides| {
         load_spec::refuse_recorded_microseconds(
             opts.engines,
             config,
@@ -64,13 +65,24 @@ pub(super) fn run_export_job(
             opts.params,
             &overrides,
         )
-    }) {
-        let summary = synthetic_failed_summary(&export.name, &e);
-        crate::notify::maybe_send(config.notifications.as_ref(), &summary);
-        return (Err(e), summary);
-    }
-    let (result, summary) =
-        run_export_job_inner(config_path, config, export, state, config_dir, opts);
+    });
+    let (result, mut summary) = match recorded {
+        Ok(()) => run_export_job_inner(config_path, config, export, state, config_dir, opts),
+        Err(e) => {
+            let summary = synthetic_failed_summary(&export.name, &e);
+            (Err(e), summary)
+        }
+    };
+    refused::close(
+        Some(state),
+        refused::Ends {
+            source: &config.source,
+            destination: &export.destination,
+            notifications: config.notifications.as_ref(),
+        },
+        &result,
+        &mut summary,
+    );
     let delivered = seeded!(
         "unmarked-delivery-keeps-the-old-load-spec",
         result.is_ok(),
@@ -321,33 +333,40 @@ pub(crate) fn run_export_job_with_chunk_source(
     config: Option<&Config>,
     apply_context: Option<crate::pipeline::summary::ApplyContext>,
 ) -> (Result<()>, RunSummary) {
-    if let Some(err) = log_plan_diagnostics(&plan.export_name, &validate_plan(plan)) {
-        let summary = synthetic_failed_summary(&plan.export_name, &err);
-        return (Err(err), summary);
-    }
-
-    log::info!(
-        "apply: starting export '{}' (tuning: {})",
-        plan.export_name,
-        plan.tuning
-    );
-
-    execute_resolved_plan(
-        plan,
-        state,
-        TailPolicy {
-            kind: "apply",
-            family: &plan.export_name,
-            config_path,
-            config,
-            runner_config_path: "",
-            chunk_source,
-            apply_context,
-            record_load_spec: config.is_some_and(|c| c.load.is_some()),
-            run: RunTail::default(),
-        },
-        MetaConn::open(&RunSessions::of_run(engines, 0), &plan.source),
-    )
+    let (result, mut summary) = match log_plan_diagnostics(&plan.export_name, &validate_plan(plan))
+    {
+        Some(err) => {
+            let summary = synthetic_failed_summary(&plan.export_name, &err);
+            (Err(err), summary)
+        }
+        None => {
+            log::info!(
+                "apply: starting export '{}' (tuning: {})",
+                plan.export_name,
+                plan.tuning
+            );
+            let tail = TailPolicy {
+                kind: "apply",
+                family: &plan.export_name,
+                config_path,
+                config,
+                runner_config_path: "",
+                chunk_source,
+                apply_context,
+                record_load_spec: config.is_some_and(|c| c.load.is_some()),
+                run: RunTail::default(),
+            };
+            let sessions = RunSessions::of_run(engines, 0);
+            execute_resolved_plan(plan, state, tail, MetaConn::open(&sessions, &plan.source))
+        }
+    };
+    let ends = refused::Ends {
+        source: &plan.source,
+        destination: &plan.destination,
+        notifications: None,
+    };
+    refused::close(Some(state), ends, &result, &mut summary);
+    (result, summary)
 }
 
 #[cfg(test)]
@@ -363,16 +382,16 @@ mod tests {
     use crate::pipeline::job::gates::resolve_final_result;
     use crate::pipeline::job::progress::{cursor_may_advance, keyset_anchor_survives};
     use crate::pipeline::job::snapshot_legs::baseline_landed;
-    use crate::pipeline::job::status::report_an_unmarked_delivery_failed;
+    use crate::pipeline::job::status::report_a_stopped_delivery_failed;
     use crate::pipeline::job::test_support::{not_delivered, outcome};
     use crate::pipeline::job::{run_export_job, run_export_job_inner};
     use crate::pipeline::manifest_writer::Delivery;
     use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
     use crate::state::StateStore;
 
-    /// The recorded-unit guard fails the run before it opens a ledger or a metrics row.
+    /// The recorded-unit guard fails the run before its ledger row, and leaves one metrics row that says the run never began.
     #[test]
-    fn a_recorded_unit_stops_the_run_before_anything_is_recorded() {
+    fn a_recorded_unit_stops_the_run_and_its_refusal_is_recorded() {
         let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("a.yaml").display().to_string();
@@ -396,13 +415,14 @@ mod tests {
             (summary.export_name.as_str(), summary.status.as_str()),
             ("orders", "failed")
         );
-        assert!(
-            state
-                .metrics()
-                .get_metrics(Some(crate::state::RunScope::new("orders", "pg://a/db")), 1)
-                .unwrap()
-                .is_empty()
-        );
+        let at = crate::state::RunScope::new("orders", "pg://a/db");
+        let rows = state.metrics().get_metrics(Some(at), 5).unwrap();
+        let said: Vec<_> = rows
+            .iter()
+            .map(|m| (m.status.as_str(), m.mode.as_deref(), &m.error_message))
+            .collect();
+        assert_eq!(said, [("failed", Some(""), &summary.error_message)]);
+        assert_eq!(state.runs().newest_run(at).unwrap(), None);
     }
 
     /// A stream whose source cannot be opened fails its run under its own name.
@@ -456,13 +476,21 @@ mod tests {
             &outcome(false, &marker_missing()),
             false
         ));
-        report_an_unmarked_delivery_failed(&mut summary, false);
+        report_a_stopped_delivery_failed(&mut summary, &Ok(()));
         assert_eq!(summary.status, "success");
-        report_an_unmarked_delivery_failed(&mut summary, true);
+        report_a_stopped_delivery_failed(&mut summary, &marker_missing().stop());
         assert_eq!(
             (summary.status.as_str(), summary.failed_after_delivery),
             ("failed", Some(FailedAfterDelivery::Marker))
         );
+        let mut gated = RunSummary::stub_for_testing("r", "orders");
+        gated.status = "success".into();
+        report_a_stopped_delivery_failed(&mut gated, &Err(test_anyhow!("a gate")));
+        assert_eq!(
+            (gated.status.as_str(), gated.failed_after_delivery),
+            ("failed", Some(FailedAfterDelivery::Gate))
+        );
+        assert_eq!(gated.error_message.as_deref(), Some("a gate"));
         let pass = || [Ok(()), Ok(()), Ok(())];
         let unmarked = resolve_final_result(false, Ok(()), &marker_missing(), pass());
         assert!(baseline_landed(&unmarked) && baseline_landed(&Ok(())));

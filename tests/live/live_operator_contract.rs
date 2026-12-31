@@ -1900,6 +1900,13 @@ fn pg_cdc_missing_table_leaves_no_slot(baseline: bool) {
 
 // (d) the exit-code contract
 
+/// The runs of `rig` the state records as failed before they began.
+fn refusals_recorded(rig: &Rig) -> i64 {
+    rig.state_count(
+        "SELECT COUNT(*) FROM export_metrics WHERE export_name = '{export}' AND status = 'failed' AND mode = ''",
+    )
+}
+
 /// A second run of a `mode: cdc` export while the first holds its stream open (paused at `cdc_after_open`) is refused as `RIVET_STATE_RUN_IN_PROGRESS` with the retryable exit 2, the first delivers, and the same command run again delivers.
 fn second_cdc_run_beside_a_live_one(mut s: CdcScenario) {
     s.rig.run_ok();
@@ -1926,6 +1933,7 @@ fn second_cdc_run_beside_a_live_one(mut s: CdcScenario) {
         String::from_utf8_lossy(&first.stderr)
     );
     assert_refused(&second, Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 2));
+    assert_eq!(refusals_recorded(&s.rig), 1, "the refused run is recorded");
     s.rig.run_ok();
 }
 
@@ -2013,6 +2021,7 @@ fn second_run_beside(rig: Rig, n: usize) {
         "the live run delivers every row beside the refused one"
     );
     assert_refused(&second, Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 2));
+    assert_eq!(refusals_recorded(&rig), 1, "the refused run is recorded");
     rig.run_ok();
 }
 
@@ -2683,12 +2692,15 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
     remedies.push(deletes_only_the_checkpoint(Then::Refuses(
         Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5),
     )));
-    s.rig.refuses_twice_and_walks_out(
-        &["run"],
-        &[],
-        Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5),
-        remedies,
+    let shared = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
+    assert_refused(&s.rig.run(), shared);
+    assert_eq!(
+        refusals_recorded(&s.rig),
+        1,
+        "the refused stream is recorded"
     );
+    s.rig
+        .refuses_twice_and_walks_out(&["run"], &[], shared, remedies);
 }
 
 /// `rivet cdc` over the checkpoint a `mode: cdc` export owns is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change, the checkpoint untouched, the file present or gone; the export then delivers every change.
@@ -3263,7 +3275,7 @@ fn on_a_replica_set_of_its_own(rig: Rig) -> Rig {
 }
 
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
-fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
+pub(crate) fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
     let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| r.cdc("initial: snapshot"));
     s.insert(1);
@@ -3806,6 +3818,83 @@ fn a_missing_success_marker_is_a_delivery(kind: SourceType) {
         ([true, true], 1, Some(0), (1..=ROWS).collect(), true),
         "([delivery, empty run] coded, load specs, next exit, delivered keys, _SUCCESS)\n{}",
         text(&next)
+    );
+}
+
+/// What a failed run told whoever watches it: its exit, the last webhook body, whether each asked-for sign says `failed` with `code`, and the webhooks it sent.
+fn told_failed(
+    rig: &Rig,
+    got: &std::sync::mpsc::Receiver<String>,
+    flags: &[&str],
+    code: &str,
+) -> (Option<i32>, usize, bool, i64) {
+    let doc = rig.config_path().with_file_name("told.json");
+    let doc_arg = ["--summary-output", doc.to_str().expect("utf-8")];
+    let out = rig.run_args(&[flags, &doc_arg].concat());
+    assert!(text(&out).contains(code), "fixture: {code}\n{}", text(&out));
+    let first = got.recv_timeout(std::time::Duration::from_secs(2)).ok();
+    let hooks: Vec<String> = first.into_iter().chain(got.try_iter()).collect();
+    let named = hooks
+        .iter()
+        .all(|h| h.contains("status: `failed`") && h.contains(code));
+    let doc = std::fs::read_to_string(&doc).expect("a summary document");
+    let doc: serde_json::Value = serde_json::from_str(&doc).expect("JSON");
+    let failed = doc["failed_count"].as_i64().expect("failed_count");
+    (out.status.code(), hooks.len(), named, failed)
+}
+
+/// Inserts the row of one id.
+type Grow = Box<dyn Fn(i64)>;
+
+/// A rig of the source `kind` that pages by key past its last run, its source's next row, and the drop guard.
+fn a_growing_source(kind: SourceType, tag: &str) -> (Rig, Grow, Box<dyn std::any::Any>) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (table, guard) = id_v_table(engine, tag, ROWS);
+            let rig = KEYSET_INCREMENTAL
+                .iter()
+                .fold(engine.rig(&table).mode("chunked"), |r, l| r.export_line(l));
+            let grow = move |id| insert_ids(engine, &table, id..=id);
+            (rig, Box::new(grow), guard)
+        }
+        LiveSource::Mongo => {
+            let (url, m, guard) = mongo_db(tag, ROWS);
+            let rig = Rig::mongo_batch("t").source_url(&url);
+            let rig = rig.mongo("page_size: 10, resume: true");
+            let grow = move |id| m.append_int_id("t", id, 1);
+            (rig, Box::new(grow), Box::new(guard))
+        }
+    }
+}
+
+/// #1093: a run that exits non-zero says so once in its webhook and its summary document, whether `--validate` failed it, the state kept its resume point, or a finished prefix refused `--resume`; the recorded refusal does not lift itself.
+fn a_run_that_exits_failed_is_told_failed(kind: SourceType) {
+    let (url, got) = crate::property_no_debris_after_stop::webhook_receiver();
+    let hook = format!("notifications:\n  slack:\n    webhook_url: \"{url}\"\n    on: [failure]");
+    let (rig, grow, _held) = a_growing_source(kind, "oc_told");
+    let rig = delivered_run_may_stay(rig.top_line(&hook));
+    rig.run_ok();
+    let out = rig.out_dir();
+    grow(ROWS + 1);
+    let planted = plant_lost_split_part(&out, rig.export_name());
+    let invalid = told_failed(&rig, &got, &["--validate"], "RIVET_VALIDATE_FAILED");
+    std::fs::remove_file(planted).expect("unplant");
+    let state = StateDb::next_to_config(&rig.config_path());
+    state.keep_resume_points();
+    grow(ROWS + 2);
+    let unreleased = told_failed(&rig, &got, &[], "RIVET_STATE_BACKEND_FAILED");
+    state.release_resume_points();
+    let (fresh, _source) = full_source(kind, "oc_toldfull");
+    let rig = fresh().top_line(&hook);
+    rig.run_ok();
+    let refused =
+        [0, 1].map(|_| told_failed(&rig, &got, &["--resume"], "RIVET_DEST_ALREADY_COMPLETE"));
+    let recorded = refusals_recorded(&rig);
+    let told = |exit| (Some(exit), 1, true, 1);
+    assert_eq!(
+        (invalid, unreleased, refused, recorded),
+        (told(3), told(1), [told(5), told(5)], 2),
+        "(exit, webhooks, each names the code, failed_count) of a failed --validate, a kept resume point, a refused --resume twice; the refusals recorded"
     );
 }
 
@@ -5528,13 +5617,6 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
             doctor_agrees_where_the_stream_is_refused(Rig::mongo_cdc("t").source_url(&url));
         }
     }
-}
-
-#[test]
-#[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
-fn mongo_cdc_log_gone_before_the_first_changes_run_is_refused() {
-    needs::<()>();
-    mongo_oplog_rolled_past_the_checkpoint(false);
 }
 
 #[test]
@@ -7469,7 +7551,7 @@ fn resume_refuses_a_foreign_export(owner: Rig, intruder: Rig) {
 
 const NO_CHECKPOINT: Refused<'_> = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 1);
 
-/// `--resume` of a range-chunked export with `chunk_checkpoint: true` and no run in progress is refused and names the plain run, which then delivers every row.
+/// `--resume` of a range-chunked export with `chunk_checkpoint: true` and no run in progress is refused and names the plain run, which then delivers every row; after it the export is already complete.
 fn resume_with_nothing_in_progress_is_refused(kind: SourceType) {
     let engine = sql(kind);
     let (table, _guard) = range_table(engine, "oc_vnorun", ROWS);
@@ -7489,6 +7571,7 @@ fn resume_with_nothing_in_progress_is_refused(kind: SourceType) {
         "{said}"
     );
     rig.run_ok();
+    assert_refused(&rig.run_args(&["--resume"]), ALREADY_COMPLETE);
 }
 
 /// R1 (owner decision 1): `--resume` of a keyset export that keeps no checkpoint is refused under `run` and `apply`, before and after a finished run.
@@ -8970,6 +9053,42 @@ fn a_missing_success_marker_is_a_delivery_oracle() {
 fn a_missing_success_marker_is_a_delivery_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_missing_success_marker_is_a_delivery(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_exits_failed_is_told_failed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_that_exits_failed_is_told_failed(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_exits_failed_is_told_failed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_that_exits_failed_is_told_failed(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_exits_failed_is_told_failed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_that_exits_failed_is_told_failed(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_exits_failed_is_told_failed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_that_exits_failed_is_told_failed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_exits_failed_is_told_failed_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_that_exits_failed_is_told_failed(SourceType::Mongo)
 }
 
 #[test]

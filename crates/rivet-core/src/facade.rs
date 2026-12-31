@@ -16,7 +16,7 @@ pub mod change_order {
 pub mod durable {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::durable::steps_of;
-    pub use crate::durable::{create_dir_all, publish};
+    pub use crate::durable::{create_dir_all, publish, publish_new};
 }
 pub mod engine {
     pub use crate::engine::SourceType;
@@ -195,8 +195,8 @@ pub mod sql {
     pub mod dialect {
         pub use crate::sql::dialect::{
             NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
-            date_format, date_literal, default_batch_rows, orders_uuid_as_text, quote_for_source,
-            sampler_estimate_sql, spelled_dialect, timestamp_literal,
+            date_format, date_literal, default_batch_rows, quote_for_source, sampler_estimate_sql,
+            spelled_dialect, timestamp_literal, uuid_byte_order,
         };
     }
 }
@@ -291,8 +291,8 @@ pub mod types {
     pub mod target {
         pub use crate::types::target::{
             BIGQUERY_TEMPORAL_RANGES, BqType, CLICKHOUSE_TEMPORAL_RANGES,
-            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, FileColumn, SfType, TargetColumnSpec,
-            TargetInput, TargetStatus, TargetType, TemporalKind, ValueRange,
+            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, FileColumn, IceType, SfType,
+            TargetColumnSpec, TargetInput, TargetStatus, TargetType, TemporalKind, ValueRange,
         };
     }
 }

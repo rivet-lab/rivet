@@ -291,7 +291,7 @@ re-runs the export under `zstd` / `snappy` / `gzip` / `none` and asserts
 value parity across all four codecs;
 [`csv_load.rs`](https://github.com/rivet-lab/rivet/blob/main/tests/type_roundtrip/csv_load.rs) replays the matrix
 through DuckDB `read_csv_auto`;
-[`pg_edge_cases.rs`](https://github.com/rivet-lab/rivet/blob/main/tests/type_roundtrip/pg_edge_cases.rs) covers
+[`edge_cases.rs`](https://github.com/rivet-lab/rivet/blob/main/tests/type_roundtrip/edge_cases.rs) covers
 decimal precision boundaries (38, 39 / Decimal128↔Decimal256), tz timestamps
 pre-epoch and far-future, JSON deep nesting + unicode keys + i64 edges,
 arrays with NULL elements, large single-cell strings.

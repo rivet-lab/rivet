@@ -105,10 +105,13 @@ class Engine:
         """The table name as the engine's SQL spells it."""
         return f"dbo.{TABLE}" if self.name == "mssql" else TABLE
 
+    def dialect(self) -> dict:
+        """The registry's row of the engine this source runs."""
+        return registry.dialect(registry.engine_named(self.name))
+
     def ddl(self) -> str:
         """CREATE TABLE for the soak table in the engine's dialect."""
-        ts, txt = {"pg": ("TIMESTAMP(6)", "VARCHAR(64)"), "mysql": ("DATETIME(6)", "VARCHAR(64)"),
-                   "mssql": ("DATETIME2(6)", "NVARCHAR(64)")}[self.name]
+        ts, txt = self.dialect()["timestamp6"], self.dialect()["varchar64"]
         return (f"CREATE TABLE {self.qualified()} (id BIGINT PRIMARY KEY, version BIGINT NOT NULL, "
                 f"updated_at {ts} NOT NULL, amount DECIMAL(18,2), payload {txt})")
 
@@ -322,15 +325,14 @@ def _port(url: str, port: int) -> str:
 
 _MONGO_C, _MONGO_URL = _src("mongo-rs")
 
-#: The registry. A new engine (e.g. `oracle`, batch first) is one entry here plus its dialect arms above.
-ENGINES: dict[str, Engine] = {
-    "pg": Engine("pg", *_src("postgres-cdc"), "public.soak_load", proxy=("soak_pg_cdc", 15433, "postgres-cdc:5432"),
-                 proxy_url=_port(_src("postgres-cdc")[1], 15433), proxy_owned=True),
-    "mysql": Engine("mysql", *_src("mysql-cdc"), "soak_load", proxy=("mysql_cdc_gremlin", 13307, "mysql-cdc:3306"),
-                    proxy_url=_port(_src("mysql-cdc")[1], 13307)),
-    "mssql": Engine("mssql", *_src("mssql-cdc"), "dbo.soak_load"),
-    "mongo": Engine("mongo", _MONGO_C, _MONGO_URL.replace("/?", "/rivet?"), "soak_load", sql=False, incremental=False),
-}
+#: A new engine (e.g. `oracle`, batch first) is one entry here plus its row under `dialects` in dev/stand/registry.yaml.
+ENGINES: dict[str, Engine] = {}
+ENGINES["pg"] = Engine("pg", *_src("postgres-cdc"), "public.soak_load", proxy=("soak_pg_cdc", 15433, "postgres-cdc:5432"),
+                 proxy_url=_port(_src("postgres-cdc")[1], 15433), proxy_owned=True)
+ENGINES["mysql"] = Engine("mysql", *_src("mysql-cdc"), "soak_load", proxy=("mysql_cdc_gremlin", 13307, "mysql-cdc:3306"),
+                    proxy_url=_port(_src("mysql-cdc")[1], 13307))
+ENGINES["mssql"] = Engine("mssql", *_src("mssql-cdc"), "dbo.soak_load")
+ENGINES["mongo"] = Engine("mongo", _MONGO_C, _MONGO_URL.replace("/?", "/rivet?"), "soak_load", sql=False, incremental=False)
 
 
 # ══ the load writer + ground-truth journal ═════════════════════════════════════
@@ -640,14 +642,7 @@ def parts_rel(eng: Engine, files: list[Path], cdc: bool) -> str:
                 "json_extract_string(document,'$.payload') payload")
     if not cdc:
         return f"(SELECT {cols} FROM {src})"
-    pos = {
-        "pg": "lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',1)),8,'0') || "
-              "lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',2)),8,'0')",
-        "mysql": "lpad(regexp_extract(json_extract_string(__pos,'$.file'),'(\\d+)$',1),12,'0') || "
-                 "lpad(json_extract_string(__pos,'$.pos'),20,'0')",
-        "mssql": "json_extract_string(__pos,'$.lsn')",
-        "mongo": "__pos::VARCHAR",
-    }[eng.name]
+    pos = eng.dialect()["position_key"]
     return f"(SELECT {cols}, __op, ({pos}) poskey, __seq FROM {src})"
 
 
@@ -955,7 +950,7 @@ def trend_checks(cycles: list[Cycle], streams: tuple[str, ...]) -> list[Check]:
 
 def retention_check(eng: Engine, samples: list[dict]) -> Check:
     """PostgreSQL's slot is consume-retention: a lag whose last-quarter MINIMUM exceeds 2x the first-quarter peak (and 64 MiB) is a pinned log."""
-    key = {"pg": "slot_lag_bytes", "mysql": "binlog_bytes", "mssql": "change_table_rows", "mongo": "oplog_window_s"}[eng.name]
+    key = eng.dialect()["retention"]
     vals = [s[key] for s in samples if s.get(key) is not None and s[key] >= 0]
     if eng.name != "pg":
         return Check(f"retention.{key}", "INFO", f"{len(vals)} samples, first {vals[:1]}, last {vals[-1:]}, "

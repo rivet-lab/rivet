@@ -25,16 +25,17 @@ pub(super) fn cdc_outcome_with_legs(
         .collect();
     let failed_leg = legs
         .into_iter()
-        .filter_map(|(res, leg)| res.err().map(|e| (e, leg.run_id)))
-        .min_by_key(|(e, _)| manifest_writer::is_unmarked_stop(e));
+        .filter_map(|(res, leg)| res.err().map(|e| (e, leg.run_id, leg.told)))
+        .min_by_key(|(e, ..)| manifest_writer::is_unmarked_stop(e));
     let (result, mut summary) = match failed_leg {
-        Some((e, run_id)) => {
+        Some((e, run_id, told)) => {
             if seeded!("failed-baseline-stream-runs-anyway", true, false) {
                 crate::error::best_effort("the seeded stream", stream().0);
             }
             let mut failed = synthetic_failed_summary(export_name, &e);
             failed.mode = crate::pipeline::cdc_job::MODE_LABEL.into();
             failed.run_id = run_id;
+            failed.told = told;
             failed.failed_after_delivery =
                 manifest_writer::is_unmarked_stop(&e).then_some(FailedAfterDelivery::Marker);
             (Err(e), failed)

@@ -39,7 +39,7 @@ from .type_matrix import Chunk, Column, Unit
 
 SCENARIO = "no_silent_null_load"
 CLOUD_SCENARIO = "no_silent_null_load_cloud"
-STAND_TARGETS = ("duck", "clickhouse")
+STAND_TARGETS = ("duck", "clickhouse", "iceberg")
 CLOUD_TARGETS = ("bigquery", "snowflake")
 CH_URL = "http://127.0.0.1:8123"
 CH_USER, CH_PASSWORD, CH_PASSWORD_ENV = "rivet", "rivet", "RIVET_TEST_CH_PASSWORD"
@@ -340,6 +340,41 @@ class ClickHouse(Target):
             pass
 
 
+class Iceberg(Target):
+    name = "iceberg"
+    split = True
+
+    def start(self, run: str) -> None:
+        """A local directory that holds each table beside its files."""
+        self.root = Path(tempfile.mkdtemp(prefix=f"pm_nsn_{run}_"))
+
+    def stage(self, prefix: str) -> dict:
+        """The table's own directory, named by the last part of the prefix."""
+        return {"type": "local", "path": str(self.root / prefix.rsplit("/", 1)[-1])}
+
+    def load_block(self) -> dict:
+        """The table made of the exported files."""
+        return {"target": "iceberg", "pk": ["id"]}
+
+    def read(self, table: str, col: str, key: str = "id") -> dict[int, object]:
+        """Read by DuckDB's Iceberg reader."""
+        import duckdb
+
+        with duckdb.connect() as con:
+            con.execute("INSTALL iceberg; LOAD iceberg")
+            try:
+                held = con.execute("FROM iceberg_scan(?)", [str(self.root / table)]).to_arrow_table()
+            except duckdb.Error as e:
+                if "Unrecognized primitive type" in str(e):
+                    raise Unreachable(f"DuckDB {duckdb.__version__} has no reader for this Iceberg type: {str(e).splitlines()[0]}") from e
+                raise
+        return {i: r[col.lower()] for i, r in nsn.read_arrow(held, key)[1].items()}
+
+    def clean(self, tables: list[str], prefixes: list[str]) -> None:
+        """Delete the directory."""
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
 def stage_root() -> str:
     """The bucket prefix every staged object of this property lives under."""
     from ..pytools.registry import bq_tmp
@@ -435,7 +470,7 @@ class Snowflake(Target):
             gcp.gcs_delete_prefix(self.e["RIVET_TEST_GCS_BUCKET"], f"{stage_root()}/{p}/")
 
 
-TARGETS = {"clickhouse": ClickHouse, "bigquery": BigQuery, "snowflake": Snowflake}
+TARGETS = {"clickhouse": ClickHouse, "iceberg": Iceberg, "bigquery": BigQuery, "snowflake": Snowflake}
 
 
 class Matrix:
@@ -828,7 +863,7 @@ def record_lane(led: Ledger, scenario: str, targets: tuple[str, ...], what: str,
 
 
 def verify_no_silent_null_load(led: Ledger) -> None:
-    """Every ledger edge value of every engine, extracted to Parquet and loaded into ClickHouse, read back by a second client."""
+    """Every ledger edge value of every engine, extracted to Parquet and loaded into ClickHouse and as Iceberg tables, read back by a second client."""
     load_targets()
     record_lane(led, SCENARIO, STAND_TARGETS, "ledger cells read back")
 
@@ -1178,7 +1213,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="no_silent_null_load")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--engines", default="postgres,mysql,mssql,oracle,mongo")
-    ap.add_argument("--targets", default="duck,clickhouse")
+    ap.add_argument("--targets", default=",".join(STAND_TARGETS))
     ap.add_argument("--url", action="append", default=[], help="engine=URL to run an engine on another server")
     ap.add_argument("--only", default="", help="only the columns whose native type contains this text")
     ap.add_argument("--work", default=str(Path(tempfile.gettempdir()) / "no_silent_null_load"))

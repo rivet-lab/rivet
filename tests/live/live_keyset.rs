@@ -1935,7 +1935,7 @@ fn array_columns_reach_the_value_checksum() {
 /// operator to run, never once run by the suite.
 ///
 /// Its only reference anywhere in the tree is inside an assertion STRING
-/// (`live_mysql_reconcile_repair.rs`: the report must point at "rivet validate
+/// (`live_reconcile_repair.rs`: the report must point at "rivet validate
 /// --depth full"). That report says, correctly, that reconcile compares the
 /// source to a number rivet RECORDED and that this is the check which re-reads
 /// the files — so the remediation the product hands out led to a code path no

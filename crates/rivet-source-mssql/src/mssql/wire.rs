@@ -1,5 +1,6 @@
 //! The TCP stream under the SQL Server client, which remembers that the server closed it: the driver reports a login cut inside the TLS handshake as text alone.
 
+use crate::source::silence::Watched;
 use std::io::Result;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use tokio::net::TcpStream;
 
 /// A connection whose lost socket is seen by whoever holds its [`Lost`].
 pub(crate) struct Wire {
-    tcp: TcpStream,
+    tcp: Watched<TcpStream>,
     lost: Lost,
 }
 
@@ -27,7 +28,7 @@ impl Lost {
 
 impl Wire {
     /// `tcp` and the witness of its loss.
-    pub(crate) fn watch(tcp: TcpStream) -> (Self, Lost) {
+    pub(crate) fn watch(tcp: Watched<TcpStream>) -> (Self, Lost) {
         let lost = Lost::default();
         let seen = lost.clone();
         (Self { tcp, lost }, seen)
@@ -70,6 +71,7 @@ impl AsyncWrite for Wire {
 #[cfg(test)]
 mod tests {
     use crate::error::classify_exit;
+    use crate::source::silence::Watched;
 
     /// The exit of a login to a server that answers each message of a connection with the next of `answers`, then keeps it open or closes it.
     fn login_exit(answers: &'static [&[u8]], closes: bool) -> i32 {
@@ -125,7 +127,7 @@ mod tests {
             .expect("a runtime");
         runtime.block_on(async {
             let tcp = tokio::net::TcpStream::connect(at).await.expect("connected");
-            let (mut wire, lost) = crate::mssql::wire::Wire::watch(tcp);
+            let (mut wire, lost) = crate::mssql::wire::Wire::watch(Watched::tcp(tcp, None));
             assert_eq!(wire.read(&mut []).await.expect("an empty read"), 0);
             assert!(!lost.seen(), "a full buffer");
             wire.shutdown().await.expect("a shutdown");
