@@ -2065,6 +2065,16 @@ pub(crate) mod codes {
             "RIVET_STATE_COPY_TARGET_NOT_EMPTY",
             "copy into a PostgreSQL database (or schema) that holds no rivet state",
         );
+        /// `rivet state copy` found a live run or load on the SQLite state it reads.
+        pub const STATE_COPY_BESIDE_LIVE_RUN: Code = busy(
+            "RIVET_STATE_COPY_BESIDE_LIVE_RUN",
+            "wait for the run or load the message names, or stop it, then copy again; nothing was copied",
+        );
+        /// The SQLite state was copied to a PostgreSQL state, and a command would go on from the old file.
+        pub const STATE_COPIED_AWAY: Code = refusal(
+            "RIVET_STATE_COPIED_AWAY",
+            "set RIVET_STATE_URL to the PostgreSQL state the message names; to go back to the file, delete the mark the message names",
+        );
         /// A table copied by `rivet state copy` holds another row count than its source.
         pub const STATE_COPY_COUNT_MISMATCH: Code = integrity(
             "RIVET_STATE_COPY_COUNT_MISMATCH",

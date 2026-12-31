@@ -35,7 +35,13 @@ checkpoints, the CDC snapshot records, the load journal and load specs, metrics 
 
 - A state of an older release is brought to this release's schema on an in-memory copy; the file
   itself is only read, and keeps its schema version. It is the way back: unset `RIVET_STATE_URL`
-  to use it again (it does not see what the runs did after the copy).
+  and delete the mark below to use it again (it does not see what the runs did after the copy).
+- The copy leaves a mark beside the file, `.rivet_state.db.copied`, that names the PostgreSQL state.
+  While it is there, a command that would use the file (a job that was not given `RIVET_STATE_URL`)
+  is refused, `RIVET_STATE_COPIED_AWAY` (exit 5), before it reads or writes anything. A copy that
+  failed takes its mark back; one that was killed leaves it, and is run again.
+- A run or load that is live on the SQLite state refuses the copy, `RIVET_STATE_COPY_BESIDE_LIVE_RUN`
+  (exit 2): what it records after the copy would stay in the file.
 - The copy is one transaction. Each table's row count is compared with the source before the
   commit (`RIVET_STATE_COPY_COUNT_MISMATCH`, exit 3, commits nothing).
 - The target must hold no rivet state: a database, or a schema reached through `search_path`

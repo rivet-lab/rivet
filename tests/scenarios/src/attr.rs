@@ -8327,6 +8327,22 @@ define_scenarios! {
         ],
         body: Body::External(External { file: "tests/live/live_init_delta.rs", test: "a_state_copy_into_a_state_with_rows_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateCopyBesideLiveRun => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copy_beside_live_run",
+        what: "RIVET_STATE_COPY_BESIDE_LIVE_RUN: `rivet state copy` beside a live checkpointed run on the SQLite state it reads is refused as busy, into another target too, and leaves no mark; once the run has ended the copy passes, the file is refused and the copy takes the next run",
+        codes: &[codes::STATE_COPY_BESIDE_LIVE_RUN],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_state_copy_beside_a_live_run_is_refused_and_walked_out", stem: "a_state_copy_beside_a_live_run_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCopiedAway => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copied_away",
+        what: "RIVET_STATE_COPIED_AWAY: after `rivet state copy` a command without RIVET_STATE_URL, or with one that names the old file, is refused; the PostgreSQL state delivers, and so does the file once its mark is deleted; a copy that failed leaves the file in use",
+        codes: &[codes::STATE_COPIED_AWAY],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_run_on_a_copied_state_is_refused_and_walked_out", stem: "a_run_on_a_copied_state_is_refused_and_walked_out" }),
+    };
     SabotageRefusalSourceSessionTimeZoneNotApplied => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
