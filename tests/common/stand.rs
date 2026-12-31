@@ -193,17 +193,6 @@ pub enum Coverage {
     Absent(&'static str),
 }
 
-/// The stand's answer for a source engine; a new variant fails to compile until it is answered.
-pub fn engine_coverage(engine: SourceType) -> Coverage {
-    match engine {
-        SourceType::Postgres
-        | SourceType::Mysql
-        | SourceType::Mssql
-        | SourceType::Oracle
-        | SourceType::Mongo => Coverage::Stand,
-    }
-}
-
 /// The stand's answer for a destination type; a new variant fails to compile until it is answered.
 pub fn destination_coverage(destination: DestinationType) -> Coverage {
     match destination {

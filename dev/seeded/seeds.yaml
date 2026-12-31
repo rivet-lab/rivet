@@ -12211,7 +12211,7 @@ seeds:
     cells:
     - scenario: resilience_batch_crash
       boundary: after_source_read
-      engines: [postgres, mysql, mssql, oracle]
+      engines: all
     - scenario: resilience_batch_crash
       boundary: after_file_write
       engines: all

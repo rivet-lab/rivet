@@ -60,6 +60,8 @@ CELL_MACRO = re.compile(r"^\s*macro_rules!\s+(\w*(?:cells?|axis))\b", re.M)
 TEST_ATTRS = ("test", "rstest", "test_case")
 SHORT_STRING = 48
 CRATE_PREFIX = re.compile(r"^\^?crates/[\w-]+/")
+CODE_LOCATION = re.compile(r"\.rs::")
+REFEREE = re.compile(r"(?i:duckdb|no|warehouse|soak|release|rig)_?[oO]racle")
 MIN_ENGINES = 3
 MIN_BODY_LINES = 8
 SIMILARITY = fractions.Fraction(4, 5)
@@ -258,12 +260,12 @@ def _yaml_text(raw: str, line: int) -> list[Tok]:
 
 
 def words_of(tok: Tok, table: dict[str, str]) -> set[str]:
-    """The engines a word or short plain string names, by its camel and snake pieces; a path under `crates/<crate>/` is measured without that prefix."""
-    if tok.kind == "str" and (len(CRATE_PREFIX.sub("", tok.text)) > SHORT_STRING or " " in tok.text):
+    """The engines a word or short plain string names, by its camel and snake pieces; a path under `crates/<crate>/` is measured without that prefix, and a code location (`file.rs::fn`) names a place, not an engine axis; a test oracle (`duckdb_oracle`, `WarehouseOracle`) is not the Oracle engine."""
+    if tok.kind == "str" and (CODE_LOCATION.search(tok.text) or len(CRATE_PREFIX.sub("", tok.text)) > SHORT_STRING or " " in tok.text):
         return set()
     if tok.kind not in ("word", "str"):
         return set()
-    return {table[p] for p in (x.lower() for x in PIECE.findall(tok.text)) if p in table}
+    return {table[p] for p in (x.lower() for x in PIECE.findall(REFEREE.sub("", tok.text))) if p in table}
 
 
 class Frame:
@@ -702,6 +704,8 @@ def self_test() -> None:
     assert engine_lists('# ["postgres", "mysql", "mssql"]\nx = 1  # postgres mysql mssql\n', "py", table) == []
     yaml_text = "engines: [postgres, mysql, mssql]\n# [postgres, mysql, mssql]\nby: {postgres: 1, mysql: 2, mssql: 3}\n"
     assert engine_lists(yaml_text, "yaml", table) == [1], engine_lists(yaml_text, "yaml", table)
+    assert engine_lists('const L: &[&str] = &["mssql/a.rs::f", "mysql/b.rs::g", "oracle/c.rs::h"];\nconst F: &[&str] = &["mssql/a.rs", "mysql/b.rs", "oracle/c.rs"];\n', "rust", table) == [2], "a ledger of code locations is no engine list, a list of per-engine files is one"
+    assert engine_lists("f(rig.duckdb_oracle(), Postgres, Mysql);\ng(Oracle, Postgres, Mysql);\n", "rust", table) == [2], "a test oracle is not the Oracle engine"
     for text, want in (
         ("a: the run's own work\nb: [postgres, mysql, mssql]\n", [2]),
         ("a: the run's own work\nb: [postgres, mysql, mssql]\nc: the run's end\n", [2]),

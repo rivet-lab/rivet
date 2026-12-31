@@ -47,7 +47,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 646 -> 645 (2026-12-26): the CDC sweep script is deleted; the cdc-axis cells run in the live suite.
 // 643 -> 642 (2026-12-26): the engine matrix reads S3 parts through DuckDB, no `mc` client.
 // 642 -> 640 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
-const PORT_LITERAL_PIN: usize = 640; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 640 -> 628 (2026-12-31): ADR-0043 H9, the dev tools read each engine's service, URL, container and table statement from dev/stand/registry.yaml.
+const PORT_LITERAL_PIN: usize = 628; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -59,7 +60,8 @@ const PORT_LITERAL_PIN: usize = 640; // ratchet-pin: stand-port-literals (review
 // 226 -> 215 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 215.
 // 210 -> 209 (2026-12-25): as above.
 // 207 -> 199 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
-const CONTAINER_LITERAL_PIN: usize = 199; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 199 -> 196 (2026-12-31): ADR-0043 H9, the dev tools read each engine's service, URL, container and table statement from dev/stand/registry.yaml.
+const CONTAINER_LITERAL_PIN: usize = 196; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
@@ -68,7 +70,8 @@ const CONTAINER_LITERAL_PIN: usize = 199; // ratchet-pin: stand-container-litera
 // 423 -> 422 (2026-12-26): the CDC sweep script is deleted, as above.
 // 420 -> 419 (2026-12-26): the `mc` client is gone, as above.
 // 419 -> 417 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
-const DSN_LITERAL_PIN: usize = 417; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 417 -> 409 (2026-12-31): ADR-0043 H9, the dev tools read each engine's service, URL, container and table statement from dev/stand/registry.yaml.
+const DSN_LITERAL_PIN: usize = 409; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
