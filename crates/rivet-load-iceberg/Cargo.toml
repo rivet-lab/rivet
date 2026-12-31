@@ -1,0 +1,30 @@
+[package]
+name = "rivet-cli-load-iceberg"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/rivet-lab/rivet"
+description = "Rivet's Iceberg load target: the table metadata written over the exported Parquet files. Internal to rivet-cli, no stable API (ADR-0044)."
+
+[lib]
+name = "rivet_load_iceberg"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+apache-avro = "0.23"
+arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
+rivet-core = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+rivet-core = { workspace = true, features = ["testkit"] }
+
+[features]
+seeded = ["rivet-core/seeded"]
+testkit = ["rivet-core/testkit"]
+
+[lints]
+workspace = true

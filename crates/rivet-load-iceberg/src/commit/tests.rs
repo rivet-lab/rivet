@@ -1,0 +1,213 @@
+//! Commits read back through their own Avro and JSON files.
+
+use std::sync::Arc;
+
+use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
+
+use super::{Commit, DataFile, How, Previous, Stamp, commit};
+use crate::avro::{read_manifest, read_manifest_list};
+use crate::error::{Result, codes, registered_code};
+use crate::metadata::TableMetadata;
+
+const AT: &str = "file:///t";
+
+/// An Arrow schema of `columns`.
+fn files_of(columns: &[(&str, DataType)]) -> ArrowSchema {
+    let fields: Vec<Field> = columns
+        .iter()
+        .map(|(name, ty)| Field::new(*name, ty.clone(), true))
+        .collect();
+    ArrowSchema::new(fields)
+}
+
+/// One data file of `rows` rows.
+fn file(name: &str, rows: i64) -> DataFile {
+    DataFile {
+        path: format!("{AT}/{name}.parquet"),
+        rows,
+        bytes: 10,
+    }
+}
+
+/// Commit `files` on top of `on`, as snapshot `n`.
+fn put(
+    on: Option<&Commit>,
+    how: How,
+    schema: &ArrowSchema,
+    files: &[DataFile],
+    n: i64,
+) -> Result<Commit> {
+    let uuid = format!("u{n}");
+    let stamp = Stamp {
+        now_ms: n,
+        snapshot_id: n,
+        uuid: &uuid,
+    };
+    let previous = on.map(|c| Previous {
+        version: c.version,
+        metadata: &c.table,
+        manifest_list: c.before.last().map(|(_, body)| body.as_slice()),
+    });
+    commit(AT, previous, how, schema, files, &stamp)
+}
+
+/// The added row counts of the manifests the current snapshot lists.
+fn listed_rows(c: &Commit) -> Vec<i64> {
+    let (_, list) = c.before.last().unwrap();
+    let manifests = read_manifest_list(list).unwrap();
+    manifests.iter().map(|m| m.added_rows_count).collect()
+}
+
+/// `(name, id, type)` of the current schema, the type as JSON.
+fn columns(c: &Commit) -> Vec<(String, i32, String)> {
+    let schema = c.table.current_schema().unwrap();
+    let spell = |ty| serde_json::to_string(ty).unwrap();
+    schema
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), f.id, spell(&f.ty)))
+        .collect()
+}
+
+/// The code `result` failed with.
+fn code_of<T>(result: Result<T>) -> &'static str {
+    registered_code(&result.err().unwrap()).unwrap().id
+}
+
+/// An append keeps the rows of the snapshot before it, a replace drops them, and an empty replace leaves none.
+#[test]
+fn an_append_keeps_the_held_rows_and_a_replace_drops_them() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let first = put(None, How::Replace, &schema, &[file("a", 2)], 1).unwrap();
+    let second = put(Some(&first), How::Append, &schema, &[file("b", 3)], 2).unwrap();
+    let third = put(Some(&second), How::Replace, &schema, &[file("c", 5)], 3).unwrap();
+    let empty = put(Some(&third), How::Replace, &schema, &[], 4).unwrap();
+    let read = [&first, &second, &third, &empty].map(listed_rows);
+    assert_eq!(read, [vec![2], vec![3, 2], vec![5], vec![]]);
+    let operation = |c: &Commit| c.table.current_snapshot().unwrap().summary["operation"].clone();
+    assert_eq!(
+        [&first, &second, &third].map(operation),
+        ["append", "append", "overwrite"]
+    );
+    assert_eq!(empty.metadata.0, "metadata/v4.metadata.json");
+    assert_eq!(empty.table.snapshots.len(), 4);
+    assert_eq!(empty.table.last_sequence_number, 4);
+}
+
+/// The manifest names each file with its rows and size, and leaves the sequence number to the list.
+#[test]
+fn the_manifest_names_the_files() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let c = put(None, How::Append, &schema, &[file("a", 2), file("b", 0)], 7).unwrap();
+    let entries = read_manifest(&c.before[0].1).unwrap();
+    let read: Vec<_> = entries
+        .iter()
+        .map(|e| (e.data_file.file_path.as_str(), e.data_file.record_count))
+        .collect();
+    assert_eq!(
+        read,
+        [("file:///t/a.parquet", 2), ("file:///t/b.parquet", 0)]
+    );
+    assert!(entries.iter().all(|e| e.sequence_number.is_none()));
+    let listed = &read_manifest_list(&c.before[1].1).unwrap()[0];
+    assert_eq!(listed.manifest_path, format!("{AT}/{}", c.before[0].0));
+    assert_eq!(
+        usize::try_from(listed.manifest_length).unwrap(),
+        c.before[0].1.len()
+    );
+}
+
+/// A column keeps its id for life, a dropped name's id is not given out again, and an append keeps the columns new files lack.
+#[test]
+fn a_column_keeps_its_id() {
+    let item = Arc::new(Field::new("item", DataType::Int32, true));
+    let first = files_of(&[("a", DataType::Int32), ("l", DataType::List(item))]);
+    let second = files_of(&[("b", DataType::Utf8), ("a", DataType::Int64)]);
+    let c1 = put(None, How::Append, &first, &[file("1", 1)], 1).unwrap();
+    let list = r#"{"type":"list","element-id":3,"element-required":false,"element":"int"}"#;
+    let row = |name: &str, id: i32, ty: &str| (name.to_string(), id, ty.to_string());
+    assert_eq!(columns(&c1), [row("a", 1, "\"int\""), row("l", 2, list)]);
+    let c2 = put(Some(&c1), How::Append, &second, &[file("2", 1)], 2).unwrap();
+    let both = [
+        row("b", 4, "\"string\""),
+        row("a", 1, "\"long\""),
+        row("l", 2, list),
+    ];
+    assert_eq!(columns(&c2), both);
+    let c3 = put(Some(&c2), How::Replace, &second, &[file("3", 1)], 3).unwrap();
+    assert_eq!(columns(&c3), both[..2]);
+    assert_eq!(c3.table.last_column_id, 4);
+    assert_eq!(c3.table.schemas.len(), 3);
+    let mapping = &c1.table.properties["schema.name-mapping.default"];
+    assert_eq!(
+        mapping,
+        r#"[{"field-id":1,"names":["a"]},{"field-id":2,"names":["l"],"fields":[{"field-id":3,"names":["element","item"]}]}]"#
+    );
+}
+
+/// An append that would make a column unreadable is refused; a replace takes the new type.
+#[test]
+fn a_type_iceberg_cannot_promote_is_refused_on_append_only() {
+    let decimal = |p, s| files_of(&[("n", DataType::Decimal128(p, s))]);
+    let c1 = put(None, How::Append, &decimal(10, 2), &[file("1", 1)], 1).unwrap();
+    let wider = put(Some(&c1), How::Append, &decimal(12, 2), &[file("2", 1)], 2).unwrap();
+    assert_eq!(columns(&wider)[0].2, "\"decimal(12, 2)\"");
+    let back = put(
+        Some(&wider),
+        How::Append,
+        &decimal(10, 2),
+        &[file("3", 1)],
+        3,
+    )
+    .unwrap();
+    assert_eq!(columns(&back)[0].2, "\"decimal(12, 2)\"");
+    let scale = put(Some(&c1), How::Append, &decimal(10, 3), &[file("2", 1)], 2);
+    assert_eq!(code_of(scale), codes::LOAD_COLUMN_TYPE_UNSUPPORTED.id);
+    put(Some(&c1), How::Replace, &decimal(10, 3), &[file("2", 1)], 2).unwrap();
+}
+
+/// A type with no Iceberg v2 form is refused by name, before anything is written.
+#[test]
+fn a_type_without_an_iceberg_form_is_refused() {
+    let nanos = DataType::Timestamp(TimeUnit::Nanosecond, None);
+    for ty in [DataType::UInt64, DataType::UInt32, nanos] {
+        let refused = put(None, How::Append, &files_of(&[("c", ty)]), &[], 1);
+        assert_eq!(code_of(refused), codes::LOAD_COLUMN_TYPE_UNSUPPORTED.id);
+    }
+}
+
+/// An append over a table whose manifest list is not at hand is refused, since it would drop the held rows.
+#[test]
+fn an_append_without_the_held_manifest_list_is_refused() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let mut c = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
+    c.before.clear();
+    let refused = put(Some(&c), How::Append, &schema, &[file("b", 1)], 2);
+    assert_eq!(code_of(refused), codes::LOAD_MANIFEST_INCONSISTENT.id);
+}
+
+/// A table of another format version or with partitions is refused.
+#[test]
+fn a_table_rivet_would_misread_is_refused() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let made = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
+    let change: [fn(&mut TableMetadata); 2] = [|t| t.format_version = 3, |t| t.default_spec_id = 1];
+    for change in change {
+        let mut c = made.clone();
+        change(&mut c.table);
+        let refused = put(Some(&c), How::Replace, &schema, &[], 2);
+        assert_eq!(code_of(refused), codes::LOAD_TARGET_OBJECT_CONFLICT.id);
+    }
+}
+
+/// What another writer put into the metadata survives rivet's commit.
+#[test]
+fn a_field_rivet_does_not_know_survives() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let mut c = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
+    let note = serde_json::json!([{"snapshot-id": 1}]);
+    c.table.rest.insert("statistics".into(), note.clone());
+    let next = put(Some(&c), How::Append, &schema, &[file("b", 1)], 2).unwrap();
+    let read: serde_json::Value = serde_json::from_slice(&next.metadata.1).unwrap();
+    assert_eq!(read["statistics"], note);
+}
