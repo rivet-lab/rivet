@@ -30,17 +30,14 @@ fn print_doctor_json(config_path: &str, all_ok: bool, checks: &[DoctorCheck]) {
 fn emit_check(checks: &mut Vec<DoctorCheck>, json: bool, mut check: DoctorCheck) {
     check.detail = check.detail.map(|d| crate::redact::redact_secrets(&d));
     if !json {
+        let name = crate::redact::one_line(&check.name);
         if check.ok {
             match &check.detail {
-                Some(d) => println!("[OK]  {} — {}", check.name, d),
-                None => println!("[OK]  {}", check.name),
+                Some(d) => println!("[OK]  {} — {}", name, d),
+                None => println!("[OK]  {}", name),
             }
         } else {
-            println!(
-                "[FAIL] {}: {}",
-                check.name,
-                check.detail.as_deref().unwrap_or("")
-            );
+            println!("[FAIL] {}: {}", name, check.detail.as_deref().unwrap_or(""));
             if let Some(h) = &check.hint {
                 println!("       Hint: {}", h);
             }

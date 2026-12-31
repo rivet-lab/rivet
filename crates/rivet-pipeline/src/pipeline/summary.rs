@@ -486,7 +486,7 @@ impl RunSummary {
         format!(
             "{} {:<name$}  {:<mode$}  {}",
             icon,
-            self.export_name,
+            crate::redact::one_line(&self.export_name),
             self.mode,
             body,
             name = NAME_COL,
@@ -497,7 +497,7 @@ impl RunSummary {
     /// Build the block as a string.
     fn render(&self) -> String {
         let mut rows: Vec<Row> = Vec::with_capacity(16);
-        rows.push(("run_id", self.run_id.clone()));
+        rows.push(("run_id", crate::redact::one_line(&self.run_id)));
         rows.push(self.status_row());
         rows.push(self.tuning_row());
         rows.push(("rows", fmt_thousands(self.total_rows)));
@@ -515,7 +515,7 @@ impl RunSummary {
         rows.extend(dest_retries_row());
         rows.extend(self.outcome_rows());
         rows.extend(self.error_row());
-        format_block(&self.export_name, &rows)
+        format_block(&crate::redact::one_line(&self.export_name), &rows)
     }
 
     /// `status`, annotated with the skip reason when the run was skipped.
@@ -543,7 +543,9 @@ impl RunSummary {
     /// `output` — where the files landed, so a newcomer isn't left guessing after a successful export.
     fn output_row(&self) -> Option<Row> {
         if self.files_produced > 0 {
-            self.destination_uri.clone().map(|uri| ("output", uri))
+            self.destination_uri
+                .as_deref()
+                .map(|uri| ("output", crate::redact::one_line(uri)))
         } else {
             None
         }

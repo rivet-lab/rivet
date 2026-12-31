@@ -390,7 +390,11 @@ pub(super) fn print(agg: &RunAggregate) {
             if has_chunked_hint {
                 chunked_recovery.push(e.export_name.as_str());
             }
-            eprintln!("    - {}: {}", e.export_name, truncate(cause, 200));
+            eprintln!(
+                "    - {}: {}",
+                crate::redact::one_line(&e.export_name),
+                truncate(cause, 200)
+            );
         }
         if !chunked_recovery.is_empty() {
             print_chunked_recovery(&chunked_recovery, agg.config_path.as_deref());

@@ -365,7 +365,7 @@ impl CardState {
         format!(
             "{} {:<name$}  {:<mode$}  {}",
             icon,
-            self.export_name,
+            crate::redact::one_line(&self.export_name),
             self.mode,
             body,
             name = name_col,
@@ -836,6 +836,15 @@ mod tests {
         assert!(card.finished);
         assert!(line.starts_with("⚠ "), "synthetic uses ⚠: {}", line);
         assert!(line.contains("child crashed"));
+    }
+
+    #[test]
+    fn a_card_named_with_a_line_break_is_one_line() {
+        let line = fresh_card("a\nb", "full").compact_line(MIN_NAME_COL, MIN_MODE_COL);
+        assert!(
+            line.contains(r"a\nb") && line.lines().count() == 1,
+            "{line}"
+        );
     }
 
     #[test]

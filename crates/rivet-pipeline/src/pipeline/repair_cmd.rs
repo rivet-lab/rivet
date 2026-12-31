@@ -689,8 +689,14 @@ fn emit_report(report: &RepairReport, format: &RepairOutputFormat) -> Result<()>
 
 fn print_plan_pretty(plan: &RepairPlan) {
     println!();
-    println!("  Export            : {}", plan.export_name);
-    println!("  Reconcile run     : {}", plan.reconcile_run_id);
+    println!(
+        "  Export            : {}",
+        crate::redact::one_line(&plan.export_name)
+    );
+    println!(
+        "  Reconcile run     : {}",
+        crate::redact::one_line(&plan.reconcile_run_id)
+    );
     println!("  Actions           : {}", plan.actions.len());
     for a in &plan.actions {
         println!(
@@ -712,8 +718,14 @@ fn print_plan_pretty(plan: &RepairPlan) {
 
 fn print_report_pretty(report: &RepairReport) {
     println!();
-    println!("  Export       : {}", report.plan.export_name);
-    println!("  Repair run   : {}", report.repair_run_id);
+    println!(
+        "  Export       : {}",
+        crate::redact::one_line(&report.plan.export_name)
+    );
+    println!(
+        "  Repair run   : {}",
+        crate::redact::one_line(&report.repair_run_id)
+    );
     println!(
         "  Summary      : planned {} · executed {} · skipped {} · failed {} · rows {}",
         report.summary.planned,

@@ -207,8 +207,8 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     for s in &states {
         println!(
             "{:<30} {:<40} {}",
-            s.export_name,
-            s.last_cursor_value.as_deref().unwrap_or("-"),
+            crate::redact::one_line(&s.export_name),
+            crate::redact::one_line(s.last_cursor_value.as_deref().unwrap_or("-")),
             s.last_run_at.as_deref().unwrap_or("-"),
         );
     }
@@ -252,7 +252,12 @@ pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<
         };
         println!(
             "{:<30} {:<12} {:<30} {:<25} {:<12} {:<30}",
-            p.export_name, c_mode, c_val, c_at, v_mode, v_val
+            crate::redact::one_line(&p.export_name),
+            c_mode,
+            crate::redact::one_line(&c_val),
+            c_at,
+            v_mode,
+            crate::redact::one_line(&v_val)
         );
     }
     Ok(())
@@ -763,7 +768,14 @@ pub fn show_metrics(
         let run_id = m.run_id.as_deref().unwrap_or(&m.run_at);
         println!(
             "{:<20} {:<10} {:>10} {:>10} {:>8} {:>6} {:>10} {}",
-            m.export_name, m.status, m.total_rows, duration, rss, m.files_produced, bytes, run_id
+            crate::redact::one_line(&m.export_name),
+            m.status,
+            m.total_rows,
+            duration,
+            rss,
+            m.files_produced,
+            bytes,
+            crate::redact::one_line(run_id)
         );
         if let Some(err) = &m.error_message {
             println!("  Error: {}", err);
@@ -969,8 +981,8 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
         println!("No chunk checkpoint data for export '{}'.", export_name);
         return Ok(());
     };
-    println!("export:     {}", export_name);
-    println!("run_id:     {}", run_id);
+    println!("export:     {}", crate::redact::one_line(export_name));
+    println!("run_id:     {}", crate::redact::one_line(&run_id));
     println!("plan_hash:  {}", plan_hash);
     println!("status:     {}", status);
     println!("updated_at: {}", updated_at);
@@ -1061,11 +1073,11 @@ pub fn show_journal(
         };
         println!(
             "\n{icon} {export}  {status}  {dur}",
-            export = journal.export_name,
+            export = crate::redact::one_line(&journal.export_name),
             status = status_str,
             dur = duration_str,
         );
-        println!("  run_id: {}", journal.run_id);
+        println!("  run_id: {}", crate::redact::one_line(&journal.run_id));
         if let Some(message) = acceptance(journal) {
             println!("  accepted: {message}");
         }
@@ -1118,7 +1130,7 @@ fn print_files(journal: &crate::journal::RunJournal) {
             {
                 println!(
                     "    - {}  ({} rows, {})",
-                    file_name,
+                    crate::redact::one_line(file_name),
                     rows,
                     format_bytes(*bytes),
                 );
@@ -1201,8 +1213,8 @@ pub(crate) fn files_row(
 ) -> String {
     format!(
         "{:<w$} {:<w$} {:>8} {:>10} {}",
-        run_id,
-        file_name,
+        crate::redact::one_line(run_id),
+        crate::redact::one_line(file_name),
         rows,
         bytes,
         created_at,
@@ -1321,6 +1333,13 @@ exports:
     fn boundary_value_dash_when_neither_set() {
         let b = make_boundary(None, None);
         assert_eq!(boundary_value(&b), "-");
+    }
+
+    #[test]
+    fn a_file_named_with_a_line_break_is_one_row() {
+        let row = files_row("a\nb_1", "a\nb.parquet", 1, "1 B", "now");
+        assert_eq!(row.lines().count(), 1, "{row}");
+        assert!(row.contains(r"a\nb_1") && row.contains(r"a\nb.parquet"));
     }
 
     #[test]

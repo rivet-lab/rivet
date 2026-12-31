@@ -252,12 +252,10 @@ impl PlanArtifact {
             .row_estimate
             .map(|e| format!("~{}", format_rows(e)))
             .unwrap_or_else(|| "—".to_string());
-        let name = if self.export_name.chars().count() > name_width {
-            let head: String = self.export_name.chars().take(name_width - 1).collect();
-            format!("{head}…")
-        } else {
-            self.export_name.clone()
-        };
+        let mut name = rivet_core::facade::redact::one_line(&self.export_name);
+        if name.chars().count() > name_width {
+            name = name.chars().take(name_width - 1).chain(['…']).collect();
+        }
         Self::compact_row(
             &wave,
             &rec,
@@ -352,7 +350,11 @@ impl PlanArtifact {
             .as_deref()
             .or(dest.bucket.as_deref())
             .unwrap_or("(default)");
-        println!("  Output   : {} → {}", dest_label, dest_location);
+        println!(
+            "  Output   : {} → {}",
+            dest_label,
+            rivet_core::facade::redact::one_line(dest_location)
+        );
 
         let fmt = self.resolved_plan.format.label();
         let comp = self.resolved_plan.compression.label();
@@ -398,7 +400,10 @@ impl PlanArtifact {
             self.created_at.format("%Y-%m-%d %H:%M:%S UTC")
         );
         println!("  Expires  : {}", self.expiry_text());
-        println!("  Export   : {}", self.export_name);
+        println!(
+            "  Export   : {}",
+            rivet_core::facade::redact::one_line(&self.export_name)
+        );
         println!("  Strategy : {}", self.strategy);
         if !self.plan_fingerprint.is_empty() {
             println!("  Fingerprint : {}", self.plan_fingerprint);
@@ -646,6 +651,9 @@ mod tests {
         assert_eq!(cells[..4], ["3", "—", "orders_…", "chunked"], "{row}");
         assert!(row.contains(&format!("~{}", format_rows(1500))), "{row}");
         assert!(row.contains(&plan.diagnostics.verdict), "{row}");
+        plan.export_name = "a\nb".into();
+        let row = plan.summary_line(8, None);
+        assert!(row.contains(r"a\nb ") && row.lines().count() == 1, "{row}");
     }
 
     #[test]
