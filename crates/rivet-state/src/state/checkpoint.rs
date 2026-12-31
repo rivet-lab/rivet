@@ -492,8 +492,10 @@ impl ChunkTasks<'_> {
             }
             StateConn::Postgres(session) => {
                 let run_id = run_id.to_string();
-                let rows = session
-                    .ask(!self.store.db.in_tx.get(), move |client| {
+                let rows = self
+                    .store
+                    .db
+                    .ask(session, move |client| {
                         client.query(
                             "UPDATE chunk_task
                          SET status = 'running', attempts = attempts + 1, updated_at = $1

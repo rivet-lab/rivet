@@ -243,10 +243,8 @@ impl Db {
             }
             StateConn::Postgres(session) => {
                 let (sql, params) = (pg_sql(sql), params.to_vec());
-                let rows = session
-                    .ask(!self.in_tx.get(), move |c| {
-                        c.query(&sql, &pg_params(&params))
-                    })?
+                let rows = self
+                    .ask(session, move |c| c.query(&sql, &pg_params(&params)))?
                     .pg_as(&codes::STATE_BACKEND_FAILED)?;
                 rows.iter()
                     .map(|row| StateRow::mapped(BackendRow::Postgres(row), &map))
@@ -275,10 +273,8 @@ impl Db {
             }
             StateConn::Postgres(session) => {
                 let (sql, params) = (pg_sql(sql), params.to_vec());
-                let rows = session
-                    .ask(!self.in_tx.get(), move |c| {
-                        c.execute(&sql, &pg_params(&params))
-                    })?
+                let rows = self
+                    .ask(session, move |c| c.execute(&sql, &pg_params(&params)))?
                     .pg_as(&codes::STATE_BACKEND_FAILED)?;
                 Ok(to_usize(rows))
             }
@@ -330,14 +326,22 @@ impl Db {
         write_turn::take(db, write_turn::PATIENCE)
     }
 
+    /// What `statement` answers on `session`, opened again first only when no unit of work is open.
+    pub(super) fn ask<T: Send + 'static, E: Send + 'static>(
+        &self,
+        session: &super::pg_session::PgSession,
+        statement: impl FnOnce(&mut postgres::Client) -> std::result::Result<T, E> + Send + 'static,
+    ) -> Result<std::result::Result<T, E>> {
+        session.ask(!self.in_tx.get(), statement)
+    }
+
     /// Run a parameterless statement on the active backend.
-    fn batch(&self, sql: &str) -> Result<()> {
+    pub(super) fn batch(&self, sql: &str) -> Result<()> {
         match &self.conn {
             StateConn::Sqlite(c) => c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED),
             StateConn::Postgres(session) => {
                 let sql = sql.to_string();
-                session
-                    .ask(!self.in_tx.get(), move |c| c.batch_execute(&sql))?
+                self.ask(session, move |c| c.batch_execute(&sql))?
                     .pg_as(&codes::STATE_BACKEND_FAILED)
             }
         }

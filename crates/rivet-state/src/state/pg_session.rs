@@ -82,8 +82,7 @@ impl Drop for Wire {
     /// Close the connection before the caller goes on, unless a statement still holds it.
     fn drop(&mut self) {
         drop(self.statements.take());
-        let Err(closed) = self.ended.recv_timeout(CLOSE_WAIT);
-        if closed == RecvTimeoutError::Timeout {
+        if let Err(RecvTimeoutError::Timeout) = self.ended.recv_timeout(CLOSE_WAIT) {
             log::debug!(target: "rivet::state", "state(pg): a session is left to the statement that holds it");
         }
     }
@@ -157,7 +156,8 @@ impl PgSession {
         let trusted = self
             .answered
             .get()
-            .is_some_and(|at| at.elapsed() < self.patience.idle);
+            .and_then(|at| self.patience.idle.checked_sub(at.elapsed()))
+            .is_some();
         Ok(trusted || self.answer_of(|client| client.simple_query("").is_ok())?)
     }
 
@@ -165,7 +165,10 @@ impl PgSession {
     fn dial_again(&self) -> Result<()> {
         self.wire.replace(None);
         if let Some(refused) = self.refused.borrow().as_ref()
-            && Instant::now() < refused.until
+            && refused
+                .until
+                .checked_duration_since(Instant::now())
+                .is_some()
         {
             return Err(crate::error::coded_over(
                 codes::STATE_BACKEND_FAILED,
@@ -459,5 +462,43 @@ mod tests {
             say(&session, true, "SELECT 1").unwrap();
             assert_eq!(dialled.load(Ordering::SeqCst), 2);
         }
+    }
+    /// A session given up is closed before its owner goes on, so no lock of it outlives the refusal.
+    #[test]
+    fn a_dropped_session_is_closed_before_its_owner_goes_on() {
+        let (url, _, _) = stub();
+        let wire = Wire::dial(&Secret::from(url.as_str())).unwrap();
+        let (tell, told) = mpsc::channel();
+        let answer = wire.send(move |_| {
+            std::thread::sleep(PATIENCE.answer);
+            tell.send(()).ok();
+        });
+        drop(wire);
+        assert!(told.try_recv().is_ok(), "the last statement had ended");
+        drop(answer);
+    }
+
+    /// The state opens a closed session again between units of work, and never inside one.
+    #[test]
+    fn a_unit_of_work_keeps_the_session_it_began_on() {
+        let (url, dialled, _) = stub();
+        let db = crate::state::Db {
+            conn: crate::state::StateConn::Postgres(Box::new(
+                PgSession::open_with(&url, PATIENCE).unwrap(),
+            )),
+            state_ref: crate::state::StateRef::Postgres(url.as_str().into()),
+            in_tx: Cell::default(),
+        };
+        db.batch("close").unwrap_err();
+        db.batch("SELECT 1").unwrap();
+        assert_eq!(dialled.load(Ordering::SeqCst), 2);
+        let cut = db.transaction(|| {
+            db.batch("close").unwrap_err();
+            db.batch("SELECT 1")
+        });
+        assert_eq!(refusal(&cut.unwrap_err()), RETRYABLE);
+        assert_eq!(dialled.load(Ordering::SeqCst), 2);
+        db.batch("SELECT 1").unwrap();
+        assert_eq!(dialled.load(Ordering::SeqCst), 3);
     }
 }

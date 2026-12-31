@@ -355,6 +355,9 @@ mod tests {
         let driver = postgres::Config::new().get_keepalives_idle();
         let secs = std::time::Duration::from_secs;
         assert_eq!(after(""), (Some(secs(30)), secs(30)));
+        let mut config: postgres::Config = "postgresql://u:p@h/db".parse().unwrap();
+        crate::config::dial::postgres::notice_a_lost_peer(&mut config);
+        assert_eq!(config.get_keepalives_interval(), Some(secs(10)));
         assert_eq!(after("?keepalives=0"), (None, driver));
         assert_eq!(after("?keepalives_idle=7"), (None, secs(7)));
         assert_eq!(after("?tcp_user_timeout=9"), (Some(secs(9)), driver));
