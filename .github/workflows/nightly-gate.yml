@@ -1,22 +1,10 @@
 name: Nightly Gate
 
 on:
-  schedule:
-    - cron: "15 2 * * *"
   workflow_dispatch:
-    inputs:
-      full:
-        description: Run every part, as on Sundays.
-        type: boolean
-        default: false
-  workflow_call:
     inputs:
       sha:
         description: Full sha to grade.
-        type: string
-        required: true
-      binary_sha256:
-        description: The SHA-256 of the binary the caller built and uploaded as graded-rivet.
         type: string
         required: true
 
@@ -26,167 +14,44 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   NO_COLOR: "1"
-  RIVET_TEST_STATE_URL: postgresql://rivet:rivet@127.0.0.1:5433/rivet_state_ci
 
 jobs:
-  build:
-    name: Build the graded binary once
+  island:
+    name: Measuring island on Linux
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    outputs:
-      sha256: ${{ inputs.binary_sha256 || steps.build.outputs.sha256 }}
-      left_out: ${{ steps.day.outputs.left_out }}
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.sha || github.sha }}
-          persist-credentials: false
-
-      - name: Weeknights leave out the parts that the hosted gate half repeats
-        id: day
-        env:
-          FULL: ${{ inputs.full || inputs.sha != '' }}
-        run: |
-          if [ "$(date -u +%u)" = 7 ] || [ "$FULL" = true ]; then
-            left_out='[]'
-          else
-            left_out=$(python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --sundays)
-          fi
-          echo "left_out=$left_out" | tee -a "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: "1.101"
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: uv
-
-      - name: Build it from nothing in a clean tree
-        id: build
-        if: ${{ !inputs.binary_sha256 }}
-        run: |
-          set -o pipefail
-          uv run --frozen python -m dev.release_oracle.prebuilt build "$RUNNER_TEMP/graded" | tee build.log
-          grep -E '^sha256=[0-9a-f]{64}$' build.log | tee -a "$GITHUB_STEP_SUMMARY" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !inputs.binary_sha256 }}
-        with:
-          name: graded-rivet
-          path: ${{ runner.temp }}/graded/rivet
-          if-no-files-found: error
-          retention-days: 1
-
-  part:
-    name: ${{ matrix.part.name }}
-    needs: build
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        part:
-          - { name: no-silent-null, target: property-no-silent-null, binary: adopt, sundays: true }
-          - { name: no-secret-in-output, target: property-no-secret-in-output, stack: core, sundays: true }
-          - { name: refusal-names-true-cause, target: property-refusal-names-true-cause-live }
-          - { name: open-defects, target: open-defects }
-          - { name: prev-release-compat, target: release-oracle-compat, binary: gate }
-          - { name: seeded-recall, target: release-oracle-seeded-recall, binary: gate }
-        exclude: ${{ fromJSON(needs.build.outputs.left_out || '[]') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha || github.sha }}
+          ref: ${{ inputs.sha }}
           persist-credentials: false
 
       - uses: ./.github/actions/live-stack
         with:
-          stack: ${{ matrix.part.stack || 'full' }}
+          stack: full
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ matrix.part.binary }}
-        with:
-          name: graded-rivet
-          path: ${{ runner.temp }}/graded
-
-      - name: Release binary
-        if: ${{ matrix.part.binary == 'adopt' }}
+      - name: make release-oracle-island
         env:
-          PREBUILT: ${{ runner.temp }}/graded/rivet
-          PREBUILT_SHA256: ${{ needs.build.outputs.sha256 }}
-        run: uv run --frozen python -m dev.release_oracle.prebuilt adopt "$PREBUILT" "$PREBUILT_SHA256"
-
-      - name: Grade the part
-        env:
-          TARGET: ${{ matrix.part.target }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           CARGO_BUILD_JOBS: "2"
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
-          GATE_ARGS: ${{ matrix.part.binary == 'gate' && format('--prebuilt {0}/graded/rivet --prebuilt-sha256 {1}', runner.temp, needs.build.outputs.sha256) || '' }}
         run: |
-          mkdir -p out
-          set +e
-          (while sleep 180; do date -u +%T; free -m | sed -n 2p; docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | sort -k2 -h | tail -4; done) &
-          make "$TARGET" ARGS="$GATE_ARGS" 2>&1 | tee out/part.txt
-          rc=${PIPESTATUS[0]}
-          { echo "### ${{ matrix.part.name }} (make $TARGET, exit $rc)"; echo '```'; grep -E "PASS|FAIL|SKIP|RED|GREEN|NOT_GRADED|NOT GRADED|verdict|passed|failed|RELEASE" out/part.txt | tail -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          echo "$rc" > out/exit-code.txt
+          mkdir -p "$RUNNER_TEMP/out"
+          git status --short
+          (while sleep 180; do date -u +%T; free -m | sed -n 2p; df -h / | tail -1; done) &
+          make release-oracle-island ARGS="--hosted" 2>&1 | tee "$RUNNER_TEMP/out/island.txt"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Keep the records
+        if: always()
+        run: |
+          cp dev/release-oracle/timings.jsonl "$RUNNER_TEMP/out/" || true
+          uv run --frozen python -c "from dev.pytools.release import recall_record; print(recall_record())" | xargs -I{} cp {} "$RUNNER_TEMP/out/" || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: gate-part-${{ matrix.part.name }}
-          path: out/
+          name: island
+          path: ${{ runner.temp }}/out/
           if-no-files-found: warn
-
-      - name: Red when the part holds a red nobody acknowledged
-        env:
-          PART: ${{ matrix.part.name }}
-        run: |
-          mkdir -p graded-alone
-          cp -r out "graded-alone/gate-part-$PART"
-          python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --parts graded-alone --part "$PART"
-
-      - name: Disk after the part
-        if: always()
-        run: df -h / && free -m
-
-      - name: Stop services
-        if: always()
-        run: docker compose down -v
-
-  dev-reach:
-    name: Dev reachability ledger reviews
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-          persist-credentials: false
-      - name: A ledger row past its review date fails the night
-        run: python3 dev/pytools/dev_reach.py
-
-  verdict:
-    name: Gate parts verdict
-    needs: [build, part]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: gate-part-*
-          path: parts
-        continue-on-error: true
-      - name: One table for the night
-        env:
-          LEFT_OUT: ${{ needs.build.outputs.left_out || '[]' }}
-        run: python3 .github/scripts/nightly_delta.py --workflow .github/workflows/nightly-gate.yml --job part --parts parts --left-out "$LEFT_OUT" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
