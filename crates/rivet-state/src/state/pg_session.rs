@@ -123,7 +123,7 @@ impl PgSession {
 
     /// [`Self::open`] with the waits of `patience`.
     fn open_with(url: &str, patience: Patience) -> Result<Self> {
-        let named = crate::redact::redact_secrets(url).to_string();
+        let named = crate::redact::redact_secrets(url);
         let url = Secret::from(url);
         Ok(Self {
             wire: RefCell::new(Some(Wire::dial(&url)?)),
@@ -410,7 +410,7 @@ mod tests {
         let (tell, told) = mpsc::channel();
         std::thread::spawn(move || {
             let said = say(&session, true, "silent");
-            tell.send((session, said))
+            tell.send((session, said)).ok();
         });
         let (session, said) = told
             .recv_timeout(Duration::from_secs(20))
