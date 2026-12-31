@@ -5669,6 +5669,18 @@ define_scenarios! {
             stem: "a_missing_success_marker_is_a_delivery",
         }),
     };
+    ContractFailedRunIsToldFailed => {
+        matrix: OperatorContract,
+        id: "failed_run_is_told_failed",
+        what: "a run that a failed `--validate`, a resume point the state keeps, or a refused `--resume` ends non-zero sends one failure webhook with its code and counts failed in `--summary-output`; a refused `--resume` is recorded and refused again",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_exits_failed_is_told_failed",
+            stem: "a_run_that_exits_failed_is_told_failed",
+        }),
+    };
     ContractCdcMissingSuccessMarker => {
         matrix: OperatorContract,
         id: "cdc_missing_success_marker_is_a_delivery",

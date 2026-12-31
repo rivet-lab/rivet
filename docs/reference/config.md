@@ -534,6 +534,13 @@ A run of such an export over a state database that has no record of it reads the
 | `webhook_url_env` | string | Env var containing webhook URL |
 | `on` | list | Events to notify on: `failure`, `schema_change`, `degraded` |
 
+`failure` is sent whenever an export of `rivet run`, or of `rivet apply` over a config, ends with a non-zero exit:
+the read failed, a check after the read did (`--validate`, `--reconcile`, `quality:`, a missing
+`_SUCCESS`, a state database that did not take the end of the run), or the export was refused before it
+began, a second run beside a live one (exit 2) included. A run stopped before any export began, by a state
+database that cannot be opened for example, sends one message that names every export. Nothing is sent for
+a config that cannot be loaded, a process that was killed, or `rivet apply` of a plan file.
+
 Example:
 
 ```yaml

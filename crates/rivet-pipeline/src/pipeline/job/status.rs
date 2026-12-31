@@ -59,6 +59,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         skip_reason: None,
         reconciled: None,
         failed_after_delivery: None,
+        told: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -98,11 +99,28 @@ pub(super) fn record_what_the_prefix_lacks(
     }
 }
 
-/// Report the run failed to whoever watches its exit, once its state rows say it delivered and only `_SUCCESS` is missing.
-pub(crate) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmarked: bool) {
-    if seeded!("unmarked-delivery-reported-as-success", false, unmarked) {
+/// Report the run failed to whoever watches its exit, once its state rows say it delivered and `settled` still stops it.
+pub(crate) fn report_a_stopped_delivery_failed(summary: &mut RunSummary, settled: &Result<()>) {
+    let Err(stop) = settled else { return };
+    if summary.status == "failed" {
+        return;
+    }
+    if manifest_writer::is_unmarked_stop(stop) {
+        if seeded!("unmarked-delivery-reported-as-success", false, true) {
+            summary.status = "failed".into();
+            summary.failed_after_delivery = Some(FailedAfterDelivery::Marker);
+        }
+    } else if seeded!("stopped-delivery-reported-as-success", false, true) {
         summary.status = "failed".into();
-        summary.failed_after_delivery = Some(FailedAfterDelivery::Marker);
+        summary.failed_after_delivery = Some(FailedAfterDelivery::Gate);
+        summary.error_message = Some(crate::redact::coded_line(stop));
+    }
+}
+
+/// Keep on the record of a delivered run why `settled` stops it; a reason already there stays.
+pub(super) fn keep_the_reason(summary: &mut RunSummary, settled: &Result<()>) {
+    if let (Err(stop), None) = (settled, &summary.error_message) {
+        summary.error_message = Some(crate::redact::coded_line(stop));
     }
 }
 
@@ -206,9 +224,22 @@ pub(super) fn refused_to_start(
 #[cfg(test)]
 mod tests {
     use crate::pipeline::job;
-    use crate::pipeline::job::status::{fail_for_manifest_gap, synthetic_failed_summary};
+    use crate::pipeline::job::status::{
+        fail_for_manifest_gap, keep_the_reason, synthetic_failed_summary,
+    };
     use crate::pipeline::summary::RunSummary;
     use crate::plan::ExtractionStrategy;
+
+    /// The record of a delivered run takes the reason that stops it, and never replaces one it has.
+    #[test]
+    fn a_stopped_delivery_keeps_its_first_reason() {
+        let mut summary = RunSummary::stub_for_testing("r", "orders");
+        keep_the_reason(&mut summary, &Ok(()));
+        assert_eq!(summary.error_message, None);
+        keep_the_reason(&mut summary, &Err(test_anyhow!("a gate")));
+        keep_the_reason(&mut summary, &Err(test_anyhow!("a later gate")));
+        assert_eq!(summary.error_message.as_deref(), Some("a gate"));
+    }
 
     /// A successful run promotes ONLY the transient status it was built with.
     #[test]
