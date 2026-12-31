@@ -39,6 +39,13 @@ def _compose_services(file: str) -> dict[str, dict]:
     return yaml.safe_load((ROOT / file).read_text(encoding="utf-8"))["services"]
 
 
+def compose_environment(service: str, entry: dict) -> dict[str, str]:
+    """The environment the entry's compose service gives its container, `${...}` left as written."""
+    env = _compose_services(entry["file"]).get(service, {}).get("environment") or {}
+    pairs = env.items() if isinstance(env, dict) else (e.partition("=")[::2] for e in env)
+    return {str(k): "" if v is None else str(v) for k, v in pairs}
+
+
 def _mount(volume: str | dict) -> tuple[str, str]:
     """(source, target) of one compose volume in its short or long form."""
     if isinstance(volume, dict):
