@@ -1267,6 +1267,8 @@ mod tests {
                 for spelled in [scheme.to_string(), scheme.to_ascii_uppercase()] {
                     let url = format!("{spelled}://h/db");
                     assert_eq!(SourceType::from_url_scheme(&url), Some(engine), "{url}");
+                    let read = crate::secret::Secret::new(url).with_lower_scheme();
+                    assert_eq!(read.expose(), format!("{scheme}://h/db"));
                 }
             }
         }
