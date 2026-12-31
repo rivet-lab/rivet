@@ -370,7 +370,7 @@ fn every_cdc_engine_covers_every_conformance_case() {
                             .find("\n#[test]")
                             .map(|o| start + needle.len() + o)
                             .unwrap_or(hay.len());
-                        let body = &hay[start..body_end];
+                        let body = followed(hay, &hay[start..body_end]);
                         let asserts = body.matches("assert").count();
                         if asserts == 0 {
                             missing.push(format!(
@@ -613,6 +613,43 @@ fn clip_to_first_fn_body(raw: &str) -> &str {
     raw
 }
 
+/// The text of `test` with the body it hands an engine to, and with the arm of that body for the engine: a generated cell is one call.
+fn followed(src: &str, test: &str) -> String {
+    let mut text = test.to_string();
+    let Some((name, engine)) = test.lines().find_map(|line| {
+        let (name, engine) = line.trim().split_once("(SourceType::")?;
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        name.chars()
+            .all(plain)
+            .then(|| (name, engine.trim_end_matches([')', ';'])))
+    }) else {
+        return text;
+    };
+    let Some(body) = body_named(src, name) else {
+        return text;
+    };
+    text.push_str(body);
+    let arm = format!("SourceType::{engine} =>");
+    if let Some(at) = body.find(&arm) {
+        let call = body[at + arm.len()..].trim_start_matches([' ', '\n', '{']);
+        let call = call.split('(').next().unwrap_or_default();
+        let path: Vec<&str> = call.split("::").collect();
+        let other = (path.len() == 3).then(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            fs::read_to_string(root.join(format!("tests/live/{}.rs", path[1]))).unwrap()
+        });
+        let src = other.as_deref().unwrap_or(src);
+        text.push_str(body_named(src, path[path.len() - 1]).unwrap_or_default());
+    }
+    text
+}
+
+/// The function `name` of `src`, signature and body.
+fn body_named<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+    let at = src.find(&format!("fn {name}("))?;
+    Some(clip_to_first_fn_body(&src[at..]))
+}
+
 /// `chunk` with `//` and `/* */` comments removed (string and char literals kept), so a marker in a comment grades nothing.
 fn strip_rust_comments(chunk: &str) -> String {
     let c: Vec<char> = chunk.chars().collect();
@@ -771,6 +808,8 @@ fn oracle_class_census_is_pinned() {
         "read_bq_",
         // Mongo `_id`s under a marker dir, read through DuckDB (live_cdc_mongo.rs).
         "walkdir_parquet_ids(",
+        "ops_under(",
+        "delivered(kind",
     ];
     let shared_codec = [
         "cdc_id_ops(",
@@ -807,7 +846,13 @@ fn oracle_class_census_is_pinned() {
         }
         let src = fs::read_to_string(&path).unwrap();
         for raw in src.split("#[test]").skip(1) {
-            let chunk = &strip_rust_comments(clip_to_first_fn_body(raw));
+            let own = clip_to_first_fn_body(raw);
+            let whole = strip_rust_comments(&followed(&src, own));
+            let chunk = if independent.iter().any(|m| whole.contains(m)) {
+                &whole
+            } else {
+                &strip_rust_comments(own)
+            };
             let runs_capture = chunk.contains("run_cdc(")
                 || chunk.contains("Command::new(RIVET_BIN)")
                 || derived_capture_markers()
@@ -922,7 +967,8 @@ fn oracle_class_census_is_pinned() {
 // 141 -> 142 (2026-12-26): the MongoDB cell of a transaction cut by a crash reads the delivered ids with DuckDB.
 // 142 -> 143 (2026-12-27): the Oracle cell of an update of an invisible column reads the delivered rows with DuckDB.
 // 143 -> 145 (2026-12-29): the PostgreSQL cells of memory against the transaction's size (`row_census`) and of a peek longer than a portion (DuckDB).
-const PIN_INDEPENDENT: usize = 145; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 145 -> 208 (2026-12-31): a generated cell counts by the body it calls, and the bodies of the per-engine CDC cells read the parts with DuckDB.
+const PIN_INDEPENDENT: usize = 208; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -970,7 +1016,8 @@ const PIN_INDEPENDENT: usize = 145; // ratchet-pin: cdc-census-independent (revi
 // 162 -> 161 (2026-12-25): the PG CDC declared-numeric cell runs its capture through a helper shared by text and decimal, which the census does not see.
 // 161 -> 159 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body; the PG crash before the ack also reads its parts with DuckDB.
 // 159 -> 162 (2026-12-27): the MongoDB cell of cursors left open and the Oracle cells of a garbled number and of the key statement read the delivered changes with arrow; the rig oracle grades each run.
-const PIN_SHARED_CODEC: usize = 162; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 162 -> 133 (2026-12-31): the per-engine CDC cells are generated and run through shared bodies.
+const PIN_SHARED_CODEC: usize = 133; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.
@@ -1004,7 +1051,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 119 -> 118 (2026-11-25, mssql-xml-text): the SQL Server refusal cell for an undecodable xml cell left, xml is delivered as text.
 // 118 -> 116 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body.
 // 115 -> 114 (2026-12-25): the crash points of a stream are swept by the cdc-axis cells on every engine, not by a hand test on MySQL.
-const PIN_PRESENCE: usize = 114; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 114 -> 107 (2026-12-31): the per-engine CDC cells are generated and run through shared bodies.
+const PIN_PRESENCE: usize = 107; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely
@@ -1035,10 +1083,12 @@ fn every_completeness_named_cdc_test_carries_an_independent_oracle() {
     ];
     let independent = [
         "duckdb_",             // every duckdb_* helper (different codec)
-        "row_census(",         // the four-way census
-        "assert_complete(",    // Rig -> duckdb container
+        "ops_under(", // the declared parts' ids and operations by DuckDB (live_cdc_axis.rs)
+        "delivered(kind", // the declared parts' ids by the rig oracle's DuckDB (live_cdc_axis.rs)
+        "row_census(", // the four-way census
+        "assert_complete(", // Rig -> duckdb container
         "confirmed_flush_lsn", // the server's own position
-        "cdc_id_ops(",         // CONTENT assert (ids+ops): shared codec, but the
+        "cdc_id_ops(", // CONTENT assert (ids+ops): shared codec, but the
         // strongest claim shape — allowed because every caller hand-writes the
         // expectation from the SEED, not from rivet's output
         "query_one(", // a source re-query
@@ -1053,7 +1103,7 @@ fn every_completeness_named_cdc_test_carries_an_independent_oracle() {
         }
         let src = fs::read_to_string(&path).unwrap();
         for raw in src.split("#[test]").skip(1) {
-            let chunk = &strip_rust_comments(clip_to_first_fn_body(raw));
+            let chunk = &strip_rust_comments(&followed(&src, clip_to_first_fn_body(raw)));
             let fn_name = chunk
                 .lines()
                 .find_map(|l| l.trim().strip_prefix("fn "))

@@ -3263,7 +3263,7 @@ fn on_a_replica_set_of_its_own(rig: Rig) -> Rig {
 }
 
 /// MongoDB: the oplog rolled past the resume token is refused as a log gap; rolled past an older token, with a run in between, it is not. Server-wide, hence on a replica set of the cell's own.
-fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
+pub(crate) fn mongo_oplog_rolled_past_the_checkpoint(after_a_changes_run: bool) {
     let rs = ThrowawayReplicaSet::start();
     let mut s = CdcScenario::mongo_on(rs.port, "oc_gap", |r, _| r.cdc("initial: snapshot"));
     s.insert(1);
@@ -5528,13 +5528,6 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
             doctor_agrees_where_the_stream_is_refused(Rig::mongo_cdc("t").source_url(&url));
         }
     }
-}
-
-#[test]
-#[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
-fn mongo_cdc_log_gone_before_the_first_changes_run_is_refused() {
-    needs::<()>();
-    mongo_oplog_rolled_past_the_checkpoint(false);
 }
 
 #[test]

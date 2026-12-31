@@ -38,7 +38,8 @@ const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families
 // 3657 -> 3050 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; six chunked crash twins and three rapid-run twins became shared bodies.
 // 3050 -> 2968 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the codec, CSV, store, reconcile, meta-column and partition tests are one body each.
 // 2863 -> 2769 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
-const COPIED_LINE_CEILING: u64 = 2769; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 2769 -> 2757 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
+const COPIED_LINE_CEILING: u64 = 2757; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -84,7 +85,8 @@ const PROSE_NA_CEILING: u64 = 4; // ratchet-pin: harness-prose-na-cells (review 
 // 149 -> 142 (2026-12-25): docs/source-conformance-matrix.yaml is generated from `SourceMethod::ALL`.
 // 142 -> 140 (2026-12-25): the cut-connection row of docs/resilience-matrix.yaml calls one body on every engine.
 // 140 -> 74 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
-const HAND_CELL_CEILING: u64 = 74; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 74 -> 0 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
+const HAND_CELL_CEILING: u64 = 0; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.
@@ -102,7 +104,8 @@ const HAND_CELL_CEILING: u64 = 74; // ratchet-pin: harness-hand-cells (review 20
 // 1270 -> 1269 (2026-12-25): the CDC sweep script is deleted.
 // 1269 -> 1268 (2026-12-27): the MySQL cell tests moved into the MySQL crate.
 // 1268 -> 1192 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
-const ENGINE_NAMED_FN_CEILING: u64 = 1192; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1192 -> 1184 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
+const ENGINE_NAMED_FN_CEILING: u64 = 1184; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

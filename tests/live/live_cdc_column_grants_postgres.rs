@@ -236,9 +236,8 @@ fn change(op: &str, id: i64, name: &str) -> Change {
     (op.into(), id, name.into())
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_cdc_run_under_column_grants_delivers_no_hidden_value_postgres() {
+/// No value the login may not read is in a delivered change, a baseline file or the log of a run.
+pub(crate) fn a_stream_hides_what_the_login_may_not_read() {
     let _postgres_cdc = needs::<PostgresCdc>();
     a_column_grant_role_delivers_only_what_it_may_read(
         "DEFAULT",

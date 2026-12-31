@@ -3518,8 +3518,8 @@ seeds:
         na: "no first-run refusal after the anchor is reachable on MongoDB: the baseline leg reads each document into one column and a `columns:` override names no column of it, so the file-anchor release is graded by the MySQL, SQL Server and Oracle cells (2026-11-06)"
 
   - name: cdc-first-run-probe-opens-its-own-connection
-    class: a PostgreSQL CDC run asks the server whether its slot exists on a connection of its own instead of the one the run already holds, so a steady-state run opens three source connections where the release before it opened two
-    history: "2026-11-14 island leg perf[postgres/cdc-conns] 3/2 on 0.33.0 (3 of 3 runs); the extra connection is the first-run proof added by #877, which repeats on every run until the first delivery; RED on main 2026-11-14 (a counting proxy: 3 accepted connections in the counted run, 2 on v0.32.2)"
+    class: a PostgreSQL CDC run asks the server whether its slot exists on a connection of its own instead of the one the run already holds, so a first run opens three source connections where the release before it opened two
+    history: "2026-12-31: the second run finds the captured tables in the state and proves nothing, so the cells count the first run too ([3, 2] with the seed, [2, 2] without); 2026-11-14 island leg perf[postgres/cdc-conns] 3/2 on 0.33.0 (3 of 3 runs); the extra connection is the first-run proof added by #877, which repeats on every run until the first delivery; RED on main 2026-11-14 (a counting proxy: 3 accepted connections in the counted run, 2 on v0.32.2)"
     scope: source
     switch: cdc-first-run-probe-opens-its-own-connection
     engines:

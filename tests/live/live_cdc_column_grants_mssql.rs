@@ -165,9 +165,8 @@ fn said_by(out: &std::process::Output) -> String {
     )
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mssql() {
+/// No value the login may not read is in a delivered change, a baseline file or the log of a run.
+pub(crate) fn a_stream_hides_what_the_login_may_not_read() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let table = seeded_table("cg_cdc");
     let ci = format!("dbo_{table}");
