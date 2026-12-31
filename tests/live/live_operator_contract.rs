@@ -7551,7 +7551,7 @@ fn resume_refuses_a_foreign_export(owner: Rig, intruder: Rig) {
 
 const NO_CHECKPOINT: Refused<'_> = Refused::by_code("RIVET_CLI_OPTION_UNSUPPORTED", 1);
 
-/// `--resume` of a range-chunked export with `chunk_checkpoint: true` and no run in progress is refused and names the plain run, which then delivers every row.
+/// `--resume` of a range-chunked export with `chunk_checkpoint: true` and no run in progress is refused and names the plain run, which then delivers every row; after it the export is already complete.
 fn resume_with_nothing_in_progress_is_refused(kind: SourceType) {
     let engine = sql(kind);
     let (table, _guard) = range_table(engine, "oc_vnorun", ROWS);
@@ -7571,6 +7571,7 @@ fn resume_with_nothing_in_progress_is_refused(kind: SourceType) {
         "{said}"
     );
     rig.run_ok();
+    assert_refused(&rig.run_args(&["--resume"]), ALREADY_COMPLETE);
 }
 
 /// R1 (owner decision 1): `--resume` of a keyset export that keeps no checkpoint is refused under `run` and `apply`, before and after a finished run.

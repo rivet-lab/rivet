@@ -243,6 +243,28 @@ impl GcsStore {
         &self._runtime
     }
 
+    /// The file the object at `path` is, for a local store.
+    pub(crate) fn local_path(&self, path: &str) -> Option<PathBuf> {
+        self.local.as_ref().map(|root| root.join(path))
+    }
+
+    /// A stream into the remote object at `path`, sent in parts of `part` bytes.
+    pub(crate) fn remote_writer(
+        &self,
+        path: &str,
+        part: usize,
+    ) -> Result<opendal::blocking::StdWriter> {
+        let options = opendal::options::WriteOptions {
+            chunk: Some(part),
+            ..Default::default()
+        };
+        let writer = self
+            .op
+            .writer_options(path, options)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
+        Ok(writer.into_std_write())
+    }
+
     /// Write `bytes` to `path` unless an object is there; whether they are what stands there now.
     pub fn put_new(&self, path: &str, bytes: &[u8]) -> Result<bool> {
         let taken = match &self.local {
@@ -766,7 +788,7 @@ mod token_endpoint_tests {
     /// The store's reply to an upload it took.
     const STORED: &str = r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#;
 
-    /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
+    /// Writes through opendal's GCS service and the production retry layer whose backoffs a test build shortens to a millisecond.
     fn gcs_write_through_production_layers(
         creds: AdcCredentials,
         stand: &Stand,
@@ -790,7 +812,6 @@ mod token_endpoint_tests {
             ));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .start_paused(true)
                 .build()
                 .unwrap();
             rt.block_on(op.write("k", vec![1u8]))

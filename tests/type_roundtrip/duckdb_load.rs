@@ -1,7 +1,7 @@
 //! Live Parquet validation via DuckDB (ADR-0014 §4).
 //!
 //! These tests re-export the canonical PostgreSQL / MySQL type matrices that
-//! `*_parquet_roundtrip` already produce, but instead of asserting on the
+//! `parquet_roundtrip` already produce, but instead of asserting on the
 //! Arrow batches read through the parquet crate, they push the file across a
 //! second, independent reader — the `python:3.12-slim + duckdb` container
 //! defined in `docker-compose.yaml`. The Parquet is the contract; DuckDB is

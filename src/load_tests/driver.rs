@@ -169,6 +169,27 @@ impl crate::load::merge::MergeControl for FakeLoader {
             hidden: 0,
         })
     }
+    fn rewrite(&self) -> Result<crate::load::merge::Rewritten> {
+        self.wrote("rewrite".to_string());
+        Ok(crate::load::merge::Rewritten::default())
+    }
+    fn sweep(
+        &self,
+        _before_ms: i64,
+        exported: &crate::load::merge::Exported,
+        retire: &dyn Fn(&std::collections::BTreeSet<String>) -> Result<()>,
+    ) -> Result<crate::load::merge::Swept> {
+        let files: std::collections::BTreeSet<String> = exported.loaded.iter().cloned().collect();
+        retire(&files)?;
+        self.wrote(format!(
+            "sweep {files:?}, {} pending",
+            exported.pending.len()
+        ));
+        Ok(crate::load::merge::Swept {
+            versions: 0,
+            files: files.len(),
+        })
+    }
 }
 
 impl renamed::RenameControl for FakeLoader {
@@ -1422,8 +1443,10 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
                 "refusing to {verb} `db.{name}`: it exists, and this state DB's load ledger \
                  has no record of a successful rivet load into it — it may hold someone else's \
                  data, or what a first rivet load that never completed left behind (such a \
-                 load consumed no run, so the next load delivers its rows again). It is a \
-                 view and holds no rows of its own: drop it, do not rename it, and then drop or \
+                 load consumed no run, so the next load delivers its rows again), or what rivet \
+                 loaded before this state was put back from an older copy (then `rivet state \
+                 reset -c <config> --export <name>` and `rivet run` deliver the whole table \
+                 again for the next load). It is a view and holds no rows of its own: drop it, do not rename it, and then drop or \
                  rename its change log `db.{name}__changes` when there is one. Or load into \
                  another table"
             ),
@@ -2776,7 +2799,8 @@ fn a_stop_held_by_a_live_holder_exits_retryable_with_its_code() {
             "RIVET_STATE_LOCK_TIMEOUT",
             "RIVET_STATE_LEASE_LOST",
             "RIVET_STATE_RUN_LEASE_LOST",
-            "RIVET_LOAD_TABLE_BUSY"
+            "RIVET_LOAD_TABLE_BUSY",
+            "RIVET_STATE_COPY_BESIDE_LIVE_RUN"
         ]
     );
     let waits_refused: Vec<&str> = codes::ALL

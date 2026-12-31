@@ -162,8 +162,16 @@ scenarios:
     mssql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mssql }
     oracle: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_oracle }
 
+  - id: a_clean_run_reconciles_and_owes_no_repair
+    what: "`rivet reconcile --format json` over an unchanged source reports every chunk as a match, `--output` writes the same report, and `repair` (from its own audit, from `--report`, as JSON and with `--execute`) plans nothing and leaves every delivered file as it was; MongoDB has no range chunks to reconcile"
+    needs: [range_split]
+    postgres: { test: a_clean_run_reconciles_and_owes_no_repair_postgres }
+    mysql: { test: a_clean_run_reconciles_and_owes_no_repair_mysql }
+    mssql: { test: a_clean_run_reconciles_and_owes_no_repair_mssql }
+    oracle: { test: a_clean_run_reconciles_and_owes_no_repair_oracle }
+
   - id: resume_with_nothing_in_progress_code
-    what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; MongoDB has no range chunks"
+    what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; after that run `--resume` is refused as already complete (`RIVET_DEST_ALREADY_COMPLETE`, exit 5); MongoDB has no range chunks"
     needs: [range_split]
     postgres: { test: resume_with_nothing_in_progress_is_refused_postgres }
     mysql: { test: resume_with_nothing_in_progress_is_refused_mysql }
@@ -1089,6 +1097,14 @@ scenarios:
     mssql: { test: a_silent_server_is_given_up_mssql }
     oracle: { test: a_silent_server_is_given_up_oracle }
     mongo: { test: a_silent_server_is_given_up_mongo }
+
+  - id: a_silent_read_ends_only_with_its_server
+    what: "a read whose server says nothing is waited for as long as the server answers a login on a second connection, and ends exit 2 once two such questions 30 seconds apart stay unanswered; 0.35.0 waited for a lost server without end on PostgreSQL, MySQL and Oracle, and on SQL Server until the statement timeout"
+    postgres: { test: a_silent_read_ends_only_with_its_server_postgres }
+    mysql: { test: a_silent_read_ends_only_with_its_server_mysql }
+    mssql: { test: a_silent_read_ends_only_with_its_server_mssql }
+    oracle: { test: a_silent_read_ends_only_with_its_server_oracle }
+    mongo: { test: a_silent_read_ends_only_with_its_server_mongo }
 
   - id: a_destination_host_that_cannot_resolve_is_retryable
     what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells); the failure carries the code of the surface that dialled (RIVET_LOAD_WAREHOUSE_UNAVAILABLE for ClickHouse and BigQuery, RIVET_CONFIG_GCP_SECRET_UNREADABLE for Secret Manager), never the source's RIVET_SOURCE_CONNECT_FAILED, and a refused port, a failed TLS handshake and a good load keep their exits"

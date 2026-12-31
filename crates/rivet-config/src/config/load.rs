@@ -17,7 +17,9 @@ pub const HOURLY_LIFETIME_DAYS: u32 = MAX_TABLE_PARTITIONS / 24;
 #[serde(try_from = "RawLoadSection")]
 pub struct LoadSection {
     pub target: LoadTarget,
-    /// After a successful load, delete the staged Parquet under the export prefix.
+    /// After a successful load, delete the staged Parquet under the export prefix. For
+    /// `target: iceberg` the load deletes nothing: `rivet compact` deletes the table versions
+    /// replaced over 5 days ago, and the files only they need.
     pub cleanup_source: bool,
     /// Dedup key of the incremental/CDC current-state view; ignored for `full`.
     pub pk: KeyColumns,
@@ -100,7 +102,9 @@ struct RawLoadSection {
     /// ClickHouse: allow an `http://` `url` on a remote host, sending the password and every row in cleartext; only for a trusted network.
     #[serde(default)]
     pub allow_plaintext: Option<bool>,
-    /// After a successful load, delete the staged Parquet under the export prefix.
+    /// After a successful load, delete the staged Parquet under the export prefix. For
+    /// `target: iceberg` the load deletes nothing: `rivet compact` deletes the table versions
+    /// replaced over 5 days ago, and the files only they need.
     #[serde(default)]
     pub cleanup_source: bool,
     /// Dedup key of the incremental/CDC current-state view: `auto` (the source primary
@@ -424,10 +428,9 @@ impl LoadSection {
         eff
     }
 
-    /// The written setting, if any, that deletes the exported files after a load or shapes a table made from copies of them.
+    /// The written setting, if any, that deletes files a table may be made of or shapes a table made from copies of them.
     pub(crate) fn shapes_or_deletes(&self) -> Option<&'static str> {
         [
-            ("cleanup_source", self.cleanup_source),
             ("gc_orphans", self.gc_orphans),
             ("partition", self.partition.is_some()),
             (

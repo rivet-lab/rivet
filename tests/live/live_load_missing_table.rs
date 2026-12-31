@@ -12,6 +12,7 @@ use std::rc::Rc;
 const BUCKET: &str = "rivet-qa-load-tables";
 const REBASELINE: Refused<'_> = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
 const MISSING: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
+const NOT_RIVETS: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
 /// Rows each round finds new at the source.
 const ROUND: i64 = 20;
 
@@ -403,6 +404,39 @@ fn a_dropped_table_stops_the_load(served: Option<Served>) {
     s.a_new_round_is_refused_and_walked_out(&db);
 }
 
+/// The state is put back as it was after the first run and before its load, and the load removed that run's files: the load does not take the table for its own, and with the table dropped as it asks it refuses to load the later rows alone. Fix cell of #2131.
+fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    s.export_rig_mut().rebuilt(|r| r.on_state(String::new()));
+    s.export_a_round();
+    let state = s
+        .export_rig()
+        .config_path()
+        .with_file_name(".rivet_state.db");
+    let copy = state.with_file_name("older_copy.db");
+    rusqlite::Connection::open(&state)
+        .and_then(|con| con.execute("VACUUM INTO ?1", [copy.to_string_lossy()]))
+        .expect("copy the state");
+    s.w.load(s.export_rig());
+    let db = s.w.database().to_string();
+    assert_eq!(s.served_by(&db), s.source_keys(), "the first round");
+    for name in [".rivet_state.db-wal", ".rivet_state.db-shm"] {
+        let _ = std::fs::remove_file(state.with_file_name(name));
+    }
+    std::fs::copy(&copy, &state).expect("put the copy back");
+
+    s.export_a_round();
+    let out = s.export_rig().load_args_env(&[], &s.w.load_envs());
+    assert_refused(&out, NOT_RIVETS);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("put back from an older copy"), "{said}");
+    for verb in ["DROP", "CREATE"] {
+        clickhouse_run_sql_json(&format!("{verb} DATABASE {db}"));
+    }
+    s.a_load_is_refused(&db);
+    s.a_new_round_is_refused_and_walked_out(&db);
+}
+
 /// `load.database` names another database: the loads there are refused, and with the first one put back the load delivers the source.
 fn another_database_stops_the_load(served: Option<Served>) {
     let Some(mut s) = served else { return };
@@ -540,6 +574,22 @@ fn a_resume_load_over_a_dropped_table() {
     a_dropped_table_stops_the_load(Served::resume_export::<()>());
 }
 
+/// An incremental export whose state was put back from an older copy.
+fn an_incremental_load_after_an_older_state(kind: SourceType) {
+    an_older_state_put_back_stops_the_load(Served::incremental_export::<()>(kind));
+}
+
+/// A `keyset_incremental` export whose state was put back from an older copy.
+fn a_keyset_incremental_load_after_an_older_state(kind: SourceType) {
+    an_older_state_put_back_stops_the_load(Served::keyset_export(kind, "parallel: 1"));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_after_an_older_state() {
+    an_older_state_put_back_stops_the_load(Served::resume_export::<()>());
+}
+
 /// An incremental export loaded into another database.
 fn an_incremental_load_into_another_database(kind: SourceType) {
     another_database_stops_the_load(Served::incremental_export::<()>(kind));
@@ -601,6 +651,64 @@ fn an_incremental_load_over_a_dropped_table_mssql() {
 fn an_incremental_load_over_a_dropped_table_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     an_incremental_load_over_a_dropped_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_after_an_older_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_after_an_older_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_after_an_older_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_after_an_older_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_after_an_older_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_after_an_older_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_after_an_older_state_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_after_an_older_state(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_after_an_older_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_incremental_load_after_an_older_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_after_an_older_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_incremental_load_after_an_older_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_after_an_older_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_incremental_load_after_an_older_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_incremental_load_after_an_older_state_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_incremental_load_after_an_older_state(SourceType::Oracle)
 }
 
 #[test]

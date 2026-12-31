@@ -136,6 +136,24 @@ scenarios:
     varies: none
     cell: { test: a_state_copy_into_a_state_with_rows_is_refused_and_walked_out }
 
+  - id: refusal_state_copy_beside_live_run
+    what: "RIVET_STATE_COPY_BESIDE_LIVE_RUN: `rivet state copy` beside a live checkpointed run on the SQLite state it reads is refused as busy, into another target too, and leaves no mark; once the run has ended the copy passes, the file is refused and the copy takes the next run"
+    code: [RIVET_STATE_COPY_BESIDE_LIVE_RUN]
+    postgres: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_postgres }
+    mysql: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mysql }
+    mssql: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mssql }
+    oracle: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_oracle }
+    mongo: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mongo }
+
+  - id: refusal_state_copied_away
+    what: "RIVET_STATE_COPIED_AWAY: after `rivet state copy` a command without RIVET_STATE_URL, or with one that names the old file, is refused; the PostgreSQL state delivers, and so does the file once its mark is deleted; a copy that failed leaves the file in use"
+    code: [RIVET_STATE_COPIED_AWAY]
+    postgres: { test: a_run_on_a_copied_state_is_refused_and_walked_out_postgres }
+    mysql: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mysql }
+    mssql: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mssql }
+    oracle: { test: a_run_on_a_copied_state_is_refused_and_walked_out_oracle }
+    mongo: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mongo }
+
   - id: refusal_source_session_time_zone_not_applied
     what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses"
     code: [RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED]
@@ -553,6 +571,30 @@ scenarios:
     mysql: { test: an_incremental_load_over_a_dropped_table_mysql }
     mssql: { test: an_incremental_load_over_a_dropped_table_mssql }
     oracle: { test: an_incremental_load_over_a_dropped_table_oracle }
+
+  - id: state_put_back_from_an_older_copy__incremental
+    what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_after_an_older_state_postgres }
+    mysql: { test: an_incremental_load_after_an_older_state_mysql }
+    mssql: { test: an_incremental_load_after_an_older_state_mssql }
+    oracle: { test: an_incremental_load_after_an_older_state_oracle }
+
+  - id: state_put_back_from_an_older_copy__keyset_incremental
+    what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_chunked]
+    postgres: { test: a_keyset_incremental_load_after_an_older_state_postgres }
+    mysql: { test: a_keyset_incremental_load_after_an_older_state_mysql }
+    mssql: { test: a_keyset_incremental_load_after_an_older_state_mssql }
+    oracle: { test: a_keyset_incremental_load_after_an_older_state_oracle }
+
+  - id: state_put_back_from_an_older_copy__resume
+    what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    varies: none
+    cell: { test: a_resume_load_after_an_older_state }
 
   - id: warehouse_table_dropped__keyset_incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run, which stopped after its first page and was resumed, are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
@@ -994,6 +1036,21 @@ scenarios:
     varies: none
     cell: { test: a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres }
 
+  - id: takeaway_store_falls_silent_s3
+    what: "the s3 store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes"
+    varies: none
+    cell: { test: a_run_whose_s3_store_falls_silent_waits_or_ends }
+
+  - id: takeaway_store_falls_silent_gcs
+    what: "the gcs store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes"
+    varies: none
+    cell: { test: a_run_whose_gcs_store_falls_silent_waits_or_ends }
+
+  - id: takeaway_store_falls_silent_azure
+    what: "the azure store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes"
+    varies: none
+    cell: { test: a_run_whose_azure_store_falls_silent_waits_or_ends }
+
   - id: takeaway_state_read_only_incremental
     what: "the SQLite state files of a live run (`mode: incremental`) made read-only once it has opened them: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes"
     needs: [mode_incremental]
@@ -1022,6 +1079,51 @@ scenarios:
     what: "the Postgres state database of a live range-checkpoint run (a scratch database on the state server) closed to connections and its sessions ended, then opened again: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes"
     varies: none
     cell: { test: a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres }
+
+  - id: takeaway_postgres_state_sessions_ended
+    what: "the sessions of a live first run (full, and `mode: incremental` on the SQL engines) on a PostgreSQL state ended by the server, which takes new ones at once: the run delivers the source, records its end as `success`, and the next run goes on"
+    postgres: { test: a_run_whose_state_sessions_are_ended_records_its_end_postgres }
+    mysql: { test: a_run_whose_state_sessions_are_ended_records_its_end_mysql }
+    mssql: { test: a_run_whose_state_sessions_are_ended_records_its_end_mssql }
+    oracle: { test: a_run_whose_state_sessions_are_ended_records_its_end_oracle }
+    mongo: { test: a_run_whose_state_sessions_are_ended_records_its_end_mongo }
+
+  - id: takeaway_state_file_held_by_another_program
+    what: "another program holds the write lock of the SQLite state for longer than rivet waits: `rivet run` and `rivet state reset` stop with exit 2 and name the cause, and once the file is free the same commands pass and the source is delivered"
+    postgres: { test: a_held_state_file_stops_the_run_as_retryable_postgres }
+    mysql: { test: a_held_state_file_stops_the_run_as_retryable_mysql }
+    mssql: { test: a_held_state_file_stops_the_run_as_retryable_mssql }
+    oracle: { test: a_held_state_file_stops_the_run_as_retryable_oracle }
+    mongo: { test: a_held_state_file_stops_the_run_as_retryable_mongo }
+
+  - id: takeaway_postgres_state_disk_full
+    what: "the disk of the PostgreSQL state fills once a live run has a part (full, `mode: incremental` and range-chunked on the SQL engines): each stops with exit 2, and with room again the next run delivers the source"
+    postgres: { test: a_full_state_disk_stops_the_run_as_retryable_postgres }
+    mysql: { test: a_full_state_disk_stops_the_run_as_retryable_mysql }
+    mssql: { test: a_full_state_disk_stops_the_run_as_retryable_mssql }
+    oracle: { test: a_full_state_disk_stops_the_run_as_retryable_oracle }
+    mongo: { test: a_full_state_disk_stops_the_run_as_retryable_mongo }
+
+  - id: takeaway_state_refuses_the_end_of_a_run
+    what: "the state refuses the row a run ends with: the run delivers the source and does not exit 0, and the next run does"
+    postgres: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_postgres }
+    mysql: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mysql }
+    mssql: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mssql }
+    oracle: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_oracle }
+    mongo: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mongo }
+
+  - id: takeaway_postgres_state_silent
+    what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"
+    varies: none
+    cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
+
+  - id: hostile_key_with_a_nul_in_the_state
+    what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state"
+    postgres: { test: a_key_with_a_nul_is_kept_in_the_state_postgres }
+    mysql: { test: a_key_with_a_nul_is_kept_in_the_state_mysql }
+    mssql: { test: a_key_with_a_nul_is_kept_in_the_state_mssql }
+    oracle: { test: a_key_with_a_nul_is_kept_in_the_state_oracle }
+    mongo: { test: a_key_with_a_nul_is_kept_in_the_state_mongo }
 
   - id: takeaway_select_revoked
     what: "the SELECT of the login a live range-checkpoint run reads as (a login the cell creates) revoked after its first part: the run delivers or fails loudly, every run without the privilege fails loudly, and with it granted back a run delivers the source and `validate` passes"

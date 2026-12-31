@@ -13,6 +13,8 @@ use rivet_core::facade::types::target::ExportTarget;
 const FIRST: i64 = 20;
 /// The rows the third cycle adds.
 const DELTA: std::ops::RangeInclusive<i64> = 21..=25;
+/// The rows added after a cleanup.
+const AFTER: std::ops::RangeInclusive<i64> = FIRST + 6..=FIRST + 10;
 
 /// A batch pipeline of the cycle; each has its own idea of a cycle that meets no change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +173,15 @@ fn three_batch_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind) {
         "no row travels twice: {} rows would be a re-read of the first cycle",
         2 * FIRST + 5
     );
+    if kind == WarehouseKind::Iceberg {
+        let served = || w.pairs(&rig, &table, key, value, false, false);
+        a_cleaned_table_is_whole(&w, &rig, &served);
+        e.insert(&table, AFTER, 5, Some(3));
+        rig.run_ok();
+        let said = w.load(&rig);
+        assert!(said.contains("LOAD OK"), "after a cleanup:\n{said}");
+        assert_eq!(served(), fixture_pairs(1..=*AFTER.end()));
+    }
     match batch {
         Batch::Full | Batch::TimeWindow => {}
         Batch::Incremental => three_base_cycles(e, batch, kind, None),
@@ -180,6 +191,22 @@ fn three_batch_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind) {
             }
         }
     }
+}
+
+/// Six days on, `rivet compact` deletes the files of the replaced versions, and neither it nor a load with nothing new changes a row.
+fn a_cleaned_table_is_whole(w: &Warehouse, rig: &Rig, served: &dyn Fn() -> Vec<(i64, i64)>) {
+    let dir = rig.out_dir();
+    let before = served();
+    Warehouse::age(&dir, 6);
+    let files = files_under(&dir).len();
+    let out = rig.cli(&["compact"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("CLEANUP OK"), "{said}");
+    assert!(files_under(&dir).len() < files, "{said}");
+    assert_eq!(served(), before, "after the cleanup");
+    w.load(rig);
+    assert_eq!(served(), before, "after a load with nothing new");
 }
 
 /// `batch` of `e` under `layout: base_buffer`, for a warehouse that compacts.
@@ -521,9 +548,69 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         crate::live_load_missing_part::a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
             &w, &mut scn,
         );
-    } else if w.loads() && warehouse != WarehouseKind::Iceberg {
+    } else if warehouse == WarehouseKind::Iceberg {
+        a_compacted_table_takes_the_next_changes(&w, &mut scn);
+    } else if w.loads() {
         a_second_baseline_waits_for_a_truncate(&w, &mut scn);
     }
+}
+
+/// `rivet compact` leaves the rows as they are, keeps the replaced files for five days and then deletes them, and the table takes the next changes each time.
+fn a_compacted_table_takes_the_next_changes(w: &Warehouse, scn: &mut CdcScenario) {
+    let (table, key, dir) = (scn.landed(), scn.pk(), scn.rig.out_dir());
+    let value = match key == "_id" {
+        true => key,
+        false => scn.value(),
+    };
+    let compacted = |scn: &mut CdcScenario, when: &str| {
+        let out = scn.rig.cli(&["compact"]);
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert!(out.status.success(), "{when}: {said}");
+        let served = w.pairs(&scn.rig, &table, key, value, true, false);
+        let source: Vec<_> = scn.id_v_pairs();
+        let keys = |rows: &[(i64, i64)]| rows.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        assert_eq!(keys(&served), keys(&source), "{when}");
+        if key != "_id" {
+            assert_eq!(served, source, "{when}");
+        }
+        let checked = scn.rig.cli(&["validate"]);
+        let text = String::from_utf8_lossy(&checked.stdout).into_owned();
+        assert!(checked.status.success(), "{when}: {text}");
+        said
+    };
+    let files = || {
+        let found = files_under(&dir);
+        found.into_iter().collect::<std::collections::BTreeSet<_>>()
+    };
+    let next = |scn: &mut CdcScenario, id: i64| {
+        scn.insert(FIRST + id);
+        scn.update(id - 1);
+        scn.delete(id - 2);
+        scn.settle();
+        scn.rig.run_ok();
+        let said = w.load(&scn.rig);
+        assert!(said.contains("LOAD OK"), "{said}");
+    };
+
+    next(scn, 10);
+    let before = files();
+    let said = compacted(scn, "the first compaction");
+    assert!(said.contains("6 hidden row(s) left out"), "{said}");
+    assert!(said.contains(" 0 file(s) only they needed"), "{said}");
+    assert!(files().is_superset(&before), "a reader may still read them");
+    next(scn, 13);
+    compacted(scn, "after the next changes");
+
+    Warehouse::age(&dir, 6);
+    let before = files();
+    let said = compacted(scn, "six days later");
+    assert!(!said.contains(" 0 file(s) only they needed"), "{said}");
+    let gone: Vec<_> = before.difference(&files()).cloned().collect();
+    assert!(gone.iter().any(|f| f.parent() == Some(&*dir)), "{gone:?}");
+    next(scn, 16);
+    let said = compacted(scn, "changes after the cleanup");
+    assert!(said.contains(" 0 file(s) only they needed"), "{said}");
 }
 
 /// A row the source deleted between two baselines, with only the first in the log: the second is refused twice with nothing written, then served after a TRUNCATE.

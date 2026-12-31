@@ -17,6 +17,7 @@ arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
 log = "0.4"
 # `vendored` statically links OpenSSL on Linux so `cargo install rivet-cli` works
 # on bare systems and our cross-compiled aarch64-unknown-linux-gnu release
@@ -43,7 +44,8 @@ schemars = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "sync", "time"] }
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]

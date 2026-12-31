@@ -761,17 +761,17 @@ const LAYOUT_BASE_BUFFER_NEEDS_A_COMPACTING_WAREHOUSE: RuleForms = RuleForms {
 
 const TABLE_OF_THE_EXPORTED_FILES_TAKES_NO_SUCH_SETTING: RuleForms = RuleForms {
     wrong: &[
-        layout!(iceberg, ", cleanup_source: true", ""),
         layout!(iceberg, ", gc_orphans: true", ""),
         layout!(iceberg, ", partition: { column: updated_at }", ""),
         layout!(iceberg, ", cluster_by: [id]", ""),
         layout!(iceberg, ", layout: log_view", ""),
         layout!(iceberg, ", deleted_flag: true", ""),
-        layout!(iceberg, "", ", load: { cleanup_source: true }"),
+        layout!(iceberg, "", ", load: { gc_orphans: true }"),
     ],
     legit: &[
         layout!(iceberg, "", ""),
         layout!(iceberg, ", pk: [id], cluster_by: auto", ""),
+        layout!(iceberg, ", cleanup_source: true", ""),
         layout!(clickhouse, ", cleanup_source: true", ""),
     ],
 };

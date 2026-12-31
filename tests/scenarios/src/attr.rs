@@ -5741,10 +5741,22 @@ define_scenarios! {
             stem: "a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part",
         }),
     };
+    ContractCleanRunReconcilesAndOwesNoRepair => {
+        matrix: OperatorContract,
+        id: "a_clean_run_reconciles_and_owes_no_repair",
+        what: "`rivet reconcile --format json` over an unchanged source reports every chunk as a match, `--output` writes the same report, and `repair` (from its own audit, from `--report`, as JSON and with `--execute`) plans nothing and leaves every delivered file as it was; MongoDB has no range chunks to reconcile",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reconcile_repair.rs",
+            body: "a_clean_run_reconciles_and_owes_no_repair",
+            stem: "a_clean_run_reconciles_and_owes_no_repair",
+        }),
+    };
     ContractResumeWithNothingInProgress => {
         matrix: OperatorContract,
         id: "resume_with_nothing_in_progress_code",
-        what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; MongoDB has no range chunks",
+        what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; after that run `--resume` is refused as already complete (`RIVET_DEST_ALREADY_COMPLETE`, exit 5); MongoDB has no range chunks",
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::LiveSource(LiveBody {
@@ -7235,6 +7247,18 @@ define_scenarios! {
             stem: "a_silent_server_is_given_up",
         }),
     };
+    ContractASilentReadEndsOnlyWithItsServer => {
+        matrix: OperatorContract,
+        id: "a_silent_read_ends_only_with_its_server",
+        what: "a read whose server says nothing is waited for as long as the server answers a login on a second connection, and ends exit 2 once two such questions 30 seconds apart stay unanswered; 0.35.0 waited for a lost server without end on PostgreSQL, MySQL and Oracle, and on SQL Server until the statement timeout",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_silent_read_ends_only_with_its_server",
+            stem: "a_silent_read_ends_only_with_its_server",
+        }),
+    };
     ContractADestinationHostThatCannotResolveIsRetryable => {
         matrix: OperatorContract,
         id: "a_destination_host_that_cannot_resolve_is_retryable",
@@ -8135,6 +8159,30 @@ define_scenarios! {
             stem: "parallel_range_crash_resume_checkpoint",
         }),
     };
+    ResilienceParallelRangeCrashBeforeCommit => {
+        matrix: Resilience,
+        id: "parallel_range_crash_before_commit",
+        what: "`parallel` with `chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume` with another worker count: the chunk runs again (at-least-once), its first part is out of the destination's reach and every id lands once, on both state backends.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "parallel_checkpoint_resume_after_a_crash_before_commit",
+            stem: "parallel_range_crash_before_commit",
+        }),
+    };
+    ResiliencePermanentSqlErrorNotRetried => {
+        matrix: Resilience,
+        id: "permanent_sql_error_not_retried",
+        what: "A query the server cannot parse, with `max_retries: 5`: the run ends at once, records the server's own error and no retry.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_retry_and_faults.rs",
+            body: "a_permanent_sql_error_is_not_retried",
+            stem: "permanent_sql_error_not_retried",
+        }),
+    };
     ResilienceParallelKeysetCrashRecovery => {
         matrix: Resilience,
         id: "parallel_keyset_crash_recovery",
@@ -8279,6 +8327,22 @@ define_scenarios! {
             codes::STATE_COPY_COUNT_MISMATCH,
         ],
         body: Body::External(External { file: "tests/live/live_init_delta.rs", test: "a_state_copy_into_a_state_with_rows_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCopyBesideLiveRun => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copy_beside_live_run",
+        what: "RIVET_STATE_COPY_BESIDE_LIVE_RUN: `rivet state copy` beside a live checkpointed run on the SQLite state it reads is refused as busy, into another target too, and leaves no mark; once the run has ended the copy passes, the file is refused and the copy takes the next run",
+        codes: &[codes::STATE_COPY_BESIDE_LIVE_RUN],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_state_copy_beside_a_live_run_is_refused_and_walked_out", stem: "a_state_copy_beside_a_live_run_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCopiedAway => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copied_away",
+        what: "RIVET_STATE_COPIED_AWAY: after `rivet state copy` a command without RIVET_STATE_URL, or with one that names the old file, is refused; the PostgreSQL state delivers, and so does the file once its mark is deleted; a copy that failed leaves the file in use",
+        codes: &[codes::STATE_COPIED_AWAY],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_run_on_a_copied_state_is_refused_and_walked_out", stem: "a_run_on_a_copied_state_is_refused_and_walked_out" }),
     };
     SabotageRefusalSourceSessionTimeZoneNotApplied => {
         matrix: Sabotage,
@@ -8715,6 +8779,32 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_MISSING],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_a_dropped_table", stem: "an_incremental_load_over_a_dropped_table" }),
+    };
+    SabotageStateOlderCopyIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "state_put_back_from_an_older_copy__incremental",
+        what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_after_an_older_state", stem: "an_incremental_load_after_an_older_state" }),
+    };
+    SabotageStateOlderCopyKeysetIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "state_put_back_from_an_older_copy__keyset_incremental",
+        what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_keyset_incremental_load_after_an_older_state", stem: "a_keyset_incremental_load_after_an_older_state" }),
+    };
+    SabotageStateOlderCopyResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "state_put_back_from_an_older_copy__resume",
+        what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_after_an_older_state" }),
     };
     SabotageWarehouseTableDroppedKeysetIncremental => {
         matrix: Sabotage,
@@ -9166,6 +9256,27 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres" }),
     };
+    SabotageTakeawayStoreFallsSilentS3 => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_s3",
+        what: "the s3 store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_s3_store_falls_silent_waits_or_ends" }),
+    };
+    SabotageTakeawayStoreFallsSilentGcs => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_gcs",
+        what: "the gcs store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_gcs_store_falls_silent_waits_or_ends" }),
+    };
+    SabotageTakeawayStoreFallsSilentAzure => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_azure",
+        what: "the azure store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_azure_store_falls_silent_waits_or_ends" }),
+    };
     SabotageTakeawayStateReadOnlyIncremental => {
         matrix: Sabotage,
         id: "takeaway_state_read_only_incremental",
@@ -9195,6 +9306,48 @@ define_scenarios! {
         what: "the Postgres state database of a live range-checkpoint run (a scratch database on the state server) closed to connections and its sessions ended, then opened again: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageStateSessionsEnded => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_sessions_ended",
+        what: "the sessions of a live first run (full, and `mode: incremental` on the SQL engines) on a PostgreSQL state ended by the server, which takes new ones at once: the run delivers the source, records its end as `success`, and the next run goes on",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_session.rs", body: "a_run_whose_state_sessions_are_ended_records_its_end", stem: "a_run_whose_state_sessions_are_ended_records_its_end" }),
+    };
+    SabotageStateFileHeldByAnotherProgram => {
+        matrix: Sabotage,
+        id: "takeaway_state_file_held_by_another_program",
+        what: "another program holds the write lock of the SQLite state for longer than rivet waits: `rivet run` and `rivet state reset` stop with exit 2 and name the cause, and once the file is free the same commands pass and the source is delivered",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_locked.rs", body: "a_held_state_file_stops_the_run_as_retryable", stem: "a_held_state_file_stops_the_run_as_retryable" }),
+    };
+    SabotageStateDiskFull => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_disk_full",
+        what: "the disk of the PostgreSQL state fills once a live run has a part (full, `mode: incremental` and range-chunked on the SQL engines): each stops with exit 2, and with room again the next run delivers the source",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_full_state_disk_stops_the_run_as_retryable", stem: "a_full_state_disk_stops_the_run_as_retryable" }),
+    };
+    SabotageStateEndNotStored => {
+        matrix: Sabotage,
+        id: "takeaway_state_refuses_the_end_of_a_run",
+        what: "the state refuses the row a run ends with: the run delivers the source and does not exit 0, and the next run does",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_run_whose_end_is_not_stored_does_not_exit_zero", stem: "a_run_whose_end_is_not_stored_does_not_exit_zero" }),
+    };
+    SabotageStateServerSilent => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_silent",
+        what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
+    SabotageStateTextWithANul => {
+        matrix: Sabotage,
+        id: "hostile_key_with_a_nul_in_the_state",
+        what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_nul_text.rs", body: "a_key_with_a_nul_is_kept_in_the_state", stem: "a_key_with_a_nul_is_kept_in_the_state" }),
     };
     SabotageTakeawaySelectRevoked => {
         matrix: Sabotage,
@@ -10319,7 +10472,7 @@ define_scenarios! {
         what: "`format: csv` over the PostgreSQL type matrix: four rows under a header, decimals as text at their scale",
         codes: &[],
         body: Body::External(External {
-            file: "tests/type_roundtrip/postgres_csv_roundtrip.rs",
+            file: "tests/type_roundtrip/csv_roundtrip.rs",
             test: "postgres_type_matrix_csv_decimal_and_row_count",
         }),
     };
@@ -10329,7 +10482,7 @@ define_scenarios! {
         what: "`format: csv` over the MySQL type matrix: decimals as text at their scale",
         codes: &[],
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_csv_roundtrip.rs",
+            file: "tests/type_roundtrip/csv_roundtrip.rs",
             test: "mysql_type_matrix_csv_decimal_text_preserved",
         }),
     };
@@ -10725,7 +10878,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "mysql_edge_json_content_round_trip",
         }),
     };
@@ -10736,7 +10889,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/pg_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "pg_edge_string_extremes_round_trip",
         }),
     };
@@ -10747,7 +10900,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "mysql_edge_string_extremes_round_trip",
         }),
     };
