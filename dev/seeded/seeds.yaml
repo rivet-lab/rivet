@@ -11173,8 +11173,8 @@ seeds:
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
   - name: unmapped-never-json-read-as-json
-    class: "the override table lists `json` as a readable target of a PostgreSQL type with no Arrow mapping whose server text is never JSON (inet, cidr, macaddr, geometric types, int4range, int8range, daterange, tsvector, composites, record, snapshots), so `check` and `run` accept a `columns: {c: json}` override over it and write non-JSON text under a JSON column"
-    history: "2026-11-30: since #1144 delivers the 39 server-text types as text and the table read them as `string,json`, a json override over inet wrote `10.0.0.1` under an arrow.json column with check ok and exit 0 (v0.33.0 refused the type); the table now refuses the pair by code"
+    class: "the override table lists `json` as a readable target of a PostgreSQL type with no Arrow mapping whose server text is not the value's JSON (inet, geometric types, every range and multirange, bit strings, jsonpath, tsvector, composites, record, snapshots), so `check` and `run` accept a `columns: {c: json}` override over it and write non-JSON text under a JSON column"
+    history: "2026-11-30: since #1144 delivers the 39 server-text types as text and the table read them as `string,json`, a json override over inet wrote `10.0.0.1` under an arrow.json column with check ok and exit 0 (v0.33.0 refused the type); the table now refuses the pair by code; 2026-12-31 (#1485): a numrange `[1,5]` was still delivered as a JSON array and a bit(3) `101` as a number, the names being a deny list; the list now names the types that stay"
     scope: source
     switch: unmapped-never-json-read-as-json
     engines:

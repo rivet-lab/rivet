@@ -3857,6 +3857,11 @@ mod override_table_tests {
         assert!(routed(column("date", RivetType::Date), RivetType::Json));
         assert!(routed(time.clone(), RivetType::Json));
         assert!(routed(column("bytea", RivetType::Binary), RivetType::Json));
+        let array = RivetType::List {
+            inner: Box::new(RivetType::Int32),
+        };
+        assert!(routed(column("_int4", array.clone()), RivetType::Json));
+        assert!(!routed(column("_int4", array), RivetType::Text));
         assert!(!routed(column("date", RivetType::Date), RivetType::Text));
         assert!(!routed(time, RivetType::Text));
         for can_be_json in [

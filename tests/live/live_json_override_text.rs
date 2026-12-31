@@ -214,11 +214,11 @@ const EXPECTED: [[&str; 4]; 15] = [
     [W, NA, NA, NA],
     [W, NA, NA, NA],
     [W, NA, NA, NA],
-    [NA, U, NA, NA],
-    [NA, U, NA, NA],
-    [NA, D, NA, NA],
-    [NA, U, NA, NA],
-    [NA, U, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
 ];
 
 /// What a run of `case` did, graded against the text inserted: delivered as it was, refused by code with no part written, or a delivery that is not the source.
