@@ -501,7 +501,7 @@ pub(crate) fn export_verdict(
     compute_verdict(
         row_estimate,
         uses_index,
-        export.cursor_column.is_some(),
+        export.read_cursor().is_some(),
         avg_row_bytes,
         export.parallel,
     )
@@ -544,7 +544,7 @@ fn degraded_suggestion(uses_index: bool, export: &ExportConfig) -> String {
         parts.push("No index detected -- full table scan.".to_string());
     }
     match export.mode {
-        ExportMode::Full if export.cursor_column.is_none() => {
+        ExportMode::Full => {
             parts.push("Add an indexed cursor column and switch to incremental mode.".to_string());
         }
         ExportMode::Chunked if !uses_index => {
@@ -565,12 +565,11 @@ fn degraded_suggestion(uses_index: bool, export: &ExportConfig) -> String {
                 col
             ));
         }
-        ExportMode::Full
-        | ExportMode::Incremental
+        ExportMode::Incremental
         | ExportMode::Chunked
         | ExportMode::TimeWindow
         | ExportMode::Cdc => {
-            if export.cursor_column.is_none() && !matches!(export.mode, ExportMode::Chunked) {
+            if export.read_cursor().is_none() && !matches!(export.mode, ExportMode::Chunked) {
                 parts.push("Consider adding a cursor column for incremental mode.".to_string());
             }
         }
@@ -707,7 +706,7 @@ pub(crate) fn assemble_diagnostic(
     } else {
         (
             diagnose_mode_str(export),
-            export.cursor_column.clone(),
+            export.read_cursor().map(str::to_string),
             build_suggestion(&verdict, row_estimate, uses_index, export),
         )
     };
@@ -1194,6 +1193,36 @@ mod tests {
         }
         assert!(matches!(whole.verdict, HealthVerdict::Unsafe));
         assert!(!matches!(paged.verdict, HealthVerdict::Unsafe));
+    }
+
+    /// `check` says the same of an export with and without a `cursor_column` its mode does not use.
+    #[test]
+    fn a_cursor_the_mode_does_not_use_changes_nothing_in_the_diagnosis() {
+        for mode in [
+            "mode: full\n",
+            "mode: chunked\nchunk_column: id\n",
+            "mode: time_window\ntime_column: ts\ndays_window: 7\n",
+        ] {
+            for (rows, indexed) in [(5_000_000, true), (900_000, false), (90_000_000, false)] {
+                let told = |cursor: &str| {
+                    let e = cfg(&format!("table: t\n{mode}{cursor}"));
+                    let d = assemble_diagnostic(
+                        &e,
+                        ProbeFacts {
+                            row_estimate: Some(rows),
+                            plan_uses_index: indexed,
+                            ..facts()
+                        },
+                    );
+                    serde_json::to_string(&d).unwrap()
+                };
+                assert_eq!(
+                    told("cursor_column: u\n"),
+                    told(""),
+                    "{mode} {rows} {indexed}"
+                );
+            }
+        }
     }
 
     #[test]

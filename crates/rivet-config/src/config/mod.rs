@@ -371,7 +371,7 @@ impl Config {
             }
         })?;
         config.validate()?;
-        name_older_settings(&config);
+        warn_about_settings(&config);
         Ok(config)
     }
 
@@ -1205,10 +1205,29 @@ fn older_settings(config: &Config) -> Vec<String> {
     lines
 }
 
-/// Warn once a process about the settings of an older rivet `config` still names.
-fn name_older_settings(config: &Config) {
+/// One line for each export whose `cursor_column` its mode does not use.
+fn unused_cursors(config: &Config) -> Vec<String> {
+    config
+        .exports
+        .iter()
+        .filter(|e| e.read_cursor().is_none())
+        .filter_map(|e| {
+            let column = e.cursor_column.as_deref()?;
+            Some(format!(
+                "export '{}': `cursor_column: {column}` is not used, because only \
+                 `mode: incremental` reads from a cursor, so no run continues from the last \
+                 value. Set `mode: incremental` to export only new rows, or remove `cursor_column`.",
+                e.name
+            ))
+        })
+        .collect()
+}
+
+/// Warn once a process about the settings `config` names for an older rivet or for another mode.
+fn warn_about_settings(config: &Config) {
     static WARNED: std::sync::Once = std::sync::Once::new();
-    let lines = older_settings(config);
+    let mut lines = older_settings(config);
+    lines.extend(unused_cursors(config));
     if !lines.is_empty() {
         WARNED.call_once(|| {
             for line in &lines {

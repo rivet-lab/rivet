@@ -623,6 +623,34 @@ exports:
     );
 }
 
+/// A `cursor_column` is named as unused in every mode but `incremental`.
+#[test]
+fn a_cursor_column_outside_incremental_is_named_as_unused() {
+    let unused = |rest: &str| {
+        let yaml = format!(
+            "source: {{type: postgres, url: 'postgresql://h/d'}}\nexports:\n  - {{name: a, table: t, \
+             {rest}, format: parquet, destination: {{type: local, path: ./a}}}}\n"
+        );
+        unused_cursors(&Config::from_yaml(&yaml).unwrap())
+    };
+    for mode in [
+        "mode: full",
+        "mode: chunked, chunk_column: id",
+        "mode: time_window, time_column: d, days_window: 3",
+        "mode: cdc, cdc: {checkpoint: ./c.json}",
+    ] {
+        assert!(unused(mode).is_empty(), "{mode}");
+        let lines = unused(&format!("{mode}, cursor_column: u"));
+        assert_eq!(lines.len(), 1, "{mode}: {lines:?}");
+        assert!(
+            lines[0].starts_with("export 'a': `cursor_column: u` is not used"),
+            "{lines:?}"
+        );
+    }
+    assert_eq!(unused("cursor_column: u").len(), 1);
+    assert!(unused("mode: incremental, cursor_column: u").is_empty());
+}
+
 /// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing (read in a child of this test, because a process warns once).
 #[test]
 fn a_removed_tuning_key_is_warned_about_when_the_config_is_read() {
