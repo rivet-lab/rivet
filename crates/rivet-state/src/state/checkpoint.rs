@@ -492,9 +492,11 @@ impl ChunkTasks<'_> {
             }
             StateConn::Postgres(client) => {
                 let mut client = client.borrow_mut();
+                let locks = seeded!("pg-chunk-claim-locks-the-run", "", "OF ct ");
                 let rows = client
                     .query(
-                        "UPDATE chunk_task
+                        &format!(
+                            "UPDATE chunk_task
                          SET status = 'running', attempts = attempts + 1, updated_at = $1
                          WHERE id = (
                              SELECT ct.id FROM chunk_task ct
@@ -507,9 +509,10 @@ impl ChunkTasks<'_> {
                                )
                              ORDER BY ct.chunk_index ASC
                              LIMIT 1
-                             FOR UPDATE SKIP LOCKED
+                             FOR UPDATE {locks}SKIP LOCKED
                          )
-                         RETURNING chunk_index, start_key, end_key",
+                         RETURNING chunk_index, start_key, end_key"
+                        ),
                         &[&now, &run_id],
                     )
                     .map_err(|e| crate::state::pg_failed("state(pg): claim chunk", &e))?;

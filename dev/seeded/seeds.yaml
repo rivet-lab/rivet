@@ -954,7 +954,18 @@ seeds:
         switch: sqlite-chunk-claim-takes-no-turn
         cells: ["lib:a_chunk_claim_beside_a_writer_that_never_lets_go_gets_its_turn"]
       postgres-state:
-        na: "the chunk claim on PostgreSQL is `FOR UPDATE SKIP LOCKED`: the server skips a locked row and never queues the claim"
+        na: "the chunk claim on PostgreSQL is `FOR UPDATE OF ct SKIP LOCKED`: the server skips a locked row and never queues the claim"
+
+  - name: pg-chunk-claim-locks-the-run
+    class: "the chunk claim on a PostgreSQL state locks the `chunk_run` row together with the chunk (`FOR UPDATE SKIP LOCKED` over the join), so a worker that claims while another claim is open sees no chunk at all and leaves: a `parallel: N` run goes on with fewer workers, in silence"
+    history: "0.36 state walk, 2026-12-31: found by the live suite run on a PostgreSQL state (a parallel run whose second worker never staged a part); the rows are right, the run is slower; since the PostgreSQL state exists"
+    scope: state
+    engines:
+      sqlite-state:
+        na: "a claim on SQLite is one IMMEDIATE transaction that queues, it skips nothing"
+      postgres-state:
+        switch: pg-chunk-claim-locks-the-run
+        cells: ["pg_a_chunk_claim_beside_an_open_claim_takes_the_next_chunk"]
 
   - name: load-block-missing-uncoded
     class: "`rivet load` / `rivet compact` on a config without a `load:` block exit 1 with no RIVET_* code, so a scheduler cannot tell the config mistake from another failure"
