@@ -563,7 +563,7 @@ fn a_silent_server_is_given_up(kind: SourceType) {
     assert!(!run.status.success(), "{ran}");
 }
 
-/// A read whose server says nothing for longer than rivet waits before it asks delivers every row while the server still answers a login; once the server is gone the run ends retryable within two minutes, and a rerun delivers. Fix cell of #1096 (postgres, mysql, mssql, oracle).
+/// A read whose server says nothing for longer than rivet waits before it asks delivers every row while the server still answers a login; once the server is gone the run ends retryable within two minutes, and a rerun delivers. Fix cell of #2135 (postgres, mysql, mssql, oracle).
 fn a_silent_read_ends_only_with_its_server(kind: SourceType) {
     const ROWS: i64 = 5000;
     const HELD_AFTER: usize = 48 * 1024;

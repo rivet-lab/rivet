@@ -1398,7 +1398,7 @@ impl Store {
     }
 }
 
-/// A live run whose store keeps back its answers for longer than rivet waits before it asks goes on when they come; once the store answers nothing at all, the wait ends within three minutes and is tried again, and with the store back the run delivers the source. Fix cell of #1096.
+/// A live run whose store keeps back its answers for longer than rivet waits before it asks goes on when they come; once the store answers nothing at all, the wait ends within three minutes and is tried again, and with the store back the run delivers the source. Fix cell of #2135.
 fn store_falls_silent(store: Store) {
     /// More than the answers to one request, less than those to the requests of a run.
     const HELD_AFTER: usize = 1500;
