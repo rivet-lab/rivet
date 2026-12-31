@@ -13,7 +13,9 @@ share the same code paths and the same Rust driver and YAML configs, but the
 gate does not start them: the **Exercised by** column below says, version by
 version, whether the release gate, the nightly CI, an operator-run manual matrix
 or nothing runs it. `tests/offline/compatibility_doc_guard.rs` fails when a row
-claims more than the compose files and the nightly workflow start. **SQL Server** and
+claims more than the compose files and the nightly workflow start. The CDC cells of the
+gate also run on the newest release of PostgreSQL 14 to 18 (`cdc_versions` in
+`dev/release-oracle/matrix.yaml`), pulled anew by each gate run. **SQL Server** and
 **MongoDB** carry their own scope and CI coverage, detailed below.
 
 **MongoDB** (the OSS JSON-blob source — batch + CDC) rides its own dedicated CI
@@ -27,11 +29,11 @@ time_window modes). See [mongodb.md](mongodb.md).
 |------------|---------:|--------------|
 | PostgreSQL |       12 | Manual (`legacy` profile) |
 | PostgreSQL |       13 | Manual (`legacy` profile) |
-| PostgreSQL |       14 | Manual (`legacy` profile) |
-| PostgreSQL |       15 | Manual (`legacy` profile) |
-| PostgreSQL |       16 | Release gate (primary target) |
-| PostgreSQL |       17 | Not exercised |
-| PostgreSQL |       18 | Manual (`dev/stand`) |
+| PostgreSQL |       14 | Manual (`legacy` profile); CDC on its newest release: release gate |
+| PostgreSQL |       15 | Manual (`legacy` profile); CDC on its newest release: release gate |
+| PostgreSQL |       16 | Release gate (primary target); CDC on its newest release too |
+| PostgreSQL |       17 | Not exercised in batch; CDC on its newest release: release gate |
+| PostgreSQL |       18 | Manual (`dev/stand`); CDC on its newest release: release gate |
 | MySQL      |      5.7 | Manual (`legacy` profile; EOL upstream Oct 2023) |
 | MySQL      |      8.0 | Release gate (primary target) |
 | MySQL      |      8.4 | Release gate (statement-truth cells only) |

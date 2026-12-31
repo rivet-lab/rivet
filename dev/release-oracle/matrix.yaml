@@ -76,6 +76,18 @@ engines:
     versions:
       - { tag: "23-free", image: "gvenzl/oracle-free:23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093", port: 55023 }
 
+# ── CDC on the newest release of each supported version ─────────────────────
+# One stage per tag below restarts the CDC server on that version and runs every live
+# cell that declares it, then the change-stream grid. A tag names a release train and floats: its stage resolves it
+# once, runs it by digest and prints the exact version, so no pin here goes stale. A false
+# CDC stop on 14.25, 15.20, 16.16, 17.12 and 18.7 passed a gate whose stand is pinned to
+# 16.14. `release_env` is the image's own variable that holds its exact version.
+cdc_versions:
+  postgres:
+    service: postgres-cdc
+    release_env: PG_VERSION
+    tags: ["14", "15", "16", "17", "18"]
+
 # ── Object-store backends (local fakes) ─────────────────────────────────────
 stores:
   s3:      { emulator: minio,    endpoint: "http://127.0.0.1:9000",  bucket: rivet-oracle }

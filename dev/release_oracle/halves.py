@@ -43,6 +43,11 @@ STAGE_HALF: dict[str, str] = {
     "no silent null full oracle": HOSTED,
     "no silent null full mongo": HOSTED,
     "cdc e2e": HOSTED,
+    "cdc versions postgres 14": HOSTED,
+    "cdc versions postgres 15": HOSTED,
+    "cdc versions postgres 16": HOSTED,
+    "cdc versions postgres 17": HOSTED,
+    "cdc versions postgres 18": HOSTED,
     "cdc differential": HOSTED,
     "live-only coverage": HOSTED,
     "upgrade continuity": HOSTED,
@@ -91,6 +96,9 @@ OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "upgrades": ("lean", ("upgrade continuity", "upgrade from a field state")),
     "walk": ("lean", ("operator walk", "no_secret_in_output")),
     "memory": ("lean", ("flat rss", "memory within budget", "fix cells", "perf reference")),
+    "versions 14 15": ("lean", ("cdc versions postgres 14", "cdc versions postgres 15")),
+    "versions 16 17": ("lean", ("cdc versions postgres 16", "cdc versions postgres 17")),
+    "versions 18": ("lean", ("cdc versions postgres 18",)),
 }
 
 #: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server, the modern PostgreSQL).

@@ -29,7 +29,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   NO_COLOR: "1"
-  LIVE_SLICES: "15"
+  LIVE_SLICES: "18"
 
 jobs:
   plan:
