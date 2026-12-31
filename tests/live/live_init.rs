@@ -577,12 +577,16 @@ fn init_mongo_refuses_a_forced_mode_mongo_cannot_run() {
 
 // ─── I10: SQL Server init leaves the system tables out; a reader without server grants runs quietly ──
 
-/// A schema-wide init of a CDC database of the cell's own, where no other cell's DDL deadlocks the scan, leaves out the shipped `dbo.systranschemas` (0.32.0 and earlier scaffolded it).
+/// A schema-wide init of a CDC database of the cell's own, where no other cell's DDL deadlocks the scan, leaves out the shipped `dbo.systranschemas` (0.32.0 and earlier scaffolded it); the database is case-sensitive, where the catalog's own names are read in their own case.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
     let _mssql = needs::<Mssql>();
     let db = SqlEngine::Mssql.second_database("rivet_init_shipped");
+    SqlEngine::Mssql.exec(&format!(
+        "ALTER DATABASE {} COLLATE Latin1_General_CS_AS",
+        db.name
+    ));
     SqlEngine::Mssql.exec(&format!("EXEC {}.sys.sp_cdc_enable_db", db.name));
     assert_eq!(
         mssql_query_i64(&format!(

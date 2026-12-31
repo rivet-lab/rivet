@@ -184,6 +184,10 @@ impl Warehouse for ClickHouse {
         false
     }
 
+    fn table_identity(&self, table: &str) -> String {
+        table.to_string()
+    }
+
     fn scratch_tables(&self, table: &str, _: crate::load::plan::LoadMode) -> Vec<String> {
         vec![swap_table(table)]
     }
