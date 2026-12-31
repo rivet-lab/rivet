@@ -162,8 +162,16 @@ scenarios:
     mssql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mssql }
     oracle: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_oracle }
 
+  - id: a_clean_run_reconciles_and_owes_no_repair
+    what: "`rivet reconcile --format json` over an unchanged source reports every chunk as a match, `--output` writes the same report, and `repair` (from its own audit, from `--report`, as JSON and with `--execute`) plans nothing and leaves every delivered file as it was; MongoDB has no range chunks to reconcile"
+    needs: [range_split]
+    postgres: { test: a_clean_run_reconciles_and_owes_no_repair_postgres }
+    mysql: { test: a_clean_run_reconciles_and_owes_no_repair_mysql }
+    mssql: { test: a_clean_run_reconciles_and_owes_no_repair_mssql }
+    oracle: { test: a_clean_run_reconciles_and_owes_no_repair_oracle }
+
   - id: resume_with_nothing_in_progress_code
-    what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; MongoDB has no range chunks"
+    what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; after that run `--resume` is refused as already complete (`RIVET_DEST_ALREADY_COMPLETE`, exit 5); MongoDB has no range chunks"
     needs: [range_split]
     postgres: { test: resume_with_nothing_in_progress_is_refused_postgres }
     mysql: { test: resume_with_nothing_in_progress_is_refused_mysql }
