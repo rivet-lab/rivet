@@ -1,20 +1,5 @@
-//! AUDIT-RED rerun-accumulation: re-running an export to the same stable local
-//! prefix (no `--resume`) silently accumulates orphaned, timestamp-named part
-//! files alongside the old ones.  The manifest (`manifest.json`) is overwritten
-//! to describe only the latest run, so manifest/disk drift, and a glob reader
-//! over the whole prefix over-counts (chunked re-run → 2× rows).
-//!
-//! Findings #5, #19, #30 (HIGH/MEDIUM footgun).
-//!
-//! The `_SUCCESS` overwrite-refusal gate (`finalize::check_success_gate_for_resume`)
-//! is wired only into the `--resume` path; a plain `rivet run` into a prefix that
-//! already carries `_SUCCESS` is neither refused nor warned about.
-//!
-//! These tests assert the *safe* expected behavior and so are expected to FAIL
-//! until the footgun is fixed.  The fix may take EITHER shape — a loud refuse /
-//! warn on re-run into a `_SUCCESS` prefix, OR a clean single set of parts that
-//! matches the manifest — so the assertions accept either and only fail on the
-//! silent-doubling that the live audit observed.
+//! A run again into a prefix that holds a finished run: it succeeds and says so, its manifest
+//! declares the source once, and no part on disk is left that no manifest declares.
 
 use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
@@ -58,13 +43,6 @@ fn duckdb_total_parquet_rows(dir: &Path) -> i64 {
     total
 }
 
-/// `manifest.json`'s declared `part_count` at the prefix root, if present.
-fn manifest_part_count(dir: &Path) -> Option<i64> {
-    let raw = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    json["part_count"].as_i64()
-}
-
 /// True if stderr looks like the run warned/refused about an already-populated
 /// (`_SUCCESS`) prefix — accepted as the "safe loud" fix shape.
 fn warned_about_existing_prefix(stderr: &str) -> bool {
@@ -79,13 +57,29 @@ fn warned_about_existing_prefix(stderr: &str) -> bool {
         || s.contains("orphan")
 }
 
+/// After `runs` runs of a source of the ids `0..rows` into `dir`: the newest manifest declares the source once, and the parts on disk are the ones the runs' manifests declare.
+fn every_part_is_declared(dir: &Path, rows: i64, runs: i64) {
+    let source: Vec<(i64, i64)> = (0..rows).map(|i| (i, i)).collect();
+    assert_eq!(
+        Warehouse::declared_pairs(dir, "id", "id", true),
+        source,
+        "the newest manifest declares the source once"
+    );
+    let declared = Warehouse::declared_pairs(dir, "id", "id", false).len();
+    assert_eq!(i64::try_from(declared).unwrap(), rows * runs);
+    assert_eq!(
+        duckdb_total_parquet_rows(dir),
+        rows * runs,
+        "a part on disk that no manifest declares, or a declared one that is gone"
+    );
+}
+
 // ─── (a) full re-run must not orphan part files ───────────────────────────────
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn audit_full_rerun_does_not_orphan_parts() {
-    // AUDIT-RED rerun-accumulation: a full re-run to the same prefix (no --resume) orphans the prior timestamp-named part while manifest.json is overwritten to part_count=1. Asserts CORRECT behavior; expected to FAIL until fixed.
-    let _pg = needs::<Postgres>();
+    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     let table = seed_pg_numeric_table(120);
     let out = tempfile::tempdir().unwrap();
@@ -109,26 +103,13 @@ fn audit_full_rerun_does_not_orphan_parts() {
 
     assert!(
         second.status.success(),
-        "a second run into a completed prefix exits 0 (warning, or delivering a manifest that matches the disk); stderr:\n{second_stderr}"
+        "a second run into a completed prefix exits 0; stderr:\n{second_stderr}"
     );
-    // SAFE fix shape #2: the second run loudly warns about the populated prefix.
-    if warned_about_existing_prefix(&second_stderr) {
-        return;
-    }
-
-    // Otherwise the run claimed clean success silently — the manifest must then
-    // actually describe everything on disk: disk part count == manifest part_count.
-    let parquet = files_with_extension(out.path(), "parquet");
-    let disk_parts = i64::try_from(parquet.len()).unwrap();
-    let declared = manifest_part_count(out.path())
-        .expect("manifest.json with part_count must exist after a successful run");
-
-    assert_eq!(
-        disk_parts, declared,
-        "silent re-run drift: {disk_parts} parquet file(s) on disk but manifest.json \
-         declares part_count={declared} (orphaned prior-run part left behind, and the \
-         second run neither refused nor warned). files: {parquet:?}\nstderr:\n{second_stderr}"
+    assert!(
+        warned_about_existing_prefix(&second_stderr),
+        "{second_stderr}"
     );
+    every_part_is_declared(out.path(), 120, 2);
 }
 
 // ─── (b) chunked re-run must not double the dataset ───────────────────────────
@@ -136,7 +117,6 @@ fn audit_full_rerun_does_not_orphan_parts() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn audit_chunked_rerun_does_not_double() {
-    // AUDIT-RED rerun-accumulation: a chunked re-run to the same prefix (no --resume) accumulates a fresh nonce-named part set, so a glob over the prefix counts 2x source rows. Asserts CORRECT behavior; expected to FAIL until fixed.
     let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
 
     const ROWS: i64 = 150;
@@ -159,30 +139,18 @@ fn audit_chunked_rerun_does_not_double() {
         "sanity: after one chunked run the prefix must hold exactly {ROWS} rows"
     );
 
-    // Second chunked run to the SAME prefix, no --resume.  Chunk filenames carry
-    // a random nonce, so even within the same second they land ALONGSIDE the
-    // first set rather than overwriting it.
     let second = rig.run_args_env(&["--export", table.name()], &[("RUST_LOG", "warn")]);
     let second_stderr = String::from_utf8_lossy(&second.stderr);
 
     assert!(
         second.status.success(),
-        "a second chunked run into a completed prefix exits 0 (warning, or delivering exactly the source rows); stderr:\n{second_stderr}"
+        "a second chunked run into a completed prefix exits 0; stderr:\n{second_stderr}"
     );
-    // SAFE fix shape #2: the second run loudly warns about the populated prefix.
-    if warned_about_existing_prefix(&second_stderr) {
-        return;
-    }
-
-    // Otherwise: a glob reader over the prefix must see exactly the source row
-    // count, not 2x.  Currently the orphaned first-run parts double it.
-    let rows_on_disk = duckdb_total_parquet_rows(out.path());
-    assert_eq!(
-        rows_on_disk, ROWS,
-        "silent re-run doubling: a glob over the prefix counts {rows_on_disk} rows after two \
-         chunked runs of a {ROWS}-row source — the first run's parts were orphaned, not replaced, \
-         and the second run neither refused nor warned.\nstderr:\n{second_stderr}"
+    assert!(
+        warned_about_existing_prefix(&second_stderr),
+        "{second_stderr}"
     );
+    every_part_is_declared(out.path(), ROWS, 2);
 }
 
 // ─── (c) a healthy no-op run must not clobber the canonical manifest ─────────
