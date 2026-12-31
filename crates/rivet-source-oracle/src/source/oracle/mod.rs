@@ -1287,7 +1287,8 @@ impl OracleSource {
         ) {
             return Ok(described);
         }
-        let Some(parts) = crate::sql::single_relation(query, false).filter(|p| p.len() <= 2) else {
+        let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Oracle, query);
+        let Some(parts) = crate::sql::single_relation(&read, false).filter(|p| p.len() <= 2) else {
             return Ok(None);
         };
         let qualified = parts

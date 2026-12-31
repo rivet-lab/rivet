@@ -182,14 +182,16 @@ fn strategy_probes_index(export: &ExportConfig) -> bool {
 
 /// The base relation the catalog probes key on, for the PG/MySQL diagnostics.
 pub fn preflight_base_table<'a>(
+    engine: SqlEngine,
     export: &'a ExportConfig,
-    base_query: &'a str,
+    base_query: &str,
 ) -> Option<std::borrow::Cow<'a, str>> {
-    export
-        .table
-        .as_deref()
-        .map(std::borrow::Cow::Borrowed)
-        .or_else(|| crate::sql::table_from_simple_query(base_query))
+    if let Some(table) = export.table.as_deref() {
+        return Some(std::borrow::Cow::Borrowed(table));
+    }
+    let read = crate::sql::shared_text(engine, base_query);
+    let table = crate::sql::table_from_simple_query(&read)?;
+    Some(std::borrow::Cow::Owned(table.into_owned()))
 }
 
 /// Whether a single-table query returns every row of its table (no filter, grouping, set, join or row cap).
@@ -400,6 +402,18 @@ mod tests {
             preflight_range_col_resolved(&e3, Some("id")),
             Some("updated_at")
         );
+    }
+
+    /// The probed table is the export's `table:`, else the one its query reads as the engine reads it.
+    #[test]
+    fn the_probed_table_is_the_one_the_engine_reads() {
+        let of = |yaml: &str, query: &str| {
+            preflight_base_table(SqlEngine::Mysql, &cfg(yaml), query).map(|t| t.into_owned())
+        };
+        let query = "SELECT id # it's from low w\nFROM orders";
+        assert_eq!(of("mode: full\n", query).as_deref(), Some("orders"));
+        assert_eq!(of("table: t\nmode: full\n", query).as_deref(), Some("t"));
+        assert_eq!(of("mode: full\n", "SELECT 1"), None);
     }
 
     #[test]

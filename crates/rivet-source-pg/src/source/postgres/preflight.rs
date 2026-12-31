@@ -84,7 +84,8 @@ fn facts_pg(
         None => resolve_preflight_base_query(export),
     };
     let base_query = base_query.as_str();
-    let base_table_owned = preflight_base_table(export, base_query);
+    let base_table_owned =
+        preflight_base_table(crate::sql::dialect::SqlEngine::Postgres, export, base_query);
     let base_table = base_table_owned.as_deref();
 
     let auto_pk: Option<String> = auto_pk_probe_target(export, base_table).and_then(|t| {

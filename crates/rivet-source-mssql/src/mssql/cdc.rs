@@ -15,7 +15,9 @@ use crate::mssql::arrow_convert::{
 };
 use crate::mssql::capture_lag::{Column, STEP, STEPS, Types, types_sql};
 use crate::mssql::computed_columns::{self, Captured};
-use crate::mssql::instance_catalog::{all_rows, captured_names, each_row, first_rows, literal};
+use crate::mssql::instance_catalog::{
+    all_changes, all_rows, captured_names, each_row, first_rows, literal,
+};
 use crate::mssql::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
@@ -337,7 +339,8 @@ fn poll_floor(ci: &str, from_expr: &str) -> String {
     format!(
         "DECLARE @from binary(10) = {from_expr}; \
          DECLARE @min binary(10) = (SELECT start_lsn FROM cdc.change_tables \
-             WHERE capture_instance = '{ci}');"
+             WHERE capture_instance = {});",
+        literal(ci)
     )
 }
 
@@ -427,6 +430,7 @@ fn fill_sql(p: Poll<'_>) -> String {
         Some(hex) => format!("0x{hex}"),
         None => "sys.fn_cdc_get_max_lsn()".to_string(),
     };
+    let changes = all_changes(ci);
     let floor = poll_floor(ci, from_expr);
     let refuse = refuse_below_floor();
     let lift = seeded!(
@@ -440,10 +444,10 @@ fn fill_sql(p: Poll<'_>) -> String {
          DECLARE @to binary(10) = NULL; \
          IF @from IS NOT NULL AND @max IS NOT NULL AND @from <= @max \
             SELECT @to = MAX(s) FROM (SELECT TOP ({batch}) __$start_lsn AS s \
-                FROM cdc.fn_cdc_get_all_changes_{ci}(@from, @max, N'all') \
+                FROM {changes}(@from, @max, N'all') \
                 ORDER BY __$start_lsn) q; \
          IF @to IS NOT NULL \
-            SELECT {columns} FROM cdc.fn_cdc_get_all_changes_{ci}(@from, @to, N'all') \
+            SELECT {columns} FROM {changes}(@from, @to, N'all') \
             ORDER BY __$start_lsn, __$seqval;"
     )
 }
@@ -935,7 +939,7 @@ impl Window {
     fn poll_sql(&self, capture_instance: &str, columns: &str) -> String {
         let from_expr = match &self.from_lsn {
             Some(hex) => after(hex),
-            None => format!("sys.fn_cdc_get_min_lsn('{capture_instance}')"),
+            None => format!("sys.fn_cdc_get_min_lsn({})", literal(capture_instance)),
         };
         fill_sql(Poll {
             ci: capture_instance,
@@ -991,17 +995,6 @@ fn connect_to_resume(
     source: SourceLink<'_>,
     cfg: &MssqlCdcConfig,
 ) -> Result<(MssqlSource, Option<DbIdentity>)> {
-    if !cfg
-        .capture_instance
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
-            "invalid CDC capture instance name: {:?}",
-            cfg.capture_instance
-        );
-    }
     if let Some(lsn) = &cfg.from_lsn
         && (lsn.is_empty() || lsn.len() % 2 != 0 || !lsn.bytes().all(|b| b.is_ascii_hexdigit()))
     {
@@ -1053,7 +1046,7 @@ fn refuse_an_absent_table(session: &mut MssqlSource, tables: &[String]) -> Resul
         crate::source::cdc::validate_table_ident(table)?;
         let named = literal(table);
         let hidden = session.first_column(&format!(
-            "SELECT N'hidden' WHERE OBJECT_ID(N{named}) IS NULL"
+            "SELECT N'hidden' WHERE OBJECT_ID({named}) IS NULL"
         ))?;
         if hidden.is_empty() {
             continue;
@@ -2351,7 +2344,7 @@ mod tests {
         assert!(
             sql.contains(
                 "DECLARE @min binary(10) = (SELECT start_lsn FROM cdc.change_tables WHERE \
-                 capture_instance = 'dbo_orders');"
+                 capture_instance = N'dbo_orders');"
             ),
             "the guard reads the instance's start, which exists before the capture job reaches it: {sql}"
         );
@@ -2451,11 +2444,11 @@ mod tests {
     fn the_row_image_query_names_the_capture_instance_and_escapes_it() {
         let sql = row_image_sql("dbo_orders", None);
         assert!(
-            sql.contains("WHERE capture_instance = 'dbo_orders'"),
+            sql.contains("WHERE capture_instance = N'dbo_orders'"),
             "{sql}"
         );
         assert!(
-            row_image_sql("a'b", None).contains("capture_instance = 'a''b'"),
+            row_image_sql("a'b", None).contains("capture_instance = N'a''b'"),
             "a quote in the instance name is doubled"
         );
     }
@@ -2710,7 +2703,16 @@ mod window_tests {
             exhausted: false,
         };
         let first = window.poll_sql("dbo_t", "*");
-        assert!(first.contains("sys.fn_cdc_get_min_lsn('dbo_t')"), "{first}");
+        assert!(
+            first.contains("sys.fn_cdc_get_min_lsn(N'dbo_t')"),
+            "{first}"
+        );
+        let odd = window.poll_sql("a ]b'ß", "*");
+        assert!(
+            odd.contains("cdc.[fn_cdc_get_all_changes_a ]]b'ß](@from"),
+            "{odd}"
+        );
+        assert!(odd.contains("capture_instance = N'a ]b''ß')"), "{odd}");
         assert!(first.contains("0x0f") && first.contains('7'), "{first}");
         window.advance(Some("0a".into()));
         let next = window.poll_sql("dbo_t", "*");
