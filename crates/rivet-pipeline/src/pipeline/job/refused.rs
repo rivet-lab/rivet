@@ -62,7 +62,7 @@ pub(crate) fn none_started(config: &Config, only: Option<&str>, e: anyhow::Error
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::job::refused::{Ends, close};
+    use crate::pipeline::job::refused::{Ends, close, row};
     use crate::pipeline::job::status::synthetic_failed_summary;
     use crate::state::StateStore;
 
@@ -94,5 +94,31 @@ mod tests {
         let mut stateless = synthetic_failed_summary("orders", &test_anyhow!("no state"));
         close(None, ends(), &refused, &mut stateless);
         assert!(stateless.told && rows().len() == 1);
+    }
+
+    /// The row of a refused run names the run, both ends, the build and the class of the failure.
+    #[test]
+    fn the_row_of_a_refused_run_names_its_ends() {
+        let plan = crate::plan::test_support::test_plan();
+        let ends = Ends {
+            source: &plan.source,
+            destination: &plan.destination,
+            notifications: None,
+        };
+        let e = test_anyhow!("connection refused");
+        let summary = synthetic_failed_summary("orders", &e);
+        let class = summary.error_class().map(str::to_string);
+        assert!(class.is_some() && !summary.run_id.is_empty());
+        let row = row(&ends, &summary);
+        assert_eq!(row.run_id, summary.run_id);
+        assert_eq!(
+            (row.source_type.as_deref(), row.destination_type.as_deref()),
+            (Some("postgres"), Some("local"))
+        );
+        assert_eq!(
+            row.rivet_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(row.error_class, class);
     }
 }

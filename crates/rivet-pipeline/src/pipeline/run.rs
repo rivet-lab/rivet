@@ -3522,8 +3522,19 @@ pub(crate) use crate::error::representative_failure_idx;
 
 #[cfg(test)]
 mod run_end_tests {
-    use crate::pipeline::run::{Ended, RunModes, RunOptions, finish_run_tail, run_in_children};
+    use crate::pipeline::run::{
+        Ended, RunModes, RunOptions, dir_of, finish_run_tail, run_in_children,
+    };
     use crate::pipeline::run_set::RunSet;
+
+    /// Relative destinations resolve beside the config.
+    #[test]
+    fn the_directory_of_a_config_is_its_parent() {
+        assert_eq!(
+            dir_of("/etc/rivet/a.yaml"),
+            std::path::Path::new("/etc/rivet")
+        );
+    }
 
     #[test]
     fn children_are_not_started_over_a_state_that_does_not_open() {

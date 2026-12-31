@@ -224,9 +224,22 @@ pub(super) fn refused_to_start(
 #[cfg(test)]
 mod tests {
     use crate::pipeline::job;
-    use crate::pipeline::job::status::{fail_for_manifest_gap, synthetic_failed_summary};
+    use crate::pipeline::job::status::{
+        fail_for_manifest_gap, keep_the_reason, synthetic_failed_summary,
+    };
     use crate::pipeline::summary::RunSummary;
     use crate::plan::ExtractionStrategy;
+
+    /// The record of a delivered run takes the reason that stops it, and never replaces one it has.
+    #[test]
+    fn a_stopped_delivery_keeps_its_first_reason() {
+        let mut summary = RunSummary::stub_for_testing("r", "orders");
+        keep_the_reason(&mut summary, &Ok(()));
+        assert_eq!(summary.error_message, None);
+        keep_the_reason(&mut summary, &Err(test_anyhow!("a gate")));
+        keep_the_reason(&mut summary, &Err(test_anyhow!("a later gate")));
+        assert_eq!(summary.error_message.as_deref(), Some("a gate"));
+    }
 
     /// A successful run promotes ONLY the transient status it was built with.
     #[test]
