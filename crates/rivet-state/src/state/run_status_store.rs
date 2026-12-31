@@ -228,12 +228,17 @@ impl Runs<'_> {
         )
     }
 
-    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts.
+    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts, and one of a run refused before it began (an empty `mode`) does not.
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
         let newest = self.store.db.query_opt(
             &format!(
-                "SELECT status FROM export_metrics WHERE {} ORDER BY id DESC LIMIT 1",
-                scoped_metrics(own_runs())
+                "SELECT status FROM export_metrics WHERE {} {} ORDER BY id DESC LIMIT 1",
+                scoped_metrics(own_runs()),
+                seeded!(
+                    "refusal-counted-as-a-failed-run",
+                    "",
+                    "AND (mode IS NULL OR mode <> '')"
+                )
             ),
             &[scope.export.into(), scope.source.into()],
             |r| r.text(0),
@@ -1130,6 +1135,29 @@ mod tests {
             );
             assert!(s.runs().last_run_failed(scope).unwrap());
         }
+    }
+
+    /// The record of a run refused before it began (an empty `mode`) neither makes the last run failed nor hides one that did fail.
+    #[test]
+    fn a_refused_run_is_not_the_last_failed_run() {
+        let s = StateStore::open_in_memory().unwrap();
+        let at = RunScope::new("orders", "pg://a/db");
+        let refused = |run: &str| {
+            let row = crate::state::MetricRow {
+                export_name: at.export.into(),
+                run_id: run.into(),
+                status: "failed".into(),
+                mode: Some(String::new()),
+                ..Default::default()
+            };
+            s.metrics().record_metric_full(&row).unwrap();
+        };
+        seed_metric(&s, "done", "success");
+        refused("no1");
+        assert!(!s.runs().last_run_failed(at).unwrap());
+        seed_metric(&s, "broke", "failed");
+        refused("no2");
+        assert!(s.runs().last_run_failed(at).unwrap());
     }
 
     /// A metric row whose run has no status row still counts toward `last_run_failed`, as it did before sources were scoped.

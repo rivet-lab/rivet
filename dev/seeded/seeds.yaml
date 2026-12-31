@@ -2421,6 +2421,80 @@ seeds:
       oracle:
         cells: [a_missing_success_marker_is_a_delivery_oracle]
 
+  - name: stopped-delivery-reported-as-success
+    class: "a run that `--validate` fails, or whose end the state does not take, exits non-zero while its card, its summary document and its report say success and the failure notification stays silent"
+    history: "see #1093 - exit 3 and exit 1 beside failed_count 0 and no webhook on five engines, pre-0.36.0 at 4647f07"
+    scope: source
+    switch: stopped-delivery-reported-as-success
+    engines:
+      lib:
+        cells: ["lib:a_delivered_run_with_a_missing_marker_moves_on_and_exits_by_code"]
+      postgres:
+        cells: [a_run_that_exits_failed_is_told_failed_postgres]
+      mysql:
+        cells: [a_run_that_exits_failed_is_told_failed_mysql]
+      mssql:
+        cells: [a_run_that_exits_failed_is_told_failed_mssql]
+      mongo:
+        cells: [a_run_that_exits_failed_is_told_failed_mongo]
+      oracle:
+        cells: [a_run_that_exits_failed_is_told_failed_oracle]
+
+  - name: refused-run-is-not-told
+    class: "a run refused before it began (a refused `--resume`, a live run of the export, a plan that does not build) exits non-zero and leaves neither a metrics row nor a failure notification"
+    history: "see #1093 - a refused `--resume`: exit 5, no webhook, no row in `rivet metrics` on five engines, pre-0.36.0 at 4647f07"
+    scope: source
+    switch: refused-run-is-not-told
+    engines:
+      lib:
+        cells: ["lib:a_refused_run_is_recorded_once"]
+      postgres:
+        cells: [a_run_that_exits_failed_is_told_failed_postgres]
+      mysql:
+        cells: [a_run_that_exits_failed_is_told_failed_mysql]
+      mssql:
+        cells: [a_run_that_exits_failed_is_told_failed_mssql]
+      mongo:
+        cells: [a_run_that_exits_failed_is_told_failed_mongo]
+      oracle:
+        cells: [a_run_that_exits_failed_is_told_failed_oracle]
+
+  - name: refusal-counted-as-a-failed-run
+    class: "the record of a refused `--resume` reads as an unfinished run of the export, so the same command is let through the second time over a finished prefix"
+    history: "found while recording refusals, see #1093 - the refusal becomes the evidence that lifts it"
+    scope: source
+    switch: refusal-counted-as-a-failed-run
+    engines:
+      lib:
+        cells: ["lib:a_refused_run_is_not_the_last_failed_run"]
+      postgres:
+        cells: [a_run_that_exits_failed_is_told_failed_postgres]
+      mysql:
+        cells: [a_run_that_exits_failed_is_told_failed_mysql]
+      mssql:
+        cells: [a_run_that_exits_failed_is_told_failed_mssql]
+      mongo:
+        cells: [a_run_that_exits_failed_is_told_failed_mongo]
+      oracle:
+        cells: [a_run_that_exits_failed_is_told_failed_oracle]
+
+  - name: failed-child-counted-as-success
+    class: "with `--parallel-export-processes` a child that delivered and exited non-zero is counted a success in the run's card and `--summary-output`"
+    history: "see #1093 - a failed `--validate` under `--parallel-export-processes`: exit 3 beside failed_count 0 on five engines, pre-0.36.0 at 4647f07"
+    scope: source
+    switch: failed-child-counted-as-success
+    engines:
+      postgres:
+        cells: ["lib:a_failed_child_of_a_delivered_run_is_not_counted_success"]
+      mysql:
+        cells: ["lib:a_failed_child_of_a_delivered_run_is_not_counted_success"]
+      mssql:
+        cells: ["lib:a_failed_child_of_a_delivered_run_is_not_counted_success"]
+      mongo:
+        cells: ["lib:a_failed_child_of_a_delivered_run_is_not_counted_success"]
+      oracle:
+        cells: ["lib:a_failed_child_of_a_delivered_run_is_not_counted_success"]
+
   - name: unmarked-stream-recorded-failed
     class: "a CDC stream whose manifest landed and whose `_SUCCESS` write failed is recorded failed in rivet's state, while its manifest says success and the change is delivered"
     history: "see #1437 - a directory at `_SUCCESS` under a stream: the change is in a declared part, `rivet state` shows a failed run"

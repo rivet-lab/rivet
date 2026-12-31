@@ -464,7 +464,7 @@ impl Remote {
 }
 
 /// A webhook receiver on a free port: its URL and the bodies it got.
-fn webhook_receiver() -> (String, std::sync::mpsc::Receiver<String>) {
+pub(crate) fn webhook_receiver() -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a webhook port");
     let url = format!(

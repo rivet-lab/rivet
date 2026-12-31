@@ -47,6 +47,8 @@ pub enum FailedAfterDelivery {
     Reconcile,
     /// Only the `_SUCCESS` marker is missing.
     Marker,
+    /// `--validate` did not pass, or the state did not take the end of the run.
+    Gate,
 }
 
 /// Accumulates operational data during a pipeline run for summary and metrics.
@@ -135,6 +137,8 @@ pub struct RunSummary {
     pub reconciled: Option<bool>,
     /// What failed this run once every row it read was at the destination; `None` when it did not fail, or failed before that.
     pub failed_after_delivery: Option<FailedAfterDelivery>,
+    /// Whether the end of this run is recorded and its notification is settled.
+    pub(crate) told: bool,
     /// Committed parts accumulated during the run, in commit order.
     pub manifest_parts: Vec<ManifestPart>,
     /// xxh3 fingerprint of the dest-facing column schema for this run, in the canonical `xxh3:<16-hex>` form produced by [`crate::state::schema_fingerprint`].
@@ -283,6 +287,7 @@ impl RunSummary {
             source_count: None,
             reconciled: None,
             failed_after_delivery: None,
+            told: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -350,6 +355,7 @@ impl RunSummary {
             source_count: None,
             reconciled: None,
             failed_after_delivery: None,
+            told: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,

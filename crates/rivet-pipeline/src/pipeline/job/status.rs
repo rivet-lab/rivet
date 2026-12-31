@@ -59,6 +59,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         skip_reason: None,
         reconciled: None,
         failed_after_delivery: None,
+        told: false,
         manifest_parts: Vec::new(),
         schema_fingerprint: None,
         manifest_verification: None,
@@ -98,11 +99,28 @@ pub(super) fn record_what_the_prefix_lacks(
     }
 }
 
-/// Report the run failed to whoever watches its exit, once its state rows say it delivered and only `_SUCCESS` is missing.
-pub(crate) fn report_an_unmarked_delivery_failed(summary: &mut RunSummary, unmarked: bool) {
-    if seeded!("unmarked-delivery-reported-as-success", false, unmarked) {
+/// Report the run failed to whoever watches its exit, once its state rows say it delivered and `settled` still stops it.
+pub(crate) fn report_a_stopped_delivery_failed(summary: &mut RunSummary, settled: &Result<()>) {
+    let Err(stop) = settled else { return };
+    if summary.status == "failed" {
+        return;
+    }
+    if manifest_writer::is_unmarked_stop(stop) {
+        if seeded!("unmarked-delivery-reported-as-success", false, true) {
+            summary.status = "failed".into();
+            summary.failed_after_delivery = Some(FailedAfterDelivery::Marker);
+        }
+    } else if seeded!("stopped-delivery-reported-as-success", false, true) {
         summary.status = "failed".into();
-        summary.failed_after_delivery = Some(FailedAfterDelivery::Marker);
+        summary.failed_after_delivery = Some(FailedAfterDelivery::Gate);
+        summary.error_message = Some(crate::redact::coded_line(stop));
+    }
+}
+
+/// Keep on the record of a delivered run why `settled` stops it; a reason already there stays.
+pub(super) fn keep_the_reason(summary: &mut RunSummary, settled: &Result<()>) {
+    if let (Err(stop), None) = (settled, &summary.error_message) {
+        summary.error_message = Some(crate::redact::coded_line(stop));
     }
 }
 
