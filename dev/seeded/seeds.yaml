@@ -9809,6 +9809,74 @@ seeds:
       mongo:
         na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
 
+  - name: keyset-text-cut-in-all-of-ascii
+    class: "a text key is cut at characters it never holds, so the cuts fall past its last key and one range keeps the table"
+    history: "2026-12-30, #1066: a table of 10M rows or more, or with no estimate, was read by one worker of four when its text key was a zero-padded number behind a prefix"
+    scope: source
+    switch: keyset-text-cut-in-all-of-ascii
+    engines:
+      postgres:
+        cells: [parallel_keyset_varchar_key_postgres, "lib:text_is_cut_in_the_characters_of_its_ends"]
+      mysql:
+        cells: ["lib:text_is_cut_in_the_characters_of_its_ends"]
+      mssql:
+        cells: ["lib:text_is_cut_in_the_characters_of_its_ends"]
+      oracle:
+        cells: ["lib:text_is_cut_in_the_characters_of_its_ends"]
+      mongo:
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
+
+  - name: keyset-padded-text-cut-as-a-number
+    class: "a text key of zero-padded digits is cut as a number, whose text without the zeros sorts past every key"
+    history: "2026-12-30, #1066: a table of 10M rows or more, or with no estimate, was read by one worker of four when its text key was a zero-padded number alone"
+    scope: source
+    switch: keyset-padded-text-cut-as-a-number
+    engines:
+      postgres:
+        cells: ["lib:text_is_cut_in_the_characters_of_its_ends"]
+      mysql:
+        cells: ["lib:text_is_cut_in_the_characters_of_its_ends"]
+      mssql:
+        cells: ["lib:text_is_cut_in_the_characters_of_its_ends"]
+      oracle:
+        cells: ["lib:text_is_cut_in_the_characters_of_its_ends"]
+      mongo:
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
+
+  - name: keyset-clusters-stay-whole
+    class: "text keys in far-apart groups (a region or a tenant in front) are cut only between the groups, so there are as many ranges as groups"
+    history: "2026-12-30, #1066: a table of 10M rows or more, or with no estimate, was read by one worker of four when its text key began with one of three regions"
+    scope: source
+    switch: keyset-clusters-stay-whole
+    engines:
+      postgres:
+        cells: ["lib:groups_of_text_keys_are_cut_between_their_own_ends"]
+      mysql:
+        cells: [a_text_key_in_groups_is_cut_inside_each_group, "lib:groups_of_text_keys_are_cut_between_their_own_ends"]
+      mssql:
+        cells: ["lib:groups_of_text_keys_are_cut_between_their_own_ends"]
+      oracle:
+        cells: [a_text_key_in_groups_is_cut_inside_each_group, "lib:groups_of_text_keys_are_cut_between_their_own_ends"]
+      mongo:
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
+
+  - name: keyset-uniqueidentifier-cut-as-text
+    class: "a SQL Server uniqueidentifier is cut by the order of its text, which is not the order the server sorts it in, so most rows land in one range"
+    history: "2026-12-30, #1066: one of four ranges held 75% of 1M NEWID keys once the catalog said 20M rows"
+    scope: source
+    switch: keyset-uniqueidentifier-cut-as-text
+    engines:
+      postgres:
+        na: "PostgreSQL sorts a uuid in the order its text reads, so the cuts fit"
+      mysql:
+        na: "MySQL keeps the uuid as text, so it is cut and sorted as its text reads"
+      mssql:
+        cells: ["lib:a_uniqueidentifier_is_cut_in_the_order_sql_server_sorts_it"]
+      oracle:
+        na: "Oracle keeps the uuid as text, so it is cut and sorted as its text reads"
+      mongo:
+        na: "MongoDB samples its `_id` ranges with `$sample` (KeySampler), not with the SQL keyset range sampler"
+
   - name: keyset-snap-stacks-passed-cuts
     class: "the keyset sampler snaps a cut that the previous snapped boundary already passed to the next existing key, so several cuts inside an empty stretch become consecutive one-row ranges and one-row files"
     history: "client-shape fixture su7, 2026-11-19: ranges 23-28 each held one sparse key after the dense block (3 one-row files in the p2 run log); RED 2026-11-20 (lib:a_uuid_key_with_a_gap_after_its_dense_block_is_recut_into_balanced_ranges)"
