@@ -1121,6 +1121,48 @@ exports:
 }
 
 #[test]
+fn a_password_that_holds_a_placeholder_is_used_as_it_is() {
+    crate::host_env::set("RIVET_TEST_ONCE_PW", "a${RIVET_TEST_ONCE_INNER}b${}c");
+    crate::host_env::set("RIVET_TEST_ONCE_INNER", "WRONG");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rivet.yaml");
+    let fields = "host: h, user: u, database: d";
+    for (source, literal) in [
+        (
+            format!("{{ type: postgres, {fields}, password: '${{RIVET_TEST_ONCE_PW}}' }}"),
+            true,
+        ),
+        (
+            format!("{{ type: postgres, {fields}, password_env: RIVET_TEST_ONCE_PW }}"),
+            true,
+        ),
+        (
+            "{ type: postgres, url: 'postgresql://u:${RIVET_TEST_ONCE_PW}@h/d' }".to_string(),
+            true,
+        ),
+        (
+            "{ type: postgres, url_env: RIVET_TEST_ONCE_URL }".to_string(),
+            false,
+        ),
+    ] {
+        crate::host_env::set(
+            "RIVET_TEST_ONCE_URL",
+            "postgresql://u:${RIVET_TEST_ONCE_INNER}@h/d",
+        );
+        std::fs::write(&path, format!(
+            "source: {source}\nexports: [{{ name: t, query: 'SELECT 1', format: csv, destination: {{ type: local, path: ./out }} }}]\n"
+        )).unwrap();
+        let cfg = Config::load(path.to_str().unwrap()).unwrap();
+        let url = cfg.source.resolve_url().unwrap();
+        assert_eq!(!url.expose().contains("WRONG"), literal, "{source}");
+        assert_eq!(url.expose().contains("INNER"), literal, "{source}");
+    }
+    for name in ["PW", "INNER", "URL"] {
+        crate::host_env::remove(format!("RIVET_TEST_ONCE_{name}"));
+    }
+}
+
+#[test]
 fn structured_missing_host_rejected() {
     let err = Config::from_yaml(
         r#"
