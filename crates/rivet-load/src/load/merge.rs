@@ -190,3 +190,47 @@ pub(crate) fn load_by_merge(
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::load::merge::{ended_before, select_stream};
+    use crate::load::reconcile::tests::manifest;
+    use crate::manifest::RunManifest;
+
+    /// A run `id` of `mode` between the minutes `from` and `to`.
+    fn run(id: &str, mode: &str, from: u8, to: u8) -> (String, RunManifest) {
+        let at = |minute: u8| format!("2026-01-01T00:{minute:02}:00Z");
+        let mut m = manifest(id, 1, None);
+        (m.mode, m.started_at, m.finished_at) = (mode.to_string(), at(from), at(to));
+        (format!("p/{id}.json"), m)
+    }
+
+    /// Changes that ended before the baseline began are in it already; the ones that touch it are merged.
+    #[test]
+    fn changes_older_than_the_baseline_are_left_out() {
+        let base = vec![run("base", "full", 10, 20)];
+        for (to, old) in [(9, true), (10, false), (15, false), (30, false)] {
+            assert_eq!(ended_before(&run("s", "cdc", 1, to).1, &base), old, "{to}");
+        }
+        let mut undated = run("s", "cdc", 1, 2).1;
+        undated.finished_at = "?".to_string();
+        assert!(!ended_before(&undated, &base));
+        assert!(!ended_before(&run("s", "cdc", 1, 2).1, &Vec::new()));
+
+        let runs = [
+            base[0].clone(),
+            run("old", "cdc", 1, 5),
+            run("new", "cdc", 12, 30),
+        ];
+        let of = select_stream(runs.to_vec()).unwrap();
+        let ids = |runs: &[(String, RunManifest)]| -> Vec<String> {
+            runs.iter().map(|(_, m)| m.run_id.clone()).collect()
+        };
+        assert_eq!(of.whole.as_deref().map(ids), Some(vec!["base".to_string()]));
+        assert_eq!(ids(&of.changes), ["new"]);
+        assert_eq!(of.superseded, ["old"]);
+        let of = select_stream(runs[1..].to_vec()).unwrap();
+        assert!(of.whole.is_none(), "no baseline is pending");
+        assert_eq!(ids(&of.changes), ["old", "new"]);
+    }
+}

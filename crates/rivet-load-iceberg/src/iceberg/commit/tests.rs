@@ -5,7 +5,7 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 
 use crate::error::{Result, codes, registered_code};
-use crate::iceberg::avro::{read_manifest, read_manifest_list};
+use crate::iceberg::avro::{Content, manifest, read_manifest, read_manifest_list};
 use crate::iceberg::commit::{Change, Commit, DataFile, How, Previous, Stamp, commit};
 use crate::iceberg::metadata::TableMetadata;
 
@@ -176,7 +176,7 @@ fn a_type_iceberg_cannot_promote_is_refused_on_append_only() {
     put(Some(&c1), How::Replace, &decimal(10, 3), &[file("2", 1)], 2).unwrap();
 }
 
-/// A type with no Iceberg v2 form is refused by name, before anything is written.
+/// A type with no Iceberg v3 form is refused by name, before anything is written.
 #[test]
 fn a_type_without_an_iceberg_form_is_refused() {
     let millis = DataType::Timestamp(TimeUnit::Millisecond, None);
@@ -280,4 +280,31 @@ fn each_vector_has_its_own_file() {
     let names = made.before.iter().map(|(name, _)| name.as_str());
     let vectors: Vec<_> = names.filter(|n| n.ends_with(".puffin")).collect();
     assert_eq!(vectors, ["metadata/u-dv0.puffin", "metadata/u-dv1.puffin"]);
+}
+
+/// A manifest says in its header and in the list whether it names data or deletes.
+#[test]
+fn a_manifest_says_what_it_names() {
+    for (content, number, name) in [(Content::Data, 0, "data"), (Content::Deletes, 1, "deletes")] {
+        assert_eq!(content.number(), number);
+        let bytes = manifest(content, &[], "{}", 0).unwrap();
+        let mut header = vec![14];
+        header.extend_from_slice(b"content");
+        header.push(u8::try_from(name.len() * 2).unwrap());
+        header.extend_from_slice(name.as_bytes());
+        assert!(bytes.windows(header.len()).any(|w| w == header), "{name}");
+    }
+}
+
+/// A current snapshot that is not among the snapshots is refused, and a table that has none yet is appended to.
+#[test]
+fn a_missing_current_snapshot_is_refused() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let mut c = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
+    c.table.history.snapshots.clear();
+    let refused = put(Some(&c), How::Append, &schema, &[file("b", 1)], 2);
+    assert_eq!(code_of(refused), codes::LOAD_MANIFEST_INCONSISTENT.id);
+    c.table.history.current_snapshot_id = None;
+    let next = put(Some(&c), How::Append, &schema, &[file("b", 1)], 2).unwrap();
+    assert_eq!(listed_rows(&next), [1]);
 }

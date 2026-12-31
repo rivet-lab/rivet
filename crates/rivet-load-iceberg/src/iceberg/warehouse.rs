@@ -108,3 +108,6 @@ impl Warehouse for Iceberg {
         table.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests;

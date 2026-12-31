@@ -516,3 +516,6 @@ pub(crate) fn vectors_of(held: Option<&Held>) -> HashMap<String, (i64, &Entry)> 
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

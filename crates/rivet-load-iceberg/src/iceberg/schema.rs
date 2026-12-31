@@ -221,7 +221,7 @@ fn joined(name: &str, held: &Type, new: Type) -> Result<Type> {
 }
 
 /// `ty` as a message names it.
-fn spelled(ty: &Type) -> String {
+pub(crate) fn spelled(ty: &Type) -> String {
     match ty {
         Type::Primitive(p) => p.clone(),
         Type::List(l) => format!("list<{}>", l.element),
@@ -298,3 +298,6 @@ pub(crate) fn name_mapping(columns: &[Column]) -> serde_json::Result<String> {
         .collect();
     serde_json::to_string(&entries)
 }
+
+#[cfg(test)]
+mod tests;

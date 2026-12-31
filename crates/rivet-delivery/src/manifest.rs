@@ -431,6 +431,34 @@ pub use crate::error::ManifestInconsistency;
 mod tests {
     use super::*;
 
+    /// The files of an Iceberg table are known by their directory and their endings; a part or a stranger's file there is not one.
+    #[test]
+    fn the_files_of_a_table_are_known_by_place_and_ending() {
+        for name in [
+            "version-hint.text",
+            "v1.metadata.json",
+            "a-m0.avro",
+            "a-dv0.puffin",
+        ] {
+            assert!(
+                is_table_metadata(&format!("p/metadata/{name}"), "p"),
+                "{name}"
+            );
+            assert!(is_table_metadata(&format!("metadata/{name}"), ""), "{name}");
+            assert!(!is_table_metadata(&format!("p/{name}"), "p"), "{name}");
+            assert!(
+                !is_table_metadata(&format!("q/metadata/{name}"), "p"),
+                "{name}"
+            );
+        }
+        for name in ["part-000000.parquet", "other.text", "v1.json"] {
+            assert!(
+                !is_table_metadata(&format!("p/metadata/{name}"), "p"),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn the_manifest_read_cap_is_64_mib() {
         assert_eq!(MANIFEST_MAX_BYTES, 67_108_864);

@@ -238,3 +238,6 @@ impl Place<'_> {
 fn held_files(held: &mut Held) -> (&mut Vec<DataFile>, &mut Vec<Entry>) {
     (&mut held.files, &mut held.vectors)
 }
+
+#[cfg(test)]
+mod tests;

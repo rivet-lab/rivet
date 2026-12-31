@@ -448,6 +448,84 @@ mod tests {
         }
     }
 
+    /// On a disk an object is put whole, a new one never over another, and nothing is left beside it.
+    #[test]
+    fn a_local_object_is_put_whole_and_a_new_one_never_over_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
+        let held = || std::fs::read(dir.path().join("t/a")).unwrap();
+        assert!(store.put_new("t/a", b"one").unwrap());
+        assert!(
+            !store.put_new("t/a", b"two").unwrap(),
+            "it holds other bytes"
+        );
+        assert_eq!(held(), b"one");
+        assert!(
+            store.put_new("t/a", b"one").unwrap(),
+            "it holds these bytes"
+        );
+        store.put("t/a", b"three").unwrap();
+        assert_eq!(held(), b"three");
+        let names = std::fs::read_dir(dir.path().join("t")).unwrap();
+        assert_eq!(names.count(), 1, "no temporary file stays");
+        std::fs::write(dir.path().join("file"), b"").unwrap();
+        let refused = store.put_new("file/a", b"x").unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_DEST_REQUEST_FAILED", 1);
+        assert!(store.put("file/a", b"x").is_err());
+    }
+
+    /// A publish that leaves the temporary file has it removed, and one that lost the directory reports its own failure.
+    #[test]
+    fn a_failed_publish_leaves_nothing_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a");
+        let failed = local_put(&target, b"x", |_, _, _| Err(std::io::Error::other("full")));
+        assert_eq!(failed.unwrap_err().to_string(), "full");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        local_put(&target, b"x", |_, tmp, to| std::fs::rename(tmp, to)).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"x");
+        let kept = local_put(&target, b"x", |_, tmp, _| {
+            std::fs::remove_file(tmp)?;
+            std::fs::create_dir(tmp)
+        });
+        assert!(
+            kept.is_err(),
+            "a temporary object that cannot be removed is reported"
+        );
+    }
+
+    /// A bucket is asked to refuse an object that is there; its refusal is an answer, and any other failure an error.
+    #[test]
+    fn a_new_object_in_a_bucket_is_put_on_the_condition_that_none_is_there() {
+        use crate::test_stub::http::Stand;
+        let answer = |status: u16, held: &'static str| {
+            let stand = Stand::start(move |request, _| match request.method.as_str() {
+                "GET" if request.query.contains("alt=media") => (200, held.to_string()),
+                "GET" => (200, format!(r#"{{"size":"{}"}}"#, held.len())),
+                _ => (status, r#"{"size":"4"}"#.to_string()),
+            });
+            let store = GcsStore::new(&DestinationConfig {
+                destination_type: crate::config::DestinationType::Gcs,
+                bucket: Some("b".into()),
+                allow_anonymous: true,
+                endpoint: Some(stand.endpoint().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+            let put = store.put_new("t/a", b"mine");
+            let sent = stand.seen().remove(0);
+            assert!(sent.query.contains("ifGenerationMatch=0"), "{sent:?}");
+            put
+        };
+        assert!(answer(200, "").unwrap());
+        assert!(!answer(412, "other").unwrap());
+        assert!(
+            answer(412, "mine").unwrap(),
+            "a repeated request finds its own bytes"
+        );
+        assert!(answer(403, "mine").is_err());
+    }
+
     #[test]
     fn read_each_within_keeps_order_and_never_reads_an_object_over_the_cap() {
         let dir = tempfile::tempdir().unwrap();

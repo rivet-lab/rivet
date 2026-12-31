@@ -152,6 +152,19 @@ pub(crate) struct FakeLoader {
     server: String,
 }
 
+impl crate::load::merge::MergeControl for FakeLoader {
+    fn is_rivets(&self) -> Result<bool> {
+        Ok(self.held.says_rivets == Some(true))
+    }
+    fn merge(
+        &self,
+        table: &str,
+        _change: &crate::load::merge::Merge<'_>,
+    ) -> Result<crate::load::merge::Merged> {
+        test_bail!("no test merges into {table}")
+    }
+}
+
 impl renamed::RenameControl for FakeLoader {
     fn tables_with_rows(&self, table: &str) -> Vec<String> {
         vec![format!("{table}__changes"), table.to_string()]
@@ -177,6 +190,8 @@ pub(crate) struct Held {
     counts: RefCell<std::collections::HashMap<String, u64>>,
     overlap: Option<(u64, u64)>,
     prior_changes: bool,
+    /// Whether a table that takes merges says rivet made it; no such table when unset.
+    says_rivets: Option<bool>,
 }
 
 /// What the load asked of the fake.
@@ -325,7 +340,8 @@ impl TargetLoader for FakeLoader {
     }
 
     fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
-        None
+        let table: &dyn crate::load::merge::MergeControl = self;
+        self.held.says_rivets.map(|_| table)
     }
 
     fn renames(&self) -> Option<&dyn renamed::RenameControl> {
@@ -1451,6 +1467,22 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
         .is_err(),
         "a probe that will not answer is not a free name"
     );
+}
+
+/// A table that itself says rivet made it is rivet's whatever the ledger knows, and one that does not say so is refused.
+#[test]
+fn a_table_that_says_rivet_made_it_needs_no_ledger_row() {
+    let table = |says| {
+        let mut held = FakeLoader::default().with_kind("t", ObjectKind::Table);
+        held.held.says_rivets = Some(says);
+        held
+    };
+    for ownership in [Ownership::Foreign, Ownership::Unreadable] {
+        let ask = |says| ensure_target_own(&table(says), "t", true, ownership.clone());
+        ask(true).expect("the table vouches for itself");
+        assert!(ask(false).is_err(), "{ownership:?}");
+    }
+    ensure_target_own(&table(false), "t", true, Ownership::Own).expect("the ledger vouches");
 }
 
 /// The buffer append asks the same question.

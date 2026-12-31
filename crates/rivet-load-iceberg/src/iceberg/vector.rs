@@ -166,4 +166,27 @@ mod tests {
             assert_eq!(code, codes::LOAD_MANIFEST_INCONSISTENT.id);
         }
     }
+
+    /// The footer describes the vector as the Puffin specification asks: no snapshot, its file and its count.
+    #[test]
+    fn the_footer_describes_the_vector() {
+        let mask = Mask {
+            data_file: "gs://b/a.parquet".to_string(),
+            rows: [1, 4].into_iter().collect(),
+        };
+        let (file, place) = puffin(&mask).unwrap();
+        let end = file.len() - 12;
+        let from = 8 + usize::try_from(place.len).unwrap();
+        let footer: serde_json::Value = serde_json::from_slice(&file[from..end]).unwrap();
+        let want = serde_json::json!({"blobs": [{
+            "type": "deletion-vector-v1",
+            "fields": [2_147_483_645],
+            "snapshot-id": -1,
+            "sequence-number": -1,
+            "offset": place.offset,
+            "length": place.len,
+            "properties": {"referenced-data-file": "gs://b/a.parquet", "cardinality": "2"},
+        }]});
+        assert_eq!(footer, want);
+    }
 }

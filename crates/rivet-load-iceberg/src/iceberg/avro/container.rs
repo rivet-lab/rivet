@@ -290,7 +290,9 @@ pub(super) fn read<T: DeserializeOwned>(file: &[u8]) -> Result<Vec<T>> {
 mod tests {
     use serde_json::{Value, json};
 
-    use crate::iceberg::avro::container::{Input, put_long, read, write};
+    use crate::iceberg::avro::container::{
+        DEEPEST, Input, MAGIC, SYNC, put_bytes, put_long, read, write,
+    };
 
     /// An integer is read back over the whole range, in the bytes the Avro specification gives.
     #[test]
@@ -326,5 +328,81 @@ mod tests {
         let ends = 1..file.len();
         let whole = ends.filter(|&n| read::<Value>(&file[..n]).is_ok_and(|r| r.len() == 2));
         assert_eq!(whole.count(), 0);
+    }
+
+    /// A container of one record of `schema` whose bytes are `body`, not compressed.
+    fn container(schema: &Value, body: &[u8]) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        put_long(&mut out, 1);
+        put_bytes(&mut out, b"avro.schema").unwrap();
+        put_bytes(&mut out, schema.to_string().as_bytes()).unwrap();
+        out.push(0);
+        out.extend_from_slice(&[7; SYNC]);
+        put_long(&mut out, 1);
+        put_bytes(&mut out, body).unwrap();
+        out.extend_from_slice(&[7; SYNC]);
+        out
+    }
+
+    /// The fields another writer adds are passed over in every type, so the ones after them are read right.
+    #[test]
+    fn a_field_of_any_type_is_passed_over() {
+        let field = |name: &str, ty: &Value| json!({"name": name, "type": ty});
+        for (ty, bytes, value) in [
+            (json!("boolean"), &[1][..], json!(true)),
+            (json!("boolean"), &[0], json!(false)),
+            (json!("float"), &[1; 4], Value::Null),
+            (json!("double"), &[1; 8], Value::Null),
+            (json!("bytes"), &[4, 1, 1], Value::Null),
+            (json!({"type": "long"}), &[8], json!(4)),
+            (json!({"type": "fixed", "size": 3}), &[1; 3], Value::Null),
+            (
+                json!({"type": "array", "items": "int"}),
+                &[4, 1, 1, 0],
+                Value::Null,
+            ),
+            (
+                json!({"type": "array", "items": "int"}),
+                &[1, 2, 5, 0],
+                Value::Null,
+            ),
+            (
+                json!({"type": "map", "values": "int"}),
+                &[2, 2, 9, 5, 0],
+                Value::Null,
+            ),
+        ] {
+            let fields = [field("a", &ty), field("b", &json!("int"))];
+            let schema = json!({"type": "record", "name": "r", "fields": fields});
+            let file = container(&schema, &[bytes, &[14]].concat());
+            let read = read::<Value>(&file).unwrap();
+            assert_eq!(read, [json!({"a": value, "b": 7})], "{ty}");
+        }
+    }
+
+    /// A schema nested as deep as is allowed is read, and one level more is refused, whatever nests.
+    #[test]
+    fn a_schema_nested_too_deep_is_refused() {
+        type Nest = fn(Value) -> Value;
+        let kinds: [(Nest, &[u8], &[u8]); 5] = [
+            (|t| json!({"type": t}), &[], &[]),
+            (|t| json!([t]), &[0], &[]),
+            (|t| json!({"type": "array", "items": t}), &[2], &[0]),
+            (|t| json!({"type": "map", "values": t}), &[2, 0], &[0]),
+            (
+                |t| json!({"type": "record", "fields": [{"name": "a", "type": t}]}),
+                &[],
+                &[],
+            ),
+        ];
+        for (nest, open, close) in kinds {
+            let read = |levels: usize| {
+                let schema = (0..levels).fold(json!("null"), |t, _| nest(t));
+                let body = [open.repeat(levels), close.repeat(levels)].concat();
+                read::<Value>(&container(&schema, &body))
+            };
+            assert!(read(DEEPEST).is_ok(), "{}", nest(json!("null")));
+            assert!(read(DEEPEST + 1).is_err(), "{}", nest(json!("null")));
+        }
     }
 }

@@ -1320,6 +1320,60 @@ mod clickhouse {
 mod tests {
     use super::*;
 
+    /// An Iceberg column has the type its Parquet form is read as, spelled as the metadata spells it, or a refusal.
+    #[test]
+    fn an_iceberg_type_is_spelled_as_the_metadata_spells_it() {
+        use crate::types::TimeUnit;
+        let target = ExportTarget::parse("iceberg").expect("a target");
+        assert_eq!(target, ExportTarget::Iceberg);
+        let decimal = |precision, scale| RivetType::Decimal { precision, scale };
+        let stamp = |unit, zone: Option<&str>| RivetType::Timestamp {
+            unit,
+            timezone: zone.map(Into::into),
+        };
+        let list = |inner| RivetType::List {
+            inner: Box::new(inner),
+        };
+        let micro = TimeUnit::Microsecond;
+        let nano = TimeUnit::Nanosecond;
+        for (ty, want) in [
+            (RivetType::Bool, "boolean"),
+            (RivetType::Int16, "int"),
+            (RivetType::Int64, "long"),
+            (RivetType::Float32, "float"),
+            (RivetType::Float64, "double"),
+            (decimal(38, 0), "decimal(38, 0)"),
+            (decimal(12, 2), "decimal(12, 2)"),
+            (RivetType::Date, "date"),
+            (RivetType::Time { unit: micro }, "time"),
+            (stamp(micro, None), "timestamp"),
+            (stamp(micro, Some("UTC")), "timestamptz"),
+            (stamp(nano, None), "timestamp_ns"),
+            (stamp(nano, Some("UTC")), "timestamptz_ns"),
+            (RivetType::Json, "string"),
+            (RivetType::Binary, "binary"),
+            (RivetType::Uuid, "uuid"),
+            (list(RivetType::Int32), "list<int>"),
+        ] {
+            let spec = iceberg::resolve(&input(&ty));
+            assert_eq!(spec.status, TargetStatus::Ok, "{ty:?}: {:?}", spec.note);
+            assert_eq!(spec.target_type.to_string(), want, "{ty:?}");
+        }
+        for ty in [
+            RivetType::UInt64,
+            decimal(39, 0),
+            decimal(5, -1),
+            RivetType::Time { unit: nano },
+            stamp(TimeUnit::Second, None),
+            stamp(TimeUnit::Millisecond, Some("UTC")),
+            list(list(RivetType::Int32)),
+            list(RivetType::UInt64),
+        ] {
+            let spec = iceberg::resolve(&input(&ty));
+            assert_eq!(spec.status, TargetStatus::Fail, "{ty:?}");
+        }
+    }
+
     #[test]
     fn a_target_type_equals_its_own_name_and_no_other() {
         assert_eq!(TargetType::DuckDb(DuckType::Date), "DATE");

@@ -6,7 +6,12 @@ use arrow::array::{ArrayRef, Int64Array, RecordBatch};
 use parquet::arrow::ArrowWriter;
 
 use crate::error::{codes, registered_code};
-use crate::iceberg::loader::{IcebergLoader, MergeControl as _, TargetLoader as _};
+use crate::iceberg::loader::IcebergLoader;
+use crate::iceberg::schema::spelled;
+use crate::load::cdc::{CompactOrder, CursorKey};
+use crate::load::merge::{Merge, MergeControl as _};
+use crate::load::{ObjectKind, TargetLoader as _};
+use crate::types::target::{IceType, TargetColumnSpec, TargetStatus, TargetType};
 
 /// A directory with one file of three rows, its loader and the file's address.
 fn three_rows() -> (tempfile::TempDir, IcebergLoader, Vec<String>) {
@@ -45,4 +50,97 @@ fn a_table_says_that_rivet_made_it() {
     let text = std::fs::read_to_string(&first).unwrap();
     std::fs::write(&first, text.replace("written-by", "made-by")).unwrap();
     assert!(!loader.is_rivets().unwrap(), "another writer's table");
+}
+
+/// A repeated load of the same files makes no new version, a load of other files or over vectors does.
+#[test]
+fn a_repeated_load_of_a_table_makes_no_version() {
+    let (dir, loader, files) = three_rows();
+    let second = dir.path().join("b.parquet");
+    std::fs::copy(dir.path().join("a.parquet"), &second).unwrap();
+    let both = vec![files[0].clone(), format!("file://{}", second.display())];
+    let version = || loader.place().unwrap().version().unwrap();
+    for (uris, rows, want) in [
+        (&files, 3, 1),
+        (&files, 3, 1),
+        (&both, 6, 2),
+        (&both, 6, 2),
+        (&files, 3, 3),
+    ] {
+        assert_eq!(
+            loader.materialize("t", &[], uris, Some(rows)).unwrap(),
+            rows
+        );
+        assert_eq!(version(), Some(want));
+        assert_eq!(loader.row_count("t").unwrap(), rows);
+    }
+    let order = CompactOrder::Cursor(CursorKey {
+        column: "none".to_string(),
+        ty: TargetType::Unmapped,
+    });
+    let change = Merge {
+        whole: None,
+        changes: vec![vec![both[1].clone()]],
+        pk: &["id".to_string()],
+        order: &order,
+        expected_rows: 3,
+    };
+    assert_eq!(loader.merge("t", &change).unwrap().hidden, 3);
+    assert_eq!((version(), loader.row_count("t").unwrap()), (Some(4), 3));
+    assert_eq!(loader.materialize("t", &[], &both, Some(6)).unwrap(), 6);
+    assert_eq!((version(), loader.row_count("t").unwrap()), (Some(5), 6));
+}
+
+/// A table with no file gets its columns from the declared types.
+#[test]
+fn an_empty_table_has_the_declared_columns() {
+    let (_dir, loader, _) = three_rows();
+    let of = |name: &str, ty: IceType| TargetColumnSpec {
+        column_name: name.to_string(),
+        target_type: TargetType::Iceberg(ty.clone()),
+        autoload_type: TargetType::Iceberg(ty),
+        status: TargetStatus::Ok,
+        note: None,
+        cast_sql: None,
+        fill: None,
+        read_from: None,
+    };
+    let specs = [of("id", IceType::Uuid), of("raw", IceType::Binary)];
+    assert_eq!(loader.materialize("t", &specs, &[], Some(0)).unwrap(), 0);
+    let held = loader.place().unwrap().open().unwrap().unwrap();
+    let schema = held.metadata.current_schema().unwrap();
+    let columns = schema.fields.iter().map(|c| (&*c.name, spelled(&c.ty)));
+    let want = [("id", "uuid".to_string()), ("raw", "binary".to_string())];
+    assert_eq!(columns.collect::<Vec<_>>(), want);
+}
+
+/// The loader answers for its own table only, and refuses every question that needs SQL.
+#[test]
+fn a_question_that_needs_sql_is_refused() {
+    let (dir, loader, files) = three_rows();
+    let at = format!("file://{}", dir.path().display());
+    assert_eq!(loader.fqtn("t"), at);
+    assert_eq!(loader.fqtn("t__changes"), format!("{at}#t__changes"));
+    assert_eq!(loader.server(), "");
+    assert_eq!(loader.object_kind("t").unwrap(), ObjectKind::Absent);
+    loader.materialize("t", &[], &files, None).unwrap();
+    assert_eq!(loader.object_kind("t").unwrap(), ObjectKind::Table);
+    assert_eq!(loader.object_kind("x").unwrap(), ObjectKind::Absent);
+    assert!(loader.merges().is_some() && loader.shape().is_none() && loader.renames().is_none());
+    let order = CompactOrder::Cdc(crate::config::SourceType::Mysql);
+    let refused = [
+        loader.append_changelog("t", &[], &[], &[], None).err(),
+        loader.compact("t", &[], &[], order.clone()).err(),
+        loader.flag_absent_from_buffer("t", &[], &[]).err(),
+        loader.create_view("t", "").err(),
+        loader.create_current_view("t", &[], &order).err(),
+        loader.changes_has_prior_changes("t").err(),
+        loader.column_overlap("t", &[]).err(),
+        loader.adopt_as_changelog("t").err(),
+        loader.check_adoption("t", &[], &[], &[]).err(),
+    ];
+    for error in refused {
+        let code = registered_code(&error.expect("a refusal")).unwrap().id;
+        assert_eq!(code, codes::INTERNAL_LOAD_INVARIANT.id);
+    }
 }

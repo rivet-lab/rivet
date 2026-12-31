@@ -1005,6 +1005,31 @@ mod tests {
         section(v).unwrap()
     }
 
+    /// Each target names where it writes and which exports it reads.
+    #[test]
+    fn a_target_names_its_place_and_what_it_reads() {
+        let at = |v| section(v).unwrap().target;
+        let iceberg = at(serde_json::json!({ "target": "iceberg" }));
+        let bq = bigquery(serde_json::json!({})).target;
+        assert_eq!(iceberg.place(), "Iceberg tables over the exported files");
+        assert_eq!(bq.place(), "BigQuery dataset `p:d`");
+        assert!(
+            iceberg
+                .readable_destinations()
+                .starts_with("a local directory, S3 or GCS")
+        );
+        assert!(bq.readable_destinations().starts_with("GCS only"));
+        let kinds = LoadTargetKind::ALL.into_iter();
+        let renames: Vec<_> = kinds.filter(|k| k.renames_a_column()).collect();
+        assert_eq!(
+            renames,
+            [LoadTargetKind::Bigquery, LoadTargetKind::Clickhouse]
+        );
+        let kinds = LoadTargetKind::ALL.into_iter();
+        let fills: Vec<_> = kinds.filter(|k| k.fills_an_added_column()).collect();
+        assert_eq!(fills, [LoadTargetKind::Clickhouse]);
+    }
+
     /// ClickHouse sees another type; the timestamps are one type to it.
     #[test]
     fn a_load_stops_at_a_retype_only_where_the_warehouse_type_changes() {
