@@ -1049,6 +1049,14 @@ scenarios:
     oracle: { test: a_run_whose_state_sessions_are_ended_records_its_end_oracle }
     mongo: { test: a_run_whose_state_sessions_are_ended_records_its_end_mongo }
 
+  - id: takeaway_state_file_held_by_another_program
+    what: "another program holds the write lock of the SQLite state for longer than rivet waits: `rivet run` and `rivet state reset` stop with exit 2 and name the cause, and once the file is free the same commands pass and the source is delivered"
+    postgres: { test: a_held_state_file_stops_the_run_as_retryable_postgres }
+    mysql: { test: a_held_state_file_stops_the_run_as_retryable_mysql }
+    mssql: { test: a_held_state_file_stops_the_run_as_retryable_mssql }
+    oracle: { test: a_held_state_file_stops_the_run_as_retryable_oracle }
+    mongo: { test: a_held_state_file_stops_the_run_as_retryable_mongo }
+
   - id: takeaway_postgres_state_silent
     what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"
     varies: none

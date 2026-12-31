@@ -9288,7 +9288,7 @@ define_scenarios! {
     SabotageStateFileHeldByAnotherProgram => {
         matrix: Sabotage,
         id: "takeaway_state_file_held_by_another_program",
-        what: "another program holds the write lock of the SQLite state for longer than rivet waits, before a run begins and from its first part on: the run stops with exit 2 and names the cause, and once the file is free the same command delivers the source",
+        what: "another program holds the write lock of the SQLite state for longer than rivet waits: `rivet run` and `rivet state reset` stop with exit 2 and name the cause, and once the file is free the same commands pass and the source is delivered",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_state_locked.rs", body: "a_held_state_file_stops_the_run_as_retryable", stem: "a_held_state_file_stops_the_run_as_retryable" }),
     };
