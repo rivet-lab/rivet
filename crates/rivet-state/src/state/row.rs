@@ -329,7 +329,7 @@ impl Db {
     /// What `statement` answers on `session`, opened again first only when no unit of work is open.
     pub(super) fn ask<T: Send + 'static, E: Send + 'static>(
         &self,
-        session: &super::pg_session::PgSession,
+        session: &crate::state::pg_session::PgSession,
         statement: impl FnOnce(&mut postgres::Client) -> std::result::Result<T, E> + Send + 'static,
     ) -> Result<std::result::Result<T, E>> {
         session.ask(!self.in_tx.get(), statement)
