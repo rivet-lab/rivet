@@ -474,7 +474,7 @@ mod tests {
             tell.send(()).ok();
         });
         drop(wire);
-        assert!(told.try_recv().is_ok(), "the last statement had ended");
+        assert_eq!(told.try_recv(), Ok(()), "the last statement had ended");
         drop(answer);
     }
 
