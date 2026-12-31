@@ -523,6 +523,36 @@ def plain_projection(query: str) -> tuple[str, list[str]] | None:
     return (m.group(2), [c.strip().strip("`") for c in m.group(1).split(",")]) if m else None
 
 
+#: One identifier as `rivet init` writes it: bare, or in the quotes of its engine.
+_NAME = r'(?:"[^"]+"|\[[^\]]+\]|`[^`]+`|\w+)'
+
+
+def named_table(query: str) -> tuple[str, list[str]] | None:
+    """`(table, columns)`, unquoted, of a query that only names columns of one table in the quotes of any engine, `None` for any other query."""
+    m = re.fullmatch(rf"\s*select\s+({_NAME}(?:\s*,\s*{_NAME})*)\s+from\s+({_NAME}(?:\.{_NAME})?)\s*;?\s*", query, re.I)
+    bare = lambda text: [n.strip('"[]`') for n in re.findall(_NAME, text)]  # noqa: E731
+    return (".".join(bare(m.group(2))), bare(m.group(1))) if m else None
+
+
+def projected_key(ora, spec: dict, renders: dict) -> list[str]:
+    """The primary key of the one table the spec's query names columns of, when the query names the whole key; empty for any other query."""
+    named = named_table(spec.get("query") or "") if spec["engine"] in ("postgres", "mssql") else None
+    if not named:
+        return []
+    key = _source(ora, {**spec, "table": named[0], "query": None}, renders)[1]
+    return key if set(key) <= set(named[1]) else []
+
+
+#: The Latin letter each Cyrillic look-alike lands as in BigQuery (the fold of crates/rivet-core/src/types/ident.rs, written again on purpose).
+LOOKALIKES = str.maketrans("\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0406\u0408\u0405", "aeopcyxijsdhABEKMHOPCTXIJS")
+
+
+def landed_names(cols: list[str], held: set[str]) -> dict[str, str]:
+    """`{source column: its Latin name}` for each look-alike column the warehouse table holds under the Latin name and not under its own."""
+    latin = {c: c.translate(LOOKALIKES) for c in cols}
+    return {c: n for c, n in latin.items() if n != c and c not in held and n in held and n not in cols}
+
+
 #: MySQL result field type codes the DuckDB scanner reads as one naive TIMESTAMP, whichever the column is: code -> catalog name.
 MYSQL_TEMPORAL = {7: "TIMESTAMP", 12: "DATETIME"}
 
@@ -2014,7 +2044,7 @@ def grade_load(spec: dict) -> dict:
         fq = loaded[0][0]
         leaf = fq.split(".")[-1]
         src, key, native = _source(ora, spec, renders)
-        key = spec.get("key") or key
+        key = spec.get("key") or key or projected_key(ora, spec, renders)
         ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         src = "source_rows"
         n_src = ora.scalar("SELECT count(*) FROM source_rows")
@@ -2119,6 +2149,11 @@ def grade_load(spec: dict) -> dict:
                 sql = f"SELECT * FROM `{fq}` WHERE `{c}` IS NULL OR `{c}` >= TIMESTAMP('0001-01-01')"
                 ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS SELECT * FROM bigquery_query('bq', {_lit(sql)})")
         have = [c for c, _ in _columns(ora, "wh_all")]
+        for name, latin in (landed_names([c for c, _ in _columns(ora, "source_rows")], set(have)) if target == "bigquery" else {}).items():
+            ora.db.sql(f"ALTER TABLE source_rows RENAME COLUMN {_qi(name)} TO {_qi(latin)}")
+            native = {latin if c == name else c: t for c, t in native.items()}
+            key = [latin if k == name else k for k in key]
+            notes.append(f"`{name}` is graded under the Latin name it lands as, `{latin}`")
         keep = ", ".join(_qi(c) for c in have if not c.startswith(WAREHOUSE_META)) or "1"
         if key and (("__pos" in have or "_rivet_src" in have) or (spec.get("delta") and not cdc)):
             require_key(ora, "wh_all", key, "the warehouse table")
@@ -2645,6 +2680,8 @@ def _self_test() -> None:
     _folded_duplicate_self_test()
     _key_absent_self_test()
     _mssql_query_projection_self_test()
+    _projected_key_self_test()
+    _landed_names_self_test()
     _mysql_server_render_self_test()
     _mssql_scaled_native_self_test()
     _oracle_declared_scale_self_test()
@@ -2741,6 +2778,35 @@ def _absent_table_self_test() -> None:
     unfinished = absent_table("clickhouse", "d.t", 40, [], "", True)
     assert not unfinished["failures"] and "none" in unfinished["notes"][0], "a prefix that holds manifests and no Success one owes no table"
     assert not recipe_load(1)["failures"] and recipe_load(2)["failures"], "a recipe loaded beside its stream is a FAIL"
+
+
+def _projected_key_self_test() -> None:
+    """A query that only names columns of one table takes the table's key when it names the whole key; any other query takes none."""
+    from unittest import mock
+
+    pg, ms = 'SELECT "id", "part", "v" FROM "t"', "SELECT [id], [part], [v]\nFROM [dbo].[t]\n"
+    assert named_table(pg) == ("t", ["id", "part", "v"]) and named_table(ms) == ("dbo.t", ["id", "part", "v"])
+    asked: list[str] = []
+
+    def source(_ora, spec: dict, _renders: dict) -> tuple[str, list[str], dict]:
+        """The composite key of the table asked for."""
+        asked.append(spec["table"])
+        return "src", ["id", "part"], {}
+
+    with mock.patch(f"{__name__}._source", source):
+        keyed = [projected_key(None, {"engine": e, "query": q, "table": None}, {}) for e, q in (("postgres", pg), ("mssql", ms))]
+        assert keyed == [["id", "part"]] * 2 and asked == ["t", "dbo.t"], f"the table's key: {keyed} of {asked}"
+        for q in ('SELECT "id", "v" FROM "t"', pg + " WHERE id > 1", 'SELECT "id" AS "part", "id" FROM "t"', 'SELECT "id", "part" FROM "t", "u"',
+                  'SELECT max("id"), "part" FROM "t"', 'SELECT DISTINCT "id", "part" FROM "t"', "", None):
+            assert projected_key(None, {"engine": "postgres", "query": q, "table": None}, {}) == [], f"no key for {q!r}"
+
+
+def _landed_names_self_test() -> None:
+    """Only a look-alike column the warehouse holds under its Latin name, and the source does not also have, is graded under that name."""
+    odd = "\u0441omment"
+    assert landed_names(["id", odd], {"id", "comment"}) == {odd: "comment"}
+    for cols, held in ((["id", odd], {"id", odd}), (["id", odd], {"id"}), (["id", odd, "comment"], {"id", "comment"}), (["id", "comment"], {"id", "comment"})):
+        assert landed_names(cols, held) == {}, f"no rename for {cols} landed as {held}"
 
 
 def _mssql_query_projection_self_test() -> None:

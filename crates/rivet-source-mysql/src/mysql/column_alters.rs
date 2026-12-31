@@ -57,6 +57,7 @@ fn marks_now(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<(Column
             number: None,
             definition,
             rows: altered?,
+            signs: None,
         };
         Some((mark, over?))
     };

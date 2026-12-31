@@ -27,6 +27,9 @@ pub struct CatalogMark {
     pub definition: String,
     /// Changes whenever the rows of the table are written anew.
     pub rows: String,
+    /// What tells an altered column from its neighbours; `None` where `definition` alone does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signs: Option<crate::types::ColumnSigns>,
 }
 
 /// Compute the canonical schema fingerprint for a set of columns.

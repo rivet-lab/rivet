@@ -109,7 +109,10 @@ pub fn is_reserved_column(name: &str) -> bool {
 
 /// The base table's delete flag as a column spec, appended to the source columns of a base-and-buffer load (the baseline Parquet carries it as `false`).
 pub fn flag_spec(warehouse: &dyn Warehouse) -> TargetColumnSpec {
-    meta_spec(DELETE_FLAG_COLUMN, warehouse.flag_type())
+    TargetColumnSpec {
+        fill: Some(crate::types::FillValue::Text("false".into())),
+        ..meta_spec(DELETE_FLAG_COLUMN, warehouse.flag_type())
+    }
 }
 
 /// `left.k = right.k AND …` over the key columns, quoted for `warehouse`.

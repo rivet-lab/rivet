@@ -1451,6 +1451,11 @@ goes on, and each row not changed since keeps what it held.
   re-baseline the stream.
 - PostgreSQL: any other edit of a column (its statistics target, for example) followed by a `VACUUM FULL` or `CLUSTER` between
   two runs looks like a rewrite and stops the stream once; `state accept` is right there.
+- PostgreSQL: a column without a default, rewritten by `ALTER COLUMN ... TYPE ... USING` under the type it had, is not told
+  from a neighbour when a column before it in the table was altered too between the same two runs. The stream goes on and
+  the rows not changed since keep the old values: re-baseline it after such a change.
+- PostgreSQL: a column added with a default that was dropped later (`ADD COLUMN ... DEFAULT 0`, then `DROP DEFAULT`) stops the
+  stream once at the next `VACUUM FULL` or `CLUSTER`; `state accept` is right there.
 - State written by an earlier rivet has no column numbers. The first run after the upgrade records them. On MySQL and
   Oracle that run still reads the log, so it carries a rename made since the last run. On PostgreSQL, when it finds one
   column gone and another new, it stops, since nothing tells whether they are one.

@@ -301,6 +301,7 @@ mod tests {
                 number: Some(1),
                 definition: "7".into(),
                 rows: "9".into(),
+                signs: None,
             }],
         )];
         start.record_marks(export, &state).unwrap();

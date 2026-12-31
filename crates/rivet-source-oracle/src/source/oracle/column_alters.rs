@@ -26,6 +26,7 @@ pub(super) fn marks(src: &mut OracleSource, table: TableName<'_>) -> Result<Vec<
             number: None,
             definition: type_at(&tokens(&native), 0).unwrap_or(native),
             rows: cells.next()??,
+            signs: None,
         })
     };
     Ok(rows.into_iter().filter_map(mark).collect())

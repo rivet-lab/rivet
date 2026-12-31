@@ -22,6 +22,8 @@ pub struct ColumnMark {
     pub definition: String,
     /// Changes whenever the rows of the table are written anew; whenever the table is altered where its columns have no number.
     pub rows: String,
+    /// What tells an altered column from its neighbours; `None` where `definition` alone does.
+    pub signs: Option<crate::types::ColumnSigns>,
 }
 
 /// What one logged statement made of the columns of a table; every name but those of `added` and `retyped` is the one before the statement.

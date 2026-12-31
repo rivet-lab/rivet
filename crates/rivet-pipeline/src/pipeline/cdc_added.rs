@@ -8,7 +8,7 @@ use crate::pipeline::cdc_admission::Stream;
 use crate::pipeline::cdc_job::{
     at_the_anchor, cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets,
 };
-use crate::pipeline::column_moves::{Moves, same_column};
+use crate::pipeline::column_moves::{Moves, mark_bystanders, same_column};
 use crate::pipeline::column_replay::{Alters, Numbered, numbered};
 use crate::pipeline::schema_drift::{
     BaselineOf, check_from_cdc_mappings, delivered_columns, migrate_baseline,
@@ -221,6 +221,7 @@ fn marked(mut columns: Vec<SchemaColumn>, marks: Vec<ColumnMark>) -> Vec<SchemaC
                 number: mark.number.unwrap_or(place),
                 definition: mark.definition,
                 rows: mark.rows,
+                signs: mark.signs,
             });
         }
     }
@@ -475,6 +476,7 @@ impl Known {
     fn with(self, taken: &[String], now: Vec<SchemaColumn>) -> Vec<SchemaColumn> {
         match self.columns {
             Some(mut known) if self.streamed => {
+                mark_bystanders(&mut known, &now);
                 for column in now.into_iter().filter(|c| taken.contains(&c.name)) {
                     known.retain(|k| k.name != column.name && !same_column(k, &column));
                     known.push(column);
@@ -942,6 +944,7 @@ mod tests {
             number: (number != 0).then_some(number),
             definition: definition.into(),
             rows: rows.into(),
+            signs: None,
         }
     }
 

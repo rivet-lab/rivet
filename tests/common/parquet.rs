@@ -291,7 +291,8 @@ pub fn delivered_cells(
         |a: &arrow::array::ArrayRef, i| arrow::util::display::array_value_to_string(a, i).unwrap();
     let mut got = Vec::new();
     for b in parts {
-        let id = b.column_by_name("id").expect("the id column");
+        let id = b.column_by_name("id").or_else(|| b.column_by_name("ID"));
+        let id = id.expect("the id column");
         if let Some(cells) = b.column_by_name(column) {
             let held = (0..b.num_rows()).filter(|&i| arrow::array::Array::is_valid(cells, i));
             got.extend(held.map(|i| (shown(id, i), shown(cells, i))));
