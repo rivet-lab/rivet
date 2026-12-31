@@ -828,12 +828,7 @@ fn cdc_opts(
         slot: cdc.slot.clone().unwrap_or(defaults.slot),
         publication: cdc.publication.clone(),
         capture_instance: cdc.capture_instance.clone(),
-        canonical_json: config
-            .source
-            .mongo
-            .as_ref()
-            .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
-        verify_json: config.source.mongo.as_ref().is_some_and(|m| m.verify_json),
+        mongo: config.source.mongo.clone(),
         keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
         resolved_grants,
         declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),

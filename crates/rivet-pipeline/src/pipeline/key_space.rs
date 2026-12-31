@@ -13,21 +13,18 @@ pub(crate) fn split(lo: &str, hi: &str, parts: usize) -> Vec<String> {
         .unwrap_or_else(|| text(lo, hi, parts))
 }
 
-/// [`split`] in the order `st` sorts the key: a uuid on an engine that does not order it as its text is cut by the bytes that engine compares first.
+/// [`split`] in the order `st` sorts the key: a uuid is cut by the bytes that engine compares first.
 pub(crate) fn split_as_sorted(
     st: crate::sql::dialect::SqlEngine,
     (lo, hi): (&str, &str),
     parts: usize,
 ) -> Vec<String> {
-    let as_text = seeded!(
+    let order = seeded!(
         "keyset-uniqueidentifier-cut-as-text",
-        true,
-        crate::sql::dialect::orders_uuid_as_text(st)
+        &TEXT_BYTES,
+        crate::sql::dialect::uuid_byte_order(st)
     );
-    (!as_text)
-        .then(|| uuids(lo, hi, parts, &UNIQUEIDENTIFIER_BYTES))
-        .flatten()
-        .unwrap_or_else(|| split(lo, hi, parts))
+    uuids(lo, hi, parts, order).unwrap_or_else(|| split(lo, hi, parts))
 }
 
 /// Whether the boundary `at` already lies at or past the split point `cut` in the order `st` sorts the key, as far as their text tells.
@@ -36,11 +33,9 @@ pub(crate) fn passed(st: crate::sql::dialect::SqlEngine, cut: &str, at: &str) ->
     if let (Some(cut), Some(at)) = (number(cut), number(at)) {
         return cut <= at;
     }
-    if !crate::sql::dialect::orders_uuid_as_text(st)
-        && let (Some(cut), Some(at)) = (
-            uuid_place(cut, &UNIQUEIDENTIFIER_BYTES),
-            uuid_place(at, &UNIQUEIDENTIFIER_BYTES),
-        )
+    let order = crate::sql::dialect::uuid_byte_order(st);
+    if !order.is_sorted()
+        && let (Some(cut), Some(at)) = (uuid_place(cut, order), uuid_place(at, order))
     {
         return cut <= at;
     }
@@ -49,9 +44,6 @@ pub(crate) fn passed(st: crate::sql::dialect::SqlEngine, cut: &str, at: &str) ->
 
 /// The bytes of a uuid as its text reads.
 const TEXT_BYTES: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-
-/// The bytes of a uuid from the first SQL Server compares in a `uniqueidentifier` to the last.
-const UNIQUEIDENTIFIER_BYTES: [usize; 16] = [10, 11, 12, 13, 14, 15, 8, 9, 7, 6, 5, 4, 3, 2, 1, 0];
 
 /// Whether `s` is a number written with leading zeros, which only a text key holds and text sorts by its characters.
 fn zero_padded(s: &str) -> bool {
@@ -92,7 +84,7 @@ impl Axis {
         if seeded!(
             "keyset-mssql-uuid-gets-an-axis",
             false,
-            !crate::sql::dialect::orders_uuid_as_text(st)
+            !crate::sql::dialect::uuid_byte_order(st).is_sorted()
         ) {
             return None;
         }

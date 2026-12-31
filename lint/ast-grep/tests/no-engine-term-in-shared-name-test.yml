@@ -1,0 +1,16 @@
+id: no-engine-term-in-shared-name
+valid:
+  - 'fn record(&self, position: &Position) {}'
+  - 'fn f() -> &str { "SELECT lsn FROM cdc_slot_position" }'
+  - 'fn describe(scnt: u8, disclosing: u8) {}'
+  - |
+    #[cfg(test)]
+    mod order { fn at(lsn: &str) {} }
+invalid:
+  - 'fn record(&self, lsn: &str) {}'
+  - 'const UNIQUEIDENTIFIER_BYTES: [usize; 16] = [0; 16];'
+  - 'fn commit_scn() -> u64 { 0 }'
+  - 'struct At { binlog_file: String }'
+  - 'struct CommitLsn(u64);'
+  - 'let max_lsns = 3;'
+  - 'mod tests { fn at(lsn: &str) {} }'
