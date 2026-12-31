@@ -12478,6 +12478,30 @@ seeds:
         cells:
           - "lib:a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry"
 
+  - name: silent-source-waited-for
+    class: "a source or a store that no longer answers a second connection is taken for alive, so a run whose server froze or whose network path was lost waits without end"
+    history: "2026-12-31 - issue 1096: no read after the login had a limit; the server is asked by a second connection once a wait is silent, and two unanswered questions end it"
+    scope: source
+    switch: silent-source-waited-for
+    engines:
+      postgres:
+        cells:
+          - a_silent_read_ends_only_with_its_server_postgres
+      mysql:
+        cells:
+          - a_silent_read_ends_only_with_its_server_mysql
+      mssql:
+        cells:
+          - a_silent_read_ends_only_with_its_server_mssql
+      oracle:
+        cells:
+          - a_silent_read_ends_only_with_its_server_oracle
+      mongo:
+        na: "the driver watches its server by itself and ends a read of a silent one; rivet asks nothing there"
+      lib:
+        cells:
+          - "lib:only_a_server_that_leaves_two_questions_unanswered_is_given_up"
+
   - name: connect-server-reply-marked-unreachable
     class: "a server's own refusal of the connect (a missing database, a rejected login) whose text quotes a resolver's phrase is marked an unreachable host that did not resolve, so a final refusal exits 2 with a retry where its typed verdict says 1"
     history: "2026-12-08 - the connect seam reads the driver's text to name the endpoint; a typed server reply carries a verdict the text must not override"

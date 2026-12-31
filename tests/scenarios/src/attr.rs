@@ -7235,6 +7235,18 @@ define_scenarios! {
             stem: "a_silent_server_is_given_up",
         }),
     };
+    ContractASilentReadEndsOnlyWithItsServer => {
+        matrix: OperatorContract,
+        id: "a_silent_read_ends_only_with_its_server",
+        what: "a read whose server says nothing is waited for as long as the server answers a login on a second connection, and ends exit 2 once two such questions 30 seconds apart stay unanswered; 0.35.0 waited for a lost server without end on PostgreSQL, MySQL and Oracle, and on SQL Server until the statement timeout",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_silent_read_ends_only_with_its_server",
+            stem: "a_silent_read_ends_only_with_its_server",
+        }),
+    };
     ContractADestinationHostThatCannotResolveIsRetryable => {
         matrix: OperatorContract,
         id: "a_destination_host_that_cannot_resolve_is_retryable",
@@ -9165,6 +9177,27 @@ define_scenarios! {
         what: "the azure bucket of a live range-checkpoint run removed with everything in it once it holds an object, then created again empty: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageTakeawayStoreFallsSilentS3 => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_s3",
+        what: "the s3 store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_s3_store_falls_silent_waits_or_ends" }),
+    };
+    SabotageTakeawayStoreFallsSilentGcs => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_gcs",
+        what: "the gcs store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_gcs_store_falls_silent_waits_or_ends" }),
+    };
+    SabotageTakeawayStoreFallsSilentAzure => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_azure",
+        what: "the azure store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_azure_store_falls_silent_waits_or_ends" }),
     };
     SabotageTakeawayStateReadOnlyIncremental => {
         matrix: Sabotage,

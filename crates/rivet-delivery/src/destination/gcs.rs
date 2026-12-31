@@ -766,7 +766,7 @@ mod token_endpoint_tests {
     /// The store's reply to an upload it took.
     const STORED: &str = r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#;
 
-    /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
+    /// Writes through opendal's GCS service and the production retry layer whose backoffs a test build shortens to a millisecond.
     fn gcs_write_through_production_layers(
         creds: AdcCredentials,
         stand: &Stand,
@@ -790,7 +790,6 @@ mod token_endpoint_tests {
             ));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .start_paused(true)
                 .build()
                 .unwrap();
             rt.block_on(op.write("k", vec![1u8]))
