@@ -1195,6 +1195,18 @@ mod tests {
         assert!(!matches!(paged.verdict, HealthVerdict::Unsafe));
     }
 
+    /// A cursor column is suggested to an indexed time window only, whatever `cursor_column` it names.
+    #[test]
+    fn a_cursor_is_suggested_only_to_a_mode_that_could_change_to_one() {
+        let says = |yaml: &str| degraded_suggestion(true, &cfg(yaml));
+        let window = "mode: time_window\ntime_column: ts\ndays_window: 7\n";
+        let advice = "Consider adding a cursor column for incremental mode.";
+        assert_eq!(says(window), advice);
+        assert_eq!(says(&format!("{window}cursor_column: u\n")), advice);
+        assert_eq!(says("mode: chunked\nchunk_column: id\n"), "");
+        assert_eq!(says("mode: incremental\ncursor_column: u\n"), "");
+    }
+
     /// `check` says the same of an export with and without a `cursor_column` its mode does not use.
     #[test]
     fn a_cursor_the_mode_does_not_use_changes_nothing_in_the_diagnosis() {
