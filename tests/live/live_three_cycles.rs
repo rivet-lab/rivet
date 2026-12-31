@@ -248,7 +248,7 @@ fn base_takes_every_delta(
     }
 }
 
-/// The body of a batch row of docs/cycle-matrix.yaml: `mode` into `target` on `kind`, three cycles.
+/// The body of a batch row of docs/cycle-matrix.yaml: `mode` into `target` on `kind`, three cycles. Fix cell of #1806 (postgres).
 fn batch_cycles(mode: ExportMode, target: ExportTarget, kind: SourceType) {
     let warehouse = WarehouseKind::from(target);
     match (Batch::of(mode), LiveSource::of(kind)) {

@@ -927,12 +927,13 @@ def compare(
     verbatim: frozenset = frozenset(),
     key: list | None = None,
     text_dest: frozenset = frozenset(),
+    ns_counts: frozenset = frozenset(),
 ) -> dict:
-    """Column pairing, per-column counts and the canon multiset difference between `src` and `dst`. `bits`: MySQL BIT(n) columns (bytes as an unsigned integer); `numbers`: source columns read as numeric text; `defects`: known_defect column -> its `defect_samples`, the only source values that may differ (per `key` row when one is known); `duck`: the ledger's DuckDB render per column, applied alike to both sides; `canons`: the ledger's canon per column; `verbatim`: text columns compared as their exact text, never through a canon; `text_dest`: columns a `columns:` override delivers as text, whose delivered side the source's DuckDB render never rewrites."""
+    """Column pairing, per-column counts and the canon multiset difference between `src` and `dst`. `bits`: MySQL BIT(n) columns (bytes as an unsigned integer); `numbers`: source columns read as numeric text; `defects`: known_defect column -> its `defect_samples`, the only source values that may differ (per `key` row when one is known); `duck`: the ledger's DuckDB render per column, applied alike to both sides; `canons`: the ledger's canon per column; `verbatim`: text columns compared as their exact text, never through a canon; `text_dest`: columns a `columns:` override delivers as text, whose delivered side the source's DuckDB render never rewrites; `ns_counts`: columns a warehouse holds as an INT64 count of nanoseconds since the epoch."""
     import decimal
     import struct
 
-    from .value_diff import _secs, canon
+    from .value_diff import _secs, canon, nanos_instant
 
     defects, duck, canons = defects or {}, duck or {}, canons or {}
     scols = _columns(ora, src)
@@ -971,6 +972,7 @@ def compare(
     exact = {i for i, (s, st, _, dt) in enumerate(pairs) if s in verbatim and st == dt == "VARCHAR"}
     bit = {i for i, p in enumerate(pairs) if p[0] in bits or (p[1] == "BLOB" and p[3] in INT_BITS)}
     nanos = {i for i, (_, st, _, dt) in enumerate(pairs) if "TIMESTAMP_NS" in (st, dt)}
+    counts = {i for i, (s, _, _, dt) in enumerate(pairs) if s in ns_counts and dt == "BIGINT"}
     how = {i: canons[p[0]] for i, p in enumerate(pairs) if p[0] in canons}
 
     def cell(i: int, v: object) -> object:
@@ -994,6 +996,8 @@ def compare(
             return int.from_bytes(v, "big")
         if i in nanos and (isinstance(v, int) or (isinstance(v, str) and v.lstrip("-").isdigit())):
             return ("ts", _secs(decimal.Decimal(v).scaleb(-9)))
+        if i in counts and str(v).lstrip("-").isdigit():
+            return nanos_instant(int(v))
         return _numtext(v) if i in numeric or how.get(i) in ("number", "float64") else v
 
     def text(i: int, v: object) -> str:
@@ -2191,7 +2195,8 @@ def grade_load(spec: dict) -> dict:
         elif engine == "mongo":
             src = f"(SELECT * EXCLUDE (document) FROM {src})"
             partial.append("Mongo: `document` is graded in ClickHouse only, elsewhere only `_id`")
-        f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key)
+        ns_counts = frozenset(c for c, r in row_of.items() if target == "bigquery" and str(r.get("delivery")).startswith("Timestamp(ns"))
+        f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key, ns_counts=ns_counts)
         if target == "bigquery" and any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in f["pairs"]):
             # DuckDB's BigQuery reader types TIMESTAMP and DATETIME alike; BigQuery's own catalog tells them apart.
             proj, ds_, tbl = fq.split(".")
@@ -3218,6 +3223,10 @@ def _compare_self_test() -> None:
     assert diff("SELECT 1234567890123456.78::DECIMAL(20,2) AS m", "SELECT 1234567890123456.78::DOUBLE AS m") == (1, 1), \
         "a decimal delivered through a double loses its cents"
     assert diff("SELECT 0.10::DECIMAL(10,2) AS m", "SELECT 0.1::DOUBLE AS m") == (0, 0)
+    seventh, held = "SELECT 1 AS id, '2026-06-23 10:00:00.1234567' AS t", "SELECT 1 AS id, {}::BIGINT AS t"
+    for ns, want in (("1782208800123456700", (0, 0)), ("1782208800123456600", (1, 1)), ("1782208800123456", (1, 1)), ("NULL", (1, 1))):
+        assert diff(seventh, held.format(ns), ns_counts=frozenset({"t"})) == want, f"INT64 nanoseconds {ns} beside a datetime2(7)"
+    assert diff(seventh, held.format("1782208800123456700")) == (1, 1), "a count of a column the ledger does not deliver in nanoseconds is a number"
     flags = "SELECT * FROM (VALUES (1, {}), (2, {}), (3, {})) v(id, b)"
     assert diff(flags.format(1, 0, 5), flags.format(0, 1, 1), defects={"b": ["5"]}, key=["id"]) == (2, 0), \
         "a swap between rows is not excused by a sample on a third row"

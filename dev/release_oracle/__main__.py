@@ -2682,7 +2682,7 @@ def _usable_port(port: int) -> int:
     return port
 
 
-#: Seconds a slow image gets to answer after its first start (90 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27.
+#: Seconds a slow image gets to answer after its first start (300 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27, and MySQL 8.0 over 90 s on 2026-12-30.
 READY_SECONDS = {"mssql": 600.0, "oracle": 900.0}
 #: The image's own init-finished marker (healthcheck.sh exits non-zero while its user scripts run), then the app user's session.
 ORACLE_READY_PROBE = ("healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L "
@@ -2845,7 +2845,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # that never came up, which surfaced as a seed error blaming the SQL rather
     # than the bring-up — the same "ignored boolean" shape this gate exists to
     # catch elsewhere.
-    why = readiness.ready(f"{engine}:{tag}", answers, READY_SECONDS.get(engine, 90.0), every=2.0)
+    why = readiness.ready(f"{engine}:{tag}", answers, READY_SECONDS.get(engine, 300.0), every=2.0)
     if why:
         state = docker("inspect", "-f", "{{.State.Status}}, exit {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}", name).stdout.strip()
         last = " / ".join(docker("logs", "--tail", "5", name).out.splitlines())

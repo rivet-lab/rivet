@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.35.0 — 2027-01-05
+## 0.35.0 — 2026-12-31
 
 rivet 0.35.0 loads into ClickHouse as a supported target, streams Oracle CDC into ClickHouse and BigQuery, reads new
 PostgreSQL slots through `pgoutput`, and takes far fewer connections, requests and megabytes for the same work. Most of
