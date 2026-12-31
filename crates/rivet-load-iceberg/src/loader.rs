@@ -8,8 +8,8 @@ use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 
 use crate::commit::{Change, DataFile, How};
 use crate::config::DestinationConfig;
-use crate::load::GcsStore;
 use crate::error::codes;
+use crate::load::GcsStore;
 use crate::load::cdc::CompactOrder;
 use crate::load::merge::{Merge, MergeControl, Merged};
 use crate::load::renamed::RenameControl;

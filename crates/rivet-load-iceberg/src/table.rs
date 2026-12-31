@@ -5,8 +5,8 @@ use roaring::RoaringTreemap;
 
 use crate::avro::{Entry, read_manifest, read_manifest_list};
 use crate::commit::{Change, DataFile, Previous, REMOVED, Stamp, commit, metadata_key};
-use crate::load::GcsStore;
 use crate::error::codes;
+use crate::load::GcsStore;
 use crate::metadata::TableMetadata;
 use crate::vector::rows_of;
 

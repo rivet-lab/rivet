@@ -148,7 +148,7 @@ fn a_column_keeps_its_id() {
     let mapping = &c1.table.properties["schema.name-mapping.default"];
     assert_eq!(
         mapping,
-        r#"[{"field-id":1,"names":["a"]},{"field-id":2,"names":["l"],"fields":[{"field-id":3,"names":["element","item"]}]}]"#
+        r#"[{"field-id":1,"names":["a"]},{"field-id":2,"names":["l"],"fields":[{"field-id":3,"names":["element","item"]}]},{"field-id":2147483401,"names":["__op"]},{"field-id":2147483402,"names":["__pos"]},{"field-id":2147483403,"names":["__seq"]}]"#
     );
 }
 

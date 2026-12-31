@@ -264,8 +264,22 @@ pub(crate) fn columns_of(
     Ok(out)
 }
 
+/// The columns of a change file the table does not have, under ids no column gets; DuckDB reads every column of a file as NULL when one of them has no id here.
+const NOT_IN_THE_TABLE: [(i32, &str); 3] = [
+    (2_147_483_401, "__op"),
+    (2_147_483_402, "__pos"),
+    (2_147_483_403, "__seq"),
+];
+
 /// The value of `schema.name-mapping.default` for `columns`.
 pub(crate) fn name_mapping(columns: &[Column]) -> serde_json::Result<String> {
+    let others = NOT_IN_THE_TABLE
+        .iter()
+        .map(|&(field_id, name)| NameMapping {
+            field_id,
+            names: vec![name],
+            fields: Vec::new(),
+        });
     let entries: Vec<NameMapping<'_>> = columns
         .iter()
         .map(|c| NameMapping {
@@ -280,6 +294,7 @@ pub(crate) fn name_mapping(columns: &[Column]) -> serde_json::Result<String> {
                 }],
             },
         })
+        .chain(others)
         .collect();
     serde_json::to_string(&entries)
 }
