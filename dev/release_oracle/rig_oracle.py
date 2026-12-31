@@ -544,7 +544,7 @@ def projected_key(ora, spec: dict, renders: dict) -> list[str]:
 
 
 #: The Latin letter each Cyrillic look-alike lands as in BigQuery (the fold of crates/rivet-core/src/types/ident.rs, written again on purpose).
-LOOKALIKES = str.maketrans("аеорсухіјѕԁһАВЕКМНОРСТХІЈЅ", "aeopcyxijsdhABEKMHOPCTXIJS")
+LOOKALIKES = str.maketrans("\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0406\u0408\u0405", "aeopcyxijsdhABEKMHOPCTXIJS")
 
 
 def landed_names(cols: list[str], held: set[str]) -> dict[str, str]:
