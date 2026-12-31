@@ -1088,6 +1088,14 @@ impl crate::load::target::Warehouse for Snowflake {
         false
     }
 
+    fn table_identity(&self, table: &str) -> String {
+        seeded!(
+            "snowflake-tables-told-apart-by-case",
+            table.to_string(),
+            table.to_uppercase()
+        )
+    }
+
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
         match mode {
             crate::load::plan::LoadMode::Full => Vec::new(),

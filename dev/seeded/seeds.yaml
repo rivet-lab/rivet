@@ -1526,6 +1526,21 @@ seeds:
       clickhouse:
         na: "the seed edits crates/rivet-load-snowflake/src/snowflake.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (crates/rivet-load-clickhouse/src/clickhouse.rs)"
 
+  - name: snowflake-tables-told-apart-by-case
+    class: "two exports whose tables differ only by letter case load into one Snowflake table, since an unquoted name folds to upper case: the rows of one are gone at exit 0"
+    history: "2026-12-31 #1095 - `Orders` (5 rows) and `ORDERS` (3 rows) of a `rivet init` config, loaded with the default pool against a loopback Snowflake that folds names: exit 0, one table with 5 rows, on b4a3efc1; the same check stood in 0.34.0"
+    scope: target
+    switch: snowflake-tables-told-apart-by-case
+    engines:
+      bigquery:
+        na: "table names are case-sensitive in a dataset with the default settings, so the two are two tables"
+      snowflake:
+        cells:
+          - "lib:targets_that_differ_only_by_case_collide_where_the_warehouse_folds_names"
+          - "lib:a_load_of_one_export_never_writes_over_the_table_of_another"
+      clickhouse:
+        na: "table names are case-sensitive, so the two are two tables"
+
   - name: load-replaces-before-the-count
     class: a whole-table load replaces the target before the rows it staged are compared with the count its runs declare, so a load that fails its count has already served a partial table
     history: "2026-12-22 #1088 - ClickHouse exchanged its swap table in and BigQuery overwrote the target, then the driver failed RIVET_LOAD_COUNT_MISMATCH over the replaced table; 18 of 18 live cells red on main 4dc0ca8b plus the missing-part refusal"

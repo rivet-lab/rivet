@@ -1343,7 +1343,7 @@ pub(crate) mod codes {
         /// Two exports of one config resolve to the same warehouse object.
         pub const LOAD_TARGET_COLLISION: Code = usage(
             "RIVET_LOAD_TARGET_COLLISION",
-            "give each export its own `table:` or destination",
+            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own",
         );
         /// A `destination.prefix` the load cannot list the way the export wrote it.
         pub const LOAD_STAGING_PREFIX_INVALID: Code = usage(
