@@ -12,6 +12,8 @@ a FAIL row.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -182,8 +184,13 @@ def grade(led: Ledger, server: Server, release: Release, cells: Sequence[str], e
                               f"{len(names)} CDC cell(s) on {server.repo}:{release.pin}", [], env={**env, **extra}, threads=threads, again=again,
                               keep=True, register=False, expr=" | ".join(f"test(={c})" for c in names))
     with led.split(f"grid {server.engine} {version}"), tempfile.TemporaryDirectory(prefix=SCENARIO) as work:
-        nsn.record(led, server.engine, grid.run_engine(server.engine, Path(work), led.phase), f"on {version}", scenario=grid.SCENARIO,
-                   cause=SkipCause.ENV, target=server.service)
+        print(f"  the change-stream grid on {server.engine} {version}", flush=True)
+        record_grid(led, server, version, grid.run_engine(server.engine, Path(work), led.phase))
+
+
+def record_grid(led: Ledger, server: Server, version: str, results: list[nsn.Result]) -> None:
+    """Record the grid of one release under the grid's own ledger line, so a defect known on the pinned release is the same defect here."""
+    nsn.record(led, server.engine, results, scenario=grid.SCENARIO, cause=SkipCause.ENV, target=server.service, what=f"cells graded by a second reader on {version}")
 
 
 def self_test() -> None:
@@ -234,6 +241,10 @@ def self_test() -> None:
     table = [("m", "a", HOSTED), ("m", "b", "devbox"), ("m", "c", HOSTED), ("n", "a", "replicas")]
     needs = {"m::a": ("s", "x"), "m::b": ("s",), "m::c": ("x",), "n::a": ("s",)}
     assert cells_of(server, needs, table) == ["m::a"], cells_of(server, needs, table)
+    led, red = Ledger(colour=False), [nsn.Result("postgres/a->b/delete/csv", nsn.REFUSED, "CHECK_RUN_SPLIT")]
+    with contextlib.redirect_stdout(io.StringIO()) as printed:
+        record_grid(led, real["postgres"], "18.7", red)
+    assert nsn.failure_message("postgres", "CHECK_RUN_SPLIT", red, grid.SCENARIO) in printed.getvalue().splitlines()[0], printed.getvalue()
     print(f"cdc versions self-test: OK ({', '.join(f'{s.engine} {len(s.tags)} versions' for s in real.values())})")
 
 

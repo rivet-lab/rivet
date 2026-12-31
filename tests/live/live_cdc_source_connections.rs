@@ -335,9 +335,14 @@ fn the_baselines_of_a_postgres_stream_share_their_connections() {
         .tables(&tables.each_ref().map(String::as_str))
         .cdc_line("initial: snapshot")
         .source_url(&via);
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
+    let ended_to_be_counted = match server_version(&mut c) {
+        ..150_000 => 2 * tables.len(),
+        _ => 0,
+    };
     let opened = connections_opened_by_run(&forward, &rig.config_path());
     assert!(
-        (1..=8).contains(&opened),
+        (1..=8 + ended_to_be_counted).contains(&opened),
         "a first run over three tables opened {opened} connections"
     );
 }

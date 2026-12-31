@@ -1718,18 +1718,15 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let cdc_db = CdcDb::new("cdc_trrb");
     let tbl = unique_name("cdc_trrb");
     let slot = unique_name("rivet_trrb");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    let mut rig = Rig::pg_cdc(&tbl, &slot);
+    let mut c = cdc_db.connect();
+    c.batch_execute(&format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
+        .unwrap();
+    let mut rig = Rig::pg_cdc(&tbl, &slot).source_url(cdc_db.url());
     rig.run_ok();
     c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
         .unwrap();
@@ -1763,24 +1760,20 @@ fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skipped() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let cdc_db = CdcDb::new("cdc_mtr");
     let (ta, tb) = (unique_name("cdc_mtr_a"), unique_name("cdc_mtr_b"));
     let slot = unique_name("rivet_mtr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
+    let mut c = cdc_db.connect();
     for t in [&ta, &tb] {
         c.batch_execute(&format!(
-            "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT); \
-             INSERT INTO {t} VALUES (1, 10)"
+            "CREATE TABLE {t} (id INT PRIMARY KEY, v INT); INSERT INTO {t} VALUES (1, 10)"
         ))
         .unwrap();
     }
-    let _guards = (
-        PgTable::adopt_on(&postgres_cdc.url(), ta.clone()),
-        PgTable::adopt_on(&postgres_cdc.url(), tb.clone()),
-    );
     let mut rig = Rig::pg_cdc(&ta, &slot)
+        .source_url(cdc_db.url())
         .tables(&[&ta, &tb])
         .cdc_line("initial: snapshot");
     rig.run_ok();
@@ -4760,50 +4753,6 @@ fn roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_r
         vec![1, 3],
         "the matview's row never reaches this export"
     );
-}
-
-struct CdcDb {
-    name: String,
-    url: String,
-}
-impl CdcDb {
-    fn new(label: &str) -> Self {
-        let name = unique_name(label).to_lowercase();
-        let mut admin = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-            .expect("connect cdc admin");
-        admin
-            .batch_execute(&format!("CREATE DATABASE {name}"))
-            .expect("create dedicated cdc db");
-        let base = postgres_cdc_url()
-            .rsplit_once('/')
-            .expect("cdc url has a /db path")
-            .0;
-        Self {
-            url: format!("{base}/{name}"),
-            name,
-        }
-    }
-    fn url(&self) -> &str {
-        &self.url
-    }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn connect(&self) -> postgres::Client {
-        postgres::Client::connect(&self.url, postgres::NoTls).expect("connect dedicated cdc db")
-    }
-}
-impl Drop for CdcDb {
-    fn drop(&mut self) {
-        if let Ok(mut admin) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
-            let _ = admin.batch_execute(&format!(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-                 WHERE datname = '{}' AND pid <> pg_backend_pid()",
-                self.name
-            ));
-            let _ = admin.batch_execute(&format!("DROP DATABASE IF EXISTS {}", self.name));
-        }
-    }
 }
 
 #[test]
