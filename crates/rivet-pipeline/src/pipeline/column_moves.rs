@@ -123,10 +123,13 @@ fn is_a_bystander(column: &SchemaColumn, was: &[SchemaColumn], now: &[SchemaColu
     match touched {
         Touched::Altered => false,
         Touched::Beside => true,
-        Touched::Emptied | Touched::Unclear => with_it.any(|(other, what)| match what {
-            Touched::Altered => touched == Touched::Emptied || other.number < mark.number,
-            Touched::Unclear => other.number < mark.number,
-            Touched::Beside | Touched::Emptied => false,
+        Touched::Emptied | Touched::Unclear => with_it.any(|(other, what)| {
+            let before_it = other.number < mark.number;
+            match what {
+                Touched::Altered => before_it || touched == Touched::Emptied,
+                Touched::Unclear => before_it,
+                Touched::Beside | Touched::Emptied => false,
+            }
         }),
     }
 }
@@ -331,14 +334,18 @@ mod tests {
         ] {
             assert_eq!(after(&changed), names(&want), "{said}");
         }
-        let late = ("late", 6, "5", I, "", false);
-        let was = [("d", 4, "3", I, "f1", true), late];
-        let now = [d, ("late", 6, "9", I, "", false)];
-        let moves = Moves::between(&signed(&was, "r1"), &signed(&now, "r2"));
-        assert_eq!(
-            moves.rewritten,
-            names(&["late"]),
-            "a filled neighbour explains nothing"
-        );
+        let filled = [("d", 4, "3", I, "f1", true), ("e", 5, "4", I, "", true)];
+        let late = |definition, typed| ("late", 6, definition, typed, "", false);
+        for (said, beside, late_now, want) in [
+            ("a kept default explains nothing", 0, late("9", I), "late"),
+            ("nor does a kept value", 1, late("9", I), "late,e"),
+            ("a type change after it explains e", 1, late("9", L), "late"),
+        ] {
+            let was = [filled[beside], late("5", I)];
+            let now = [[d, e][beside], late_now];
+            let mut got = Moves::between(&signed(&was, "r1"), &signed(&now, "r2")).rewritten;
+            got.sort_by(|a, b| b.cmp(a));
+            assert_eq!(got.join(","), want, "{said}");
+        }
     }
 }
