@@ -472,6 +472,96 @@ fn the_order_of_oracle_changes_decides_the_snowflake_row_compact_leaves() {
     oracle_changes_keep_their_order("base_buffer");
 }
 
+/// SIGKILL of a load whose changes are in the buffer and not in the ledger, run again before or after a compact, and what a cut-off compact leaves of its buffer (renamed and not merged, merged and not dropped): the base equals Oracle each time.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + Snowflake creds"]
+fn a_killed_oracle_load_or_compact_leaves_its_snowflake_base_right() {
+    let Some(sf) = SfLive::from_env("sfk_ora") else {
+        return;
+    };
+    let _oracle = needs::<InTurn<Oracle>>();
+    let mut s = id_v_stream(SqlEngine::Oracle, "sfk_ora", &sf);
+    let (t, table) = (s.table.clone(), s.landed());
+    let kept = format!("{table}__kept");
+    let _cleanup = sf.cleanup(&[&table, &kept]);
+    (1..=6).for_each(|id| s.insert(id));
+    let buffer = format!("{table}__changes");
+    let merging = format!("{buffer}__merging");
+    let compacted = |step: &str| {
+        compact_ok(&s.rig);
+        let live: Vec<(i64, i64)> = base_rows(&sf, &table, "ID", "V")
+            .into_iter()
+            .filter(|r| !r.2)
+            .map(|r| (r.0, r.1.expect("a value")))
+            .collect();
+        assert_eq!(live, oracle_pairs(&t), "{step}");
+        assert!(sf.kind(&buffer).is_none(), "{step}: the buffer stays");
+        assert!(sf.kind(&merging).is_none(), "{step}: the leftover stays");
+    };
+    let change = |sql: &str| {
+        ora_exec(&sql.replace("{t}", &t));
+        s.rig.run_ok();
+    };
+    let killed_load = |rows: i64| {
+        let state = s.rig.state_db(&[]);
+        state.hold_the_ledger_rows_of(&table);
+        s.rig.killed_once(&["load"], &[], "an appended buffer", || {
+            sf.kind(&buffer).is_some() && sf.counts(&buffer, "ID").0 == rows
+        });
+        state.release_the_ledger_rows_of(&table);
+    };
+    s.rig.run_ok();
+    load_ok(&s.rig);
+    compacted("the baseline");
+
+    change("UPDATE {t} SET v = v + 10 WHERE id < 4");
+    killed_load(3);
+    load_ok(&s.rig);
+    assert_eq!(
+        sf.counts(&buffer, "ID"),
+        (6, 3),
+        "the killed load's rows again"
+    );
+    compacted("a killed load, run again");
+
+    change("DELETE FROM {t} WHERE id < 3");
+    killed_load(2);
+    compacted("a killed load, compacted before it is run again");
+    change("UPDATE {t} SET v = v + 100 WHERE id > 2");
+    load_ok(&s.rig);
+    assert_eq!(
+        sf.counts(&buffer, "ID"),
+        (6, 6),
+        "two deletes again, four updates"
+    );
+    compacted("the killed load's rows again beside newer ones");
+
+    let [kept, log, left] = [&kept, &buffer, &merging].map(|n| sf.fq(n));
+    let keep = format!("CREATE TRANSIENT TABLE {kept} CLONE {log}");
+    let leave = format!("ALTER TABLE {kept} RENAME TO {left}");
+    change("UPDATE {t} SET v = v + 1000 WHERE id > 3");
+    load_ok(&s.rig);
+    sf.exec(&keep);
+    change("DELETE FROM {t} WHERE id = 6");
+    load_ok(&s.rig);
+    sf.exec(&format!(
+        "DELETE FROM {log} WHERE __pos IN (SELECT __pos FROM {kept})"
+    ));
+    assert_eq!(sf.counts(&buffer, "ID").0, 1, "the later delete alone");
+    sf.exec(&leave);
+    compacted("a compact cut off before its merge");
+
+    change("UPDATE {t} SET v = v + 5000 WHERE id > 3");
+    load_ok(&s.rig);
+    sf.exec(&keep);
+    compacted("a whole compact");
+    change("DELETE FROM {t} WHERE id = 5");
+    load_ok(&s.rig);
+    sf.exec(&leave);
+    compacted("a compact cut off between its merge and its drop");
+}
+
 /// Every type the Oracle stream captures: a thousand rows the snapshot loads and the same rows the stream loads under a moved key read back equal in Snowflake, before and after the updates and deletes of a third cycle.
 #[cfg(feature = "oracle")]
 #[test]

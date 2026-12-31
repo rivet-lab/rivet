@@ -360,14 +360,51 @@ impl StateDb {
         self.allow_writes("kept_resume_point", "export_state");
     }
 
+    /// Hold for minutes, inside its transaction, the write that marks a load into the warehouse table `table` as done.
+    pub fn hold_the_ledger_rows_of(&self, table: &str) {
+        let name = format!("held_{table}");
+        let when = format!("NEW.target_table LIKE '%.{table}'");
+        if self.backend() == StateBackend::Sqlite {
+            self.execute(
+                &format!(
+                    "CREATE VIEW IF NOT EXISTS {name}_wait AS WITH RECURSIVE n(i) AS \
+                     (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000000000) \
+                     SELECT MAX(i) AS i FROM n"
+                ),
+                &[],
+            );
+        }
+        let bodies = [
+            format!("SELECT i FROM {name}_wait;"),
+            "PERFORM pg_sleep(600); RETURN NEW;".to_string(),
+        ];
+        self.on_writes(&name, "insert", "loaded_source_run", &when, &bodies);
+    }
+
+    /// Undo [`StateDb::hold_the_ledger_rows_of`].
+    pub fn release_the_ledger_rows_of(&self, table: &str) {
+        self.allow_writes(&format!("held_{table}"), "loaded_source_run");
+    }
+
     /// Install the trigger `name`, which fails every `write` (`insert`, `update`) of a row of the state table `table` that `when` holds for.
     fn fail_writes(&self, name: &str, write: &str, table: &str, when: &str) {
+        let why = format!("injected {table} {write} failure");
+        let bodies = [
+            format!("SELECT RAISE(ABORT, '{why}');"),
+            format!("RAISE EXCEPTION '{why}';"),
+        ];
+        self.on_writes(name, write, table, when, &bodies);
+    }
+
+    /// Install the trigger `name`, which runs its SQLite or its PostgreSQL body before every `write` of a row of `table` that `when` holds for.
+    fn on_writes(&self, name: &str, write: &str, table: &str, when: &str, bodies: &[String; 2]) {
+        let [sqlite, postgres] = bodies;
         match self.backend() {
             StateBackend::Sqlite => {
                 self.execute(
                     &format!(
                         "CREATE TRIGGER {name} BEFORE {write} ON {table} WHEN {when} \
-                         BEGIN SELECT RAISE(ABORT, 'injected {table} {write} failure'); END"
+                         BEGIN {sqlite} END"
                     ),
                     &[],
                 );
@@ -376,7 +413,7 @@ impl StateDb {
                 self.execute(
                     &format!(
                         "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
-                         RAISE EXCEPTION 'injected {table} {write} failure'; END $$"
+                         {postgres} END $$"
                     ),
                     &[],
                 );
@@ -391,7 +428,7 @@ impl StateDb {
         }
     }
 
-    /// Remove the trigger `name` of [`StateDb::fail_writes`].
+    /// Remove the trigger `name` of [`StateDb::on_writes`].
     fn allow_writes(&self, name: &str, table: &str) {
         match self.backend() {
             StateBackend::Sqlite => {

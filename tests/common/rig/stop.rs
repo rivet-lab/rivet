@@ -297,20 +297,31 @@ impl Rig {
 
     /// [`Rig::killed_at`] with `envs` set.
     pub fn killed_at_env(&self, args: &[&str], point: &str, envs: &[(&str, &str)]) {
-        use std::os::unix::process::ExitStatusExt as _;
         let (held, is_held) = self.held_at(point, 60_000);
         let held = held.each_ref().map(|(name, value)| (*name, value.as_str()));
         let envs = [envs, &held].concat();
+        self.killed_once(args, &envs, point, || is_held(self));
+    }
+
+    /// `rivet <args>` killed by SIGKILL once `reached` says it is at `point`; panics when it ended before that.
+    pub fn killed_once(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+        point: &str,
+        reached: impl Fn() -> bool,
+    ) {
+        use std::os::unix::process::ExitStatusExt as _;
         let mut child = self
-            .signalable_command(&self.cli_argv(args), &envs)
+            .signalable_command(&self.cli_argv(args), envs)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn rivet");
         let since = std::time::Instant::now();
-        while !is_held(self) {
+        while !reached() {
             let ended = child.try_wait().expect("try_wait");
-            let late = since.elapsed().as_secs() > 60;
+            let late = since.elapsed().as_secs() > 180;
             if late {
                 let _ = child.kill();
             }
