@@ -44,6 +44,36 @@ so a read costs about the same however many loads came before.
 An incremental or CDC load needs a primary key (`pk: auto`, or the columns). A load with nothing
 new writes nothing. A load that was killed is run again.
 
+## Compacting it
+
+Every load adds files, and a hidden row keeps its place in its file. `rivet compact` writes a file
+again without its hidden rows when they are more than 10% of it, and joins small files once there are
+five:
+
+```bash
+rivet compact -c rivet.yaml    # schedule it, for example once a day
+```
+
+A file with fewer hidden rows is left as it is, so a deleted row can stay in the bucket, unseen by
+readers, until its file passes 10% or is joined with others.
+
+The rows do not change, and readers go on while it runs. It does not run beside a load of the same
+table: the second of the two waits, and stops with `RIVET_LOAD_TABLE_BUSY` if the first takes long.
+
+Nothing is deleted unless you ask for it:
+
+```yaml
+load:
+  target: iceberg
+  pk: auto
+  cleanup_source: true
+```
+
+With `cleanup_source: true`, `rivet compact` also deletes the versions of the table that were replaced
+over 5 days ago and the files only they need: exported parts, earlier compacted files, deletion vectors
+and metadata. A query that still reads such a version fails, and time travel reaches back 5 days.
+A tag or a branch another tool set keeps its version. `rivet load` itself deletes nothing.
+
 ## Reading it
 
 Point the reader at the directory:
@@ -68,13 +98,13 @@ local emulators.
 
 ## Known limits
 
-- **The files are the table.** Do not delete exported files under the prefix. `cleanup_source`,
-  `gc_orphans`, `partition`, `cluster_by` columns, `layout` and `deleted_flag` are refused.
+- **The files are the table.** Do not delete exported files under the prefix. `gc_orphans`,
+  `partition`, `cluster_by` columns, `layout` and `deleted_flag` are refused.
 - **No catalog yet.** A reader opens the table by its path.
-- **Nothing is compacted and nothing expires.** Every load adds files. Hidden rows keep their place in
-  the old ones, older snapshots still show a deleted row, and many small files slow down both reads
-  and merges. Load a stream every few hours rather than every minute. A `mode: full` export starts
-  the table on new files again; the space in the bucket is not given back.
+- **Nothing is compacted or deleted by itself.** Many small files slow down both reads and merges
+  until `rivet compact` runs, and older snapshots still show a deleted row until a cleanup.
+- **`rivet validate` reports no untracked object** in a prefix that holds a table, since the table may
+  be made of files whose run manifests a cleanup has deleted.
 - **One load at a time per table.** Of two at once the second stops with
   `RIVET_LOAD_TARGET_OBJECT_CONFLICT` and changes nothing; run it again.
 - **Three types have no place in Iceberg**, so `rivet check` and `rivet load` refuse them with

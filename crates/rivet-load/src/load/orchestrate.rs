@@ -885,7 +885,7 @@ fn refuse_another_source(
 }
 
 /// The extraction runs `target` already holds, by the ledger.
-fn already_loaded(
+pub(crate) fn already_loaded(
     state: Option<&StateStore>,
     plan: &load::plan::LoadPlan,
     target: &TargetTable,
@@ -921,14 +921,14 @@ fn already_loaded(
 }
 
 /// The manifests under a load's prefix, and the runs that may still write there.
-struct Staged {
-    keyed: Vec<(String, crate::manifest::RunManifest)>,
+pub(crate) struct Staged {
+    pub(crate) keyed: Vec<(String, crate::manifest::RunManifest)>,
     active_at_fetch: Option<std::collections::HashSet<String>>,
     marker_active: std::collections::HashSet<String>,
 }
 
 /// List the export's own manifests, asking who writes under the prefix before and after the listing.
-fn staged_runs(
+pub(crate) fn staged_runs(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     state: Option<&StateStore>,

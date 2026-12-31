@@ -954,7 +954,18 @@ seeds:
         switch: sqlite-chunk-claim-takes-no-turn
         cells: ["lib:a_chunk_claim_beside_a_writer_that_never_lets_go_gets_its_turn"]
       postgres-state:
-        na: "the chunk claim on PostgreSQL is `FOR UPDATE SKIP LOCKED`: the server skips a locked row and never queues the claim"
+        na: "the chunk claim on PostgreSQL is `FOR UPDATE OF ct SKIP LOCKED`: the server skips a locked row and never queues the claim"
+
+  - name: pg-chunk-claim-locks-the-run
+    class: "the chunk claim on a PostgreSQL state locks the `chunk_run` row together with the chunk (`FOR UPDATE SKIP LOCKED` over the join), so a worker that claims while another claim is open sees no chunk at all and leaves: a `parallel: N` run goes on with fewer workers, in silence"
+    history: "0.36 state walk, 2026-12-31: found by the live suite run on a PostgreSQL state (a parallel run whose second worker never staged a part); the rows are right, the run is slower; since the PostgreSQL state exists"
+    scope: state
+    engines:
+      sqlite-state:
+        na: "a claim on SQLite is one IMMEDIATE transaction that queues, it skips nothing"
+      postgres-state:
+        switch: pg-chunk-claim-locks-the-run
+        cells: ["pg_a_chunk_claim_beside_an_open_claim_takes_the_next_chunk"]
 
   - name: load-block-missing-uncoded
     class: "`rivet load` / `rivet compact` on a config without a `load:` block exit 1 with no RIVET_* code, so a scheduler cannot tell the config mistake from another failure"
@@ -4498,19 +4509,19 @@ seeds:
     engines:
       postgres:
         cells:
-        - incremental_second_run_on_unchanged_source_exports_zero_new_rows
+        - incremental_cursor_postgres
         - a_incremental_run_killed_at_each_point_recovers_postgres
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
       mysql:
         cells:
-        - mysql_incremental_second_run_on_unchanged_source_exports_zero_new_rows
+        - incremental_cursor_mysql
         - a_incremental_run_killed_at_each_point_recovers_mysql
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
       mssql:
         cells:
-        - mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows
+        - incremental_cursor_mssql
         - a_incremental_run_killed_at_each_point_recovers_mssql
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
@@ -5075,6 +5086,182 @@ seeds:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_mongo", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
       oracle:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_oracle", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+  - name: state-copy-beside-a-live-run
+    class: "`rivet state copy` reads the SQLite state beside a live run or load, exit 0: what that run records afterwards stays in the file, and the runs on the copy do not know it"
+    history: "2026-12-31 - state walk for 0.36: a copy taken beside a run held mid-export passed on main b0496e4fe"
+    scope: source
+    switch: state-copy-beside-a-live-run
+    engines:
+      postgres:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_postgres, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mysql:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mysql, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mssql:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mssql, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mongo:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mongo, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      oracle:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_oracle, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+  - name: copied-state-goes-on
+    class: "after `rivet state copy` a job that lacks RIVET_STATE_URL goes on from the old SQLite file at exit 0, so two states of one config part"
+    history: "2026-12-31 - state walk for 0.36: a scheduled job left without the variable continued the old cursor on main b0496e4fe"
+    scope: source
+    switch: copied-state-goes-on
+    engines:
+      postgres:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_postgres, "lib:only_a_finished_copy_leaves_its_mark"]
+      mysql:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mysql, "lib:only_a_finished_copy_leaves_its_mark"]
+      mssql:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mssql, "lib:only_a_finished_copy_leaves_its_mark"]
+      mongo:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mongo, "lib:only_a_finished_copy_leaves_its_mark"]
+      oracle:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_oracle, "lib:only_a_finished_copy_leaves_its_mark"]
+  - name: locked-state-file-not-retryable
+    class: "a SQLite state file another program holds past the wait stops the run with exit 1, so a scheduler that retries only exit 2 gives up on a lock that ends by itself"
+    history: "2026-12-31 - operator walk J13-locked, and the state walk for 0.36: exit 1 on all five sources on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: locked-state-file-not-retryable
+    engines:
+      postgres:
+        cells: [a_held_state_file_stops_the_run_as_retryable_postgres, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mysql:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mysql, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mssql:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mssql, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mongo:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mongo, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      oracle:
+        cells: [a_held_state_file_stops_the_run_as_retryable_oracle, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+  - name: unrecorded-end-exits-zero
+    class: "a run that delivered but whose end the state database did not store exits 0, so nobody learns that rivet metrics and the next plan do not know it"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: unrecorded-end-exits-zero
+    engines:
+      postgres:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_postgres]
+      mysql:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mysql]
+      mssql:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mssql]
+      mongo:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mongo]
+      oracle:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_oracle]
+  - name: full-state-disk-not-retryable
+    class: "a full disk under a SQLite state stops the run with exit 1 where a PostgreSQL state gives the retryable 2"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: full-state-disk-not-retryable
+    engines:
+      postgres:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mysql:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mssql:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mongo:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      oracle:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+  - name: state-failure-refused-as-duplicate
+    class: "a chunked run whose state fails after a part exits 3 and sends the operator to rivet reconcile, though the next run goes on by itself"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: state-failure-refused-as-duplicate
+    engines:
+      postgres:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mysql:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mssql:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mongo:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      oracle:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+  - name: known-run-taken-for-lost-state
+    class: "a first incremental run whose state took its start and nothing after it leaves every later run at exit 5, as if the state database were lost"
+    history: "2026-12-31 - state walk for 0.36, findings 2 and 7: the state fails during the first run on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: known-run-taken-for-lost-state
+    engines:
+      postgres:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_postgres, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mysql:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_mysql, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mssql:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_mssql, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mongo:
+        cells: ["lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      oracle:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_oracle, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+  - name: closed-state-session-stays-closed
+    class: "a session the PostgreSQL state server closed (a restart, a failover, an idle timeout) is never opened again: the run delivers and exits 5, records no end, and every later first run of an incremental export does the same"
+    history: "2026-12-31 - state walk for 0.36: the state sessions of a live first run ended with pg_terminate_backend on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: closed-state-session-stays-closed
+    engines:
+      postgres:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_postgres, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mysql:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mysql, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mssql:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mssql, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mongo:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mongo, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      oracle:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_oracle, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+  - name: silent-state-server-waited-for
+    class: "a run waits without a limit for a PostgreSQL state server that keeps its connections and answers nothing"
+    history: "2026-12-31 - state walk for 0.36: a frozen state server held `rivet run` for longer than 900 s on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: silent-state-server-waited-for
+    engines:
+      postgres:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mysql:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mssql:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mongo:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      oracle:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+  - name: nul-text-refused-by-the-pg-state
+    class: "a cursor, a resume key or a range bound that holds U+0000 cannot be stored in a PostgreSQL state: the run delivers and exits 5, and every later run does the same"
+    history: "2026-12-31 - state walk for 0.36: a text key with a NUL on MySQL, SQL Server and Oracle, state in PostgreSQL, main b0496e4fe and 0.34.0; the SQLite state keeps it"
+    scope: source
+    switch: nul-text-refused-by-the-pg-state
+    engines:
+      mysql:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_mysql, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      mssql:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_mssql, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      oracle:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_oracle, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      postgres:
+        na: "PostgreSQL text holds no U+0000, so no source value carries one into the state"
+      mongo:
+        na: "a MongoDB resume key is stored as extended JSON, which spells U+0000 as an escape"
+  - name: first-load-of-a-tail-alone
+    class: "the first load on record of an incremental export creates its table from runs that hold only what changed since an earlier run, whose rows were loaded by a state now lost or whose files were deleted: exit 0 over a table without them"
+    history: "2026-12-31 - state walk for 0.36: the state put back from a copy older than a load with `cleanup_source: true`, the table dropped as the refusal asks: 1 of 101 rows served, exit 0, on pre-0.36.0"
+    scope: source
+    switch: first-load-of-a-tail-alone
+    engines:
+      postgres:
+        cells: [an_incremental_load_after_an_older_state_postgres, a_keyset_incremental_load_after_an_older_state_postgres]
+      mysql:
+        cells: [an_incremental_load_after_an_older_state_mysql, a_keyset_incremental_load_after_an_older_state_mysql]
+      mssql:
+        cells: [an_incremental_load_after_an_older_state_mssql, a_keyset_incremental_load_after_an_older_state_mssql]
+      oracle:
+        cells: [an_incremental_load_after_an_older_state_oracle, a_keyset_incremental_load_after_an_older_state_oracle]
+      mongo:
+        cells: [a_resume_load_after_an_older_state]
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"

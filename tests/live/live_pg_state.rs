@@ -330,6 +330,36 @@ fn pg_chunk_checkpoint_claim_complete() {
 // These exercise the `StateConn::Postgres` branches of load_journal_store (v13)
 // and cdc_snapshot_store (v14) — arms that the SQLite unit tests never run.
 
+/// A worker that claims while another worker's claim is still open takes the next chunk; told that none is left, it would leave the run for good.
+#[test]
+#[ignore = "live: requires RIVET_TEST_STATE_URL"]
+fn pg_a_chunk_claim_beside_an_open_claim_takes_the_next_chunk() {
+    let Some(s) = pg_store() else { return };
+    let run_id = crate::common::unique_name("pg_two_claims");
+    s.chunk_runs()
+        .create_chunk_run(&run_id, &run_id, "hash1", 3)
+        .unwrap();
+    s.chunk_tasks()
+        .insert_chunk_tasks(&run_id, &[(0, 99), (100, 199)])
+        .unwrap();
+    let url = crate::common::pg_state_url().expect("the store above opened on it");
+    let mut other = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let mut open = other.transaction().unwrap();
+    let held = open
+        .query(
+            "SELECT ct.id FROM chunk_task ct JOIN chunk_run cr ON cr.run_id = ct.run_id \
+             WHERE ct.run_id = $1 AND ct.chunk_index = 0 FOR UPDATE",
+            &[&run_id],
+        )
+        .unwrap();
+    assert_eq!(held.len(), 1, "the other worker holds the first chunk");
+    let claim = || s.chunk_tasks().claim_next_chunk_task(&run_id).unwrap();
+    assert_eq!(claim(), Some((1, "100".into(), "199".into())));
+    assert_eq!(claim(), None, "the first chunk is the other worker's");
+    open.rollback().unwrap();
+    assert_eq!(claim(), Some((0, "0".into(), "99".into())));
+}
+
 #[test]
 #[ignore = "live: requires RIVET_TEST_STATE_URL"]
 fn pg_load_ledger_round_trip() {

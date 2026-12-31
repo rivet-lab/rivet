@@ -1281,7 +1281,7 @@ fn destination_read_only_mongo() {
 }
 
 /// Whether this pass grades the shared Postgres state, where a cell on the SQLite state's own files (`what`) records a skip.
-fn not_sqlite_state(what: &str) -> bool {
+pub(crate) fn not_sqlite_state(what: &str) -> bool {
     let shared = state_url_under_test().is_some();
     if shared {
         skip_live(&format!(
@@ -1557,6 +1557,14 @@ fn run_in_progress(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::Any>))
             "the refusal names a run id that ends in the live run's pid {pid}\n{said}"
         );
         recovers(&rig, &[]);
+    }
+}
+
+/// A live checkpointed export of `kind`: its export name, rig and drop guard.
+pub(crate) fn live_export(kind: SourceType, tag: &str) -> (String, Rig, Box<dyn std::any::Any>) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => live(engine, tag, Shape::RangeCheckpoint),
+        LiveSource::Mongo => mongo_live_export(tag),
     }
 }
 

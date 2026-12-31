@@ -48,7 +48,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 643 -> 642 (2026-12-26): the engine matrix reads S3 parts through DuckDB, no `mc` client.
 // 642 -> 640 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
 // 640 -> 628 (2026-12-31): ADR-0043 H9, the dev tools read each engine's service, URL, container and table statement from dev/stand/registry.yaml.
-const PORT_LITERAL_PIN: usize = 628; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 628 -> 624 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const PORT_LITERAL_PIN: usize = 624; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.

@@ -63,7 +63,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 577 -> 574 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 574 -> 572 (2026-12-29): the two parallel keyset bodies read their keys once.
 // 572 -> 548 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
-const DUCKDB_HELPER_CEILING: usize = 548; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 548 -> 534 (2026-12-31): ADR-0043 H9, the per-engine copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const DUCKDB_HELPER_CEILING: usize = 534; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];

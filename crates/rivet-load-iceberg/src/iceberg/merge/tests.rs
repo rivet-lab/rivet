@@ -129,7 +129,7 @@ impl Dir {
             .collect();
         let (mut out, mut count) = (BTreeMap::new(), 0);
         for f in &held.files {
-            let path = f.path.strip_prefix("file://").unwrap();
+            let path = f.data_file.file_path.strip_prefix("file://").unwrap();
             let file = std::fs::File::open(path).unwrap();
             let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
             let mut at = 0_u64;
@@ -139,7 +139,9 @@ impl Dir {
                 let id = id.as_any().downcast_ref::<Int64Array>().unwrap().clone();
                 let v = batch["v"].as_any().downcast_ref::<StringArray>().unwrap();
                 for i in 0..batch.num_rows() {
-                    let gone = hidden.get(&f.path).is_some_and(|rows| rows.contains(at));
+                    let gone = hidden
+                        .get(&f.data_file.file_path)
+                        .is_some_and(|rows| rows.contains(at));
                     at += 1;
                     if !gone {
                         count += 1;

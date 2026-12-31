@@ -1234,6 +1234,9 @@ impl Walker {
         if leaf == Leaf::StateReset {
             self.clear_destinations();
         }
+        if leaf == Leaf::StateCopy {
+            self.reads_the_copy();
+        }
     }
 
     /// Does what the refusal over a table no finished load wrote tells: drops it, and the load delivers.
