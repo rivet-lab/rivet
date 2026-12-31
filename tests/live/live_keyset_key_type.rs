@@ -9,6 +9,7 @@ use crate::common::need::*;
 use crate::common::*;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, Decimal128Type, Int32Type, Int64Type};
+use rivet::config::SourceType;
 
 const UNUSABLE: Refused<'_> = Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1);
 #[cfg(feature = "oracle")]
@@ -864,23 +865,6 @@ fn mysql_cursor_keys() -> Vec<KeyKind> {
     ]
 }
 
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_mysql() {
-    key_types_the_cursor_reads_deliver_the_seeded_ids(SqlEngine::Mysql, &mysql_cursor_keys());
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_mysql() {
-    key_types_deliver_the_seeded_ids_over(
-        SqlEngine::Mysql,
-        &mysql_cursor_keys(),
-        40,
-        &["parallel: 3"],
-    );
-}
-
 /// A text key of row `i` that reads as a date before year 1: signed 2 BC for the first twenty rows, then year 0000.
 fn date_shaped_text(i: i64) -> String {
     let (year, n) = match i <= 20 {
@@ -1002,20 +986,6 @@ fn pg_bc_keys_deliver_the_source_over(rows: i64, extra: &[&str]) {
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_postgres() {
-    key_types_the_cursor_reads_deliver_the_seeded_ids(SqlEngine::Pg, &pg_cursor_keys());
-    pg_bc_keys_deliver_the_source_over(12, &[]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres() {
-    key_types_deliver_the_seeded_ids_over(SqlEngine::Pg, &pg_cursor_keys(), 40, &["parallel: 3"]);
-    pg_bc_keys_deliver_the_source_over(40, &["parallel: 3"]);
-}
-
 /// The SQL Server key types the cursor reads.
 fn mssql_cursor_keys() -> Vec<KeyKind> {
     vec![
@@ -1035,23 +1005,6 @@ fn mssql_cursor_keys() -> Vec<KeyKind> {
             format!("DATEADD(DAY, {i}, CAST('2024-01-01' AS DATE))")
         }),
     ]
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_mssql() {
-    key_types_the_cursor_reads_deliver_the_seeded_ids(SqlEngine::Mssql, &mssql_cursor_keys());
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_mssql() {
-    key_types_deliver_the_seeded_ids_over(
-        SqlEngine::Mssql,
-        &mssql_cursor_keys(),
-        40,
-        &["parallel: 3"],
-    );
 }
 
 /// The Oracle key types the cursor reads.
@@ -1180,38 +1133,6 @@ fn oracle_string_override_keys() -> Vec<KeyKind> {
         .filter(|(label, ..)| label.contains("DATE") || label.contains("TIMESTAMP(6)"))
         .filter(|(label, ..)| !label.contains("VARCHAR2"))
         .collect()
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle() {
-    key_types_the_cursor_reads_deliver_the_seeded_ids(SqlEngine::Oracle, &oracle_cursor_keys());
-    an_implicit_date_text_cursor_resumes_oracle();
-    key_types_deliver_the_seeded_ids_over(
-        SqlEngine::Oracle,
-        &oracle_string_override_keys(),
-        12,
-        &["columns: {K: string}"],
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle() {
-    key_types_deliver_the_seeded_ids_over(
-        SqlEngine::Oracle,
-        &oracle_cursor_keys(),
-        40,
-        &["parallel: 3"],
-    );
-    key_types_deliver_the_seeded_ids_over(
-        SqlEngine::Oracle,
-        &oracle_string_override_keys(),
-        40,
-        &["parallel: 3", "columns: {K: string}"],
-    );
 }
 
 /// The bare `NUMBER` keys a seek must page: integers, fractions across zero, 35 digits, and both ends of the exponent range.
@@ -1541,3 +1462,107 @@ fn a_datetime2_7_composite_keyset_key_is_refused_mssql() {
         },
     );
 }
+
+/// The key types the cursor of `engine` reads.
+fn cursor_keys(engine: SqlEngine) -> Vec<KeyKind> {
+    match engine {
+        SqlEngine::Pg => pg_cursor_keys(),
+        SqlEngine::Mysql => mysql_cursor_keys(),
+        SqlEngine::Mssql => mssql_cursor_keys(),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => oracle_cursor_keys(),
+    }
+}
+
+/// Every key type the cursor reads delivers the seeded ids, the engine's own odd keys included.
+fn every_cursor_key_type_delivers(engine: SqlEngine) {
+    key_types_the_cursor_reads_deliver_the_seeded_ids(engine, &cursor_keys(engine));
+    match engine {
+        SqlEngine::Pg => pg_bc_keys_deliver_the_source_over(12, &[]),
+        SqlEngine::Mysql | SqlEngine::Mssql => {}
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => {
+            an_implicit_date_text_cursor_resumes_oracle();
+            let keys = oracle_string_override_keys();
+            key_types_deliver_the_seeded_ids_over(engine, &keys, 12, &["columns: {K: string}"]);
+        }
+    }
+}
+
+/// Every key type the parallel sampler reads delivers the seeded ids, the engine's own odd keys included.
+fn every_sampler_key_type_delivers(engine: SqlEngine) {
+    let parallel = "parallel: 3";
+    key_types_deliver_the_seeded_ids_over(engine, &cursor_keys(engine), 40, &[parallel]);
+    match engine {
+        SqlEngine::Pg => pg_bc_keys_deliver_the_source_over(40, &[parallel]),
+        SqlEngine::Mysql | SqlEngine::Mssql => {}
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => {
+            let keys = oracle_string_override_keys();
+            let lines = [parallel, "columns: {K: string}"];
+            key_types_deliver_the_seeded_ids_over(engine, &keys, 40, &lines);
+        }
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    every_cursor_key_type_delivers(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    every_cursor_key_type_delivers(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    every_cursor_key_type_delivers(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    every_cursor_key_type_delivers(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    every_sampler_key_type_delivers(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    every_sampler_key_type_delivers(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    every_sampler_key_type_delivers(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    every_sampler_key_type_delivers(sql(SourceType::Oracle))
+}
+
+// @generated end

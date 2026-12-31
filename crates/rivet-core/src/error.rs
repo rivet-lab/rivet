@@ -1129,7 +1129,7 @@ pub(crate) mod codes {
             "RIVET_STATE_SCHEMA_NEWER",
             "upgrade rivet, or point this binary at a state DB it created",
         );
-        /// The pre-migration copy of the state (the SQLite `.bak` beside the file, the PostgreSQL `rivet_state_backup_v<N>` schema) could not be written; the schema was not migrated.
+        /// The pre-migration copy of the state (the SQLite `.bak` beside the file, the PostgreSQL `rivet_state_backup_v<N>_<oid>` schema) could not be written; the schema was not migrated.
         pub const STATE_BACKUP_FAILED: Code = environment(
             "RIVET_STATE_BACKUP_FAILED",
             Retry::ByCause,

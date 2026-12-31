@@ -948,7 +948,7 @@ fn parallel_keyset_resume_with_changed_worker_count_postgres() {
 /// * "the Failed manifest carries a real fingerprint, not the `unavailable`
 ///   placeholder" is fix-INVARIANT: the fallback `finalize_manifest` uses when the
 ///   ledger is empty is `get_stored_schema`, and `capture_open_forensics` stores
-///   the schema (`store_schema_if_absent`) at run OPEN — so the fallback answers
+///   the schema (`store_if_absent`) at run OPEN — so the fallback answers
 ///   with the same schema the run observed.
 /// * making the source DRIFT between two runs is not enough either, if the second
 ///   run gets a FRESH `Rig`: the rig owns its tempdir, so it owns its state DB,
@@ -963,7 +963,7 @@ fn parallel_keyset_resume_with_changed_worker_count_postgres() {
 ///   3. a separate rig, clean run over the ALTERED table: an independent oracle
 ///      for fingerprint B;
 ///   4. the SAME rig again, failed by a worker error. Its stored baseline is still
-///      A (`store_schema_if_absent` will not overwrite, and the drift gate that
+///      A (`store_if_absent` will not overwrite, and the drift gate that
 ///      would refresh it does not run on a failure), so a manifest carrying A is
 ///      the fallback and a manifest carrying B is the observation.
 ///

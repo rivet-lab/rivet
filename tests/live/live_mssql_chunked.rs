@@ -13,29 +13,29 @@ use crate::common::*;
 fn mssql_keyset_on_non_pk_unique_index() {
     let _mssql = needs::<Mssql>();
 
-    mssql_drop_table("a2_keyset_unique");
-    mssql_exec(
-        "CREATE TABLE a2_keyset_unique (\
+    let guard = MssqlTable::adopt(unique_name("a2_keyset_unique"));
+    let table = guard.name();
+    mssql_exec(&format!(
+        "CREATE TABLE {table} (\
            id INT NOT NULL PRIMARY KEY, \
            email NVARCHAR(200) NOT NULL UNIQUE, \
            payload NVARCHAR(100) NULL)",
-    );
-    mssql_exec(
-        "INSERT INTO a2_keyset_unique VALUES \
+    ));
+    mssql_exec(&format!(
+        "INSERT INTO {table} VALUES \
            (1,N'a@x.com',N'p1'),(2,N'b@x.com',N'p2'),(3,N'c@x.com',N'p3'),\
            (4,N'd@x.com',N'p4'),(5,N'e@x.com',N'p5'),(6,N'f@x.com',N'p6')",
-    );
+    ));
 
     let tmp = tempfile::tempdir().expect("tmpdir");
     let out_dir = tmp.path().join("out");
-    let rig = Rig::mssql_batch("a2_keyset_unique")
+    let rig = Rig::mssql_batch(table)
         .mode("chunked")
         .export_line("chunk_by_key: email")
         .export_line("chunk_size: 2")
         .dest_path(out_dir.clone());
 
     let out = rig.run_args(&[]);
-    mssql_drop_table("a2_keyset_unique");
 
     assert!(
         out.status.success(),
@@ -57,23 +57,25 @@ fn mssql_keyset_on_non_pk_unique_index() {
 #[ignore = "live: requires docker compose stand"]
 fn roast_mssql_chunk_by_key_on_a_nullable_unique_key_bails_loud() {
     let _mssql = needs::<Mssql>();
-    mssql_drop_table("a2_keyset_nullable");
-    mssql_exec(
-        "CREATE TABLE a2_keyset_nullable (\
+    let guard = MssqlTable::adopt(unique_name("a2_keyset_nullable"));
+    let table = guard.name();
+    mssql_exec(&format!(
+        "CREATE TABLE {table} (\
            id INT NOT NULL PRIMARY KEY, \
            email NVARCHAR(200) NULL UNIQUE)",
-    );
+    ));
     // One NULL row (id 2) — the row a mutant-accepted keyset would silently lose.
-    mssql_exec("INSERT INTO a2_keyset_nullable VALUES (1,N'a@x.com'),(2,NULL),(3,N'c@x.com')");
+    mssql_exec(&format!(
+        "INSERT INTO {table} VALUES (1,N'a@x.com'),(2,NULL),(3,N'c@x.com')"
+    ));
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("out");
-    let rig = Rig::mssql_batch("a2_keyset_nullable")
+    let rig = Rig::mssql_batch(table)
         .mode("chunked")
         .export_line("chunk_by_key: email")
         .export_line("chunk_size: 2")
         .dest_path(out);
     let err = rig.run_expect_fail();
-    mssql_drop_table("a2_keyset_nullable");
     assert!(
         err.contains("not a usable keyset key") && err.contains("NOT NULL"),
         "chunk_by_key on a nullable UNIQUE column must bail loud (keyset would silently drop the \

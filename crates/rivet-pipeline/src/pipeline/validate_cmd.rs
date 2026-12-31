@@ -619,8 +619,12 @@ fn render_pretty(
     hard_failures: &[String],
 ) -> std::io::Result<()> {
     for r in results {
-        writeln!(h, "── {} ──", r.name)?;
-        writeln!(h, "  prefix:    {}", r.resolved_prefix)?;
+        writeln!(h, "── {} ──", crate::redact::one_line(&r.name))?;
+        writeln!(
+            h,
+            "  prefix:    {}",
+            crate::redact::one_line(&r.resolved_prefix)
+        )?;
         let v = &r.verification;
         writeln!(h, "  depth:     {}", v.depth_level)?;
         if v.legacy_run {
@@ -923,6 +927,17 @@ mod tests {
     #[test]
     fn exit_gate_keeps_legacy_run_at_zero() {
         assert!(!verdict_fails_exit(&ManifestVerification::legacy()));
+    }
+
+    #[test]
+    fn a_name_with_line_breaks_forges_no_line_of_the_report() {
+        let mut verdict = bare_verdict("bad\n── good ──\n  status:    PASSED", "", false);
+        verdict.resolved_prefix = "out/bad\n── good ──".into();
+        let mut out = Vec::new();
+        render_pretty(&mut out, &[verdict], &[]).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 4, "{text}");
+        assert!(text.contains(r"bad\n── good ──\n  status:"), "{text}");
     }
 
     /// The legacy verdict says what the check ESTABLISHED.

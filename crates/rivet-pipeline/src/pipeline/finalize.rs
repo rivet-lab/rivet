@@ -49,7 +49,7 @@ pub(super) fn finalize_export(
         && let Some(st) = state
     {
         match st.schemas().detect_shape_drift(
-            &plan.export_name,
+            &summary.pending_baselines.stored_key(&plan.export_name),
             &ledger.observed.column_max_bytes,
             plan.shape_drift_warn_factor,
         ) {
