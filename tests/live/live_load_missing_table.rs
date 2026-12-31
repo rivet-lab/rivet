@@ -404,7 +404,7 @@ fn a_dropped_table_stops_the_load(served: Option<Served>) {
     s.a_new_round_is_refused_and_walked_out(&db);
 }
 
-/// The state is put back as it was after the first run and before its load, and the load removed that run's files: the load does not take the table for its own, and with the table dropped as it asks it refuses to load the later rows alone. Fix cell of #2125.
+/// The state is put back as it was after the first run and before its load, and the load removed that run's files: the load does not take the table for its own, and with the table dropped as it asks it refuses to load the later rows alone. Fix cell of #2131.
 fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
     let Some(mut s) = served else { return };
     s.export_rig_mut().rebuilt(|r| r.on_state(String::new()));
