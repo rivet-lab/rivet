@@ -141,7 +141,7 @@ fn preflight_range_col(export: &ExportConfig) -> Option<&str> {
         .chunk_column
         .as_deref()
         .or(export.chunk_key_lead())
-        .or(export.cursor_column.as_deref())
+        .or(export.read_cursor())
         .or(export.time_column.as_deref())
 }
 
@@ -423,6 +423,12 @@ mod tests {
             preflight_range_col(&cfg("mode: time_window\ntime_column: ts\ndays_window: 7\n")),
             Some("ts"),
             "time_window reads on time_column — the arm the roast found missing"
+        );
+        let stray = "mode: time_window\ntime_column: ts\ndays_window: 7\ncursor_column: u\n";
+        assert_eq!(preflight_range_col(&cfg(stray)), Some("ts"));
+        assert_eq!(
+            preflight_range_col(&cfg("mode: full\ncursor_column: u\n")),
+            None
         );
     }
 

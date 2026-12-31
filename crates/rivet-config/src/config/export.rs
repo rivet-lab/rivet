@@ -491,6 +491,13 @@ impl ExportConfig {
         self.chunk_by_key.as_ref().map(ChunkKey::lead)
     }
 
+    /// The cursor column the run reads by: `cursor_column`, which only `mode: incremental` uses.
+    pub fn read_cursor(&self) -> Option<&str> {
+        self.cursor_column
+            .as_deref()
+            .filter(|_| self.mode == ExportMode::Incremental)
+    }
+
     /// The name the CLI takes for this export: a `partition_by` child answers with its parent.
     pub fn declared_name(&self) -> &str {
         self.partition_window
