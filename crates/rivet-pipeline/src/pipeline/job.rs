@@ -8,6 +8,7 @@ pub(crate) mod ledger;
 pub(crate) mod meta_conn;
 pub(crate) mod metrics;
 pub(crate) mod open_columns_check;
+pub(crate) mod over;
 pub(crate) mod plan_warnings;
 pub(crate) mod progress;
 pub(crate) mod settle;

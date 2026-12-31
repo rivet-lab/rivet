@@ -8918,6 +8918,29 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_ledger_row.rs", body: "a_stream_load_whose_first_ledger_row_was_lost", stem: "a_stream_load_whose_first_ledger_row_was_lost" }),
     };
+    SabotageLoadedRunNotAddedToKeysetIncremental => {
+        matrix: Sabotage,
+        id: "loaded_run_without_its_end__keyset_incremental",
+        what: "a run of a `keyset_incremental` export published its manifest, was stopped before the state recorded its end, and was loaded into ClickHouse: the next run is a run of its own and the load after it delivers the source, on SQLite and PostgreSQL state, with `cleanup_source` off and on",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_ended_run.rs", body: "a_loaded_keyset_incremental_run_is_not_added_to", stem: "a_loaded_keyset_incremental_run_is_not_added_to" }),
+    };
+    SabotageLoadedRunNotAddedToParallelKeyset => {
+        matrix: Sabotage,
+        id: "loaded_run_without_its_end__parallel_keyset",
+        what: "a run of a `keyset_incremental`, `parallel: 3` export published its manifest, was stopped before the state recorded its end, and was loaded into ClickHouse: the next run is a run of its own and the load after it delivers the source, on SQLite and PostgreSQL state, with `cleanup_source` off and on",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_ended_run.rs", body: "a_loaded_parallel_keyset_run_is_not_added_to", stem: "a_loaded_parallel_keyset_run_is_not_added_to" }),
+    };
+    SabotageLoadedRunNotAddedToResume => {
+        matrix: Sabotage,
+        id: "loaded_run_without_its_end__resume",
+        what: "a run of a MongoDB `resume: true` export published its manifest, was stopped before the state recorded its end, and was loaded into ClickHouse: the next run is a run of its own and the load after it delivers the source, on SQLite and PostgreSQL state, with `cleanup_source` off and on",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_ended_run.rs", test: "a_loaded_resume_run_is_not_added_to" }),
+    };
     SabotageLaterLedgerRowLostFull => {
         matrix: Sabotage,
         id: "later_ledger_row_lost__full",
