@@ -53,12 +53,12 @@ from unittest import mock
 PASS, FAIL, NOT_RUN, FLAKY = "PASS", "FAIL", "NOT-RUN", "FLAKY"
 
 
-def previous_release(version: str, changelog: str) -> str:
+def previous_release(version: str, changelog: str, tagged: bool = True) -> str:
     """The release a satellite upgrades from: the newest dated `## X.Y.Z — date` heading of the changelog not newer than `version`, the one Cargo.toml builds.
 
-    A version Cargo.toml still names after its release (the tree is past the tag, its changes under `## Unreleased`) is that release itself."""
+    A version Cargo.toml still names after its release (the tree is past the tag, its changes under `## Unreleased`) is that release itself; on the release commit, not `tagged` yet, it is the one before."""
     key = lambda v: tuple(int(x) for x in v.split("."))  # noqa: E731
-    older = [v for v in re.findall(r"^## (\d+\.\d+\.\d+) — ", changelog, re.M) if key(v) <= key(version)]
+    older = [v for v in re.findall(r"^## (\d+\.\d+\.\d+) — ", changelog, re.M) if key(v) < key(version) or (tagged and v == version)]
     if not older:
         raise ValueError(f"CHANGELOG.md has no release up to {version}: the satellite has nothing to upgrade from")
     return max(older, key=key)
@@ -72,9 +72,15 @@ def cargo_version(repo: Path) -> str:
     return version[1]
 
 
+def is_tagged(repo: Path, version: str) -> bool:
+    """Whether the checkout at `repo` holds the tag of `version`."""
+    return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{version}"], cwd=repo, capture_output=True).returncode == 0
+
+
 def old_release(repo: Path) -> str:
-    """The release the checkout at `repo` upgrades from, read from its Cargo.toml and CHANGELOG.md."""
-    return previous_release(cargo_version(repo), (repo / "CHANGELOG.md").read_text())
+    """The release the checkout at `repo` upgrades from, read from its Cargo.toml, CHANGELOG.md and tags."""
+    version = cargo_version(repo)
+    return previous_release(version, (repo / "CHANGELOG.md").read_text(), is_tagged(repo, version))
 
 
 def old_binary(cache: Path, release: str) -> Path:
@@ -726,8 +732,7 @@ def notes_assemble(run: Run, repo: Path) -> tuple[str, str]:
     fragments = [p for p in sorted((repo / "changelog.d").glob("*.md")) if p.name != "README.md"]
     if not fragments:
         version = cargo_version(repo)
-        tagged = sh(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{version}"], log, cwd=repo)[0] == 0
-        return notes_assembled((repo / "CHANGELOG.md").read_text(), version, tagged)
+        return notes_assembled((repo / "CHANGELOG.md").read_text(), version, is_tagged(repo, version))
     want = sum(len(re.findall(r"^- \*\*", p.read_text(), re.M)) for p in fragments)
     with tempfile.TemporaryDirectory(prefix="satellite-notes-") as tmp:
         clone = Path(tmp) / "clone"
@@ -948,6 +953,7 @@ def self_test() -> int:
     log = "# Changelog\n\n## Unreleased\n\n## 0.33.0 — 2026-11-13\n\n## 0.32.2 — 2026-10-22\n\n## 0.9.5 — 2026-03-01\n"
     assert previous_release("0.34.0", log) == "0.33.0", "the satellite does not follow the version Cargo.toml builds"
     assert previous_release("0.33.0", log) == "0.33.0", "a version already released is the one the tree upgrades from (#1099 S01: 0.33.0 is out)"
+    assert previous_release("0.33.0", log, tagged=False) == "0.32.2", "the release commit upgrades from the release before it, its own is not out"
     assert previous_release("0.32.3", log) == "0.32.2" and previous_release("0.10.0", log) == "0.9.5", "releases are compared as numbers, not as text"
     try:
         previous_release("0.9.4", log)
