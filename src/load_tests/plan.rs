@@ -455,6 +455,16 @@ load:
         enriched
             .refused()
             .expect("`_rivet_row_hash` is rivet's own enrich column, a different namespace");
+
+        for name in ["order items", "a;b", "a`b", "1st"] {
+            let mut odd = fitted.clone();
+            odd.table = name.to_string();
+            assert_eq!(
+                code_of(odd.refused()),
+                Some("RIVET_LOAD_IDENTIFIER_UNSAFE"),
+                "`{name}`"
+            );
+        }
     }
 
     /// The reserved `__` vocabulary is one predicate, and it holds all four names.

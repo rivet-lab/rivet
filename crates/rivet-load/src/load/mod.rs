@@ -780,6 +780,20 @@ pub fn ensure_safe_load_uris(uris: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a target table whose name the loader cannot splice into SQL.
+pub(crate) fn admit_table_name(table: &str) -> Result<()> {
+    if table.is_empty() || !table.split('.').all(is_safe_load_ident) {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
+            "cannot load: target table `{}` is not a plain (optionally dotted) SQL identifier — \
+             the loader splices it into DDL/COPY. Export it with `query:` under a plain `name:`, \
+             which its warehouse table then takes, or rename the source table.",
+            table.escape_default()
+        );
+    }
+    Ok(())
+}
+
 /// Refuse a load whose specs can't materialize.
 pub fn validate_specs(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
     if specs.is_empty() {
@@ -788,14 +802,7 @@ pub fn validate_specs(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
             "no column specs for `{table}` — nothing to build a schema from"
         );
     }
-    if table.is_empty() || !table.split('.').all(is_safe_load_ident) {
-        crate::rivet_bail!(
-            crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
-            "cannot load: target table `{}` is not a plain (optionally dotted) SQL identifier — \
-             the loader splices it into DDL/COPY.",
-            table.escape_default()
-        );
-    }
+    admit_table_name(table)?;
     for s in specs {
         if !is_safe_load_ident(&s.column_name) {
             crate::rivet_bail!(
