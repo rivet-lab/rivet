@@ -1230,7 +1230,7 @@ impl MssqlSource {
 
             let row = client.query(DATABASE_CDC_SQL, &[]).await.ms()?;
             let row = row.into_row().await.ms()?;
-            let flag = |i: usize| (row.as_ref()).is_some_and(|r| r.get::<i32, _>(i) == Some(1));
+            let flag = |i: usize| is_set((row.as_ref()).and_then(|r| r.get(i)));
 
             let agent: Option<bool> = async {
                 let row = client
@@ -1261,6 +1261,11 @@ impl MssqlSource {
             })
         })
     }
+}
+
+/// Whether a 0 or 1 the server answered is a 1; no answer is no.
+fn is_set(answer: Option<i32>) -> bool {
+    answer == Some(1)
 }
 
 /// T-SQL: whether the catalog has CDC on for this database, and whether its capture job has recorded a scan.
@@ -1977,7 +1982,12 @@ mod tls_posture_tests {
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
-    use crate::mssql::{time_limit, within};
+    use crate::mssql::{is_set, time_limit, within};
+
+    #[test]
+    fn a_flag_is_set_only_by_a_one() {
+        assert_eq!([Some(1), Some(0), None].map(is_set), [true, false, false]);
+    }
 
     /// A limit of 0 seconds is no limit, and a read past its limit has no answer.
     #[test]
