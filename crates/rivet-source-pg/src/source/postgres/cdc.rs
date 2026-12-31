@@ -1584,9 +1584,9 @@ mod tests {
     #[test]
     fn a_slot_is_recorded_before_it_is_advanced() {
         use crate::connect::postgres::wire_recorder::recording_server;
-        use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
+        use crate::source::engine_interface::KeptSlotPosition;
         struct Last(std::cell::RefCell<Option<String>>);
-        impl SlotPosition for Last {
+        impl crate::source::engine_interface::SlotPosition for Last {
             fn confirmed(&self) -> crate::error::Result<Option<String>> {
                 Ok(self.0.borrow().clone())
             }

@@ -409,6 +409,14 @@ defects:
     oracle: { na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load" }
     mongo: { na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
 
+  - id: pg-anchor-moved-under-a-half-taken-baseline
+    what: "a PostgreSQL slot is moved to the present over the parts of a baseline that broke off, so a delete made since of a row they hold is lost"
+    postgres: { caught_by: ["a_first_cdc_run_whose_baseline_wrote_parts_keeps_its_anchor_postgres", "lib:a_stream_starts_over_only_where_nothing_of_an_earlier_run_is_left"] }
+    mysql: { na: "the position is a file; a stream that starts over has none and anchors at the present" }
+    mssql: { na: "the position is a file; a stream that starts over has none and anchors at the present" }
+    oracle: { na: "the position is a file; a stream that starts over has none and anchors at the present" }
+    mongo: { na: "the position is a file; a stream that starts over has none and anchors at the present" }
+
   - id: cdc-anchor-written-before-the-refusal
     what: "a CDC open writes its durable anchor (a replication slot, a first-run checkpoint) before it asks the prerequisites it refuses by, and the first-run release (crates/rivet-pipeline/src/pipeline/cdc_release.rs) does not remove it"
     postgres: { caught_by: ["a_first_cdc_run_refused_after_its_anchor_releases_it_postgres"] }

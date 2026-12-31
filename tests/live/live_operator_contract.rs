@@ -6475,7 +6475,7 @@ fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_pos
     }
 }
 
-/// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
+/// A re-baseline run before the slot is dropped skips the refused change and writes a snapshot and `cdc_snapshot` rows; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
@@ -6499,8 +6499,8 @@ fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgr
                     .expect("run the early re-baseline");
                 assert_eq!(
                     early.status.code(),
-                    Some(5),
-                    "the early re-baseline is refused"
+                    Some(0),
+                    "the early re-baseline skips the refused change"
                 );
                 drop_the_slot(&slot);
                 let gap = rivet_command(&["run", "--config", &config], &[])
