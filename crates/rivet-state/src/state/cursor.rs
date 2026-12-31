@@ -933,12 +933,11 @@ impl Cursors<'_> {
                 .query("SELECT export_name, prefix FROM export_state", &[], |r| {
                     (r.text(0), r.text(1))
                 })?;
-        let boundaries =
-            self.store
-                .db
-                .query("SELECT export_name FROM export_progression", &[], |r| {
-                    r.text(0)
-                })?;
+        let boundaries = self.store.db.query(
+            "SELECT export_name, source FROM export_progression",
+            &[],
+            |r| (r.text(0), r.text(1)),
+        )?;
         let chunk_runs =
             self.store
                 .db
@@ -962,14 +961,21 @@ impl Cursors<'_> {
             .filter(|(_, here)| **here)
             .map(|(name, _)| name.clone())
             .collect();
-        names.extend(boundaries.into_iter().filter(|n| {
-            !cursor_of.contains_key(n)
-                && seeded!(
-                    "state-reset-takes-a-partition-of-another-sources-chunk-runs",
-                    true,
-                    chunked_here.get(n).copied().unwrap_or(true)
-                )
-        }));
+        names.extend(
+            boundaries
+                .into_iter()
+                .filter(|(n, held)| {
+                    held == source
+                        || held.is_empty()
+                            && !cursor_of.contains_key(n)
+                            && seeded!(
+                                "state-reset-takes-a-partition-of-another-sources-chunk-runs",
+                                true,
+                                chunked_here.get(n).copied().unwrap_or(true)
+                            )
+                })
+                .map(|(n, _)| n),
+        );
         Ok(names.into_iter().collect())
     }
 
@@ -1035,10 +1041,10 @@ impl Cursors<'_> {
                 crate::test_hook::maybe_panic_at("state_reset_between_statements");
                 self.store.db.execute(
                     &format!(
-                        "DELETE FROM export_progression WHERE export_name IN ({})",
-                        placeholders(1, batch.len())
+                        "DELETE FROM export_progression WHERE export_name IN ({marks}) \
+                         AND source IN (?1, '')"
                     ),
-                    params.get(1..).unwrap_or_default(),
+                    &params,
                 )?;
             }
             Ok(())
@@ -1124,6 +1130,9 @@ impl<'a> Progress<'a> {
             "UPDATE keyset_range SET source = ?2 WHERE export_name = ?1 AND source = ?3 \
              AND NOT EXISTS (SELECT 1 FROM keyset_range k \
              WHERE k.export_name = ?1 AND k.source = ?2)",
+            "UPDATE export_progression SET source = ?2 WHERE export_name = ?1 AND source = ?3 \
+             AND NOT EXISTS (SELECT 1 FROM export_progression p \
+             WHERE p.export_name = ?1 AND p.source = ?2)",
         ] {
             self.store
                 .db
@@ -1210,8 +1219,9 @@ impl<'a> Progress<'a> {
                 )?;
             }
             self.store.db.execute(
-                "UPDATE export_progression SET export_name = ?2 WHERE export_name = ?1",
-                &[from.into(), to.into()],
+                "UPDATE export_progression SET export_name = ?2 \
+                 WHERE export_name = ?1 AND source IN (?3, '')",
+                &[from.into(), to.into(), source.into()],
             )?;
             Ok(())
         })
@@ -2634,14 +2644,17 @@ mod tests {
             .unwrap();
         for name in ["here", "there", "both", "never_chunked", "unsourced"] {
             s.progression()
-                .record_committed_chunked(name, 3, "run")
+                .record_committed_chunked(name, "", 3, "run")
                 .unwrap();
         }
+        s.progression()
+            .record_committed_chunked("sourced", "pg/a", 3, "run")
+            .unwrap();
         let anchors = s.db.query("SELECT 1 FROM export_state", &[], |r| r.i64(0));
         assert!(anchors.unwrap().is_empty());
         assert_eq!(
             s.cursors().stored_export_names("pg/a").unwrap(),
-            ["both", "here", "never_chunked", "unsourced"]
+            ["both", "here", "never_chunked", "sourced", "unsourced"]
         );
         assert_eq!(
             s.cursors().stored_export_names("pg/b").unwrap(),
@@ -2654,7 +2667,7 @@ mod tests {
         let s = store();
         assert!(!s.cursors().holds_export("orders").unwrap());
         s.progression()
-            .record_committed_chunked("orders", 1, "run")
+            .record_committed_chunked("orders", "", 1, "run")
             .unwrap();
         assert!(s.cursors().holds_export("orders").unwrap());
         assert!(!s.cursors().holds_export("order").unwrap());
@@ -3347,10 +3360,18 @@ mod tests {
             .unwrap();
         s.db.execute("UPDATE chunk_run SET source = ?1", &[LOCALHOST.into()])
             .unwrap();
-        s.progression()
-            .record_committed_incremental("orders", "100", "r1")
-            .unwrap();
+        for (source, cursor) in [(LOCALHOST, "100"), ("pg/other", "7")] {
+            s.progression()
+                .record_committed_incremental("orders", source, cursor, "r1")
+                .unwrap();
+        }
         s.progress().accept_renamed(&now, "orders").unwrap();
+        assert_eq!(
+            s.progression()
+                .delete_progression("orders", "pg/other")
+                .unwrap(),
+            1
+        );
         for table in [
             "export_state",
             "export_progression",
@@ -5001,22 +5022,22 @@ mod tests {
         let s = store();
         s.cursors().update_legacy("orders", "100").unwrap();
         s.progression()
-            .record_committed_incremental("orders", "100", "run-1")
+            .record_committed_incremental("orders", "pg/db", "100", "run-1")
             .unwrap();
         s.progression()
-            .record_committed_incremental("users", "9", "run-u")
+            .record_committed_incremental("users", "", "9", "run-u")
             .unwrap();
 
         s.cursors().reset("orders", "pg/db").unwrap();
 
-        let p = s.progression().get_progression("orders").unwrap();
+        let p = s.progression().get_progression("orders", "pg/db").unwrap();
         assert!(
             p.committed.is_none() && p.verified.is_none(),
             "reset must clear the export's committed/verified boundary"
         );
         assert!(
             s.progression()
-                .get_progression("users")
+                .get_progression("users", "pg/db")
                 .unwrap()
                 .committed
                 .is_some(),

@@ -199,10 +199,12 @@ fn reconcile_chunked_inner(
             .map(|t| t.chunk_index)
             .max();
         if let Some(idx) = highest
-            && let Err(e) =
-                state
-                    .progression()
-                    .record_verified_chunked(&plan.export_name, idx, &run_id)
+            && let Err(e) = state.progression().record_verified_chunked(
+                &plan.export_name,
+                &plan.source.state_key(),
+                idx,
+                &run_id,
+            )
         {
             log::warn!(
                 "export '{}': verified boundary update failed: {:#}",
