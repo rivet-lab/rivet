@@ -1,5 +1,6 @@
 source chunk_run.source *
 source export_load_spec.source *
+source export_progression.source *
 source export_state.prefix *
 source run_status.source *
 store export_state.destination e_cdc

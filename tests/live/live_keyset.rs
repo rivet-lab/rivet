@@ -410,7 +410,7 @@ fn keyset_export_persists_v18_forensics_columns() {
     // succeeded — the point is the row exists from the OPEN probe, not finalize.
     let schema_cols: String = conn
         .query_row(
-            "SELECT columns_json FROM export_schema WHERE export_name = ?1",
+            "SELECT columns_json FROM export_schema WHERE export_name LIKE ?1 || '#at %'",
             [&export],
             |r| r.get(0),
         )

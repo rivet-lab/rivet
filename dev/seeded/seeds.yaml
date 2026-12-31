@@ -13204,3 +13204,33 @@ seeds:
         na: "the server sends the rows of a query in one answer, there is no portion to ask for (crates/rivet-source-mssql)"
       mongo:
         na: "a getMore is sized by the driver from the batch size, with no size of its own for wide documents (crates/rivet-source-mongo)"
+
+  - name: schema-baseline-shared-by-name
+    class: "the columns an export last had are stored under its name alone, so two configs with an export of one name on one state judge their tables by each other's columns"
+    history: "2026-12-31 - #1094 on main fb4a00531 and 0.34.0: `on_schema_drift: fail` refused an unchanged database on every run, and a CDC column added with a DEFAULT was delivered as NULL"
+    scope: source
+    switch: schema-baseline-shared-by-name
+    engines:
+      postgres:
+        cells: [a_partitioned_export_of_an_unchanged_table_reads_no_drift_postgres]
+      mysql:
+        cells: [a_partitioned_export_of_an_unchanged_table_reads_no_drift_mysql]
+      mssql:
+        cells: [a_partitioned_export_of_an_unchanged_table_reads_no_drift_mssql]
+      oracle:
+        cells: [a_partitioned_export_of_an_unchanged_table_reads_no_drift_oracle]
+      mongo:
+        na: "a collection is always the two columns `_id` and `document`, so another config's columns are its own too"
+      lib:
+        cells: ["lib:a_baseline_is_of_its_source_and_destination"]
+
+  - name: state-copy-shared-by-the-database
+    class: "the copy a PostgreSQL state migration leaves is named by the old version alone, so of two states in two schemas of one database only the first upgraded has a way back"
+    history: "2026-12-31 - #1094 on main fb4a00531 and 0.34.0: the second state's migration kept the first one's copy as its own"
+    scope: state
+    switch: state-copy-shared-by-the-database
+    engines:
+      postgres-state:
+        cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
+      sqlite-state:
+        na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
