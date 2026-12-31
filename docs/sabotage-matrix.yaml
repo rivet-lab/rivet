@@ -1093,6 +1093,14 @@ scenarios:
     varies: none
     cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
 
+  - id: hostile_key_with_a_nul_in_the_state
+    what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state"
+    postgres: { test: a_key_with_a_nul_is_kept_in_the_state_postgres }
+    mysql: { test: a_key_with_a_nul_is_kept_in_the_state_mysql }
+    mssql: { test: a_key_with_a_nul_is_kept_in_the_state_mssql }
+    oracle: { test: a_key_with_a_nul_is_kept_in_the_state_oracle }
+    mongo: { test: a_key_with_a_nul_is_kept_in_the_state_mongo }
+
   - id: takeaway_select_revoked
     what: "the SELECT of the login a live range-checkpoint run reads as (a login the cell creates) revoked after its first part: the run delivers or fails loudly, every run without the privilege fails loudly, and with it granted back a run delivers the source and `validate` passes"
     postgres: { test: a_run_whose_select_is_revoked_fails_loudly_and_recovers_postgres }

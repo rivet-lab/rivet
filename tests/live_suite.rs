@@ -459,6 +459,8 @@ mod live_state_copy;
 mod live_state_full;
 #[path = "live/live_state_locked.rs"]
 mod live_state_locked;
+#[path = "live/live_state_nul_text.rs"]
+mod live_state_nul_text;
 #[path = "live/live_state_pooler.rs"]
 mod live_state_pooler;
 #[path = "live/live_state_reset_live_run.rs"]

@@ -5,6 +5,7 @@ use crate::state::copied::{Marked, refuse_beside_a_live_run};
 use crate::state::lite::{self, Lite as _};
 use crate::state::migrations;
 use crate::state::pg_session::PgSession;
+use crate::state::row::StateText;
 use std::path::Path;
 
 use rusqlite::types::ValueRef;
@@ -336,11 +337,12 @@ fn copy_table(
         .prepare(&format!("SELECT {list} FROM \"{table}\""))
         .lite()?;
     let mut rows = stmt.query([]).lite()?;
-    let mut batch: Vec<Option<String>> = Vec::new();
+    let mut batch: Vec<Option<StateText>> = Vec::new();
     let mut copied = 0u64;
     while let Some(row) = rows.next().lite()? {
         for (i, c) in columns.iter().enumerate() {
-            batch.push(text_of(row.get_ref(i).lite()?, &c.cast, table, &c.name)?);
+            let text = text_of(row.get_ref(i).lite()?, &c.cast, table, &c.name)?;
+            batch.push(text.map(StateText));
         }
         if batch.len() == BATCH * columns.len() {
             copied += insert(tx, table, &list, &columns, &batch)?;
@@ -436,7 +438,7 @@ fn insert(
     table: &str,
     list: &str,
     columns: &[&Column],
-    values: &[Option<String>],
+    values: &[Option<StateText>],
 ) -> Result<u64> {
     let width = columns.len();
     let rows = values.len() / width;

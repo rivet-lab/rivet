@@ -5219,6 +5219,22 @@ seeds:
         cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
       oracle:
         cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+  - name: nul-text-refused-by-the-pg-state
+    class: "a cursor, a resume key or a range bound that holds U+0000 cannot be stored in a PostgreSQL state: the run delivers and exits 5, and every later run does the same"
+    history: "2026-12-31 - state walk for 0.36: a text key with a NUL on MySQL, SQL Server and Oracle, state in PostgreSQL, main b0496e4fe and 0.34.0; the SQLite state keeps it"
+    scope: source
+    switch: nul-text-refused-by-the-pg-state
+    engines:
+      mysql:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_mysql, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      mssql:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_mssql, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      oracle:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_oracle, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      postgres:
+        na: "PostgreSQL text holds no U+0000, so no source value carries one into the state"
+      mongo:
+        na: "a MongoDB resume key is stored as extended JSON, which spells U+0000 as an escape"
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"

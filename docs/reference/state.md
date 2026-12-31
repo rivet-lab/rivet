@@ -78,6 +78,13 @@ The state connection asks an idle server for a sign of life after 30 seconds (`t
 TCP keepalive). Settings of your own in the state URL (`keepalives`, `keepalives_idle`,
 `tcp_user_timeout`) are kept.
 
+## A NUL character in the PostgreSQL state
+
+PostgreSQL text cannot hold the character U+0000. A cursor or key that holds one is stored in the
+PostgreSQL state as `rivet:escaped:` and the text with `\0` for the character and `\\` for a
+backslash. Every `rivet` command shows the text itself; only a query of your own against the state
+tables sees the escape. Every other text is stored as it is.
+
 ## The shape a run was opened with (v39)
 
 A run that checkpoints its progress (range chunks, keyset, parallel keyset) records the byte-shaping

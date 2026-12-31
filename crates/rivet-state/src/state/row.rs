@@ -14,8 +14,8 @@ use crate::state::{Db, StateConn, pg_sql};
 pub(super) enum StateParam {
     I64(i64),
     OptI64(Option<i64>),
-    Text(String),
-    OptText(Option<String>),
+    Text(StateText),
+    OptText(Option<StateText>),
     Bool(bool),
     OptBool(Option<bool>),
     OptF64(Option<f64>),
@@ -33,22 +33,22 @@ impl From<Option<i64>> for StateParam {
 }
 impl From<String> for StateParam {
     fn from(v: String) -> Self {
-        StateParam::Text(v)
+        StateParam::Text(StateText(v))
     }
 }
 impl From<&str> for StateParam {
     fn from(v: &str) -> Self {
-        StateParam::Text(v.to_string())
+        StateParam::Text(StateText(v.to_string()))
     }
 }
 impl From<Option<String>> for StateParam {
     fn from(v: Option<String>) -> Self {
-        StateParam::OptText(v)
+        StateParam::OptText(v.map(StateText))
     }
 }
 impl From<Option<&str>> for StateParam {
     fn from(v: Option<&str>) -> Self {
-        StateParam::OptText(v.map(str::to_string))
+        StateParam::OptText(v.map(|v| StateText(v.to_string())))
     }
 }
 impl From<bool> for StateParam {
@@ -72,13 +72,67 @@ impl rusqlite::types::ToSql for StateParam {
         match self {
             StateParam::I64(v) => v.to_sql(),
             StateParam::OptI64(v) => v.to_sql(),
-            StateParam::Text(v) => v.to_sql(),
-            StateParam::OptText(v) => v.to_sql(),
+            StateParam::Text(StateText(v)) => v.to_sql(),
+            StateParam::OptText(Some(StateText(v))) => v.to_sql(),
+            StateParam::OptText(None) => rusqlite::types::Null.to_sql(),
             StateParam::Bool(v) => v.to_sql(),
             StateParam::OptBool(v) => v.to_sql(),
             StateParam::OptF64(v) => v.to_sql(),
         }
     }
+}
+
+/// A text of the state. PostgreSQL text holds no U+0000, so there such a text is stored escaped behind [`StateText::ESCAPED`].
+#[derive(Clone, Debug)]
+pub(super) struct StateText(pub(super) String);
+
+impl StateText {
+    /// What an escaped text starts with; a text that starts with it is escaped too.
+    const ESCAPED: &str = "rivet:escaped:";
+
+    /// The text as PostgreSQL stores it.
+    fn to_pg(&self) -> std::borrow::Cow<'_, str> {
+        let Self(text) = self;
+        let plain = !text.contains('\0') && !text.starts_with(Self::ESCAPED);
+        if seeded!("nul-text-refused-by-the-pg-state", true, plain) {
+            return text.as_str().into();
+        }
+        let escaped = text.replace('\\', r"\\").replace('\0', r"\0");
+        format!("{}{escaped}", Self::ESCAPED).into()
+    }
+
+    /// The text PostgreSQL holds as `stored`.
+    fn from_pg(stored: String) -> String {
+        let Some(escaped) = stored.strip_prefix(Self::ESCAPED) else {
+            return stored;
+        };
+        let mut text = String::with_capacity(escaped.len());
+        let mut chars = escaped.chars();
+        while let Some(c) = chars.next() {
+            text.push(match c {
+                '\\' if chars.next() == Some('0') => '\0',
+                c => c,
+            });
+        }
+        text
+    }
+}
+
+impl postgres::types::ToSql for StateText {
+    fn to_sql(
+        &self,
+        ty: &postgres::types::Type,
+        out: &mut postgres::types::private::BytesMut,
+    ) -> std::result::Result<postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        self.to_pg().to_sql(ty, out)
+    }
+
+    fn accepts(ty: &postgres::types::Type) -> bool {
+        <&str as postgres::types::ToSql>::accepts(ty)
+    }
+
+    postgres::types::to_sql_checked!();
 }
 
 /// Borrow a `StateParam` slice as Postgres bind parameters.
@@ -158,10 +212,18 @@ impl<'a> StateRow<'a> {
     }
 
     pub(super) fn text(&self, i: usize) -> String {
-        self.get(i)
+        let stored = self.get(i);
+        match self.row {
+            BackendRow::Sqlite(_) => stored,
+            BackendRow::Postgres(_) => StateText::from_pg(stored),
+        }
     }
     pub(super) fn opt_text(&self, i: usize) -> Option<String> {
-        self.get(i)
+        let stored: Option<String> = self.get(i);
+        match self.row {
+            BackendRow::Sqlite(_) => stored,
+            BackendRow::Postgres(_) => stored.map(StateText::from_pg),
+        }
     }
     pub(super) fn i64(&self, i: usize) -> i64 {
         match self.row {
@@ -365,6 +427,30 @@ impl Drop for OpenTx<'_> {
 mod tests {
     use super::*;
     use crate::state::StateStore;
+
+    /// Every text comes back from its PostgreSQL form, which holds no NUL, and a text without one is stored as it is.
+    #[test]
+    fn a_text_with_a_nul_survives_its_pg_form() {
+        for text in ["", "a", r"a\0b", "\\", "rivet:escaped", "é 😀"] {
+            assert_eq!(StateText(text.into()).to_pg(), text);
+        }
+        for text in [
+            "\0",
+            "a\0b",
+            "a\\\0",
+            "\\0\0\\",
+            "\0\0é",
+            "rivet:escaped:",
+            r"rivet:escaped:a\0\\",
+            "rivet:escaped:rivet:escaped:\0",
+        ] {
+            let stored = StateText(text.into()).to_pg().into_owned();
+            assert!(!stored.contains('\0'), "{stored:?}");
+            assert_ne!(stored, text);
+            assert_eq!(StateText::from_pg(stored), text);
+        }
+        assert_eq!(StateText::from_pg(r"a\0b".into()), r"a\0b");
+    }
 
     /// A unit of work that reads before it writes holds the write lock from its start.
     #[test]
