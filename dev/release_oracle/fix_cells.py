@@ -362,6 +362,7 @@ FIX_SCOPE: dict[str, tuple[str, str]] = {
     "df612fd9": (r"^(a_source_whose_newest_rows_are_gone_|mssql_incremental_on_)", "2026-12-27: #1800 adds a field to ExportRequest, so its commit edits every cell that builds one; those call the source in process, never the baseline binary; closes when the baseline moves past 0.34.0"),
     "664086ee": (r"^(?!a_file_spanning_the_whole_history_|a_wide_history_read_by_keyset_)", "2026-12-31: #1770 renames the staging table to `__rivet_staging`, so its commit edits that name in two cells of the partition budget, which 0.34.0 holds too; closes when the baseline moves past 0.34.0"),
     "33c22cc9": (r"^chunked_into_bigquery_three_cycles_", "2026-12-31: #1806 moves the DROP of one compact cell behind its load, and 0.34.0 refuses that compaction too; the fix is a keyset pass that builds the base; closes when the baseline moves past 0.34.0"),
+    "17184667": (r"^(?!a_first_load_whose_lease_is_taken_)", "2026-12-31: #1837 changes what the refusal says of a view, and its commit edits that text in one BigQuery cell whose leftover is a table, where the text of 0.34.0 is the same; closes when the baseline moves past 0.34.0"),
     "bf79cef9": (r"^(?!rebaseline_remedy_after_a_truncate_)", "2026-12-31: #2075 declares the slot position a failed flush leaves in one cell of the TRUNCATE remedy, which 0.34.0 holds too; closes when the baseline moves past 0.34.0"),
 }
 #: Fix commit (short sha) → (a test that sees its defect, reason) for a fix that credits no live cell. Shrink-only.
