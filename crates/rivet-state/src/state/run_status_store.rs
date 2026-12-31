@@ -591,7 +591,7 @@ impl Runs<'_> {
         )
     }
 
-    /// Stamp `interrupted` on every `running` row of `export_name` reading `source` or recorded before sources were (run status, and the metrics of those runs or of runs with no status row).
+    /// Stamp `interrupted` on every `running` row of `export_name` reading `source` or recorded before sources were, in the run status and in the metrics, a run whose status row did get closed included.
     pub(crate) fn interrupt_dead_runs(
         &self,
         export_name: &str,
@@ -603,7 +603,7 @@ impl Runs<'_> {
                 &format!(
                     "UPDATE export_metrics SET status = 'interrupted' \
                      WHERE status = 'running' AND {}",
-                    scoped_metrics(&dead_run_rows())
+                    scoped_metrics(own_runs())
                 ),
                 &[export_name.into(), source.into()],
             )?;
@@ -1022,7 +1022,7 @@ mod tests {
         );
     }
 
-    /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, and leaves finished rows, another source's live run and other exports alone.
+    /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, closes the metrics row a finished run (`o3`) left `running`, and leaves finished rows, another source's live run and other exports alone.
     #[test]
     fn the_dead_runs_of_an_export_on_its_source_are_stamped_interrupted_and_nothing_else() {
         let s = StateStore::open_in_memory().unwrap();
@@ -1039,11 +1039,9 @@ mod tests {
             if let Some(source) = source {
                 s.runs().record_run_source(run, source).unwrap();
             }
-            if run != "o3" {
-                s.metrics()
-                    .project_running_aggregate(run, export, "full", "parquet")
-                    .unwrap();
-            }
+            s.metrics()
+                .project_running_aggregate(run, export, "full", "parquet")
+                .unwrap();
         }
         s.runs()
             .finish_run("o3", "success", "2026-01-01T00:01:00Z")
@@ -1077,6 +1075,7 @@ mod tests {
             [
                 "o1=interrupted",
                 "o2=interrupted",
+                "o3=interrupted",
                 "o4=running",
                 "u1=running"
             ]
