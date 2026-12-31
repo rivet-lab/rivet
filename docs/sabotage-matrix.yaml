@@ -1006,6 +1006,27 @@ scenarios:
     oracle: { test: a_stream_load_whose_first_ledger_row_was_lost_oracle }
     mongo: { test: a_stream_load_whose_first_ledger_row_was_lost_mongo }
 
+  - id: loaded_run_without_its_end__keyset_incremental
+    what: "a run of a `keyset_incremental` export published its manifest, was stopped before the state recorded its end, and was loaded into ClickHouse: the next run is a run of its own and the load after it delivers the source, on SQLite and PostgreSQL state, with `cleanup_source` off and on"
+    needs: [mode_chunked]
+    postgres: { test: a_loaded_keyset_incremental_run_is_not_added_to_postgres }
+    mysql: { test: a_loaded_keyset_incremental_run_is_not_added_to_mysql }
+    mssql: { test: a_loaded_keyset_incremental_run_is_not_added_to_mssql }
+    oracle: { test: a_loaded_keyset_incremental_run_is_not_added_to_oracle }
+
+  - id: loaded_run_without_its_end__parallel_keyset
+    what: "a run of a `keyset_incremental`, `parallel: 3` export published its manifest, was stopped before the state recorded its end, and was loaded into ClickHouse: the next run is a run of its own and the load after it delivers the source, on SQLite and PostgreSQL state, with `cleanup_source` off and on"
+    needs: [mode_chunked]
+    postgres: { test: a_loaded_parallel_keyset_run_is_not_added_to_postgres }
+    mysql: { test: a_loaded_parallel_keyset_run_is_not_added_to_mysql }
+    mssql: { test: a_loaded_parallel_keyset_run_is_not_added_to_mssql }
+    oracle: { test: a_loaded_parallel_keyset_run_is_not_added_to_oracle }
+
+  - id: loaded_run_without_its_end__resume
+    what: "a run of a MongoDB `resume: true` export published its manifest, was stopped before the state recorded its end, and was loaded into ClickHouse: the next run is a run of its own and the load after it delivers the source, on SQLite and PostgreSQL state, with `cleanup_source` off and on"
+    varies: none
+    cell: { test: a_loaded_resume_run_is_not_added_to }
+
   - id: later_ledger_row_lost__full
     what: "the third load of a full export into ClickHouse landed, its ledger row was lost and `cleanup_source` is on: the staged files stay and the next load delivers them again, every row served once"
     postgres: { test: a_full_load_whose_later_ledger_row_was_lost_postgres }

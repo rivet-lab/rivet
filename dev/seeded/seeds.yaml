@@ -2645,6 +2645,23 @@ seeds:
       lib:
         cells: ["lib:a_claim_releases_the_anchor_of_a_finished_run_and_of_no_other"]
 
+  - name: published-run-is-continued
+    class: a continued keyset run killed after its success manifest and before the state recorded its end is continued under its own id, which `rivet load` already took, so the new rows never reach the warehouse
+    history: "2026-12-31 state walk, SIGKILL between the manifest and the end of the run record, `rivet load` before the next run: 110 of 115 rows in ClickHouse and every command exits 0, five sources, on main and on v0.34.0"
+    scope: source
+    switch: published-run-is-continued
+    engines:
+      postgres:
+        cells: [a_loaded_keyset_incremental_run_is_not_added_to_postgres, a_loaded_parallel_keyset_run_is_not_added_to_postgres]
+      mysql:
+        cells: [a_loaded_keyset_incremental_run_is_not_added_to_mysql, a_loaded_parallel_keyset_run_is_not_added_to_mysql]
+      mssql:
+        cells: [a_loaded_keyset_incremental_run_is_not_added_to_mssql, a_loaded_parallel_keyset_run_is_not_added_to_mssql]
+      oracle:
+        cells: [a_loaded_keyset_incremental_run_is_not_added_to_oracle, a_loaded_parallel_keyset_run_is_not_added_to_oracle]
+      mongo:
+        cells: [a_loaded_resume_run_is_not_added_to]
+
   - name: state-url-typo-falls-back-to-sqlite
     class: a `RIVET_STATE_URL` that is not a PostgreSQL URL is ignored and the state is kept in a SQLite file beside the config
     history: "2026-10-07 CLI sweep, RESULTS 9 - `RIVET_STATE_URL=postgre://...`: exit 0 on a SQLite state beside the config, with no message, on main and on v0.31.0"

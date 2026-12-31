@@ -349,6 +349,14 @@ impl Loads<'_> {
             .collect())
     }
 
+    /// Whether a load recorded the extraction run `run_id` as loaded, into any table.
+    pub fn is_loaded(&self, run_id: &str) -> Result<bool> {
+        self.any(
+            "SELECT COUNT(*) FROM loaded_source_run WHERE source_run_id = ?1",
+            &[run_id.into()],
+        )
+    }
+
     /// Recent `load_run` rows of `target`, newest first.
     pub fn recent_loads_of(&self, target: &TargetTable, limit: usize) -> Result<Vec<LoadRecord>> {
         let [table, server] = target.params();
@@ -444,10 +452,12 @@ mod tests {
                 .is_empty(),
             "nor does it consume the run"
         );
+        assert!(!s.loads().is_loaded("r1").unwrap());
         s.loads()
             .store_load(&rec("ok", "p.d.t", &["r1"], 5, "success"))
             .unwrap();
         assert!(s.loads().has_landed_load(&"p.d.t".into()).unwrap());
+        assert!(s.loads().is_loaded("r1").unwrap() && !s.loads().is_loaded("r2").unwrap());
         s.loads()
             .store_load(&rec("later", "p.d.t", &["r2"], 0, "failed"))
             .unwrap();
