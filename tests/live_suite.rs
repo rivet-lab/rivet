@@ -475,6 +475,8 @@ mod live_state_clock;
 mod live_state_copy;
 #[path = "live/live_state_pooler.rs"]
 mod live_state_pooler;
+#[path = "live/live_state_locked.rs"]
+mod live_state_locked;
 #[path = "live/live_state_reset_live_run.rs"]
 mod live_state_reset_live_run;
 #[path = "live/live_state_reset_partition.rs"]
