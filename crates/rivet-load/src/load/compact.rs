@@ -5,13 +5,16 @@ use crate::error::Result;
 use crate::load;
 use crate::load::ledger::{ledger_load_id, ledger_status, ownership_of, target_of};
 use crate::load::orchestrate::{
-    command_result, failures_of, hand_off_state, journal_at, journals_of, lease_still_held,
-    needs_source_engine, no_outcome_error, open_state, reconnect, require_pk, resolve_run_id,
-    take_table_lease,
+    TableLease, already_loaded, command_result, failures_of, hand_off_state, journal_at,
+    journals_of, lease_still_held, needs_source_engine, no_outcome_error, open_state, reconnect,
+    require_pk, resolve_run_id, staged_runs, take_table_lease,
 };
 use crate::load::pin::pin_plan_to_its_run;
+use crate::load::reconcile::resolve_parts;
 use crate::load::result::{TableDone, Work};
+use crate::load::staging::{cleanup_target, retire_manifests};
 use crate::load::{ObjectKind, Ownership};
+use crate::manifest::ManifestStatus;
 use crate::scalar::to_i64;
 use crate::state::{LoadRecord, StateStore, TargetTable};
 use anyhow::Context as _;
@@ -214,7 +217,48 @@ struct TableCompactions<'a> {
     engine: Option<crate::config::SourceType>,
 }
 
+/// How long the files of a replaced version of a table are kept for its readers.
+const KEPT_FOR: chrono::TimeDelta = chrono::TimeDelta::days(5);
+
 impl TableCompactions<'_> {
+    /// Compact a table that takes merges into itself, and clean it up when `cleanup_source` says so; the table's address is its prefix, so its lease is the prefix lease too.
+    fn rewrite(
+        &self,
+        pinned: &load::plan::LoadPlan,
+        table: &dyn load::merge::MergeControl,
+        (state, target): (Option<&StateStore>, &TargetTable),
+        lease: &TableLease<'_>,
+    ) -> Result<load::merge::Rewritten> {
+        let name = &pinned.table;
+        if !load::before_write(table.is_rivets())? {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_TARGET_NOT_RIVETS,
+                "refusing to compact `{}`: rivet did not make a table there; run `rivet load` \
+                 first, or point the export at another `destination.prefix`",
+                target.table
+            );
+        }
+        lease_still_held(lease.is_held(), &target.table, false)?;
+        let done = table.rewrite()?;
+        self.report.say(&format!(
+            "COMPACT OK [{name}]: {} file(s) written again as {}, {} hidden row(s) left out",
+            done.files_before, done.files_after, done.hidden
+        ));
+        let store = load::open_store(&pinned.destination)?;
+        if cleanup_target(pinned, &store, state).is_some() {
+            lease_still_held(lease.is_held(), &target.table, true)?;
+            let swept = sweep(pinned, table, &store, state, target)?;
+            self.report.say(&format!(
+                "CLEANUP OK [{name}]: {} version(s) replaced over {} days ago deleted, with {} \
+                 file(s) only they needed",
+                swept.versions,
+                KEPT_FOR.num_days(),
+                swept.files
+            ));
+        }
+        Ok(done)
+    }
+
     /// Merge one table's buffer into its base, saying and recording what came of it.
     fn compact(
         &self,
@@ -226,6 +270,18 @@ impl TableCompactions<'_> {
         let loader = pinned.targets.build_loader(&pinned, self.run_id, journal);
         let target = target_of(&*loader, &pinned.table);
         let lease = take_table_lease(state, &target)?;
+        if let Some(table) = loader.merges() {
+            let done = self.rewrite(&pinned, table, (state, &target), &lease);
+            if let Some(s) = state {
+                let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
+                let rows = done.as_ref().map(|d| d.rows).map_err(ledger_status);
+                record_compaction(s, load_id, &pinned, target, rows);
+            }
+            let rows = base_rows_after(loader.as_ref(), &pinned.table);
+            return Ok(TableDone::Work(Work::compacted(
+                done?.rows, None, false, rows,
+            )));
+        }
         let pk = require_pk(&pinned, pinned.mode.ledger_str())?;
         let report = match compact_preflight(loader.as_ref(), &pinned.table, state)
             .and_then(|()| load::before_write(compact_order_of(&pinned, self.engine)))
@@ -247,7 +303,11 @@ impl TableCompactions<'_> {
         };
         if let Some(s) = state {
             let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
-            record_compaction(s, load_id, &pinned, target, &report);
+            let rows = report
+                .as_ref()
+                .map(|r| r.changes_rows)
+                .map_err(ledger_status);
+            record_compaction(s, load_id, &pinned, target, rows);
         }
         let report = report?;
         if report.had_buffer {
@@ -271,13 +331,64 @@ impl TableCompactions<'_> {
     }
 }
 
-/// Write one compaction's row to the load ledger.
+/// Delete the versions of the table that were replaced [`KEPT_FOR`] ago, and the exported and written files nothing else needs.
+fn sweep(
+    plan: &load::plan::LoadPlan,
+    table: &dyn load::merge::MergeControl,
+    store: &load::GcsStore,
+    state: Option<&StateStore>,
+    target: &TargetTable,
+) -> Result<load::merge::Swept> {
+    let before = chrono::Utc::now() - KEPT_FOR;
+    let runs = staged_runs(store, plan, state)?.keyed;
+    let recorded = already_loaded(state, plan, target)?;
+    let (loaded, pending) = by_load(runs, &recorded, plan.mode);
+    let long_ago = |m: &crate::manifest::RunManifest| {
+        chrono::DateTime::parse_from_rfc3339(&m.finished_at).is_ok_and(|at| at <= before)
+    };
+    let parts = |runs: &[(String, crate::manifest::RunManifest)]| -> Vec<String> {
+        let of = runs.iter().flat_map(|(key, m)| resolve_parts(key, m));
+        of.collect()
+    };
+    let (ended, _): (Vec<_>, Vec<_>) = loaded.iter().cloned().partition(|(_, m)| long_ago(m));
+    let exported = load::merge::Exported {
+        loaded: parts(&ended),
+        pending: parts(&pending).into_iter().collect(),
+    };
+    table.sweep(before.timestamp_millis(), &exported, &|files| {
+        let loses = |(key, m): &&(String, crate::manifest::RunManifest)| {
+            resolve_parts(key, m).any(|part| files.contains(&part))
+        };
+        let gone: Vec<_> = loaded.iter().filter(loses).cloned().collect();
+        retire_manifests(store, &gone)
+    })
+}
+
+/// The runs a load has taken in, and the ones that still wait for one or are being written.
+fn by_load(
+    runs: Vec<(String, crate::manifest::RunManifest)>,
+    recorded: &std::collections::HashSet<String>,
+    mode: load::plan::LoadMode,
+) -> (load::reconcile::Keyed, load::reconcile::Keyed) {
+    let done = |m: &crate::manifest::RunManifest| m.status == ManifestStatus::Success;
+    let newest = runs
+        .iter()
+        .filter(|(_, m)| done(m) && recorded.contains(&m.run_id))
+        .map(|(_, m)| m.started_at.clone())
+        .max();
+    runs.into_iter().partition(|(_, m)| {
+        let overtaken = mode == load::plan::LoadMode::Full && Some(&m.started_at) < newest.as_ref();
+        done(m) && (recorded.contains(&m.run_id) || overtaken)
+    })
+}
+
+/// Write one compaction's row to the load ledger, with the rows it moved or the status it failed with.
 fn record_compaction(
     s: &crate::state::StateStore,
     load_id: String,
     pinned: &load::plan::LoadPlan,
     target: TargetTable,
-    report: &Result<load::CompactReport>,
+    rows: std::result::Result<u64, &str>,
 ) {
     let rec = LoadRecord {
         load_id,
@@ -287,10 +398,10 @@ fn record_compaction(
         mode: "compact".to_string(),
         source_run_ids: Vec::new(),
         source_ident: String::new(),
-        rows_loaded: report.as_ref().map_or(0, |r| to_i64(r.changes_rows)),
-        status: match report {
+        rows_loaded: rows.map_or(0, to_i64),
+        status: match rows {
             Ok(_) => crate::state::LoadStatus::Success.as_str().to_string(),
-            Err(e) => ledger_status(e).to_string(),
+            Err(status) => status.to_string(),
         },
         finished_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -328,8 +439,9 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         || reconnect(state_ref.as_ref(), "compact"),
         |state, idx, plan| {
             let journal = journal_at(&journals, idx)?;
-            if let Some((word, why)) =
-                compact_skip_reason(&plan.mode, &plan.layout, plan.load.target.base_support())
+            if !plan.load.target.keeps_the_exported_files()
+                && let Some((word, why)) =
+                    compact_skip_reason(&plan.mode, &plan.layout, plan.load.target.base_support())
             {
                 eprintln!("  compact [{}]: skipped — {why}", plan.table);
                 return Ok(TableDone::Skipped(word));
@@ -448,7 +560,7 @@ mod document_tests {
                 std::sync::Arc::new(crate::load::target::NoTargets),
             ),
             orders.clone(),
-            &Err(anyhow::Error::msg("the merge broke")),
+            Err("failed"),
         );
         let rows = state.loads().recent_loads_of(&orders, 5).unwrap();
         assert_eq!(rows.len(), 1);
@@ -558,5 +670,179 @@ mod document_tests {
             serde_json::to_value(&log_only).unwrap(),
             crate::load::result::tests::fixture("compact_result_log_only.json")
         );
+    }
+}
+
+#[cfg(test)]
+mod rewrite_tests {
+    use std::cell::RefCell;
+    use std::collections::{BTreeSet, HashSet};
+
+    use crate::error::Result;
+    use crate::load::compact::{KEPT_FOR, TableCompactions, by_load, record_compaction};
+    use crate::load::merge::{Exported, Merge, MergeControl, Merged, Rewritten, Swept};
+    use crate::load::orchestrate::take_table_lease;
+    use crate::load::plan::{LoadMode, LoadPlan, test_plan};
+    use crate::load::reconcile::tests::manifest;
+    use crate::manifest::{ManifestStatus, RunManifest};
+    use crate::state::{StateStore, TargetTable};
+
+    /// The limit of a cleanup and the names of the loaded and of the pending parts it was given.
+    type Asked = (i64, Vec<String>, BTreeSet<String>);
+
+    /// A table that writes down what it is asked; it is rivet's when `rivets` says so.
+    #[derive(Default)]
+    struct Table {
+        rivets: bool,
+        rewritten: RefCell<usize>,
+        swept: RefCell<Vec<Asked>>,
+    }
+
+    impl MergeControl for Table {
+        fn is_rivets(&self) -> Result<bool> {
+            Ok(self.rivets)
+        }
+        fn merge(&self, _table: &str, _change: &Merge<'_>) -> Result<Merged> {
+            unreachable!("a compaction merges nothing")
+        }
+        fn rewrite(&self) -> Result<Rewritten> {
+            *self.rewritten.borrow_mut() += 1;
+            Ok(Rewritten {
+                rows: 7,
+                ..Default::default()
+            })
+        }
+        fn sweep(
+            &self,
+            before_ms: i64,
+            exported: &Exported,
+            retire: &dyn Fn(&BTreeSet<String>) -> Result<()>,
+        ) -> Result<Swept> {
+            let name = |key: &String| key.rsplit('/').next().unwrap().to_string();
+            self.swept.borrow_mut().push((
+                before_ms,
+                exported.loaded.iter().map(name).collect(),
+                exported.pending.iter().map(name).collect(),
+            ));
+            retire(&exported.loaded.iter().cloned().collect())?;
+            Ok(Swept::default())
+        }
+    }
+
+    /// The run `id` that began and ended `days` ago, with one part of its name.
+    fn run(id: &str, days: i64) -> RunManifest {
+        let mut m = manifest(id, 1, None);
+        let at = chrono::Utc::now() - chrono::TimeDelta::days(days);
+        m.started_at = at.to_rfc3339();
+        m.finished_at = at.to_rfc3339();
+        m.parts[0].path = format!("{id}.parquet");
+        m
+    }
+
+    /// A plan over a local directory that holds the manifests of `runs`, and what compacts it.
+    fn compacted(
+        table: &Table,
+        cleanup: bool,
+        dir: &std::path::Path,
+        state: &StateStore,
+    ) -> Result<Rewritten> {
+        let at = format!("file://{}", dir.display());
+        let to = serde_json::json!({ "type": "local", "path": dir });
+        let targets = std::sync::Arc::new(crate::load::target::NoTargets);
+        let mut plan: LoadPlan = test_plan(LoadMode::Incremental, &at, targets);
+        plan.destination = serde_json::from_value(to).unwrap();
+        plan.load.cleanup_source = cleanup;
+        let yaml = "source: { type: postgres, url: 'postgresql://h/d' }\nexports: []\n";
+        let one = TableCompactions {
+            report: &crate::load::result::Report::default(),
+            run_id: "c",
+            cfg: &serde_yaml_ng::from_str(yaml).unwrap(),
+            engine: None,
+        };
+        let target = TargetTable::new("", at);
+        let lease = take_table_lease(Some(state), &target).unwrap();
+        one.rewrite(&plan, table, (Some(state), &target), &lease)
+    }
+
+    /// Record that the table at `dir` holds the runs `ids`.
+    fn loaded(state: &StateStore, dir: &std::path::Path, ids: &[&str]) {
+        let targets = std::sync::Arc::new(crate::load::target::NoTargets);
+        let plan = test_plan(LoadMode::Incremental, "gs://b/p/", targets);
+        let target = TargetTable::new("", format!("file://{}", dir.display()));
+        record_compaction(state, "l".into(), &plan, target.clone(), Ok(1));
+        let mut row = state.loads().recent_loads_of(&target, 1).unwrap().remove(0);
+        row.mode = "incremental".into();
+        row.source_run_ids = ids.iter().map(|id| (*id).to_string()).collect();
+        state.loads().store_load(&row).unwrap();
+    }
+
+    /// Only `cleanup_source` deletes: parts of runs loaded over five days ago are offered, parts no load has taken are protected, and the manifest of a run goes with its part.
+    #[test]
+    fn a_cleanup_is_asked_for_and_offers_only_old_loaded_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        for m in [run("old", 6), run("new", 4), run("waits", 9)] {
+            let at = dir.path().join(format!("manifest-{}.json", m.run_id));
+            std::fs::write(at, serde_json::to_vec(&m).unwrap()).unwrap();
+        }
+        loaded(&state, dir.path(), &["old", "new"]);
+        let table = Table {
+            rivets: true,
+            ..Default::default()
+        };
+        let done = compacted(&table, false, dir.path(), &state).unwrap();
+        assert_eq!((done.rows, *table.rewritten.borrow()), (7, 1));
+        assert!(table.swept.borrow().is_empty(), "nobody asked to delete");
+
+        let limit = || (chrono::Utc::now() - KEPT_FOR).timestamp_millis();
+        let before = limit();
+        compacted(&table, true, dir.path(), &state).unwrap();
+        let (at, offered, waiting) = table.swept.borrow().first().cloned().unwrap();
+        assert!((before..=limit()).contains(&at));
+        assert_eq!(offered, ["old.parquet"]);
+        assert_eq!(waiting, BTreeSet::from(["waits.parquet".to_string()]));
+        let left = |id: &str| dir.path().join(format!("manifest-{id}.json")).exists();
+        assert_eq!(
+            (left("old"), left("new"), left("waits")),
+            (false, true, true)
+        );
+    }
+
+    /// A table rivet did not make is neither rewritten nor cleaned.
+    #[test]
+    fn a_table_of_another_writer_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let table = Table::default();
+        let refused = compacted(&table, true, dir.path(), &state).unwrap_err();
+        let code = crate::error::error_code(&refused);
+        assert_eq!(code, Some("RIVET_LOAD_TARGET_NOT_RIVETS"));
+        assert_eq!(*table.rewritten.borrow(), 0);
+        assert!(table.swept.borrow().is_empty());
+    }
+
+    /// A run waits until a load records it, unless it is a whole-table run a later loaded one has overtaken.
+    #[test]
+    fn a_run_waits_until_a_load_has_recorded_it() {
+        let mut failed = run("failed", 3);
+        failed.status = ManifestStatus::Failed;
+        let runs = [
+            run("older", 9),
+            run("loaded", 5),
+            run("newer", 1),
+            failed.clone(),
+        ];
+        let split = |mode, recorded: &[&str]| -> Vec<String> {
+            let recorded: HashSet<String> = recorded.iter().map(|r| (*r).to_string()).collect();
+            let runs = runs.iter().map(|m| (m.run_id.clone(), m.clone()));
+            let (done, waiting) = by_load(runs.collect(), &recorded, mode);
+            assert_eq!(done.len() + waiting.len(), 4);
+            done.into_iter().map(|(id, _)| id).collect()
+        };
+        let recorded = ["loaded", "failed"];
+        assert_eq!(split(LoadMode::Full, &recorded), ["older", "loaded"]);
+        assert_eq!(split(LoadMode::Incremental, &recorded), ["loaded"]);
+        assert_eq!(split(LoadMode::Cdc, &recorded), ["loaded"]);
+        assert!(split(LoadMode::Full, &[]).is_empty());
     }
 }

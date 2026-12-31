@@ -1,5 +1,7 @@
 //! The load of a target that keeps no change log: the pending runs are merged by key into `<table>` itself, in one commit.
 
+use std::collections::{BTreeSet, HashSet};
+
 use anyhow::Result;
 
 use crate::load::cdc::CompactOrder;
@@ -19,6 +21,44 @@ pub trait MergeControl {
 
     /// Put `change` into `table` in one commit; a part the table already holds is not put in twice.
     fn merge(&self, table: &str, change: &Merge<'_>) -> Result<Merged>;
+
+    /// Write the files that hold hidden rows, and the small ones, again without them, in one commit.
+    fn rewrite(&self) -> Result<Rewritten>;
+
+    /// Delete the versions of the table that were replaced before `before_ms`, and the files nothing else needs; `retire` is told of those files first.
+    fn sweep(
+        &self,
+        before_ms: i64,
+        exported: &Exported,
+        retire: &dyn Fn(&BTreeSet<String>) -> Result<()>,
+    ) -> Result<Swept>;
+}
+
+/// What a compaction did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rewritten {
+    pub files_before: usize,
+    pub files_after: usize,
+    /// The rows written again.
+    pub rows: u64,
+    /// The hidden rows left behind.
+    pub hidden: u64,
+}
+
+/// The exported parts under a table's location, by store key.
+#[derive(Debug, Default)]
+pub struct Exported {
+    /// Parts of runs that are loaded and ended before the cleanup's time.
+    pub loaded: Vec<String>,
+    /// Parts of runs no load has recorded yet, which are never deleted.
+    pub pending: HashSet<String>,
+}
+
+/// What a cleanup deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Swept {
+    pub versions: usize,
+    pub files: usize,
 }
 
 /// What one load brings to a table.
