@@ -163,31 +163,6 @@ fn a_query_opening_with_non_ascii_text_delivers_its_rows(engine: SqlEngine, shap
     delivers_both_spellings(engine, "full", &[], shapes);
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_postgres() {
-    a_chunked_query_holding_non_ascii_text_delivers_its_rows(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_mysql() {
-    a_chunked_query_holding_non_ascii_text_delivers_its_rows(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_mssql() {
-    a_chunked_query_holding_non_ascii_text_delivers_its_rows(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose up -d oracle"]
-fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_oracle() {
-    a_chunked_query_holding_non_ascii_text_delivers_its_rows(SqlEngine::Oracle);
-}
-
 /// The shapes `engine` is asked in; Oracle has no `SELECT *, <expression>`.
 fn opening_shapes(engine: SqlEngine) -> &'static [Shape] {
     match engine {
@@ -234,6 +209,35 @@ fn a_query_is_refused_in_either_spelling() {
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunked_query_holding_non_ascii_text_delivers_its_rows(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunked_query_holding_non_ascii_text_delivers_its_rows(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunked_query_holding_non_ascii_text_delivers_its_rows(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunked_query_holding_non_ascii_text_delivers_its_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunked_query_holding_non_ascii_text_delivers_its_rows(sql(SourceType::Oracle))
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
