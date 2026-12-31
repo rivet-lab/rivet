@@ -105,7 +105,8 @@ OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "versions pg 14 15": ("lean", ("cdc versions postgres 14", "cdc versions postgres 15")),
     "versions pg 16 17": ("lean", ("cdc versions postgres 16", "cdc versions postgres 17")),
     "versions pg 18, mysql": ("lean", ("cdc versions postgres 18", "cdc versions mysql 8.4")),
-    "versions mssql, oracle": ("lean", ("cdc versions mssql 2022-latest", "cdc versions oracle 23-slim-faststart")),
+    "versions mssql": ("lean", ("cdc versions mssql 2022-latest",)),
+    "versions oracle": ("lean", ("cdc versions oracle 23-slim-faststart",)),
     "versions mongo": ("lean", ("cdc versions mongo 7.0", "cdc versions mongo 8.0", "cdc versions mongo 8.3")),
 }
 
