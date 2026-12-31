@@ -141,6 +141,14 @@ pub fn compact_skip_reason(
     }
 }
 
+/// Why `rivet compact` passes the table of `plan` by; one made of the exported files is rewritten in every mode.
+fn passed_by(plan: &load::plan::LoadPlan) -> Option<(&'static str, &'static str)> {
+    match plan.load.target.keeps_the_exported_files() {
+        true => None,
+        false => compact_skip_reason(&plan.mode, &plan.layout, plan.load.target.base_support()),
+    }
+}
+
 /// The compact's skip reason when the run found no buffer to merge.
 const NO_BUFFER: &str = "no_buffer";
 
@@ -439,10 +447,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         || reconnect(state_ref.as_ref(), "compact"),
         |state, idx, plan| {
             let journal = journal_at(&journals, idx)?;
-            if !plan.load.target.keeps_the_exported_files()
-                && let Some((word, why)) =
-                    compact_skip_reason(&plan.mode, &plan.layout, plan.load.target.base_support())
-            {
+            if let Some((word, why)) = passed_by(plan) {
                 eprintln!("  compact [{}]: skipped — {why}", plan.table);
                 return Ok(TableDone::Skipped(word));
             }
@@ -678,8 +683,9 @@ mod rewrite_tests {
     use std::cell::RefCell;
     use std::collections::{BTreeSet, HashSet};
 
+    use crate::config::load::LoadTarget;
     use crate::error::Result;
-    use crate::load::compact::{KEPT_FOR, TableCompactions, by_load, record_compaction};
+    use crate::load::compact::{KEPT_FOR, TableCompactions, by_load, passed_by, record_compaction};
     use crate::load::merge::{Exported, Merge, MergeControl, Merged, Rewritten, Swept};
     use crate::load::orchestrate::take_table_lease;
     use crate::load::plan::{LoadMode, LoadPlan, test_plan};
@@ -821,17 +827,23 @@ mod rewrite_tests {
         assert!(table.swept.borrow().is_empty());
     }
 
+    /// A full export is passed by, unless its table is made of the exported files.
+    #[test]
+    fn a_table_of_the_exported_files_is_never_passed_by() {
+        let targets = std::sync::Arc::new(crate::load::target::NoTargets);
+        let mut plan = test_plan(LoadMode::Full, "gs://b/p/", targets);
+        assert_eq!(passed_by(&plan).map(|(word, _)| word), Some("full_load"));
+        plan.load.target = LoadTarget::Iceberg;
+        assert_eq!(passed_by(&plan), None);
+    }
+
     /// A run waits until a load records it, unless it is a whole-table run a later loaded one has overtaken.
     #[test]
     fn a_run_waits_until_a_load_has_recorded_it() {
         let mut failed = run("failed", 3);
         failed.status = ManifestStatus::Failed;
-        let runs = [
-            run("older", 9),
-            run("loaded", 5),
-            run("newer", 1),
-            failed.clone(),
-        ];
+        let mut runs = [run("older", 9), run("loaded", 5), run("same", 1), failed];
+        runs[2].started_at = runs[1].started_at.clone();
         let split = |mode, recorded: &[&str]| -> Vec<String> {
             let recorded: HashSet<String> = recorded.iter().map(|r| (*r).to_string()).collect();
             let runs = runs.iter().map(|m| (m.run_id.clone(), m.clone()));

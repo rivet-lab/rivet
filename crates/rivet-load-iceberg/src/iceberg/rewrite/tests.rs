@@ -11,9 +11,9 @@ use arrow::datatypes::{DataType, Int32Type, Int64Type};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use crate::iceberg::avro::Entry;
+use crate::iceberg::avro::{Entry, read_manifest_list};
 use crate::iceberg::loader::IcebergLoader;
-use crate::iceberg::rewrite::chosen;
+use crate::iceberg::rewrite::{SMALL_BYTES, arranged, chosen, lineage};
 use crate::iceberg::table::{Held, Place};
 use crate::load::cdc::{CompactOrder, CursorKey};
 use crate::load::merge::{Merge, MergeControl as _, Rewritten};
@@ -164,6 +164,10 @@ fn a_compacted_table_holds_the_same_rows_and_none_hidden() {
         history.snapshots.last().unwrap().summary["operation"],
         "replace"
     );
+    let list = held.previous().manifest_list.unwrap();
+    let listed = read_manifest_list(list).unwrap();
+    let kinds: Vec<_> = listed.iter().map(|m| m.content).collect();
+    assert_eq!(kinds, [0, 1], "the vector is listed as removed");
     assert_eq!(d.loader.row_count("t").unwrap(), 6);
 
     assert_eq!(d.loader.rewrite().unwrap(), Rewritten::default());
@@ -200,6 +204,9 @@ fn small_files_are_glued_when_there_are_five() {
     d.load(Some(&four), &[], 4);
     assert!(chosen(&d.held()).is_empty());
     d.load(None, &[file(5)], 1);
+    let mut held = d.held();
+    held.files[0].data_file.file_size_in_bytes = SMALL_BYTES;
+    assert!(chosen(&held).is_empty(), "one of the five is not small");
     let before = d.seen();
     let done = d.loader.rewrite().unwrap();
     assert_eq!((done.files_before, done.files_after, done.rows), (5, 1, 5));
@@ -264,4 +271,100 @@ fn a_run_compacted_before_its_load_was_recorded_is_not_loaded_twice() {
         rows.values().map(|(v, ..)| v.clone()).collect()
     };
     assert_eq!(values(&after), values(&before));
+}
+
+/// A file with hidden rows counts towards the five, and one small file alone is not written again.
+#[test]
+fn a_file_with_hidden_rows_counts_among_the_small() {
+    for (changed, want) in [(vec![1], 5), (vec![1, 2, 3, 4], 4)] {
+        let d = Dir::new();
+        let file = |n: i64| d.rows(&format!("{n}.parquet"), &[n, n + 10], "v");
+        let four: Vec<String> = (1..5).map(file).collect();
+        d.load(Some(&four), &[], 8);
+        let rows = u64::try_from(changed.len()).unwrap();
+        d.load(None, &[d.rows("c.parquet", &changed, "c")], rows);
+        assert_eq!(chosen(&d.held()).len(), want);
+    }
+}
+
+/// A compacted file has one row group for many batches.
+#[test]
+fn a_row_group_is_not_closed_early() {
+    let d = Dir::new();
+    let ids: Vec<i64> = (0..30_000).collect();
+    d.load(Some(&[d.rows("a.parquet", &ids, "a")]), &[], 30_000);
+    d.load(None, &[d.rows("b.parquet", &[5], "b")], 1);
+    d.loader.rewrite().unwrap();
+    let held = d.held();
+    let written = held.paths().find(|p| p.contains("/data/compact-")).unwrap();
+    let file = std::fs::File::open(written.strip_prefix("file://").unwrap()).unwrap();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+    assert_eq!(reader.metadata().num_row_groups(), 1);
+    assert_eq!(d.seen().len(), 30_000);
+}
+
+/// A row without a lineage value of its own gets the one its place in the file gives it.
+#[test]
+fn a_missing_lineage_value_is_inherited() {
+    let d = Dir::new();
+    d.load(Some(&[d.rows("a.parquet", &[1, 2], "a")]), &[], 2);
+    let file = d.held().files.remove(0);
+    let own: ArrayRef = Arc::new(Int64Array::from(vec![Some(50), None]));
+    let batch = RecordBatch::try_from_iter_with_nullable([("_row_id", own, true)]).unwrap();
+    let ids = lineage("_row_id", &batch, 7, &file);
+    assert_eq!(ids, Int64Array::from(vec![50, 8]));
+}
+
+/// A value the table's type cannot hold is an error, not a NULL.
+#[test]
+fn a_value_that_does_not_fit_is_refused() {
+    let d = Dir::new();
+    d.load(Some(&[d.rows("a.parquet", &[1], "a")]), &[], 1);
+    let file = d.held().files.remove(0);
+    let text: ArrayRef = Arc::new(StringArray::from(vec!["x"]));
+    let batch = RecordBatch::try_from_iter([("id", text)]).unwrap();
+    let schema = crate::iceberg::schema::field_with_id("id", "long", 1).unwrap();
+    let schema = Arc::new(arrow::datatypes::Schema::new(vec![schema]));
+    assert!(arranged(&batch, &schema, 0, &file).is_err());
+}
+
+/// A table's own column of a reserved name keeps its values.
+#[test]
+fn a_column_named_as_the_lineage_is_kept() {
+    let d = Dir::new();
+    let columns = |ids: Vec<i64>, own: Vec<i64>| -> Vec<(&str, ArrayRef)> {
+        vec![
+            ("id", Arc::new(Int64Array::from(ids))),
+            ("_row_id", Arc::new(Int64Array::from(own))),
+        ]
+    };
+    let base = d.file("a.parquet", columns(vec![1, 2], vec![100, 200]));
+    d.load(Some(&[base]), &[], 2);
+    d.load(None, &[d.file("b.parquet", columns(vec![2], vec![300]))], 1);
+    d.loader.rewrite().unwrap();
+    let held = d.held();
+    let written = held.paths().find(|p| p.contains("/data/compact-")).unwrap();
+    let file = std::fs::File::open(written.strip_prefix("file://").unwrap()).unwrap();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+    assert_eq!(reader.schema().fields().len(), 2);
+    let batch = reader.build().unwrap().next().unwrap().unwrap();
+    assert_eq!(
+        batch["_row_id"].as_primitive::<Int64Type>().values(),
+        &[100]
+    );
+}
+
+/// A whole-table run is known through later merges, and forgotten once another run has taken the table's place.
+#[test]
+fn a_compacted_run_is_known_until_the_table_is_replaced() {
+    let d = Dir::new();
+    let base = [d.rows("a.parquet", &[1, 2], "a")];
+    d.load(Some(&base), &[], 2);
+    d.load(None, &[d.rows("b.parquet", &[2], "b")], 1);
+    d.loader.rewrite().unwrap();
+    d.load(None, &[d.rows("c.parquet", &[1], "c")], 1);
+    let absent: Vec<&String> = base.iter().collect();
+    assert!(d.place().compacted_away(&d.held(), &absent).unwrap());
+    d.load(Some(&[d.rows("n.parquet", &[9], "n")]), &[], 1);
+    assert!(!d.place().compacted_away(&d.held(), &absent).unwrap());
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use anyhow::Result;
 
-use crate::iceberg::expire::sweep;
+use crate::iceberg::expire::{staying, sweep};
 use crate::iceberg::rewrite::tests::Dir;
 use crate::load::merge::{Exported, MergeControl as _, Swept};
 
@@ -234,4 +234,16 @@ fn a_missing_file_of_a_kept_version_stops_the_cleanup() {
         "{said}"
     );
     assert_eq!(files(&d), before);
+}
+
+/// A version no branch leads to stays only while it is younger than the limit.
+#[test]
+fn a_version_no_branch_leads_to_stays_by_its_age() {
+    let (d, [_, second, _]) = compacted();
+    let mut history = d.held().metadata.history;
+    let ids: Vec<i64> = history.snapshots.iter().map(|s| s.snapshot_id).collect();
+    history.current_snapshot_id = Some(ids[0]);
+    let limit = history.snapshots[1].timestamp_ms;
+    assert_eq!(limit, second);
+    assert_eq!(staying(&history, limit), HashSet::from([ids[0], ids[2]]));
 }
