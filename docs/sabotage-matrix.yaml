@@ -1072,6 +1072,22 @@ scenarios:
     oracle: { test: a_held_state_file_stops_the_run_as_retryable_oracle }
     mongo: { test: a_held_state_file_stops_the_run_as_retryable_mongo }
 
+  - id: takeaway_postgres_state_disk_full
+    what: "the disk of the PostgreSQL state fills once a live run has a part (full, `mode: incremental` and range-chunked on the SQL engines): each stops with exit 2, and with room again the next run delivers the source"
+    postgres: { test: a_full_state_disk_stops_the_run_as_retryable_postgres }
+    mysql: { test: a_full_state_disk_stops_the_run_as_retryable_mysql }
+    mssql: { test: a_full_state_disk_stops_the_run_as_retryable_mssql }
+    oracle: { test: a_full_state_disk_stops_the_run_as_retryable_oracle }
+    mongo: { test: a_full_state_disk_stops_the_run_as_retryable_mongo }
+
+  - id: takeaway_state_refuses_the_end_of_a_run
+    what: "the state refuses the row a run ends with: the run delivers the source and does not exit 0, and the next run does"
+    postgres: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_postgres }
+    mysql: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mysql }
+    mssql: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mssql }
+    oracle: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_oracle }
+    mongo: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mongo }
+
   - id: takeaway_postgres_state_silent
     what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"
     varies: none

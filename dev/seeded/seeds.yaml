@@ -5123,6 +5123,70 @@ seeds:
         cells: [a_held_state_file_stops_the_run_as_retryable_mongo, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
       oracle:
         cells: [a_held_state_file_stops_the_run_as_retryable_oracle, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+  - name: unrecorded-end-exits-zero
+    class: "a run that delivered but whose end the state database did not store exits 0, so nobody learns that rivet metrics and the next plan do not know it"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: unrecorded-end-exits-zero
+    engines:
+      postgres:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_postgres]
+      mysql:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mysql]
+      mssql:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mssql]
+      mongo:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mongo]
+      oracle:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_oracle]
+  - name: full-state-disk-not-retryable
+    class: "a full disk under a SQLite state stops the run with exit 1 where a PostgreSQL state gives the retryable 2"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: full-state-disk-not-retryable
+    engines:
+      postgres:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mysql:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mssql:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mongo:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      oracle:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+  - name: state-failure-refused-as-duplicate
+    class: "a chunked run whose state fails after a part exits 3 and sends the operator to rivet reconcile, though the next run goes on by itself"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: state-failure-refused-as-duplicate
+    engines:
+      postgres:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mysql:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mssql:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mongo:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      oracle:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+  - name: known-run-taken-for-lost-state
+    class: "a first incremental run whose state took its start and nothing after it leaves every later run at exit 5, as if the state database were lost"
+    history: "2026-12-31 - state walk for 0.36, findings 2 and 7: the state fails during the first run on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: known-run-taken-for-lost-state
+    engines:
+      postgres:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_postgres, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mysql:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_mysql, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mssql:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_mssql, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mongo:
+        cells: ["lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      oracle:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_oracle, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
   - name: closed-state-session-stays-closed
     class: "a session the PostgreSQL state server closed (a restart, a failover, an idle timeout) is never opened again: the run delivers and exits 5, records no end, and every later first run of an incremental export does the same"
     history: "2026-12-31 - state walk for 0.36: the state sessions of a live first run ended with pg_terminate_backend on main b0496e4fe and on 0.34.0"
