@@ -113,15 +113,46 @@ fn filled_without_a_change_sql(table: TableName<'_>) -> String {
     )
 }
 
-/// Each column of `table` with its attribute number, the transaction that last altered its definition, and the file its rows are in.
+/// The columns of a mark, of `pg_class` as `c`, `pg_attribute` as `a` and `pg_attrdef` as `f`: the name, the attribute number, the transaction that last wrote the definition, the file of the rows, the type, the default's own row, and whether a value is kept for older rows.
+macro_rules! mark_columns {
+    () => {
+        "a.attname::pg_catalog.text, a.attnum::pg_catalog.int8, a.xmin::pg_catalog.text, \
+         COALESCE(pg_catalog.pg_relation_filenode(c.oid)::pg_catalog.text, ''), \
+         pg_catalog.concat_ws('.', a.atttypid, a.atttypmod, a.attcollation), \
+         f.oid::pg_catalog.text, a.atthasmissing"
+    };
+}
+pub(super) use mark_columns;
+
+/// The mark in the cells of `row` from `at` on, as [`mark_columns`] lists them.
+fn mark_of(row: &postgres::Row, at: usize) -> Result<crate::source::catalog::ColumnMark> {
+    let place = |cell: usize| at + cell;
+    Ok(crate::source::catalog::ColumnMark {
+        column: row.try_get(place(0)).pg()?,
+        number: Some(row.try_get(place(1)).pg()?),
+        definition: row.try_get(place(2)).pg()?,
+        rows: row.try_get(place(3)).pg()?,
+        signs: Some(crate::types::ColumnSigns {
+            typed: row.try_get(place(4)).pg()?,
+            default: row.try_get(place(5)).pg()?,
+            fills: row.try_get(place(6)).pg()?,
+        }),
+    })
+}
+
+/// Each column of `table` as [`mark_columns`] lists it.
 fn column_marks_sql(table: TableName<'_>) -> String {
     format!(
-        "SELECT a.attname::pg_catalog.text, a.attnum::pg_catalog.int8, a.xmin::pg_catalog.text, \
-                COALESCE(pg_catalog.pg_relation_filenode(c.oid)::pg_catalog.text, '') \
+        concat!(
+            "SELECT ",
+            mark_columns!(),
+            " \
            FROM pg_catalog.pg_class c \
            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+           LEFT JOIN pg_catalog.pg_attrdef f ON f.adrelid = a.attrelid AND f.adnum = a.attnum \
           WHERE c.oid = pg_catalog.to_regclass('{}') AND a.attnum > 0 AND NOT a.attisdropped \
-          ORDER BY a.attnum",
+          ORDER BY a.attnum"
+        ),
         table.as_written().replace('\'', "''")
     )
 }
@@ -989,16 +1020,7 @@ impl Catalog for PostgresSource {
             client.query_typed(&column_marks_sql(table), &[])
         })
         .pg()?;
-        rows.iter()
-            .map(|row| {
-                Ok(crate::source::catalog::ColumnMark {
-                    column: row.try_get(0).pg()?,
-                    number: Some(row.try_get(1).pg()?),
-                    definition: row.try_get(2).pg()?,
-                    rows: row.try_get(3).pg()?,
-                })
-            })
-            .collect()
+        rows.iter().map(|row| mark_of(row, 0)).collect()
     }
 
     fn captured_relations(

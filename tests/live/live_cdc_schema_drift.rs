@@ -2221,6 +2221,82 @@ fn a_label_the_enum_lacks_is_refused_by_name_and_passes_as_an_old_value() {
     }
 }
 
+/// Row 2 is written after `after` was run on a table `made` by its own statements; the stream reads on and both rows hold the default of the column nobody altered.
+fn the_neighbour_reads_on(mut scn: CdcScenario, exec: &dyn Fn(&str), made: &[&str], after: &str) {
+    let t = scn.table.clone();
+    scn.insert(1);
+    for q in made {
+        exec(&q.replace("{t}", &t));
+    }
+    scn.settle();
+    scn.rig.run_ok();
+    exec(&after.replace("{t}", &t));
+    scn.insert(2);
+    scn.settle();
+    scn.rig.run_ok();
+    let mut parts = read_all_parts(&scn.rig.out_dir().join("snapshot"));
+    parts.extend(read_all_parts(&scn.rig.out_dir()));
+    let d = if t == t.to_uppercase() { "D" } else { "d" };
+    let mut cells = delivered_cells(&parts, d);
+    cells.sort();
+    cells.dedup();
+    let want = ["1", "2"].map(|id| (id.to_string(), "7".to_string()));
+    assert_eq!(cells, want, "after `{after}`");
+}
+
+/// The CDC row `cdc_neighbour_of_a_retyped_column` on the source `kind`.
+fn a_neighbour_of_a_retyped_column_reads_on(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v INT";
+    needs_stream::<()>(kind);
+    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let over: [fn(CdcScenario) -> CdcScenario; 2] = [CdcScenario::on_text_slot, |s| s];
+            for slot in over {
+                for after in [
+                    "ALTER TABLE {t} ALTER COLUMN v TYPE BIGINT",
+                    "VACUUM FULL {t}",
+                ] {
+                    the_neighbour_reads_on(
+                        slot(CdcScenario::pg_with("near_type_pg", COLS, baselined)),
+                        &pg_exec,
+                        &["ALTER TABLE {t} ADD COLUMN d INT DEFAULT 7"],
+                        after,
+                    );
+                }
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => the_neighbour_reads_on(
+            CdcScenario::mysql_with("near_type_my", COLS, baselined),
+            &|q| cdc_conn().query_drop(q).expect(q),
+            &["ALTER TABLE {t} ADD COLUMN d INT DEFAULT 7"],
+            "ALTER TABLE {t} MODIFY COLUMN v BIGINT",
+        ),
+        LiveSource::Sql(SqlEngine::Mssql) => the_neighbour_reads_on(
+            CdcScenario::mssql_with(
+                "near_type_ms",
+                &format!("{COLS}, d INT DEFAULT 7"),
+                baselined,
+            ),
+            &|q| mssql_cdc_exec(q),
+            &[],
+            "ALTER TABLE dbo.{t} ALTER COLUMN v BIGINT",
+        ),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => the_neighbour_reads_on(
+            CdcScenario::oracle_cols_with(
+                "near_type_or",
+                "id NUMBER(18) PRIMARY KEY, v NUMBER(9)",
+                baselined,
+            ),
+            &|q| ora_exec(q),
+            &["ALTER TABLE {t} ADD (d NUMBER(9) DEFAULT 7)"],
+            "ALTER TABLE {t} MODIFY (v NUMBER(18))",
+        ),
+        LiveSource::Mongo => mongo_carries_each_value_as_written("near_type_mo"),
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -2329,6 +2405,42 @@ fn a_value_written_before_a_type_change_lands_as_written_oracle() {
 fn a_value_written_before_a_type_change_lands_as_written_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_value_written_before_a_type_change_lands_as_written(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Mongo)
 }
 
 // @generated end

@@ -221,6 +221,7 @@ fn marked(mut columns: Vec<SchemaColumn>, marks: Vec<ColumnMark>) -> Vec<SchemaC
                 number: mark.number.unwrap_or(place),
                 definition: mark.definition,
                 rows: mark.rows,
+                signs: mark.signs,
             });
         }
     }
@@ -942,6 +943,7 @@ mod tests {
             number: (number != 0).then_some(number),
             definition: definition.into(),
             rows: rows.into(),
+            signs: None,
         }
     }
 

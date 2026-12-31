@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::source::catalog::{CapturedFacts, CapturedTable, ColumnMark};
 use crate::source::postgres::arrow_convert::pg_type_mapping;
 use crate::source::postgres::{catalog_numeric_to_decimal_params, prepare_fresh};
+use crate::source::postgres::{mark_columns, mark_of};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, TypeMapping};
 use postgres::Client;
@@ -12,8 +13,10 @@ use postgres::types::Type;
 use std::collections::HashMap;
 
 /// Every column of the tables named in `$2`, each table behind its number in `$1`: its mark, its place in the primary key, and its DECIMAL parameters as `information_schema.columns` shows them to this account. It reads the catalog alone, so it takes no lock on a captured table.
-const FACTS_SQL: &str = "SELECT t.at, a.attname::pg_catalog.text, a.attnum::pg_catalog.int8, a.xmin::pg_catalog.text, \
-            COALESCE(pg_catalog.pg_relation_filenode(c.oid)::pg_catalog.text, ''), \
+const FACTS_SQL: &str = concat!(
+    "SELECT t.at, ",
+    mark_columns!(),
+    ", \
             pg_catalog.array_position(k.indkey::pg_catalog.int2[], a.attnum), a.atttypid, \
             CASE WHEN d.shown THEN information_schema._pg_numeric_precision(d.typid, d.typmod)::pg_catalog.int4 END, \
             CASE WHEN d.shown THEN information_schema._pg_numeric_scale(d.typid, d.typmod)::pg_catalog.int4 END \
@@ -22,6 +25,7 @@ const FACTS_SQL: &str = "SELECT t.at, a.attname::pg_catalog.text, a.attnum::pg_c
                             WHERE oid = pg_catalog.to_regclass(t.name) OFFSET 0) c \
        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
        JOIN pg_catalog.pg_type y ON y.oid = a.atttypid \
+       LEFT JOIN pg_catalog.pg_attrdef f ON f.adrelid = a.attrelid AND f.adnum = a.attnum \
        CROSS JOIN LATERAL (SELECT information_schema._pg_truetypid(a.*, y.*) AS typid, \
                                   information_schema._pg_truetypmod(a.*, y.*) AS typmod, \
                                   information_schema._pg_truetypid(a.*, y.*) = 1700 AND c.relkind IN ('r', 'v', 'f', 'p') \
@@ -29,7 +33,8 @@ const FACTS_SQL: &str = "SELECT t.at, a.attname::pg_catalog.text, a.attnum::pg_c
                                        OR pg_catalog.has_column_privilege(c.oid, a.attnum, \
                                           'SELECT, INSERT, UPDATE, REFERENCES')) AS shown) d \
        LEFT JOIN pg_catalog.pg_index k ON k.indrelid = c.oid AND k.indisprimary \
-      ORDER BY t.at, a.attnum";
+      ORDER BY t.at, a.attnum"
+);
 
 /// The DECIMAL parameters of the numeric columns of a table that declare them.
 pub(super) type Hints = HashMap<String, (u8, i8)>;
@@ -58,16 +63,11 @@ pub(super) fn read(
         [(&numbers, Type::INT4_ARRAY), (&names, Type::TEXT_ARRAY)];
     let mut columns: HashMap<i32, Vec<Column>> = HashMap::new();
     for row in client.query_typed(FACTS_SQL, &params).pg()? {
-        let (precision, scale) = (row.try_get(7).pg()?, row.try_get(8).pg()?);
+        let (precision, scale) = (row.try_get(10).pg()?, row.try_get(11).pg()?);
         let column = Column {
-            mark: ColumnMark {
-                column: row.try_get(1).pg()?,
-                number: Some(row.try_get(2).pg()?),
-                definition: row.try_get(3).pg()?,
-                rows: row.try_get(4).pg()?,
-            },
-            in_key: row.try_get(5).pg()?,
-            type_oid: row.try_get(6).pg()?,
+            mark: mark_of(&row, 1)?,
+            in_key: row.try_get(8).pg()?,
+            type_oid: row.try_get(9).pg()?,
             decimal: Option::zip(precision, scale),
         };
         let at: i32 = row.try_get(0).pg()?;
@@ -177,6 +177,9 @@ mod tests {
             Some(7i64.to_be_bytes().to_vec()),
             Some(b"xmin".to_vec()),
             Some(b"node".to_vec()),
+            Some(b"20.-1.0".to_vec()),
+            None,
+            Some(vec![1]),
             in_key.map(int4),
             Some(type_oid.to_be_bytes().to_vec()),
             decimal.map(|(precision, _)| int4(precision)),
@@ -195,6 +198,9 @@ mod tests {
             Type::INT8,
             Type::TEXT,
             Type::TEXT,
+            Type::TEXT,
+            Type::TEXT,
+            Type::BOOL,
             Type::INT4,
             Type::OID,
             Type::INT4,
@@ -280,6 +286,11 @@ mod tests {
             number: Some(7),
             definition: "xmin".into(),
             rows: "node".into(),
+            signs: Some(crate::types::ColumnSigns {
+                typed: "20.-1.0".into(),
+                default: None,
+                fills: true,
+            }),
         };
         assert_eq!(t.marks, ["id", "n", "region"].map(mark));
         assert_eq!(g.marks, ["a", "hidden", "n"].map(mark));

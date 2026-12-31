@@ -57,6 +57,7 @@ pub(super) fn numbered(
             number,
             definition: String::new(),
             rows: String::new(),
+            signs: None,
         });
         let columns = if is_judged { &mut judged } else { &mut living };
         columns.push(Living {
@@ -86,6 +87,7 @@ pub(super) fn numbered(
                 number: column.number,
                 definition: definition_before(recorded, &column.retyped, mark, types),
                 rows: recorded.mark.take().map(|m| m.rows).unwrap_or_default(),
+                signs: None,
             });
         }
     }
@@ -206,6 +208,7 @@ mod tests {
                 number,
                 definition: definition.into(),
                 rows: stamp.into(),
+                signs: None,
             }),
         };
         of.iter().map(column).collect()
@@ -218,6 +221,7 @@ mod tests {
             number: None,
             definition: definition.into(),
             rows: stamp.into(),
+            signs: None,
         };
         of.iter().map(mark).collect()
     }
@@ -254,6 +258,7 @@ mod tests {
                 number,
                 definition: m.definition,
                 rows: m.rows,
+                signs: m.signs,
             }),
         };
         let now: Vec<_> = numbered.marks.into_iter().map(stored).collect();

@@ -2,6 +2,7 @@
 
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod characterization;
+mod column_signs;
 mod cursor;
 pub(crate) mod decimal;
 mod delivery;
@@ -23,6 +24,7 @@ mod rivet_type;
 mod source_column;
 pub(crate) mod target;
 
+pub use column_signs::ColumnSigns;
 pub use cursor::CursorState;
 pub use delivery::{
     Delivery, TextForm, decimal_plain, hex_bytes, is_zoned_timestamp_label, iso_timestamp_nanos,
