@@ -1443,8 +1443,10 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
                 "refusing to {verb} `db.{name}`: it exists, and this state DB's load ledger \
                  has no record of a successful rivet load into it — it may hold someone else's \
                  data, or what a first rivet load that never completed left behind (such a \
-                 load consumed no run, so the next load delivers its rows again). It is a \
-                 view and holds no rows of its own: drop it, do not rename it, and then drop or \
+                 load consumed no run, so the next load delivers its rows again), or what rivet \
+                 loaded before this state was put back from an older copy (then `rivet state \
+                 reset -c <config> --export <name>` and `rivet run` deliver the whole table \
+                 again for the next load). It is a view and holds no rows of its own: drop it, do not rename it, and then drop or \
                  rename its change log `db.{name}__changes` when there is one. Or load into \
                  another table"
             ),

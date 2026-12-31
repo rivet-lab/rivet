@@ -558,7 +558,9 @@ fn committed_part_gone(name: &str) -> anyhow::Error {
         crate::error::codes::DEST_COMMITTED_PART_GONE,
         format!(
             "resume: committed part '{name}' is GONE from the \
-             destination and carries no chunk index to re-export — \
+             destination and carries no chunk index to re-export: a cleanup of the bucket \
+             deleted it, or a `rivet load` with `cleanup_source: true` that this state does not \
+             record because it was put back from an older copy — \
              refusing to finalize a manifest naming a deleted file. \
              Re-run without the checkpoint (`rivet state reset-chunks`) \
              or into a fresh prefix."

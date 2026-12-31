@@ -5235,6 +5235,22 @@ seeds:
         na: "PostgreSQL text holds no U+0000, so no source value carries one into the state"
       mongo:
         na: "a MongoDB resume key is stored as extended JSON, which spells U+0000 as an escape"
+  - name: first-load-of-a-tail-alone
+    class: "the first load on record of an incremental export creates its table from runs that hold only what changed since an earlier run, whose rows were loaded by a state now lost or whose files were deleted: exit 0 over a table without them"
+    history: "2026-12-31 - state walk for 0.36: the state put back from a copy older than a load with `cleanup_source: true`, the table dropped as the refusal asks: 1 of 101 rows served, exit 0, on pre-0.36.0"
+    scope: source
+    switch: first-load-of-a-tail-alone
+    engines:
+      postgres:
+        cells: [an_incremental_load_after_an_older_state_postgres, a_keyset_incremental_load_after_an_older_state_postgres]
+      mysql:
+        cells: [an_incremental_load_after_an_older_state_mysql, a_keyset_incremental_load_after_an_older_state_mysql]
+      mssql:
+        cells: [an_incremental_load_after_an_older_state_mssql, a_keyset_incremental_load_after_an_older_state_mssql]
+      oracle:
+        cells: [an_incremental_load_after_an_older_state_oracle, a_keyset_incremental_load_after_an_older_state_oracle]
+      mongo:
+        cells: [a_resume_load_after_an_older_state]
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"

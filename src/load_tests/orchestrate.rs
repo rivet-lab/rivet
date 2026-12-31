@@ -2185,7 +2185,9 @@ mod load_ledger_tests {
                      load ledger has no record of a successful rivet load into it — it may hold \
                      someone else's data, or what a first rivet load that never completed left \
                      behind (such a load consumed no run, so the next load delivers its rows \
-                     again). Drop or rename it, or load into another table"
+                     again), or what rivet loaded before this state was put back from an older \
+                     copy (then `rivet state reset -c <config> --export <name>` and `rivet run` \
+                     deliver the whole table again for the next load). Drop or rename it, or load into another table"
                 ),
                 Some((5, Some("RIVET_LOAD_TARGET_NOT_RIVETS"))),
                 vec![]
@@ -2525,6 +2527,9 @@ mod load_ledger_tests {
             let dir = tempfile::tempdir().unwrap();
             let state = StateStore::open_in_memory().unwrap();
             let plan = plan_of(&dir, table, LoadMode::Incremental, layout);
+            if cursor_low.is_some() {
+                stage_incremental_run(&dir, "r-first", "2026-08-20T00:00:00Z", None);
+            }
             stage_incremental_run(&dir, run, "2026-08-21T00:00:00Z", cursor_low);
             seen.push(incremental_cycle(
                 &dir,
@@ -2932,18 +2937,16 @@ mod load_ledger_tests {
         Full,
         WholePass,
         WholePassAndDelta,
-        Delta,
         BufferedDelta,
         Stream,
         Baseline,
         BaselineAndStream,
     }
 
-    const STAGED: [Staged; 8] = [
+    const STAGED: [Staged; 7] = [
         Staged::Full,
         Staged::WholePass,
         Staged::WholePassAndDelta,
-        Staged::Delta,
         Staged::BufferedDelta,
         Staged::Stream,
         Staged::Baseline,
@@ -2978,10 +2981,6 @@ mod load_ledger_tests {
                         false => CdcLayout::LogAndView,
                     };
                     (LoadMode::Incremental, layout, vec!["r-1", "r-2"])
-                }
-                Self::Delta => {
-                    delta("r-1");
-                    (LoadMode::Incremental, CdcLayout::LogAndView, vec!["r-1"])
                 }
                 Self::Stream => {
                     stage_run(dir, "r-1", "cdc");
@@ -3020,7 +3019,7 @@ mod load_ledger_tests {
                 Self::Baseline | Self::BaselineAndStream => {
                     cdc_base_cycle(dir, state, plan, load_id, fake)
                 }
-                Self::WholePass | Self::WholePassAndDelta | Self::Delta | Self::BufferedDelta => {
+                Self::WholePass | Self::WholePassAndDelta | Self::BufferedDelta => {
                     incremental_cycle(dir, state, plan, load_id, fake)
                 }
                 Self::Full => {
@@ -3144,13 +3143,13 @@ mod load_ledger_tests {
         for (staged, kind) in [
             (Staged::Full, load::ObjectKind::Table),
             (Staged::WholePass, load::ObjectKind::Table),
-            (Staged::Delta, load::ObjectKind::View),
+            (Staged::WholePassAndDelta, load::ObjectKind::View),
             (Staged::Stream, load::ObjectKind::View),
             (Staged::Baseline, load::ObjectKind::Table),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let state = StateStore::open_in_memory().unwrap();
-            let (plan, _) = staged.plan(&dir, &state, "unfinished");
+            let (plan, runs) = staged.plan(&dir, &state, "unfinished");
             state.exec_for_test(
                 "CREATE TRIGGER lost BEFORE INSERT ON loaded_source_run \
                  BEGIN SELECT RAISE(ABORT, 'injected'); END;",
@@ -3171,7 +3170,11 @@ mod load_ledger_tests {
                     "{staged:?} {load_id}: {said}"
                 );
                 assert_eq!(next.exit, Some((5, Some("RIVET_LOAD_TARGET_NOT_RIVETS"))));
-                assert_eq!((next.writes.len(), parts_left(&dir)), (0, 1), "{staged:?}");
+                assert_eq!(
+                    (next.writes.len(), parts_left(&dir)),
+                    (0, runs.len()),
+                    "{staged:?}"
+                );
             }
         }
     }
@@ -3284,10 +3287,34 @@ mod load_ledger_tests {
         assert_eq!(loaded, ["r-1".to_string()].into());
     }
 
+    /// A first load of changes alone is refused before any write, and the same runs land once the first pass is staged beside them.
+    #[test]
+    fn a_first_load_of_changes_alone_is_refused_until_the_first_pass_is_staged() {
+        use load::plan::{CdcLayout, LoadMode};
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = plan_of(
+            &dir,
+            "tail_alone",
+            LoadMode::Incremental,
+            CdcLayout::LogAndView,
+        );
+        stage_incremental_run(&dir, "r-2", "2026-08-22T00:00:00Z", Some("3"));
+        let alone = incremental_cycle(&dir, &state, &plan, "L1", fake_one());
+        assert_eq!(
+            (alone.exit, alone.writes),
+            (Some((5, Some("RIVET_LOAD_TARGET_MISSING"))), vec![])
+        );
+        stage_incremental_run(&dir, "r-1", "2026-08-21T00:00:00Z", None);
+        let whole = incremental_cycle(&dir, &state, &plan, "L2", fake_one());
+        assert_eq!((whole.refusal, whole.next), (None, load::Ownership::Own));
+        assert!(!whole.writes.is_empty(), "the second load is inert");
+    }
+
     /// An incremental load's report says that the staged files were deleted, and only then.
     #[test]
     fn an_incremental_load_says_whether_its_files_were_deleted() {
-        for staged in [Staged::WholePass, Staged::Delta] {
+        for staged in [Staged::WholePass, Staged::WholePassAndDelta] {
             for cleans in [true, false] {
                 let dir = tempfile::tempdir().unwrap();
                 let state = StateStore::open_in_memory().unwrap();
