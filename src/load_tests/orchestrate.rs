@@ -3256,6 +3256,30 @@ mod load_ledger_tests {
         assert_eq!(loaded, ["r-1".to_string()].into());
     }
 
+    /// A first load of changes alone is refused before any write, and the same runs land once the first pass is staged beside them.
+    #[test]
+    fn a_first_load_of_changes_alone_is_refused_until_the_first_pass_is_staged() {
+        use load::plan::{CdcLayout, LoadMode};
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = plan_of(
+            &dir,
+            "tail_alone",
+            LoadMode::Incremental,
+            CdcLayout::LogAndView,
+        );
+        stage_incremental_run(&dir, "r-2", "2026-08-22T00:00:00Z", Some("3"));
+        let alone = incremental_cycle(&dir, &state, &plan, "L1", fake_one());
+        assert_eq!(
+            (alone.exit, alone.writes),
+            (Some((5, Some("RIVET_LOAD_TARGET_MISSING"))), vec![])
+        );
+        stage_incremental_run(&dir, "r-1", "2026-08-21T00:00:00Z", None);
+        let whole = incremental_cycle(&dir, &state, &plan, "L2", fake_one());
+        assert_eq!((whole.refusal, whole.next), (None, load::Ownership::Own));
+        assert!(!whole.writes.is_empty(), "the second load is inert");
+    }
+
     /// An incremental load's report says that the staged files were deleted, and only then.
     #[test]
     fn an_incremental_load_says_whether_its_files_were_deleted() {
