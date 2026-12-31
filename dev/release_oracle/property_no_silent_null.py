@@ -1064,7 +1064,7 @@ def grade_run(engine: str, cell: str, p: core.Proc, check: core.Proc, fidelity: 
         nulled.append(unwarned)
     if nulled:
         return Result(cell, DELIVERED, NULLED, f"{len(nulled)} non-NULL values delivered as NULL, e.g. {nulled[:3]}", fidelity=fidelity)
-    if wrong and excused_by_fidelity(engine, wrong_vals, fidelity, col.native, target):
+    if wrong and expect is None and excused_by_fidelity(engine, wrong_vals, fidelity, col.native, target):
         return Result(cell, DECLARED, "", f"{len(wrong)} values changed under fidelity {fidelity}", fidelity=fidelity)
     if wrong:
         return Result(cell, DELIVERED, WRONG, f"{len(wrong)} values changed under fidelity {fidelity or '?'}, e.g. {wrong[:3]}", fidelity=fidelity)
@@ -1766,6 +1766,10 @@ def self_test() -> None:
         col1 = Col("c00", "INT", "Int32", "int", ("7",))
         assert grade_run("mysql", "x", _proc(0), _proc(0), "exact", Path(t), "csv", col1, 1, "none", ["7"], reader=crasher).klass == NOT_GRADED
         assert grade_run("mysql", "x", _proc(0), _proc(0), "exact", Path(t), "csv", col1, 1, "none", ["7"], reader=liar).klass == "", "a liar reader is caught by the canary, not by one cell"
+        pair = Col("c", "rivet_pair", "server_text", "other", ("ROW(1,'a')",))
+        for held, klass in (("(1,a)", ""), ("(1,zz)", WRONG)):
+            got = grade_run("postgres", "x", _proc(0), _proc(0), "logical_string", Path(t), "csv", pair, 1, "none", list(pair.lits), reader=lambda out, fmt, held=held: ({"id": "INTEGER", "c": "VARCHAR"}, {1: {"id": 1, "c": held}}, 1), expect=["(1,a)"])
+            assert got.klass == klass, f"fidelity logical_string excuses no change of the source's own text: {got}"
     ran = _reader_self_test()
     print(f"self-test ok: {len(ax['targets'])} override targets, {len(ax['modes'])} modes, grader classes fire on their harm; second reader {'ran' if ran else 'NOT RUN (no pyarrow or duckdb)'}; mongo grader {'ran' if mongo_ran else 'NOT RUN (no pymongo)'}")
 
