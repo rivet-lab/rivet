@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 pub(crate) mod cdc;
 pub(crate) mod compact;
+pub(crate) mod key_change;
 pub(crate) mod ledger;
 pub(crate) mod missing_tables;
 pub(crate) mod move_target;

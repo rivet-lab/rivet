@@ -31,7 +31,7 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
   anyway.** Both now ask what the run asks, stored progress and warehouse settings included.
 - **More runs stop with exit 5 where they went on over a changed source:** a table that was renamed, replaced, dropped and
   created again, emptied and filled again or had a partition switched, a renamed export, a lost state database, a missing
-  warehouse table. The message names the command that goes on, most often `rivet state accept`.
+  warehouse table, a change stream whose table got another PRIMARY KEY. The message names the command that goes on, most often `rivet state accept`.
 - **Some exit codes changed.** A source host that does not resolve, and a connection cut in the middle of a read, exit 2
   (retry). The entries under "Errors, exit codes and retries" list the rest.
 - **Configs that need an edit:** `parallel` above 64 is refused. `--resume` over a `mode: chunked` export without
@@ -39,6 +39,15 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 - **A BigQuery table with row access policies** needs `roles/bigquery.dataOwner` for the loading account and a policy with
   `FILTER USING (TRUE)`, or a full load is refused.
 - **Building from source needs Rust 1.95.**
+
+### Known issue
+
+- **`rivet load` into Snowflake can lose the rows of a table whose name differs from another one only by letter case.**
+  Snowflake keeps an unquoted name in upper case, so `Orders` and `ORDERS` of one config are one table there.
+  `rivet check` passes, and `rivet load` can exit 0 with the rows of one of them missing. 0.36 fixes it. Until then, give
+  one of the two exports another `name:` (its warehouse table takes that name) and a `prefix:` of its own, if it is read
+  by `query:`; otherwise put one of them in a config of its own whose `load:` block names another schema. Then run and
+  load both again.
 
 ### New
 
@@ -466,6 +475,16 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 - **A PostgreSQL CDC run no longer leaves its slot short of the last transaction it read.** When a run read a change, then a logical message (every CDC run of the same database writes one), then a transaction with no row for the export, its slot and checkpoint stopped at the message, and the server kept that WAL until the next run. **Now** both stop at the last transaction read. No row was lost or repeated before, and the rows delivered are the same.
 
 ### `rivet load` and `rivet compact`
+
+- **`rivet load` of a change stream could serve an old version of a row beside the new one after the source table's
+  PRIMARY KEY changed.** With `load.pk: auto`, a row updated before the key change stayed in the warehouse under its old
+  values when the new key took the updated column in, and the load exited 0: on BigQuery and Snowflake, and on ClickHouse
+  when the runs before and after the change waited for one load. 0.34.0 does it too. **Now** the load is refused before any
+  write (`RIVET_LOAD_TARGET_OBJECT_CONFLICT`, exit 5) and names both keys, and `rivet compact` does not merge by the new
+  key until the table is loaded again. The refusal does not read the rows, so it also comes when no updated column is in
+  the key. **What to do:** after a key change, drop `<table>__changes` and `<table>`, set a new `destination.prefix`,
+  `rivet run`, `rivet load`; the export needs `cdc.initial: snapshot` or `cdc.backfill:`. A table that an older rivet
+  loaded across a key change is not reported: load it again the same way.
 
 - **`rivet load` could leave rows out of a second ClickHouse server, exit 0.** The state database recorded
   a load under `database.table` without the server, so a run loaded into one server counted as loaded into

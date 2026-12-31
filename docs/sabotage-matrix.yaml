@@ -1160,6 +1160,16 @@ scenarios:
     oracle: { test: a_second_baseline_waits_for_an_emptied_log_oracle }
     mongo: { test: a_second_baseline_waits_for_an_emptied_log_mongo }
 
+  - id: source_key_changed__cdc
+    what: "the PRIMARY KEY of a captured table changes after an UPDATE, between runs that wait for one load and again after a load into ClickHouse: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; SQL Server refuses the change of a captured table's key, and MongoDB's `_id` cannot change"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_over_a_changed_key_postgres }
+    mysql: { test: a_stream_load_over_a_changed_key_mysql }
+    mssql: { test: a_stream_load_over_a_changed_key_mssql }
+    oracle: { test: a_stream_load_over_a_changed_key_oracle }
+    mongo: { test: a_stream_load_over_a_changed_key_mongo }
+
   - id: refusal_load_cdc_position_unorderable
     what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it"
     code: [RIVET_LOAD_CDC_POSITION_UNORDERABLE]

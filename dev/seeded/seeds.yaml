@@ -12463,6 +12463,28 @@ seeds:
           - an_incremental_load_over_a_dropped_table_oracle
           - a_stream_load_into_another_database_oracle
 
+  - name: load-over-a-changed-key
+    class: "`rivet load` of a change stream builds one table from runs read under two PRIMARY KEYs of the source table, so an old version of a row stays beside the new one, exit 0"
+    history: "2026-12-31 - a check before 0.35.0: an UPDATE of a column, then a key change that takes the column in, then run and load; both versions served by BigQuery and Snowflake, and by ClickHouse in 0.34.0 when all the runs wait for one load"
+    scope: source
+    switch: load-over-a-changed-key
+    engines:
+      postgres:
+        cells:
+          - a_stream_load_over_a_changed_key_postgres
+          - "lib:a_changed_source_key_stops_a_stream_load_on_every_cycle"
+          - "lib:a_compact_waits_for_the_load_that_carries_a_changed_key"
+      mysql:
+        cells:
+          - a_stream_load_over_a_changed_key_mysql
+      oracle:
+        cells:
+          - a_stream_load_over_a_changed_key_oracle
+      mssql:
+        na: "SQL Server refuses to drop the PRIMARY KEY of a table with a capture instance (Msg 22979); a_stream_load_over_a_changed_key_mssql asserts it"
+      mongo:
+        na: "the key is always `_id`, which no update can change; a_stream_load_over_a_changed_key_mongo asserts it"
+
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
     history: "2026-12-24 - MongoDB `source.mongo.resume` into BigQuery, seen by a hand run; `keyset_incremental` shares the path"
