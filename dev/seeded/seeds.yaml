@@ -2647,7 +2647,7 @@ seeds:
 
   - name: published-run-is-continued
     class: a continued keyset run killed after its success manifest and before the state recorded its end is continued under its own id, which `rivet load` already took, so the new rows never reach the warehouse
-    history: "2026-12-31 state walk, SIGKILL between the manifest and the end of the run record, `rivet load` before the next run: 110 of 115 rows in ClickHouse and every command exits 0, five sources on main, four SQL sources on v0.34.0"
+    history: "2026-12-31 state walk, SIGKILL between the manifest and the end of the run record, `rivet load` before the next run: 110 of 115 rows in ClickHouse and every command exits 0, five sources, on main and on v0.34.0"
     scope: source
     switch: published-run-is-continued
     engines:

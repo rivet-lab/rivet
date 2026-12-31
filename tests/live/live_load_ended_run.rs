@@ -58,17 +58,17 @@ fn a_loaded_run_is_not_added_to(served: impl Fn() -> Option<Served>) {
     }
 }
 
-/// The run of a `keyset_incremental` export read by one worker. Fix cell of #0.
+/// The run of a `keyset_incremental` export read by one worker. Fix cell of #2107.
 fn a_loaded_keyset_incremental_run_is_not_added_to(kind: SourceType) {
     a_loaded_run_is_not_added_to(|| Served::keyset_export(kind, "parallel: 1"));
 }
 
-/// The run of a `keyset_incremental` export read by three workers. Fix cell of #0.
+/// The run of a `keyset_incremental` export read by three workers. Fix cell of #2107.
 fn a_loaded_parallel_keyset_run_is_not_added_to(kind: SourceType) {
     a_loaded_run_is_not_added_to(|| Served::keyset_export(kind, "parallel: 3"));
 }
 
-/// The run of a MongoDB `resume: true` export. Fix cell of #0.
+/// The run of a MongoDB `resume: true` export. Fix cell of #2107.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_loaded_resume_run_is_not_added_to() {
