@@ -192,7 +192,6 @@ test(=live_clickhouse_load::an_incremental_load_under_a_nested_cdc_prefix_takes_
 test(=live_config_knob_counts::cdc_rollover_in_the_config_is_unchanged_mssql) or
 test(=live_config_knob_counts::cdc_rollover_zero_is_refused_on_the_flag_mssql) or
 test(=live_entry_points_run_set::check_and_doctor_describe_the_declared_exports_mssql) or
-test(=live_init::a_sql_server_reader_without_server_grants_runs_without_permission_errors) or
 test(=live_init_delta::a_generated_cdc_config_drives_run_load_compact_mssql) or
 test(=live_init_delta::two_existing_configs_on_one_checkpoint_the_first_claims_it_mssql) or
 test(=live_init_delta::two_init_configs_in_one_dir_keep_their_streams_apart_mssql) or
