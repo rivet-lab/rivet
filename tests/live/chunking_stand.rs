@@ -48,7 +48,6 @@ enum Eng {
     Pg,
     My,
     Ms,
-    #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
     Or,
 }
 
@@ -81,6 +80,17 @@ fn ora_stats(table: &str) {
 }
 
 impl Eng {
+    /// The stand's name for the source `kind`.
+    fn of(kind: SourceType) -> Eng {
+        match kind {
+            SourceType::Postgres => Eng::Pg,
+            SourceType::Mysql => Eng::My,
+            SourceType::Mssql => Eng::Ms,
+            SourceType::Oracle => Eng::Or,
+            SourceType::Mongo => no_cell(kind),
+        }
+    }
+
     /// Declare this engine's batch stand entry as the cell's need.
     fn require(self) {
         self.require_with::<()>();
@@ -259,13 +269,6 @@ fn seed_gappy_split(
     eng: Eng,
     block: i64,
 ) -> (String, StandCleanup, std::collections::BTreeSet<i64>) {
-    // WIDE, for the same reason the dense split fixture is (see `seed_dense_wide`):
-    // this is a `_split_` fixture, and a narrow giant does not beat the sibling's
-    // fixed connect+plan floor by R=3.0. Widening the dense fixture on 08-17 left
-    // this one narrow — and `stand_pool_split_gappy_key_mssql` was one of the four
-    // nightly failures the next morning (giant 612 ms vs sibling 403 ms, ratio
-    // 1.52). Both blocks are padded, so the giant carries the bytes across the
-    // whole span rather than only its first half.
     let (table, guard) = seed_dense_wide(eng, block, SPLIT_PAD_BYTES); // 1..=block
     insert_dense_range_padded(eng, &table, 2 * block + 1, 3 * block, SPLIT_PAD_BYTES);
     let ids: std::collections::BTreeSet<i64> =
@@ -550,18 +553,8 @@ struct StandCleanup(Eng, String);
 impl Drop for StandCleanup {
     fn drop(&mut self) {
         match self.0 {
-            Eng::Pg => {
-                if let Ok(mut c) = postgres::Client::connect(POSTGRES_URL, postgres::NoTls) {
-                    let _ = c.execute(&format!("DROP TABLE IF EXISTS {}", self.1), &[]);
-                }
-            }
-            Eng::My => {
-                if let Ok(pool) = mysql::Pool::new(MYSQL_URL)
-                    && let Ok(mut c) = pool.get_conn()
-                {
-                    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {}", self.1));
-                }
-            }
+            Eng::Pg => drop(PgTable::adopt(self.1.clone())),
+            Eng::My => drop(MysqlTable::adopt(self.1.clone())),
             Eng::Ms => mssql_drop_table(&self.1),
             Eng::Or => {
                 let sql = format!("DROP TABLE {} PURGE", self.1);
@@ -822,7 +815,8 @@ fn seed_decimal_pk(eng: Eng, rows: i64) -> (String, StandCleanup) {
 /// #dogfood: `chunk_by_key` on a DECIMAL PK must BAIL at plan time (the cursor
 /// can't read a decimal) — a clean refusal naming the type, NOT a partial write
 /// then a mid-run "could not read the key value" failure.
-fn run_keyset_decimal_key_bails(eng: Eng) {
+fn run_keyset_decimal_key_bails(kind: SourceType) {
+    let eng = Eng::of(kind);
     eng.require();
     let (table, _guard) = seed_decimal_pk(eng, 250);
     let rig = eng
@@ -854,24 +848,6 @@ fn run_keyset_decimal_key_bails(eng: Eng) {
         0,
         "the refusal must be at PLAN time — zero rows written, no partial write"
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_keyset_decimal_key_bails_postgres() {
-    run_keyset_decimal_key_bails(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_keyset_decimal_key_bails_mysql() {
-    run_keyset_decimal_key_bails(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_keyset_decimal_key_bails_mssql() {
-    run_keyset_decimal_key_bails(Eng::Ms);
 }
 
 /// Seed a DENSE contiguous integer-PK table (`id` = 1..rows), the well-behaved
@@ -1028,7 +1004,9 @@ fn seed_mysql_unsigned_key(rows: i64) -> (String, StandCleanup) {
 
 /// `chunk_count: N` divides the key range into EXACTLY N windows → N part files
 /// on a dense key. Assert the run succeeds and emits exactly N parquet parts.
-fn run_chunk_count(eng: Eng, n: usize) {
+fn run_chunk_count(kind: SourceType) {
+    let eng = Eng::of(kind);
+    let n = 4;
     eng.require_with::<DuckDb>();
     const ROWS: i64 = 4000;
     let (table, _guard) = seed_dense(eng, ROWS);
@@ -1140,7 +1118,8 @@ fn seed_dated(eng: Eng, rows: i64, days: i64) -> (String, StandCleanup) {
 
 /// `chunk_by_days: 7` on a 35-day span → 5 weekly windows → 5 part files. Assert
 /// the run succeeds and emits exactly 5 parts on every engine.
-fn run_chunk_by_days(eng: Eng) {
+fn run_chunk_by_days(kind: SourceType) {
+    let eng = Eng::of(kind);
     eng.require_with::<DuckDb>();
     const ROWS: i64 = 350;
     let (table, _guard) = seed_dated(eng, ROWS, 35);
@@ -1256,7 +1235,8 @@ fn empty_run_delivery(eng: Eng, table: &str, lines: &[&str]) -> EmptyRun {
 }
 
 /// An empty table under `chunk_by_days` exports zero rows with exit 0 and delivers what an empty integer-range run delivers.
-fn run_empty_table_under_chunk_by_days(eng: Eng) {
+fn run_empty_table_under_chunk_by_days(kind: SourceType) {
+    let eng = Eng::of(kind);
     eng.require();
     let (table, _guard) = create_dated(eng);
     assert_eq!(source_rows(eng, &table), 0, "fixture: the table is empty");
@@ -1291,29 +1271,12 @@ fn run_empty_table_under_chunk_by_days(eng: Eng) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_empty_table_under_chunk_by_days_postgres() {
-    run_empty_table_under_chunk_by_days(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_empty_table_under_chunk_by_days_mysql() {
-    run_empty_table_under_chunk_by_days(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_empty_table_under_chunk_by_days_mssql() {
-    run_empty_table_under_chunk_by_days(Eng::Ms);
-}
-
 /// The stand body: seed sparse, run a range plan (`chunk_column: id`,
 /// `chunk_size` small enough to blow the span into many windows), assert the
 /// engine's expected outcome. PG/MSSQL PROVE sparseness from a scan-free estimate
 /// → bail; MySQL cannot (no trustworthy estimate) → warn but run.
-fn run_sparse_guard(eng: Eng) {
+fn run_sparse_guard(kind: SourceType) {
+    let eng = Eng::of(kind);
     eng.require();
     // 5000 rows, step 240 → span ≈ 1.2M; chunk_size 1000 → ~1200 windows vs 5
     // dense (ratio ~240). Above the 1000-window no-estimate warn floor AND the
@@ -1358,27 +1321,10 @@ fn run_sparse_guard(eng: Eng) {
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_sparse_guard_postgres() {
-    run_sparse_guard(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_sparse_guard_mysql() {
-    run_sparse_guard(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_sparse_guard_mssql() {
-    run_sparse_guard(Eng::Ms);
-}
-
 /// NULL-keyed range bail: range-chunking a nullable key with actual NULLs must
 /// refuse on every engine — the NULL rows would be silently excluded by BETWEEN.
-fn run_null_keyed_bail(eng: Eng) {
+fn run_null_keyed_bail(kind: SourceType) {
+    let eng = Eng::of(kind);
     eng.require();
     let (table, _guard) = seed_nullable_key(eng, 200);
     let rig = eng
@@ -1402,24 +1348,6 @@ fn run_null_keyed_bail(eng: Eng) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_null_keyed_bail_postgres() {
-    run_null_keyed_bail(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_null_keyed_bail_mysql() {
-    run_null_keyed_bail(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_null_keyed_bail_mssql() {
-    run_null_keyed_bail(Eng::Ms);
-}
-
 /// #103 (variant 1): a non-integer (text/varchar) explicit `chunk_column` under
 /// range chunking must be REFUSED on every SQL engine — range slicing derives
 /// integer min/max and `BETWEEN`, silently dropping values between windows.
@@ -1428,7 +1356,8 @@ fn stand_null_keyed_bail_mssql() {
 /// each engine's `int_columns` introspection query classifies the real column
 /// correctly (PG `pg_type`, MySQL `DATA_TYPE`, MSSQL `sys.types` STRING_AGG) —
 /// the offline unit test runs on a mock introspection, this on the live catalog.
-fn run_non_integer_chunk_column_bail(eng: Eng) {
+fn run_non_integer_chunk_column_bail(kind: SourceType) {
+    let eng = Eng::of(kind);
     eng.require();
     let (table, _guard) = seed_text_keyed(eng, 100);
     let rig = eng
@@ -1450,24 +1379,6 @@ fn run_non_integer_chunk_column_bail(eng: Eng) {
         stderr.contains("not an integer-family column"),
         "bail must be the #103 integer-family refusal; stderr:\n{stderr}"
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_non_integer_chunk_column_bail_postgres() {
-    run_non_integer_chunk_column_bail(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_non_integer_chunk_column_bail_mysql() {
-    run_non_integer_chunk_column_bail(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_non_integer_chunk_column_bail_mssql() {
-    run_non_integer_chunk_column_bail(Eng::Ms);
 }
 
 /// A bare `table:` the login finds through its search_path is probed where it is read: every row on the explicit `chunk_column:`, no can't-verify warning.
@@ -1510,42 +1421,6 @@ fn stand_chunked_nondefault_schema_is_probed_and_exports_all_postgres() {
 /// plan` and asserts the resolved strategy — planning, not data. So the knob's
 /// row-level behaviour was unproven on PG in both directions: no export ran, and
 /// the cell read `test` (audit 2026-08-17).
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_chunk_count_postgres() {
-    run_chunk_count(Eng::Pg, 4);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_chunk_count_mysql() {
-    run_chunk_count(Eng::My, 4);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_chunk_count_mssql() {
-    run_chunk_count(Eng::Ms, 4);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_chunk_by_days_postgres() {
-    run_chunk_by_days(Eng::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_chunk_by_days_mysql() {
-    run_chunk_by_days(Eng::My);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_chunk_by_days_mssql() {
-    run_chunk_by_days(Eng::Ms);
-}
-
 /// FIELD BUG (0.21.2, prod affiliate DB): keyset over a `BIGINT UNSIGNED` key
 /// bailed "keyset could not read the 'id' value … unsupported type" on the first
 /// MULTI-PAGE table — extract_last_cursor_value (the cursor read-back) had no
@@ -2017,67 +1892,35 @@ fn dense_ids(n: i64) -> std::collections::BTreeSet<i64> {
     (1..=n).collect()
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_pool_split_resume_grows_postgres() {
-    Eng::Pg.require_with::<DuckDb>();
-    let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
-    run_pool_split_resume(
-        Eng::Pg,
+/// A range split whose source grows between the crash and the resume declares every id once.
+fn a_split_over_a_grown_source_resumes_whole(kind: SourceType) {
+    let eng = Eng::of(kind);
+    eng.require_with::<DuckDb>();
+    let (table, _g) = seed_dense_wide_for_split(eng, 300_000);
+    run_pool_split_resume(eng, &table, &dense_ids(300_000), Some((300_001, 450_000)));
+}
+
+/// The same split over a key with a hole as wide as its blocks.
+fn a_split_over_a_gappy_key_resumes_whole(kind: SourceType) {
+    let eng = Eng::of(kind);
+    eng.require_with::<DuckDb>();
+    let (table, _g, ids) = seed_gappy_split(eng, 150_000);
+    run_pool_split_resume(eng, &table, &ids, Some((450_001, 525_000)));
+}
+
+/// The same split on a keyset key, killed after its first page.
+fn a_keyset_split_recovers_from_a_crash(kind: SourceType) {
+    let eng = Eng::of(kind);
+    eng.require_with::<DuckDb>();
+    let (table, _g) = seed_dense_wide_for_split(eng, 300_000);
+    run_pool_split_resume_with(
+        eng,
         &table,
         &dense_ids(300_000),
         Some((300_001, 450_000)),
+        &format!("chunk_by_key: {}", eng.col("id")),
+        ("RIVET_TEST_PANIC_AT", "after_keyset_page:0"),
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_pool_split_resume_grows_mysql() {
-    Eng::My.require_with::<DuckDb>();
-    let (table, _g) = seed_dense_wide_for_split(Eng::My, 300_000);
-    run_pool_split_resume(
-        Eng::My,
-        &table,
-        &dense_ids(300_000),
-        Some((300_001, 450_000)),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_pool_split_resume_grows_mssql() {
-    Eng::Ms.require_with::<DuckDb>();
-    let (table, _g) = seed_dense_wide_for_split(Eng::Ms, 300_000);
-    run_pool_split_resume(
-        Eng::Ms,
-        &table,
-        &dense_ids(300_000),
-        Some((300_001, 450_000)),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_pool_split_gappy_key_postgres() {
-    Eng::Pg.require_with::<DuckDb>();
-    let (table, _g, ids) = seed_gappy_split(Eng::Pg, 150_000);
-    run_pool_split_resume(Eng::Pg, &table, &ids, Some((450_001, 525_000)));
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_pool_split_gappy_key_mysql() {
-    Eng::My.require_with::<DuckDb>();
-    let (table, _g, ids) = seed_gappy_split(Eng::My, 150_000);
-    run_pool_split_resume(Eng::My, &table, &ids, Some((450_001, 525_000)));
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_pool_split_gappy_key_mssql() {
-    Eng::Ms.require_with::<DuckDb>();
-    let (table, _g, ids) = seed_gappy_split(Eng::Ms, 150_000);
-    run_pool_split_resume(Eng::Ms, &table, &ids, Some((450_001, 525_000)));
 }
 
 // ─── Split+pool crash-resume on a KEYSET key (chunk_by_key), across engines ─────
@@ -2181,21 +2024,6 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn stand_pool_split_keyset_recovers_a_crash_postgres() {
-    Eng::Pg.require_with::<DuckDb>();
-    let (table, _g) = seed_dense_wide_for_split(Eng::Pg, 300_000);
-    run_pool_split_resume_with(
-        Eng::Pg,
-        &table,
-        &dense_ids(300_000),
-        Some((300_001, 450_000)),
-        "chunk_by_key: id",
-        ("RIVET_TEST_PANIC_AT", "after_keyset_page:0"),
-    );
-}
-
 /// A crashed keyset split re-run WITHOUT `--resume` re-samples its windows; a unit must not
 /// continue its old checkpoint inside a moved window.
 #[test]
@@ -2211,36 +2039,6 @@ fn stand_pool_split_keyset_rerun_without_resume_after_a_crash_postgres() {
         "chunk_by_key: id",
         ("RIVET_TEST_PANIC_AT", "after_keyset_page:0"),
         false,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn stand_pool_split_keyset_recovers_a_crash_mysql() {
-    Eng::My.require_with::<DuckDb>();
-    let (table, _g) = seed_dense_wide_for_split(Eng::My, 300_000);
-    run_pool_split_resume_with(
-        Eng::My,
-        &table,
-        &dense_ids(300_000),
-        Some((300_001, 450_000)),
-        "chunk_by_key: id",
-        ("RIVET_TEST_PANIC_AT", "after_keyset_page:0"),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn stand_pool_split_keyset_recovers_a_crash_mssql() {
-    Eng::Ms.require_with::<DuckDb>();
-    let (table, _g) = seed_dense_wide_for_split(Eng::Ms, 300_000);
-    run_pool_split_resume_with(
-        Eng::Ms,
-        &table,
-        &dense_ids(300_000),
-        Some((300_001, 450_000)),
-        "chunk_by_key: id",
-        ("RIVET_TEST_PANIC_AT", "after_keyset_page:0"),
     );
 }
 
@@ -2517,89 +2315,6 @@ fn a_float_chunk_column_under_query_is_refused_by_code_postgres() {
 
 // ─── Oracle arm of the stand (docs/chunking, cli-flag, cross-config, fail-loud, pool-split matrices) ───
 
-#[cfg(feature = "oracle")]
-mod oracle_cells {
-    use super::*;
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_sparse_guard_oracle() {
-        run_sparse_guard(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_null_keyed_bail_oracle() {
-        run_null_keyed_bail(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_non_integer_chunk_column_bail_oracle() {
-        run_non_integer_chunk_column_bail(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_chunk_count_oracle() {
-        run_chunk_count(Eng::Or, 4);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_chunk_by_days_oracle() {
-        run_chunk_by_days(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_empty_table_under_chunk_by_days_oracle() {
-        run_empty_table_under_chunk_by_days(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_keyset_decimal_key_bails_oracle() {
-        run_keyset_decimal_key_bails(Eng::Or);
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_pool_split_resume_grows_oracle() {
-        Eng::Or.require_with::<DuckDb>();
-        let (table, _g) = seed_dense_wide_for_split(Eng::Or, 300_000);
-        run_pool_split_resume(
-            Eng::Or,
-            &table,
-            &dense_ids(300_000),
-            Some((300_001, 450_000)),
-        );
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_pool_split_gappy_key_oracle() {
-        Eng::Or.require_with::<DuckDb>();
-        let (table, _g, ids) = seed_gappy_split(Eng::Or, 150_000);
-        run_pool_split_resume(Eng::Or, &table, &ids, Some((450_001, 525_000)));
-    }
-
-    #[test]
-    #[ignore = "live: requires docker compose up -d oracle"]
-    fn stand_pool_split_keyset_recovers_a_crash_oracle() {
-        Eng::Or.require_with::<DuckDb>();
-        let (table, _g) = seed_dense_wide_for_split(Eng::Or, 300_000);
-        run_pool_split_resume_with(
-            Eng::Or,
-            &table,
-            &dense_ids(300_000),
-            Some((300_001, 450_000)),
-            "chunk_by_key: ID",
-            ("RIVET_TEST_PANIC_AT", "after_keyset_page:0"),
-        );
-    }
-}
-
 /// `mode: time_window` over rows dated today, 30 and 60 days ago: a 40-day window exports the first two dates and none of the third.
 fn a_time_window_exports_only_the_rows_inside_it(kind: SourceType) {
     let e = sql(kind);
@@ -2676,6 +2391,93 @@ fn range_over_a_gappy_key_loses_no_row(kind: SourceType) {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_resume_grows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_split_over_a_grown_source_resumes_whole(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_resume_grows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_split_over_a_grown_source_resumes_whole(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_resume_grows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_split_over_a_grown_source_resumes_whole(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_resume_grows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_split_over_a_grown_source_resumes_whole(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_gappy_key_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_split_over_a_gappy_key_resumes_whole(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_gappy_key_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_split_over_a_gappy_key_resumes_whole(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_gappy_key_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_split_over_a_gappy_key_resumes_whole(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_gappy_key_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_split_over_a_gappy_key_resumes_whole(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_keyset_recovers_a_crash_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_split_recovers_from_a_crash(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_keyset_recovers_a_crash_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_split_recovers_from_a_crash(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_keyset_recovers_a_crash_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_split_recovers_from_a_crash(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_pool_split_keyset_recovers_a_crash_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_split_recovers_from_a_crash(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn range_sparse_gappy_key_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     range_over_a_gappy_key_loses_no_row(SourceType::Postgres)
@@ -2701,6 +2503,151 @@ fn range_sparse_gappy_key_mssql() {
 fn range_sparse_gappy_key_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     range_over_a_gappy_key_loses_no_row(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_count_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_chunk_count(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_count_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_chunk_count(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_count_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_chunk_count(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_count_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_chunk_count(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_by_days_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_chunk_by_days(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_by_days_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_chunk_by_days(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_by_days_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_chunk_by_days(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_chunk_by_days_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_chunk_by_days(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_empty_table_under_chunk_by_days_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_empty_table_under_chunk_by_days(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_empty_table_under_chunk_by_days_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_empty_table_under_chunk_by_days(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_empty_table_under_chunk_by_days_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_empty_table_under_chunk_by_days(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_empty_table_under_chunk_by_days_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_empty_table_under_chunk_by_days(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_sparse_guard_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_sparse_guard(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_sparse_guard_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_sparse_guard(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_sparse_guard_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_sparse_guard(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_sparse_guard_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_sparse_guard(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_null_keyed_bail_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_null_keyed_bail(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_null_keyed_bail_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_null_keyed_bail(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_null_keyed_bail_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_null_keyed_bail(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_null_keyed_bail_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_null_keyed_bail(SourceType::Oracle)
 }
 
 #[test]
@@ -2734,6 +2681,35 @@ fn guard_keyset_non_usable_key_bail_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn stand_non_integer_chunk_column_bail_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_non_integer_chunk_column_bail(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_non_integer_chunk_column_bail_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_non_integer_chunk_column_bail(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_non_integer_chunk_column_bail_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_non_integer_chunk_column_bail(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_non_integer_chunk_column_bail_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_non_integer_chunk_column_bail(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn stand_time_window_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_time_window_exports_only_the_rows_inside_it(SourceType::Postgres)
@@ -2759,6 +2735,35 @@ fn stand_time_window_mssql() {
 fn stand_time_window_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_time_window_exports_only_the_rows_inside_it(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_keyset_decimal_key_bails_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    run_keyset_decimal_key_bails(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_keyset_decimal_key_bails_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    run_keyset_decimal_key_bails(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_keyset_decimal_key_bails_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    run_keyset_decimal_key_bails(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn stand_keyset_decimal_key_bails_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    run_keyset_decimal_key_bails(SourceType::Oracle)
 }
 
 // @generated end

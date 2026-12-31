@@ -1112,17 +1112,7 @@ fn every_live_cdc_test_asserts_an_outcome() {
             continue;
         }
         let text = fs::read_to_string(e.path()).unwrap_or_default();
-        if [
-            "mysql_cdc(",
-            "pg_cdc(",
-            "mssql_cdc(",
-            "mongo_cdc(",
-            "mode: cdc",
-            "mode(\"cdc\")",
-        ]
-        .iter()
-        .any(|m| text.contains(m))
-        {
+        if capture_markers::cdc_shaped(&text) {
             files.push(path);
         }
     }

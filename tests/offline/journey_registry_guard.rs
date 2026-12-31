@@ -82,17 +82,21 @@ fn cells_text(journeys: &[Journey], cells: &[CapabilityCell]) -> String {
             continue;
         }
         let given = engines(cells, journey);
+        let broken = (start != Start::Stream).then_some(("_broken", "walk_the_breakages"));
+        let walks = [("", "walk")].into_iter().chain(broken).collect::<Vec<_>>();
         for kind in SourceType::ALL {
             let (id, key) = (&journey.id, kind.key_name());
             if !given.contains(key) {
                 continue;
             }
-            if features.contains(&format!("\n{key} = [")) {
-                out.push_str(&format!("#[cfg(feature = \"{key}\")]\n"));
+            let feature = features.contains(&format!("\n{key} = ["));
+            let feature = feature.then(|| format!("#[cfg(feature = \"{key}\")]\n"));
+            let feature = feature.unwrap_or_default();
+            for (name, walk) in &walks {
+                out.push_str(&format!(
+                    "{feature}#[test]\n#[ignore = \"live: requires docker compose stand\"]\nfn {id}{name}_{key}() {{\n    {walk}(\"{id}\", SourceType::{kind:?})\n}}\n\n"
+                ));
             }
-            out.push_str(&format!(
-                "#[test]\n#[ignore = \"live: requires docker compose stand\"]\nfn {id}_{key}() {{\n    walk(\"{id}\", SourceType::{kind:?})\n}}\n\n"
-            ));
         }
     }
     out
