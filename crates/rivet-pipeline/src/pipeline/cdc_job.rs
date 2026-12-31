@@ -13,9 +13,8 @@ use crate::pipeline::job::error_class::connect_class;
 use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
 use crate::pipeline::job::ledger::ledger_begin_run;
 use crate::pipeline::job::metrics::peak_rss_mb;
-use crate::pipeline::job::status::report_an_unmarked_delivery_failed;
+use crate::pipeline::job::status::report_a_stopped_delivery_failed;
 use crate::pipeline::manifest_writer;
-use crate::pipeline::manifest_writer::is_unmarked;
 use crate::pipeline::run;
 use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
@@ -247,14 +246,7 @@ pub(super) fn run_cdc_export(
     }
 
     journal_the_files(&mut summary, &manifests);
-    publish_run(
-        config_path,
-        config,
-        export,
-        state,
-        &mut summary,
-        is_unmarked(&outcome),
-    );
+    publish_run(config_path, config, export, state, &mut summary, &outcome);
     (outcome, summary)
 }
 
@@ -265,7 +257,7 @@ fn publish_run(
     export: &ExportConfig,
     state: &StateStore,
     summary: &mut RunSummary,
-    unmarked: bool,
+    outcome: &Result<()>,
 ) {
     if let Err(e) = state.runs().finish_run(
         &summary.run_id,
@@ -290,9 +282,10 @@ fn publish_run(
     }
 
     record_metric(state, config, export, summary);
-    report_an_unmarked_delivery_failed(summary, unmarked);
+    report_a_stopped_delivery_failed(summary, outcome);
     finalize_run_report(config_path, summary, "cdc");
     crate::notify::maybe_send(config.notifications.as_ref(), summary);
+    summary.told = true;
 }
 
 /// The failed run of a stream refused with `stopped` before it began, recorded as any other failed run is.
@@ -321,7 +314,7 @@ pub(super) fn refused_run(
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
     summary.connect_class = connect_class(stopped);
-    publish_run(config_path, config, export, state, &mut summary, false);
+    publish_run(config_path, config, export, state, &mut summary, &Ok(()));
     summary
 }
 
@@ -828,12 +821,7 @@ fn cdc_opts(
         slot: cdc.slot.clone().unwrap_or(defaults.slot),
         publication: cdc.publication.clone(),
         capture_instance: cdc.capture_instance.clone(),
-        canonical_json: config
-            .source
-            .mongo
-            .as_ref()
-            .is_some_and(|m| matches!(m.json, crate::config::MongoJsonMode::Canonical)),
-        verify_json: config.source.mongo.as_ref().is_some_and(|m| m.verify_json),
+        mongo: config.source.mongo.clone(),
         keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
         resolved_grants,
         declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),

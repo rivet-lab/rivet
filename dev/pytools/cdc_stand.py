@@ -80,7 +80,7 @@ else:  # executed as a plain script: `python3 dev/pytools/cdc_stand.py`
 ROOT = shell.ROOT
 
 # ── the stand ──────────────────────────────────────────────────────────────────
-CDC_SVCS: tuple[str, ...] = ("postgres-cdc", "mysql-cdc", "mssql-cdc", "mongo-rs")
+CDC_SVCS: tuple[str, ...] = tuple(registry.cdc_services().values())
 # A few scenarios capture CDC straight into a cloud destination (e.g.
 # cdc_multi_table_to_gcs_lands_per_table_prefixes), so the object stores come up
 # with the stand — otherwise those scenarios skip and the coverage silently thins.
@@ -100,7 +100,7 @@ USAGE = (
     "<up|verify|scenarios|standby|perf [engines…]|harm [args…]|soak <engine>|all|down>"
 )
 
-PERF_ENGINES: tuple[str, ...] = ("pg", "mysql", "mssql", "mongo")
+PERF_ENGINES: tuple[str, ...] = tuple(map(registry.short, registry.cdc_services()))
 
 
 def say(msg: str) -> None:

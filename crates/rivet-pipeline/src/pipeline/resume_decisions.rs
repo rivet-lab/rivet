@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::destination::ObjectMeta;
-use crate::manifest::RunManifest;
+use crate::manifest::{RunManifest, is_table_metadata};
 use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
 
 /// What `--resume` should do with a single part on the next run.
@@ -66,7 +66,7 @@ impl ResumePlan {
     }
 }
 
-/// Apply ADR-0012 M8's decision matrix.
+/// Apply ADR-0012 M8's decision matrix; a prefix that holds a table has no surplus, since the table is made of earlier runs' parts.
 pub fn build_resume_plan(manifest: &RunManifest, listing: &[ObjectMeta]) -> ResumePlan {
     let rec = reconcile_manifest_against_listing(manifest, listing, "");
 
@@ -89,6 +89,9 @@ pub fn build_resume_plan(manifest: &RunManifest, listing: &[ObjectMeta]) -> Resu
                 decision,
             },
         );
+    }
+    if listing.iter().any(|o| is_table_metadata(&o.key, "")) {
+        return plan;
     }
     for obj in rec.untracked {
         plan.untracked.insert(obj.key);
@@ -232,6 +235,18 @@ mod tests {
             plan.untracked,
             BTreeSet::from(["rogue.parquet".to_string()])
         );
+    }
+
+    /// The parts of the table `rivet load` keeps at the prefix stay where the table names them.
+    #[test]
+    fn nothing_is_surplus_where_a_table_is_kept() {
+        let m = manifest(vec![part(1, "part-000001.parquet", 4096)]);
+        let listing = vec![
+            obj("part-000001.parquet", 4096),
+            obj("earlier.parquet", 99),
+            obj("metadata/v1.metadata.json", 9),
+        ];
+        assert!(build_resume_plan(&m, &listing).untracked.is_empty());
     }
 
     /// Row: manifest no + obj no → new (write).

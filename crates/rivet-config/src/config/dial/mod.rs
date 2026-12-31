@@ -2,6 +2,7 @@
 
 pub(crate) mod pg_errors;
 pub(crate) mod postgres;
+pub(crate) mod silence;
 pub(crate) mod tls;
 
 use crate::config::capability::EngineCapabilities as _;

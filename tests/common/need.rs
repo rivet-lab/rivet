@@ -364,9 +364,10 @@ pub fn needs_source<N: Needs>(engine: SourceType) -> N::Held {
 
 /// The scope a stream cell of `engine` takes its stream source in: SQL Server and Oracle run one capture at a time (ADR-0043 H5).
 pub fn stream_scope(engine: SourceType) -> Scope {
-    match engine {
-        SourceType::Mssql | SourceType::Oracle => Scope::InTurn,
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => Scope::ObjectsOnly,
+    if matches!(engine, SourceType::Mssql | SourceType::Oracle) {
+        Scope::InTurn
+    } else {
+        Scope::ObjectsOnly
     }
 }
 

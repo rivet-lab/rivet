@@ -244,6 +244,16 @@ fn layout_base_buffer_needs_a_compacting_warehouse_legit_form_loads() {
 }
 
 #[test]
+fn table_of_the_exported_files_takes_no_such_setting_is_refused_by_its_rule() {
+    refused_by_its_rule(ConfigRule::TableOfTheExportedFilesTakesNoSuchSetting)
+}
+
+#[test]
+fn table_of_the_exported_files_takes_no_such_setting_legit_form_loads() {
+    legit_form_loads(ConfigRule::TableOfTheExportedFilesTakesNoSuchSetting)
+}
+
+#[test]
 fn snowflake_cdc_base_needs_a_baseline_is_refused_by_its_rule() {
     refused_by_its_rule(ConfigRule::SnowflakeCdcBaseNeedsABaseline)
 }

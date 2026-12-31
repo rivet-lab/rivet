@@ -222,11 +222,13 @@ pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<String> {
     }
 }
 
-/// Whether a uuid key is ordered as its text reads; SQL Server orders `uniqueidentifier` by its last bytes first.
-pub fn orders_uuid_as_text(engine: SqlEngine) -> bool {
+/// The bytes of a uuid key, as its text writes them, from the first this engine compares to the last.
+pub fn uuid_byte_order(engine: SqlEngine) -> &'static [usize; 16] {
     match engine {
-        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => true,
-        SqlEngine::Mssql => false,
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        }
+        SqlEngine::Mssql => &[10, 11, 12, 13, 14, 15, 8, 9, 7, 6, 5, 4, 3, 2, 1, 0],
     }
 }
 
@@ -700,7 +702,7 @@ mod tests {
     #[test]
     fn only_sql_server_orders_a_uuid_otherwise_than_its_text() {
         assert_eq!(
-            SqlEngine::ALL.map(orders_uuid_as_text),
+            SqlEngine::ALL.map(|engine| uuid_byte_order(engine).is_sorted()),
             [true, true, false, true]
         );
     }

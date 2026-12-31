@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::destination::ObjectMeta;
 use crate::manifest::{
     DOCTOR_PROBE_FILENAME, MANIFEST_FILENAME, PartStatus, QUARANTINE_PREFIX, RunManifest,
-    SUCCESS_FILENAME, is_run_unique_manifest_name, join_key,
+    SUCCESS_FILENAME, is_run_unique_manifest_name, is_table_metadata, join_key,
 };
 
 /// Normalise a stored MD5 to its 16 raw digest bytes so encodings from different backends compare equal.
@@ -116,7 +116,10 @@ pub(crate) fn reconcile_manifest_against_listing(
             continue;
         }
         let base = key.rsplit('/').next().unwrap_or("");
-        if base == DOCTOR_PROBE_FILENAME || is_run_unique_manifest_name(base) {
+        if base == DOCTOR_PROBE_FILENAME
+            || is_run_unique_manifest_name(base)
+            || is_table_metadata(key, manifest_dir)
+        {
             continue;
         }
         out.untracked.push((*meta).clone());
@@ -238,6 +241,9 @@ mod tests {
             obj("_quarantine/r/old.parquet", 100),
             obj("manifest-run_001.json", 50),
             obj("manifest-run_000.json", 50),
+            obj("metadata/v1.metadata.json", 7),
+            obj("metadata/snap-1.avro", 7),
+            obj("metadata/version-hint.text", 1),
             obj("stray.parquet", 7),
         ];
         let rec = reconcile_manifest_against_listing(&m, &listing, "");

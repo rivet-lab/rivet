@@ -45,36 +45,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
-from . import shell
+from . import registry, shell
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MATRIX = REPO_ROOT / "docs" / "scenario-artifact-matrix.yaml"
 
 GOLDEN = {
-    "postgres": {
-        "url": "postgres://rivet:rivet@127.0.0.1:5432/rivet",
-        "table": "orders",
-        "pk": "id",
-        "cursor": "updated_at",
-    },
-    "mysql": {
-        "url": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
-        "table": "orders",
-        "pk": "id",
-        "cursor": "updated_at",
-    },
-    "mssql": {
-        "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
-        "table": "dbo.users",
-        "pk": "id",
-        "cursor": "updated_at",
-    },
-    "mongo": {
-        "url": "mongodb://127.0.0.1:27017/rivet",
-        "table": "orders",
-        "pk": "_id",
-        "cursor": None,
-    },
+    engine: {**d["golden"], "url": registry.database_url(engine)}
+    for engine, d in registry.load()["dialects"].items()
+    if "golden" in d
 }
 
 
@@ -89,18 +68,9 @@ MONGO_RESUME = "  mongo: { page_size: 200, resume: true }\n"
 # reads, while a CDC scenario must GENERATE change events, and a change stream
 # has nothing to read without writes. Writing into the batch stand would be the
 # violation; writing into the stand that exists to be written to is not.
-CDC_STANDS = {
-    "postgres": "postgres://rivet:rivet@127.0.0.1:5434/rivet",
-    "mysql": "mysql://rivet:rivet@127.0.0.1:3307/rivet",
-    "mssql": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
-    "mongo": "mongodb://127.0.0.1:27017/rivet",
-}
-
-CDC_CONTAINER = {
-    "postgres": "rivet-postgres-cdc-1",
-    "mysql": "rivet-mysql-cdc-1",
-    "mssql": "rivet-mssql-cdc-1",
-}
+_STREAMED = {e: s for e, s in registry.cdc_services().items() if "scenario_table" in registry.dialect(e)}
+CDC_STANDS = {e: registry.database_url(s) for e, s in _STREAMED.items()}
+CDC_CONTAINER = {e: registry.stand_entries()[s]["container"] for e, s in _STREAMED.items()}
 
 
 def driver_gap(eng: str, streams: bool) -> str | None:
@@ -380,8 +350,8 @@ def _run(cfg: Path, eng: str, extra: Sequence[str] = (), env: dict | None = None
 
 
 def engine_reachable(eng: str) -> bool:
-    port = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "mongo": 27017}[eng]
-    return shell.tcp_open("127.0.0.1", port)
+    """Whether the golden-seed server of `eng` accepts a connection."""
+    return shell.tcp_open("127.0.0.1", registry.port_of(registry.stand_entries()[eng]))
 
 
 # A run failure whose text names a MISSING COLUMN/TABLE is a drifted stand, not
@@ -579,12 +549,7 @@ def execute(sid: str, eng: str, work: Path) -> tuple[str, str]:
         if not shell.run(["docker", "inspect", CDC_CONTAINER[eng]], timeout=60).ok:
             return ("skip", f"{CDC_CONTAINER[eng]} not running (docker compose --profile cdc up -d)")
         tbl = f"scen_{sid}"[:24]
-        ddl = {
-            "postgres": f"DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl}(id BIGINT PRIMARY KEY, v TEXT);",
-            "mysql": f"DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl}(id BIGINT PRIMARY KEY, v TEXT);",
-            "mssql": f"IF OBJECT_ID('dbo.{tbl}','U') IS NOT NULL DROP TABLE dbo.{tbl}; "
-                     f"CREATE TABLE dbo.{tbl}(id BIGINT PRIMARY KEY, v NVARCHAR(50));",
-        }[eng]
+        ddl = registry.dialect(eng)["scenario_table"].format(t=tbl)
         if not _cdc_sql(eng, ddl).ok:
             return ("skip", f"could not create the CDC fixture on {eng}")
         if eng == "mssql":
@@ -785,12 +750,7 @@ def load_scenario(sid: str, eng: str, work: Path):
             if not shell.run(["docker", "inspect", CDC_CONTAINER[eng]], timeout=60).ok:
                 return ("skip", f"{CDC_CONTAINER[eng]} not running")
             tbl_src = f"wl_{stamp}"[:24]
-            ddl = {
-                "postgres": f"DROP TABLE IF EXISTS {tbl_src}; CREATE TABLE {tbl_src}(id BIGINT PRIMARY KEY, v TEXT);",
-                "mysql": f"DROP TABLE IF EXISTS {tbl_src}; CREATE TABLE {tbl_src}(id BIGINT PRIMARY KEY, v TEXT);",
-                "mssql": f"IF OBJECT_ID('dbo.{tbl_src}','U') IS NOT NULL DROP TABLE dbo.{tbl_src}; "
-                         f"CREATE TABLE dbo.{tbl_src}(id BIGINT PRIMARY KEY, v NVARCHAR(50));",
-            }[eng]
+            ddl = registry.dialect(eng)["scenario_table"].format(t=tbl_src)
             if not _cdc_sql(eng, ddl).ok:
                 return ("skip", f"could not create the CDC fixture on {eng}")
             try:

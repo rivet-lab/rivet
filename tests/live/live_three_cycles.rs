@@ -211,7 +211,7 @@ fn three_base_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind, parallel: 
 fn compacts(kind: WarehouseKind) -> bool {
     match kind {
         WarehouseKind::BigQuery | WarehouseKind::Snowflake => true,
-        WarehouseKind::DuckDb | WarehouseKind::ClickHouse => false,
+        WarehouseKind::DuckDb | WarehouseKind::ClickHouse | WarehouseKind::Iceberg => false,
     }
 }
 
@@ -388,6 +388,32 @@ fn changes_wait_for_a_baseline(kind: SourceType, warehouse: WarehouseKind) {
     );
 }
 
+/// A load that dies between its commit and the ledger row leaves a right table, and the next load neither repeats nor loses a change.
+#[test]
+#[ignore = "live: needs PostgresCdc + DuckDb"]
+fn a_load_that_died_after_its_commit_is_taken_up_by_the_next() {
+    let (warehouse, kind) = (WarehouseKind::Iceberg, SourceType::Postgres);
+    warehouse.needs_stream::<()>(kind);
+    let Some(w) = Warehouse::of(warehouse, "cyc_died") else {
+        return;
+    };
+    let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
+    let mut scn = CdcScenario::seeded(kind, "cyc_died", FIRST, &shape);
+    let (table, key) = (scn.landed(), scn.pk());
+    let served = |scn: &CdcScenario| w.pairs(&scn.rig, &table, key, "v", true, false);
+    let dies = [("RIVET_TEST_PANIC_AT", "load_after_append")];
+    for cycle in 1..=3 {
+        scn.insert(FIRST + cycle);
+        scn.settle();
+        scn.rig.run_ok();
+        let died = scn.rig.load_args_env(&[], &dies);
+        assert!(!died.status.success(), "the injected panic stops the load");
+        assert_eq!(served(&scn), scn.id_v_pairs(), "cycle {cycle}, load dead");
+        w.load(&scn.rig);
+        assert_eq!(served(&scn), scn.id_v_pairs(), "cycle {cycle}, loaded");
+    }
+}
+
 /// A CDC stream of `kind`, three cycles into `warehouse`.
 fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
     let Some(mut w) = Warehouse::of(warehouse, "cyc_cdc") else {
@@ -469,10 +495,14 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
                 "the live values must be the source's: the update must have landed"
             );
         }
+        let held = match warehouse == WarehouseKind::Iceberg {
+            true => (FIRST + 4, FIRST + 4),
+            false => (FIRST + 7, FIRST + 5),
+        };
         assert_eq!(
             w.log_rows(&scn.rig, &table, key, false),
-            (FIRST + 7, FIRST + 5),
-            "the log holds the snapshot and the seven changes, nothing twice"
+            held,
+            "the log holds the snapshot and the seven changes, a merged table the source's rows, nothing twice"
         );
     } else {
         let stream = w.log_rows(&scn.rig, &table, key, false);
@@ -491,7 +521,7 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         crate::live_load_missing_part::a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
             &w, &mut scn,
         );
-    } else if w.loads() {
+    } else if w.loads() && warehouse != WarehouseKind::Iceberg {
         a_second_baseline_waits_for_a_truncate(&w, &mut scn);
     }
 }
@@ -530,11 +560,11 @@ fn a_second_baseline_waits_for_a_truncate(w: &Warehouse, scn: &mut CdcScenario) 
     serves_the_source(scn, "the second baseline after a TRUNCATE");
 }
 
-/// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket is left as it is.
+/// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket, and the files a table is made of, are left as they are.
 fn empty_the_staging(rig: &Rig, warehouse: WarehouseKind) {
     if matches!(
         warehouse,
-        WarehouseKind::BigQuery | WarehouseKind::Snowflake
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake | WarehouseKind::Iceberg
     ) {
         return;
     }
@@ -568,7 +598,7 @@ fn baseline_objects(rig: &Rig, warehouse: WarehouseKind) -> Vec<String> {
             .flatten()
             .map(|e| e.expect("a staged file").path().display().to_string())
             .collect(),
-        WarehouseKind::BigQuery | WarehouseKind::Snowflake => Vec::new(),
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake | WarehouseKind::Iceberg => Vec::new(),
     }
 }
 
@@ -781,6 +811,41 @@ fn full_into_clickhouse_three_cycles_mongo() {
 
 #[test]
 #[ignore = "live: needs Postgres + DuckDb"]
+fn full_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::Full,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn full_into_iceberg_three_cycles_mysql() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn full_into_iceberg_three_cycles_mssql() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn full_into_iceberg_three_cycles_oracle() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: needs Mongo + DuckDb"]
+fn full_into_iceberg_three_cycles_mongo() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn incremental_into_duckdb_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Incremental,
@@ -945,6 +1010,47 @@ fn incremental_into_clickhouse_three_cycles_oracle() {
 
 #[test]
 #[ignore = "live: needs Postgres + DuckDb"]
+fn incremental_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn incremental_into_iceberg_three_cycles_mysql() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn incremental_into_iceberg_three_cycles_mssql() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn incremental_into_iceberg_three_cycles_oracle() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn chunked_into_duckdb_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Chunked,
@@ -1095,6 +1201,47 @@ fn chunked_into_clickhouse_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Chunked,
         ExportTarget::ClickHouse,
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Postgres + DuckDb"]
+fn chunked_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn chunked_into_iceberg_three_cycles_mysql() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn chunked_into_iceberg_three_cycles_mssql() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn chunked_into_iceberg_three_cycles_oracle() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
         SourceType::Oracle,
     )
 }
@@ -1264,6 +1411,47 @@ fn time_window_into_clickhouse_three_cycles_oracle() {
 }
 
 #[test]
+#[ignore = "live: needs Postgres + DuckDb"]
+fn time_window_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn time_window_into_iceberg_three_cycles_mysql() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn time_window_into_iceberg_three_cycles_mssql() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn time_window_into_iceberg_three_cycles_oracle() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Oracle,
+    )
+}
+
+#[test]
 #[ignore = "live: needs PostgresCdc + DuckDb"]
 fn cdc_into_duckdb_three_cycles_postgres() {
     cdc_cycles(ExportTarget::DuckDb, SourceType::Postgres)
@@ -1385,6 +1573,37 @@ fn cdc_into_clickhouse_three_cycles_oracle() {
 #[ignore = "live: needs MongoRs + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_mongo() {
     cdc_cycles(ExportTarget::ClickHouse, SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: needs PostgresCdc + DuckDb"]
+fn cdc_into_iceberg_three_cycles_postgres() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: needs MysqlCdc + DuckDb"]
+fn cdc_into_iceberg_three_cycles_mysql() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: needs MssqlCdc + DuckDb"]
+fn cdc_into_iceberg_three_cycles_mssql() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn cdc_into_iceberg_three_cycles_oracle() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: needs MongoRs + DuckDb"]
+fn cdc_into_iceberg_three_cycles_mongo() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Mongo)
 }
 
 // @generated end

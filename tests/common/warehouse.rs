@@ -26,6 +26,7 @@ pub enum WarehouseKind {
     ClickHouse,
     BigQuery,
     Snowflake,
+    Iceberg,
 }
 
 impl From<rivet_core::facade::types::target::ExportTarget> for WarehouseKind {
@@ -37,6 +38,7 @@ impl From<rivet_core::facade::types::target::ExportTarget> for WarehouseKind {
             ExportTarget::ClickHouse => WarehouseKind::ClickHouse,
             ExportTarget::BigQuery => WarehouseKind::BigQuery,
             ExportTarget::Snowflake => WarehouseKind::Snowflake,
+            ExportTarget::Iceberg => WarehouseKind::Iceberg,
         }
     }
 }
@@ -89,9 +91,10 @@ impl WarehouseKind {
     pub fn needs_source<N: Needs>(self, engine: SourceType) -> N::Held {
         match self {
             WarehouseKind::ClickHouse => needs_source::<(N, OnClickHouse)>(engine).0,
-            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
-                needs_source::<N>(engine)
-            }
+            WarehouseKind::DuckDb
+            | WarehouseKind::BigQuery
+            | WarehouseKind::Snowflake
+            | WarehouseKind::Iceberg => needs_source::<N>(engine),
         }
     }
 
@@ -99,9 +102,10 @@ impl WarehouseKind {
     pub fn needs_stream<N: Needs>(self, engine: SourceType) -> N::Held {
         match self {
             WarehouseKind::ClickHouse => needs_stream::<(N, OnClickHouse)>(engine).0,
-            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
-                needs_stream::<N>(engine)
-            }
+            WarehouseKind::DuckDb
+            | WarehouseKind::BigQuery
+            | WarehouseKind::Snowflake
+            | WarehouseKind::Iceberg => needs_stream::<N>(engine),
         }
     }
 }
@@ -117,7 +121,7 @@ impl Warehouse {
             guards: Vec::new(),
         };
         match kind {
-            WarehouseKind::DuckDb => {}
+            WarehouseKind::DuckDb | WarehouseKind::Iceberg => {}
             WarehouseKind::ClickHouse => {
                 ensure_gcs_bucket(CH_BUCKET);
                 let db = unique_name(label);
@@ -157,6 +161,11 @@ impl Warehouse {
         verify::declared_pairs(dir, key, value, latest)
     }
 
+    /// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.
+    pub fn table_types(dir: &std::path::Path) -> (std::collections::HashMap<String, String>, u64) {
+        verify::table_types(dir)
+    }
+
     /// Whether this warehouse has a load leg at all (the local destination is what the run wrote).
     pub fn loads(&self) -> bool {
         self.kind != WarehouseKind::DuckDb
@@ -180,6 +189,9 @@ impl Warehouse {
     fn shape_layout(&self, rig: Rig, pk: &str, layout: &str) -> Rig {
         match self.kind {
             WarehouseKind::DuckDb => rig,
+            WarehouseKind::Iceberg => {
+                rig.top_line(&format!("load: {{ target: iceberg, pk: [{pk}] }}"))
+            }
             WarehouseKind::ClickHouse => rig
                 .dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT)
                 .top_line(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk)),
@@ -205,6 +217,7 @@ impl Warehouse {
     pub fn restage(&self, rig: &mut Rig) {
         let (bucket, prefix) = match self.kind {
             WarehouseKind::DuckDb => panic!("the local destination has no load"),
+            WarehouseKind::Iceberg => panic!("a table lives where its parts are staged"),
             WarehouseKind::ClickHouse => {
                 return rig
                     .rebuilt(|r| r.dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT));
@@ -231,7 +244,9 @@ impl Warehouse {
     pub fn empty_log(&self, table: &str) {
         let changes = format!("{table}__changes");
         match self.kind {
-            WarehouseKind::DuckDb => panic!("the local destination has no change log"),
+            WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+                panic!("{:?} has no change log", self.kind)
+            }
             WarehouseKind::ClickHouse => {
                 clickhouse_run_sql_json(&format!("TRUNCATE TABLE {}.{changes}", self.database()));
             }
@@ -308,7 +323,7 @@ impl Warehouse {
                 let guard = self.sf.as_ref().expect("Snowflake").cleanup(&[table]);
                 self.guards.push(Box::new(guard));
             }
-            WarehouseKind::DuckDb | WarehouseKind::ClickHouse => {}
+            WarehouseKind::DuckDb | WarehouseKind::ClickHouse | WarehouseKind::Iceberg => {}
         }
     }
 
@@ -316,9 +331,10 @@ impl Warehouse {
     pub fn load_envs(&self) -> Vec<(&'static str, &'static str)> {
         match self.kind {
             WarehouseKind::ClickHouse => vec![(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
-            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
-                Vec::new()
-            }
+            WarehouseKind::DuckDb
+            | WarehouseKind::BigQuery
+            | WarehouseKind::Snowflake
+            | WarehouseKind::Iceberg => Vec::new(),
         }
     }
 
@@ -351,9 +367,17 @@ impl Warehouse {
     pub fn fingerprint(&self, rig: &Rig, table: &str) -> String {
         let changes = format!("{table}__changes");
         match self.kind {
-            WarehouseKind::DuckDb => {
-                let mut parts: Vec<String> = files_with_extension(&rig.out_dir(), "parquet")
+            WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+                let extension = match self.kind == WarehouseKind::Iceberg {
+                    true => "json",
+                    false => "parquet",
+                };
+                let mut parts: Vec<String> = files_with_extension(&rig.out_dir(), extension)
                     .iter()
+                    .filter(|p| {
+                        extension == "parquet"
+                            || p.parent().is_some_and(|d| d.ends_with("metadata"))
+                    })
                     .map(|p| {
                         let len = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                         format!(
@@ -426,6 +450,7 @@ impl Warehouse {
     ) -> Vec<(i64, i64)> {
         match self.kind {
             WarehouseKind::DuckDb => verify::declared_pairs(&rig.out_dir(), key, value, whole),
+            WarehouseKind::Iceberg => verify::table_pairs(&rig.out_dir(), key, value),
             WarehouseKind::ClickHouse | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
                 self.loaded_pairs(table, key, value, live)
             }
@@ -436,7 +461,9 @@ impl Warehouse {
     pub fn loaded_pairs(&self, table: &str, key: &str, value: &str, live: bool) -> Vec<(i64, i64)> {
         let filter = if live { " WHERE NOT __is_deleted" } else { "" };
         let mut rows: Vec<(i64, i64)> = match self.kind {
-            WarehouseKind::DuckDb => panic!("the local destination has no load"),
+            WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+                panic!("{:?} is read where the rig landed it", self.kind)
+            }
             WarehouseKind::ClickHouse => clickhouse_run_sql_json(&format!(
                 "SELECT {key} AS k, {value} AS v FROM {}.{table}{filter}",
                 self.ch.as_ref().expect("ClickHouse").0
@@ -480,7 +507,9 @@ impl Warehouse {
             | serde_json::Value::Object(_)) => panic!("not text: {other}"),
         };
         let mut rows: Vec<(i64, Option<String>)> = match self.kind {
-            WarehouseKind::DuckDb => panic!("the local destination has no second client"),
+            WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+                panic!("{:?} is read where the rig landed it", self.kind)
+            }
             WarehouseKind::ClickHouse => clickhouse_run_sql_json(&format!(
                 "SELECT {key} AS k, {value} AS v FROM {}.{table}",
                 self.ch.as_ref().expect("ClickHouse").0
@@ -526,6 +555,7 @@ impl Warehouse {
                     i64::try_from(distinct.len()).unwrap(),
                 );
             }
+            WarehouseKind::Iceberg => false,
             WarehouseKind::ClickHouse => {
                 let db = &self.ch.as_ref().expect("ClickHouse").0;
                 let found = clickhouse_run_sql_json(&format!(
