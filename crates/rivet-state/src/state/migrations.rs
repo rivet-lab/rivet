@@ -2233,8 +2233,11 @@ mod tests {
                 vec!["r1:p1".into()]
             };
             assert_eq!(rows, want, "{schema}");
+            let copy = pg_backup_schema(&mut client, 36).unwrap();
             client
-                .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"))
+                .batch_execute(&format!(
+                    "DROP SCHEMA {schema} CASCADE; DROP SCHEMA IF EXISTS {copy} CASCADE;"
+                ))
                 .unwrap();
         }
     }
@@ -2343,8 +2346,11 @@ mod tests {
             .map(|r| r.get::<_, String>(0))
             .collect();
         assert_eq!(rows, vec!["r0:none".to_string(), "r1:1".to_string()]);
+        let copy = pg_backup_schema(&mut client, 39).unwrap();
         client
-            .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"))
+            .batch_execute(&format!(
+                "DROP SCHEMA {schema} CASCADE; DROP SCHEMA {copy} CASCADE;"
+            ))
             .unwrap();
     }
 
