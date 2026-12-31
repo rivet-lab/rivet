@@ -1215,8 +1215,8 @@ fn unused_cursors(config: &Config) -> Vec<String> {
             let column = e.cursor_column.as_deref()?;
             Some(format!(
                 "export '{}': `cursor_column: {column}` is not used, because only \
-                 `mode: incremental` reads from a cursor, so no run continues from the last \
-                 value. Set `mode: incremental` to export only new rows, or remove `cursor_column`.",
+                 `mode: incremental` reads from a cursor. Set `mode: incremental` to export \
+                 only the rows after the last value, or remove `cursor_column`.",
                 e.name
             ))
         })
