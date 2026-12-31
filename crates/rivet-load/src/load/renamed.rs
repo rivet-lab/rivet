@@ -55,7 +55,7 @@ pub struct PartGroup {
 }
 
 /// `runs` in the order they ended.
-fn oldest_first(runs: &[(String, RunManifest)]) -> Result<Vec<&(String, RunManifest)>> {
+pub(crate) fn oldest_first(runs: &[(String, RunManifest)]) -> Result<Vec<&(String, RunManifest)>> {
     let mut dated = runs
         .iter()
         .map(|run| {
@@ -133,6 +133,11 @@ impl Renames {
     pub fn name_now(&self, manifest: &str, column: &str) -> String {
         let since = self.ended.get(manifest).and_then(|&k| self.steps.get(k..));
         name_after(since.unwrap_or_default(), column)
+    }
+
+    /// The name now of a column the loaded tables hold as `column`.
+    pub(crate) fn name_of_loaded(&self, column: &str) -> String {
+        name_after(&self.steps, column)
     }
 
     /// `uris` grouped by the names their files hold, oldest first, each group with `specs` read under them.

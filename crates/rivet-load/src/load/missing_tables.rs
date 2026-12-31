@@ -52,7 +52,7 @@ pub(crate) fn rows_are_gone(base_and_buffer: bool, held: Held, earlier: &[Delive
 }
 
 /// How an export loaded in `mode` delivers its whole table again.
-fn remedy(mode: LoadMode, export: &str) -> String {
+pub(crate) fn remedy(mode: LoadMode, export: &str) -> String {
     match mode {
         LoadMode::Full | LoadMode::Incremental => format!(
             "run `rivet state reset -c <config> --export {export}`, then `rivet run`, then \

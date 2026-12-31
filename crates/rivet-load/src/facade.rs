@@ -54,6 +54,9 @@ pub mod load {
             whole_pass_into_buffer_note, whole_table_run_joins_the_log, whole_table_run_note,
         };
     }
+    pub mod key_change {
+        pub use crate::load::key_change::refuse_merge_by_another_key;
+    }
     pub mod missing_tables {
         pub use crate::load::missing_tables::refuse_missing_table;
     }

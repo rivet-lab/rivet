@@ -1471,6 +1471,47 @@ impl CdcScenario {
         }
     }
 
+    /// Make `columns` the table's PRIMARY KEY; false where the server refuses it: SQL Server for a captured table, MongoDB for `_id`.
+    pub fn rekey(&mut self, columns: &str) -> bool {
+        let t = self.qualified();
+        match &mut self.exec {
+            ScnExec::MySql(_) => self.sql(&format!(
+                "ALTER TABLE {t} DROP PRIMARY KEY, ADD PRIMARY KEY ({columns})"
+            )),
+            ScnExec::Pg(_) => self.sql(&format!(
+                "ALTER TABLE {t} DROP CONSTRAINT {t}_pkey, ADD PRIMARY KEY ({columns})"
+            )),
+            ScnExec::Mssql { .. } => {
+                let held = format!(
+                    "FROM sys.key_constraints WHERE type = 'PK' AND parent_object_id = OBJECT_ID('{t}')"
+                );
+                mssql::mssql_cdc_try_exec(&format!(
+                    "DECLARE @q nvarchar(400); SELECT @q = 'ALTER TABLE {t} DROP CONSTRAINT ' + name {held}; EXEC (@q)"
+                ));
+                assert_eq!(
+                    mssql::mssql_cdc_query_i64(&format!("SELECT COUNT(*) {held}")),
+                    1
+                );
+                return false;
+            }
+            ScnExec::Mongo(m) => {
+                use mongodb::bson::doc;
+                let moved = doc! { "q": { "_id": 1_i64 }, "u": { "$set": { "_id": -1_i64 } } };
+                let said = m
+                    .run_command_on(m.name(), doc! { "update": &t, "updates": [moved] })
+                    .expect("the server answers");
+                assert!(said.contains_key("writeErrors"), "{said}");
+                return false;
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                self.sql(&format!("ALTER TABLE {t} DROP PRIMARY KEY"));
+                self.sql(&format!("ALTER TABLE {t} ADD PRIMARY KEY ({columns})"));
+            }
+        }
+        true
+    }
+
     /// Empty the captured relation the way the engine's log records as a truncate (MongoDB: drop the collection).
     pub fn truncate(&mut self) {
         self.churn(

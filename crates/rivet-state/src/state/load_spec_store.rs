@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::types::{RivetType, TypeFidelity, TypeMapping, rivet_type_to_arrow};
 
-use crate::state::StateStore;
+use crate::state::{StateStore, TargetTable};
 
 /// One column of a recorded load spec: the type the extractor resolved and wrote.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,7 +178,7 @@ impl LoadSpecs<'_> {
     }
 
     /// The spec `run_id` recorded for one unit — `None` for a run that predates the per-run table or recorded nothing.
-    fn load_spec_of_run(
+    pub fn load_spec_of_run(
         &self,
         export_name: &str,
         unit: Option<&str>,
@@ -215,6 +215,36 @@ impl LoadSpecs<'_> {
             origin: "run".to_string(),
             captured_at,
         }))
+    }
+
+    /// The key recorded by the run last loaded into `target`, of the runs of this unit that recorded one.
+    pub fn last_loaded_key(
+        &self,
+        export_name: &str,
+        unit: Option<&str>,
+        target: &TargetTable,
+    ) -> Result<Option<Vec<String>>> {
+        let key = self.store.db.query_opt(
+            "SELECT v.primary_key_json FROM loaded_source_run l
+             JOIN export_load_spec_run r ON r.run_id = l.source_run_id
+             JOIN load_spec_version v ON v.spec_id = r.spec_id
+             WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
+               AND r.export_name = ?3 AND r.unit = ?4 AND v.primary_key_json IS NOT NULL
+             ORDER BY l.loaded_at DESC, r.captured_at DESC LIMIT 1",
+            &[
+                target.table.as_str().into(),
+                target.server.as_str().into(),
+                export_name.into(),
+                unit.unwrap_or("").into(),
+            ],
+            |r| r.text(0),
+        )?;
+        key.map(|json| {
+            serde_json::from_str(&json)
+                .or_code(&codes::STATE_RECORD_UNREADABLE)
+                .with_context(|| format!("export '{export_name}': unreadable loaded primary key"))
+        })
+        .transpose()
     }
 
     /// [`Self::load_spec_of_run`], with the ONE key that may legitimately come from outside the run.
@@ -505,6 +535,70 @@ mod tests {
         assert_eq!(spec.primary_key, Some(pk));
         assert_eq!(spec.run_id.as_deref(), Some("run_1"));
         assert_eq!(spec.origin, "run");
+    }
+
+    /// The last loaded key is of the newest load of this table, unit and server, and of its newest run.
+    #[test]
+    fn the_last_loaded_key_is_of_the_newest_loaded_run_that_recorded_one() {
+        let s = StateStore::open_in_memory().unwrap();
+        let cols = vec![col("id", RivetType::Int64)];
+        let spec = |export: &str, unit: Option<&str>, run: &str, key: Option<&str>, at: &str| {
+            let key = key.map(|k| vec![k.to_string()]);
+            s.load_specs()
+                .record_load_spec(export, unit, "", &cols, key.as_deref(), run)
+                .unwrap();
+            s.db.execute(
+                "UPDATE export_load_spec_run SET captured_at = ?1 WHERE run_id = ?2",
+                &[at.into(), run.into()],
+            )
+            .unwrap();
+        };
+        let loaded = |table: &str, server: &str, run: &str, at: &str| {
+            s.db.execute(
+                "INSERT INTO loaded_source_run (target_table, target_server, source_run_id, load_id, loaded_at)
+                 VALUES (?1, ?2, ?3, 'L', ?4)",
+                &[table.into(), server.into(), run.into(), at.into()],
+            )
+            .unwrap();
+        };
+        let last = |unit| {
+            let target = crate::state::TargetTable {
+                table: "db.t".into(),
+                server: "one".into(),
+            };
+            let key = s.load_specs().last_loaded_key("t", unit, &target).unwrap();
+            key.map(|k| k.join(","))
+        };
+        spec("t", None, "waiting", Some("z"), "9");
+        assert_eq!(last(None), None, "nothing loaded");
+        spec("t", None, "old", Some("a"), "1");
+        loaded("db.t", "", "old", "5");
+        assert_eq!(
+            last(None).as_deref(),
+            Some("a"),
+            "loaded before servers were told apart"
+        );
+        spec("t", None, "mid", Some("b"), "3");
+        spec("t", None, "new", Some("c"), "4");
+        loaded("db.t", "one", "new", "6");
+        loaded("db.t", "one", "mid", "6");
+        assert_eq!(
+            last(None).as_deref(),
+            Some("c"),
+            "the newest run of the newest load"
+        );
+        spec("t", None, "keyless", None, "5");
+        loaded("db.t", "one", "keyless", "7");
+        spec("other", None, "o", Some("x"), "6");
+        loaded("db.t", "one", "o", "8");
+        spec("t", None, "elsewhere", Some("y"), "7");
+        loaded("db.t", "two", "elsewhere", "9");
+        loaded("db.u", "one", "elsewhere", "9");
+        assert_eq!(last(None).as_deref(), Some("c"));
+        assert_eq!(last(Some("public.t")), None, "another unit");
+        spec("t", Some("public.t"), "u", Some("d"), "1");
+        loaded("db.t", "one", "u", "1");
+        assert_eq!(last(Some("public.t")).as_deref(), Some("d"));
     }
 
     /// Two runs of one export name — in practice two CONFIGS sharing a state DB, each with an export called `users` over a different source.
