@@ -437,10 +437,11 @@ impl EngineInterface for ReadsNothing {
         )))
     }
 
-    fn ensure_cdc_anchor(&self, _anchor: &CdcAnchor<'_>) -> Result<()> {
-        Err(anyhow::Error::uncoded(std::io::Error::other(
-            "the test engine reads nothing",
-        )))
+    fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
+        Err(anyhow::Error::uncoded(std::io::Error::other(format!(
+            "the test engine reads nothing, anew: {}",
+            anchor.anew
+        ))))
     }
 
     fn refuse_a_lost_cdc_position(&self, _at: &CdcAnchor<'_>) -> Result<()> {

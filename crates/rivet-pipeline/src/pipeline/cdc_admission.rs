@@ -496,7 +496,7 @@ mod tests {
     use crate::source::engine_interface::SlotPosition;
     use crate::state::StateStore;
 
-    /// Whether a PostgreSQL stream with the lines `cdc` starts over, its last run leaving `prior` behind and the file `left` at the destination.
+    /// Whether a PostgreSQL stream with the lines `cdc` starts over and tells its engine so, its last run leaving `prior` behind and the file `left` at the destination.
     fn starts_over(cdc: &str, prior: PriorRun, left: Option<&str>) -> bool {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
@@ -523,7 +523,14 @@ mod tests {
             opens_at_once: false,
         };
         let state = StateStore::open_in_memory().unwrap();
-        admitted.starts_over(&state).unwrap()
+        let anew = admitted.starts_over(&state).unwrap();
+        let told = admitted.begin(&state).err().map(|e| format!("{e:#}"));
+        assert_eq!(told.is_some(), !cdc.is_empty(), "{told:?}");
+        assert!(
+            told.is_none_or(|told| told.ends_with(&format!("anew: {anew}"))),
+            "{anew}"
+        );
+        anew
     }
 
     /// A stream starts over only when it takes every baseline and nothing of an earlier run is left: no checkpoint, no baseline, no file.

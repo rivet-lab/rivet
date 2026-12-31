@@ -20,7 +20,7 @@ use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
-use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
+use crate::source::engine_interface::KeptSlotPosition;
 use crate::source::postgres::cdc::checkpoint::{
     Confirmed, confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
     settle_the_position,
@@ -910,18 +910,6 @@ impl PgChangeStream {
     }
 }
 
-/// Move the slot of `stream` past every change committed so far, once a new snapshot sees them all.
-pub(crate) fn skip_to_now(
-    stream: &mut PgChangeStream,
-    position: Option<&dyn SlotPosition>,
-) -> Result<()> {
-    let now = window::visible_log_end(&mut stream.client)?;
-    if let Some(position) = position {
-        position.record(&now)?;
-    }
-    stream.advance_slot(&now)
-}
-
 /// Why this server cannot host the drain: `wal_level` below `logical`, or a bounded drain on a standby.
 pub(crate) fn server_refusal(wal_level: &str, bounded: bool, in_recovery: bool) -> Option<String> {
     if wal_level != "logical" {
@@ -1596,9 +1584,9 @@ mod tests {
     #[test]
     fn a_slot_is_recorded_before_it_is_advanced() {
         use crate::connect::postgres::wire_recorder::recording_server;
-        use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
+        use crate::source::engine_interface::KeptSlotPosition;
         struct Last(std::cell::RefCell<Option<String>>);
-        impl SlotPosition for Last {
+        impl crate::source::engine_interface::SlotPosition for Last {
             fn confirmed(&self) -> crate::error::Result<Option<String>> {
                 Ok(self.0.borrow().clone())
             }

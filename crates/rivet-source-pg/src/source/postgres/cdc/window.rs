@@ -161,7 +161,7 @@ fn log_end(client: &mut Client) -> Result<Option<u64>> {
 const OLDER_TX_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The end of the log now, returned once every transaction open at that moment has ended, as the creation of a slot waits.
-pub(super) fn visible_log_end(client: &mut Client) -> Result<String> {
+fn visible_log_end(client: &mut Client) -> Result<String> {
     let end: String = client
         .query_typed_one(
             "SELECT (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() \
@@ -193,6 +193,18 @@ pub(super) fn visible_log_end(client: &mut Client) -> Result<String> {
         }
         std::thread::sleep(OLDER_TX_WAIT);
     }
+}
+
+/// Move the slot of `stream` past every change committed so far, once a new snapshot sees them all.
+pub(in crate::source::postgres) fn skip_to_now(
+    stream: &mut super::PgChangeStream,
+    position: Option<&dyn crate::source::engine_interface::SlotPosition>,
+) -> Result<()> {
+    let now = visible_log_end(&mut stream.client)?;
+    if let Some(position) = position {
+        position.record(&now)?;
+    }
+    stream.advance_slot(&now)
 }
 
 /// Where a stream opened now stops: a bounded one at the log's end and its marker, another nowhere.

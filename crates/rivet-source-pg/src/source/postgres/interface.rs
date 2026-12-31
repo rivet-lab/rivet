@@ -119,7 +119,7 @@ impl EngineInterface for PostgresEngine {
             false,
             anchor.anew
         ) {
-            cdc::skip_to_now(&mut stream, anchor.position)?;
+            cdc::window::skip_to_now(&mut stream, anchor.position)?;
         }
         Ok(())
     }
