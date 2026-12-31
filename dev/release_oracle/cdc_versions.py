@@ -3,7 +3,7 @@
 The stand's CDC server is one pinned release, so a change of behaviour in a newer minor release is not seen there. This
 stage resolves each version tag once, starts the stand's own CDC service on that digest, and runs the hosted live cells
 that declare the service, then the engine's change-stream grid of `no silent null cdc`: it alters columns of every type
-beside columns nobody altered, which no live cell did when 17.12 began to stop such a stream. The cells come from their own
+beside columns nobody altered, which no live cell did when PostgreSQL 17.12 began to stop such a stream. The cells come from their own
 declarations (`stand_needs`), never from a list of names. An image that cannot be pulled or a server that does not start is
 a FAIL row.
 
@@ -18,7 +18,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..pytools import registry
@@ -45,22 +45,24 @@ class NotStarted(Exception):
 
 @dataclass(frozen=True)
 class Server:
-    """One engine's CDC service of the stand, the variable that picks its image and the version tags to run it on."""
+    """One engine's CDC service of the stand, the variable that picks its image, the image variable or the query that names the exact release, and the version tags to run it on."""
 
     engine: str
     service: str
     repo: str
     variable: str
     release_env: str
+    release_sql: str
     tags: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class Release:
-    """What a version tag named when the stage asked: the exact release and the digest every cell of it runs on."""
+    """What a version tag named when the stage asked: the exact release, or the tag itself when only the server can say it, the digest every cell runs on and the release the server answered."""
 
     version: str
     digest: str
+    answered: str = ""
 
     @property
     def pin(self) -> str:
@@ -77,7 +79,10 @@ def servers(doc: dict, images: Mapping[str, str]) -> list[Server]:
             raise ValueError(f"cdc_versions {engine}: the image of `{row['service']}` is {images[row['service']]!r}, which no variable picks")
         if not row["tags"]:
             raise ValueError(f"cdc_versions {engine}: no version tag")
-        out.append(Server(engine, row["service"], picked[1], picked[2], row["release_env"], tuple(row["tags"])))
+        by_env, by_sql = row.get("release_env", ""), row.get("release_sql", "")
+        if bool(by_env) == bool(by_sql):
+            raise ValueError(f"cdc_versions {engine}: exactly one of release_env and release_sql names the release")
+        out.append(Server(engine, row["service"], picked[1], picked[2], by_env, by_sql, tuple(row["tags"])))
     if not out:
         raise ValueError("cdc_versions names no engine")
     return out
@@ -100,8 +105,10 @@ def resolve(server: Server, tag: str, ask: Docker = docker) -> Release:
         raise NotStarted(f"docker image inspect {image} exited {seen.returncode}: {seen.stderr.strip()[-300:]}")
     row = json.loads(seen.stdout)
     env = dict(e.split("=", 1) for e in row["env"])
-    version = re.match(r"\d+(?:\.\d+){1,2}", env.get(server.release_env, ""))
     digests = [d.split("@", 1)[1] for d in row["digests"] or [] if d.startswith(f"{server.repo}@")]
+    if server.release_sql and digests:
+        return Release(tag, digests[0])
+    version = re.match(r"\d+(?:\.\d+){1,2}", env.get(server.release_env, ""))
     if version is None or not digests:
         raise NotStarted(f"{image} names no release: {server.release_env}={env.get(server.release_env)!r}, digests {row['digests']}")
     if not f"{version[0]}.".startswith(f"{tag}."):
@@ -118,6 +125,22 @@ def start(server: Server, pin: str | None) -> None:
         raise NotStarted(f"{server.service} on {pin or 'the stand image'} did not turn healthy: {up.stderr.strip()[-300:]}")
 
 
+def answered(server: Server, release: Release, ask: Callable[[str, str, str], Proc] = nsn.sql) -> Release:
+    """The release with what its running server says it is, for an image that does not name its version."""
+    if not server.release_sql:
+        return release
+    p = ask(server.engine, grid.CDC_STAND[server.engine], server.release_sql)
+    version = re.search(r"\d+(?:\.\d+){2,}", p.out)
+    if not p.ok or version is None:
+        raise NotStarted(f"{server.service} on {release.pin} does not say its release: {p.out.strip()[-300:]}")
+    return replace(release, answered=version[0])
+
+
+def declared_cells(server: Server, listing: stand_needs.Listing) -> Mapping[str, Collection[str]]:
+    """What each cell declares of the server: every need of a stream server, only the cells that queue for a server batch cells read too."""
+    return listing.needs if registry.stand_entries()[server.service]["stream_source"] else listing.queues
+
+
 def cells_of(server: Server, needs: Mapping[str, Collection[str]], table: Sequence[tuple[str, str, str]]) -> list[str]:
     """The hosted live cells that declare the server's service."""
     hosted = {(module, name) for module, name, place in table if place == HOSTED}
@@ -130,7 +153,7 @@ def verify_cdc_versions(led: Ledger, server: Server, tag: str) -> None:
     led.phase(f"CDC on the newest release of {server.engine} {tag}")
     env, again = live_modules.live_modules_env(os.environ.get("RIVET_CDC_STATE_URL") or os.environ.get("RIVET_GATE_STATE_URL") or "")
     listing = stand_needs.list_cells(stand_needs.gate_nextest, env, again[1] if again else None)
-    cells = cells_of(server, listing.needs, live_modules.live_test_table())
+    cells = cells_of(server, declared_cells(server, listing), live_modules.live_test_table())
     if listing.problems or not cells:
         led.failed(server.engine, tag, SCENARIO, "-", f"cdc versions[{server.engine} {tag}]: no cell to run: "
                    f"{next(iter(listing.problems), f'no hosted live cell declares {server.service}')}", "no cell")
@@ -138,7 +161,7 @@ def verify_cdc_versions(led: Ledger, server: Server, tag: str) -> None:
     try:
         release = resolve(server, tag)
         start(server, release.pin)
-        grade(led, server, release, cells, env, again)
+        grade(led, server, answered(server, release), cells, env, again)
     except NotStarted as e:
         led.failed(server.engine, tag, SCENARIO, "-", f"cdc versions[{server.engine} {tag}]: {e}", "version not started")
     finally:
@@ -148,17 +171,18 @@ def verify_cdc_versions(led: Ledger, server: Server, tag: str) -> None:
 def grade(led: Ledger, server: Server, release: Release, cells: Sequence[str], env: dict[str, str], again: tuple[str, dict[str, str]] | None) -> None:
     """Run `cells` on the started release, those that need the stand to themselves one at a time, then the engine's change-stream grid."""
     stand_images.record_to_target()
-    print(f"  cdc versions: {server.engine} runs {server.repo}:{release.pin}", flush=True)
+    version = release.answered or release.version
+    print(f"  cdc versions: {server.engine} {version} runs {server.repo}:{release.pin}", flush=True)
     env = {**env, server.variable: release.pin}
     alone = set(live_modules.exclusive_tests())
     single = [c for c in cells if c.rsplit("::", 1)[-1] in alone]
     for names, extra, threads in (([c for c in cells if c not in single], {}, None), (single, live_modules.EXCLUSIVE_ENV, 1)):
         if names:
-            _run_live_modules(led, f"{SCENARIO}_{server.engine}_{release.version}{'_alone' if threads else ''}", f"cdc versions[{server.engine} {release.version}]",
+            _run_live_modules(led, f"{SCENARIO}_{server.engine}_{version}{'_alone' if threads else ''}", f"cdc versions[{server.engine} {version}]",
                               f"{len(names)} CDC cell(s) on {server.repo}:{release.pin}", [], env={**env, **extra}, threads=threads, again=again,
                               keep=True, register=False, expr=" | ".join(f"test(={c})" for c in names))
-    with led.split(f"grid {server.engine} {release.version}"), tempfile.TemporaryDirectory(prefix=SCENARIO) as work:
-        nsn.record(led, server.engine, grid.run_engine(server.engine, Path(work), led.phase), f"on {release.version}", scenario=grid.SCENARIO,
+    with led.split(f"grid {server.engine} {version}"), tempfile.TemporaryDirectory(prefix=SCENARIO) as work:
+        nsn.record(led, server.engine, grid.run_engine(server.engine, Path(work), led.phase), f"on {version}", scenario=grid.SCENARIO,
                    cause=SkipCause.ENV, target=server.service)
 
 
@@ -171,9 +195,10 @@ def self_test() -> None:
     assert all(stand_needs.entries_at(grid.CDC_STAND[s.engine]) == (s.service,) for s in real.values()), "the grid drives another server than the one restarted"
     doc = {"cdc_versions": {"pg": {"service": "s", "release_env": "V", "tags": ["17"]}}}
     server = servers(doc, {"s": "pg:${T:-1.2@sha256:aa}"})[0]
-    assert server == Server("pg", "s", "pg", "T", "V", ("17",)), server
+    assert server == Server("pg", "s", "pg", "T", "V", "", ("17",)), server
     for bad, images in ((doc, {"s": "pg:1.2@sha256:aa"}), ({"cdc_versions": {}}, {}),
-                        ({"cdc_versions": {"pg": {**doc["cdc_versions"]["pg"], "tags": []}}}, {"s": "pg:${T:-1}"})):
+                        ({"cdc_versions": {"pg": {**doc["cdc_versions"]["pg"], "tags": []}}}, {"s": "pg:${T:-1}"}),
+                        ({"cdc_versions": {"pg": {**doc["cdc_versions"]["pg"], "release_sql": "q"}}}, {"s": "pg:${T:-1}"})):
         try:
             servers(bad, images)
         except ValueError:
@@ -193,6 +218,19 @@ def self_test() -> None:
         except NotStarted:
             continue
         raise AssertionError(f"{what}: resolved")
+    asked = replace(server, engine="mssql", release_env="", release_sql="q")
+    tagged = resolve(asked, "2022-latest", scripted([], ["pg@sha256:ff"]))
+    assert tagged.pin == "2022-latest@sha256:ff", tagged
+    said = answered(asked, tagged, lambda *_: Proc([], 0, "Server 2022 (CU28) - 16.0.4335.5 (X64)", ""))
+    assert said.answered == "16.0.4335.5" and said.pin == tagged.pin, said
+    try:
+        answered(asked, tagged, lambda *_: Proc([], 1, "", "login failed"))
+    except NotStarted:
+        pass
+    else:
+        raise AssertionError("a server that does not say its release was graded")
+    listing = stand_needs.Listing(needs={"m::a": ("oracle",), "m::b": ("oracle",)}, queues={"m::a": ("oracle",)})
+    assert declared_cells(real["oracle"], listing) == listing.queues and declared_cells(real["postgres"], listing) == listing.needs, "a batch cell of a shared server is run, or a stream cell is dropped"
     table = [("m", "a", HOSTED), ("m", "b", "devbox"), ("m", "c", HOSTED), ("n", "a", "replicas")]
     needs = {"m::a": ("s", "x"), "m::b": ("s",), "m::c": ("x",), "n::a": ("s",)}
     assert cells_of(server, needs, table) == ["m::a"], cells_of(server, needs, table)

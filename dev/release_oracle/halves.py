@@ -48,6 +48,12 @@ STAGE_HALF: dict[str, str] = {
     "cdc versions postgres 16": HOSTED,
     "cdc versions postgres 17": HOSTED,
     "cdc versions postgres 18": HOSTED,
+    "cdc versions mysql 8.4": HOSTED,
+    "cdc versions mssql 2022-latest": HOSTED,
+    "cdc versions oracle 23-slim-faststart": HOSTED,
+    "cdc versions mongo 7.0": HOSTED,
+    "cdc versions mongo 8.0": HOSTED,
+    "cdc versions mongo 8.3": HOSTED,
     "cdc differential": HOSTED,
     "live-only coverage": HOSTED,
     "upgrade continuity": HOSTED,
@@ -96,9 +102,11 @@ OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "upgrades": ("lean", ("upgrade continuity", "upgrade from a field state")),
     "walk": ("lean", ("operator walk", "no_secret_in_output")),
     "memory": ("lean", ("flat rss", "memory within budget", "fix cells", "perf reference")),
-    "versions 14 15": ("lean", ("cdc versions postgres 14", "cdc versions postgres 15")),
-    "versions 16 17": ("lean", ("cdc versions postgres 16", "cdc versions postgres 17")),
-    "versions 18": ("lean", ("cdc versions postgres 18",)),
+    "versions pg 14 15": ("lean", ("cdc versions postgres 14", "cdc versions postgres 15")),
+    "versions pg 16 17": ("lean", ("cdc versions postgres 16", "cdc versions postgres 17")),
+    "versions pg 18, mysql": ("lean", ("cdc versions postgres 18", "cdc versions mysql 8.4")),
+    "versions mssql, oracle": ("lean", ("cdc versions mssql 2022-latest", "cdc versions oracle 23-slim-faststart")),
+    "versions mongo": ("lean", ("cdc versions mongo 7.0", "cdc versions mongo 8.0", "cdc versions mongo 8.3")),
 }
 
 #: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server, the modern PostgreSQL).
