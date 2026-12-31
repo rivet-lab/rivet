@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::config::dial::postgres::Pg as _;
 use crate::error::{Result, codes};
+use crate::state::pg_session::PgSession;
 
 use crate::state::{StateRef, StateStore};
 
@@ -170,21 +172,26 @@ impl Shared {
     }
 
     /// Renew every kept row in one statement.
-    fn renew(&self, client: &mut postgres::Client) -> std::result::Result<(), postgres::Error> {
+    fn renew(&self, session: &PgSession) -> Result<()> {
         let asked = self.asked();
         if asked.is_empty() {
             return Ok(());
         }
-        let keys: Vec<&str> = asked.iter().map(|(_, k, _)| k.as_str()).collect();
-        let holders: Vec<&str> = asked.iter().map(|(_, _, h)| h.as_str()).collect();
+        let keys: Vec<String> = asked.iter().map(|(_, k, _)| k.clone()).collect();
+        let holders: Vec<String> = asked.iter().map(|(_, _, h)| h.clone()).collect();
+        let ttl = format!("{} seconds", self.ttl);
         let sent = Instant::now();
-        let rows = client.query(
-            "UPDATE state_lease AS l SET expires_at = now() + CAST($3::text AS INTERVAL) \
+        let rows = session
+            .ask(true, move |client| {
+                client.query(
+                    "UPDATE state_lease AS l SET expires_at = now() + CAST($3::text AS INTERVAL) \
              FROM unnest($1::text[], $2::text[]) AS mine(lease_key, holder) \
              WHERE l.lease_key = mine.lease_key AND l.holder = mine.holder \
              RETURNING l.lease_key, l.holder",
-            &[&keys, &holders, &format!("{} seconds", self.ttl)],
-        )?;
+                    &[&keys, &holders, &ttl],
+                )
+            })?
+            .pg_as(&codes::STATE_BACKEND_FAILED)?;
         let ours = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
         self.settle(&asked, &ours, sent);
         Ok(())
@@ -200,23 +207,19 @@ impl Drop for Dead<'_> {
     }
 }
 
-/// The keeper's thread: renew every third of the TTL until the keeper is dropped or its connection is gone.
-fn keep_alive(mut client: postgres::Client, shared: &Shared, stopped: &mpsc::Receiver<()>) {
+/// The keeper's thread: renew every third of the TTL until the keeper is dropped; a failed renewal is tried again each second, and a lease not renewed within the TTL is not held.
+fn keep_alive(session: &PgSession, shared: &Shared, stopped: &mpsc::Receiver<()>) {
     let _dead = Dead(&shared.alive);
     let every = Duration::from_secs(shared.ttl.div_ceil(3));
-    while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every) {
-        match shared.renew(&mut client) {
-            Ok(()) => {}
-            Err(e) if client.is_closed() => {
-                log::error!(target: "rivet::state::load_lease",
-                    "state lease keeper: its connection is gone ({e:#}); every lease it kept is lost"
-                );
-                return;
-            }
+    let mut next = every;
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(next) {
+        next = match shared.renew(session) {
+            Ok(()) => every,
             Err(e) => {
-                log::warn!(target: "rivet::state::load_lease", "state lease keeper: renewal failed ({e:#}); retrying")
+                log::warn!(target: "rivet::state::load_lease", "state lease keeper: renewal failed ({e:#}); retrying");
+                Duration::from_secs(1)
             }
-        }
+        };
     }
 }
 
@@ -230,7 +233,7 @@ struct Keeper {
 impl Keeper {
     /// Connect to `url` and start renewing; no lease is kept by a keeper that could not connect.
     fn start(url: &str, ttl: u64) -> Result<Self> {
-        let client = crate::state::connect_pg(url)?;
+        let session = PgSession::open(url)?;
         let shared = Arc::new(Shared {
             ttl,
             alive: AtomicBool::new(true),
@@ -242,7 +245,7 @@ impl Keeper {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("rivet-lease-keeper".into())
-                .spawn(move || keep_alive(client, &shared, &stopped))
+                .spawn(move || keep_alive(&session, &shared, &stopped))
                 .or_code(&codes::STATE_LEASE_KEEPER_UNAVAILABLE)?
         };
         Ok(Self {

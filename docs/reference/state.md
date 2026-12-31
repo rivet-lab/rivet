@@ -58,6 +58,20 @@ state each load by their own spec and their own `rivet init` key. A row written 
 source and stays the spec of any source of that name until the source records its own; the v38
 migration rebuilds the table, and the copy it leaves behind restores the v37 shape.
 
+## When the PostgreSQL state server goes away
+
+A session the server closed (a restart, a failover, an idle timeout) is opened again before the next
+statement, and the run goes on; a statement that was inside a transaction fails, and the transaction is
+not repeated. When a statement has no answer for 30 seconds, rivet opens a second connection and asks
+the server there. A server that answers is waited for, so a slow statement or a lock is never cut short.
+One that does not answer ends the command with exit 2: `RIVET_STATE_BACKEND_FAILED`, or
+`RIVET_STATE_RUN_LEASE_LOST` when the run's lease expired meanwhile. Such a run publishes no manifest;
+run the export again once the server answers.
+
+The state connection asks an idle server for a sign of life after 30 seconds (`tcp_user_timeout` and
+TCP keepalive). Settings of your own in the state URL (`keepalives`, `keepalives_idle`,
+`tcp_user_timeout`) are kept.
+
 ## The shape a run was opened with (v39)
 
 A run that checkpoints its progress (range chunks, keyset, parallel keyset) records the byte-shaping
