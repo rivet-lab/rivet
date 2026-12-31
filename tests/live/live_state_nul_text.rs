@@ -93,12 +93,7 @@ fn a_key_with_a_nul_is_kept_in_the_state(kind: SourceType) {
                     db: db.clone(),
                 };
                 let mongo = MongoTest::connect(MONGO_PORT, &db);
-                let add = |ids: &[&str]| {
-                    let docs = ids
-                        .iter()
-                        .map(|id| mongodb::bson::doc! { "_id": *id, "v": 1 });
-                    mongo.insert_many("t", docs.collect());
-                };
+                let add = |ids: &[&str]| ids.iter().for_each(|id| mongo.append_one("t", *id, "v"));
                 add(&["a", "b", "k\0c"]);
                 let rig = Rig::mongo_batch("t")
                     .source_url(&MongoTest::url(MONGO_PORT, &db))
@@ -115,9 +110,9 @@ fn a_key_with_a_nul_is_kept_in_the_state(kind: SourceType) {
             let columns = format!("{k} {} PRIMARY KEY, id INTEGER NOT NULL", key_type(engine));
             let (table, _guard) = engine.create("nul_text", &columns);
             let add = |id: i64, key: String| {
-                engine.exec(&format!(
-                    "INSERT INTO {table} ({k}, id) VALUES ({key}, {id})"
-                ));
+                engine.insert_rows(&table, &format!("{k}, id"), id..=id, |id| {
+                    format!("({key}, {id})")
+                });
             };
             add(1, "'a'".into());
             add(2, "'b'".into());
