@@ -589,12 +589,14 @@ impl EngineCapabilities for SourceType {
                 Answer::Supported
             }
             SourceType::Oracle => match target {
-                LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => Answer::Supported,
+                LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse | LoadTargetKind::Iceberg => {
+                    Answer::Supported
+                }
                 LoadTargetKind::Snowflake => Answer::Refused(Refusal::new(
                     codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                     format!(
                         "loading an Oracle CDC stream into {} is not supported yet: the \
-                             stream loads into ClickHouse and BigQuery only \
+                             stream loads into ClickHouse, BigQuery and Iceberg only \
                              (ADR-0037); load its parts with your own tooling",
                         target.label()
                     ),
@@ -950,6 +952,7 @@ mod tests {
                 "cdc_load_bigquery",
                 "cdc_load_snowflake",
                 "cdc_load_clickhouse",
+                "cdc_load_iceberg",
                 "range_split",
                 "partition_by",
                 "continuous_cdc",
@@ -1022,6 +1025,7 @@ mod tests {
             (LoadTargetKind::Bigquery, vec![]),
             (LoadTargetKind::Snowflake, vec![Oracle]),
             (LoadTargetKind::Clickhouse, vec![]),
+            (LoadTargetKind::Iceberg, vec![]),
         ] {
             assert_eq!(refused_by(Capability::CdcLoad(target)), engines);
         }

@@ -133,6 +133,7 @@ pub fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
         TargetType::Snowflake(_)
         | TargetType::ClickHouse(_)
         | TargetType::DuckDb(_)
+        | TargetType::Iceberg(_)
         | TargetType::Unmapped => false,
     }
 }

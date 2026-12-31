@@ -12,6 +12,14 @@ pub fn publish(staged: &File, tmp: &Path, target: &Path) -> io::Result<()> {
     sync_names_in(parent_of(target))
 }
 
+/// [`publish`] that fails with `AlreadyExists` when `target` is there; the file keeps its name `tmp` beside the new one.
+pub fn publish_new(staged: &File, tmp: &Path, target: &Path) -> io::Result<()> {
+    unless_unsupported(sync_file(staged, tmp))?;
+    std::fs::hard_link(tmp, target)?;
+    note("link", target);
+    sync_names_in(parent_of(target))
+}
+
 /// Create `dir` and every missing directory above it, each with its name on the disk.
 pub fn create_dir_all(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir

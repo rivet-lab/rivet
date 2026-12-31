@@ -19,11 +19,12 @@
 use rivet_core::facade::types::target::{ExportTarget, TargetInput, TargetStatus};
 use rivet_core::facade::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
 
-const TARGETS: [ExportTarget; 4] = [
+const TARGETS: [ExportTarget; 5] = [
     ExportTarget::DuckDb,
     ExportTarget::BigQuery,
     ExportTarget::Snowflake,
     ExportTarget::ClickHouse,
+    ExportTarget::Iceberg,
 ];
 
 /// The curated all-types row — every [`RivetType`] variant, including the
