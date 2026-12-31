@@ -582,6 +582,12 @@ pub fn registered_code(err: &anyhow::Error) -> Option<Code> {
     named_code(err).or_else(|| stop_cause(err).surface())
 }
 
+/// Whether `err` is of the config codes, raised for what the config names before the source is asked: every command ends with that code.
+pub fn is_config_fault(err: &anyhow::Error) -> bool {
+    named_code(err).is_some_and(|c| c.id.starts_with("RIVET_CONFIG_"))
+        && !seeded!("pre-run-command-hides-a-config-fault", true, false)
+}
+
 /// The code an error in the chain names itself, without the surface code of a library error: whether a caller still has to name one.
 pub fn named_code(err: &anyhow::Error) -> Option<Code> {
     let err = stop_cause(err);

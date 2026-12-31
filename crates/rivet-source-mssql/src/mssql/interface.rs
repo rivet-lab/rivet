@@ -23,6 +23,15 @@ use crate::source::engine_interface::{
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
+/// The refusal of a change stream that names no capture instance.
+fn no_capture_instance() -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+        "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
+         export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
+    )
+}
+
 /// The SQL Server engine, as the shared source code asks it.
 pub struct MssqlEngine;
 
@@ -78,7 +87,8 @@ impl EngineInterface for MssqlEngine {
     ) -> Result<()> {
         match capture_instance {
             Some(ci) => cdc::refuse_unmet_prerequisites(source, ci, tables, columns_from_grants),
-            None => Ok(()),
+            None if seeded!("mssql-check-passes-no-capture-instance", true, false) => Ok(()),
+            None => Err(no_capture_instance()),
         }
     }
 
@@ -124,13 +134,7 @@ impl EngineInterface for MssqlEngine {
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
         let opts = &cfg.opts;
-        let ci = opts.capture_instance.as_deref().ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
-                 export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
-            )
-        })?;
+        let ci = (opts.capture_instance.as_deref()).ok_or_else(no_capture_instance)?;
         let resume = match cfg.checkpoint.as_deref() {
             Some(p) => {
                 cdc::resume_from_checkpoint(Position::load(p)?.as_ref(), &p.display().to_string())?

@@ -1632,14 +1632,7 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_chk_nocdc").to_lowercase();
     let db = format!("nocdc_{table}");
-    mssql_cdc_exec(&format!(
-        "IF DB_ID(N'{db}') IS NOT NULL DROP DATABASE [{db}]; CREATE DATABASE [{db}];"
-    ));
-    let _db_guard = NoCdcDb(db.clone());
-    mssql_cdc_exec(&format!(
-        "USE [{db}]; CREATE TABLE dbo.{table}(id INT PRIMARY KEY, amount INT); \
-         INSERT INTO dbo.{table} VALUES (1, 10);"
-    ));
+    let _db_guard = NoCdcDb::holding(&db, &table);
 
     let ckpt = d.path().join("cdc.ckpt");
     let out = d.path().join("out");
@@ -1666,8 +1659,24 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
     );
 }
 
-/// Drops the CDC-less database the check test stands up.
-struct NoCdcDb(String);
+/// Drops a database a test stands up for itself.
+pub(crate) struct NoCdcDb(String);
+
+impl NoCdcDb {
+    /// A new database `db` with CDC off, whose table `dbo.{table}` holds the row (1, 10).
+    pub(crate) fn holding(db: &str, table: &str) -> Self {
+        mssql_cdc_exec(&format!(
+            "IF DB_ID(N'{db}') IS NOT NULL DROP DATABASE [{db}]; CREATE DATABASE [{db}];"
+        ));
+        let held = Self(db.to_string());
+        mssql_cdc_exec(&format!(
+            "USE [{db}]; CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, amount INT); \
+             INSERT INTO dbo.{table} VALUES (1, 10);"
+        ));
+        held
+    }
+}
+
 impl Drop for NoCdcDb {
     fn drop(&mut self) {
         let db = self.0.clone();

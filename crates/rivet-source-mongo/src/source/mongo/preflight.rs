@@ -40,6 +40,13 @@ fn batch_collection(export: &ExportConfig) -> Option<&str> {
     })
 }
 
+/// Whether a batch export reads a `query:`, whose collection the read itself asks for.
+fn reads_a_query(export: &ExportConfig) -> bool {
+    export.mode != crate::config::ExportMode::Cdc
+        && export.table.is_none()
+        && !seeded!("mongo-check-passes-an-unopened-query", true, false)
+}
+
 impl ExportProbe for MongoProbe<'_> {
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
         let page_size = self.source.mongo.and_then(|m| m.page_size);
@@ -49,6 +56,7 @@ impl ExportProbe for MongoProbe<'_> {
                 session.require_collection(collection)?;
                 Some(session)
             }
+            None if reads_a_query(export) => Some(self.session()?),
             None => self.session().ok(),
         };
         let row_estimate = session.and_then(|s| s.estimated_count(export.table.as_deref()?));
@@ -74,7 +82,7 @@ impl ExportProbe for MongoProbe<'_> {
 #[cfg(test)]
 mod tests {
     use crate::config::ExportMode;
-    use crate::source::mongo::preflight::batch_collection;
+    use crate::source::mongo::preflight::{batch_collection, reads_a_query};
 
     /// The probe asks for a batch export's collection only; a CDC stream's is asked for by its admission.
     #[test]
@@ -83,10 +91,14 @@ mod tests {
         e.table = Some("orders".into());
         e.mode = ExportMode::Full;
         assert_eq!(batch_collection(&e), Some("orders"));
+        assert!(!reads_a_query(&e));
         e.mode = ExportMode::Cdc;
         assert_eq!(batch_collection(&e), None);
         e.mode = ExportMode::Full;
         e.table = None;
         assert_eq!(batch_collection(&e), None);
+        assert!(reads_a_query(&e), "its source is opened all the same");
+        e.mode = ExportMode::Cdc;
+        assert!(!reads_a_query(&e));
     }
 }

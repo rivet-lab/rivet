@@ -5900,12 +5900,42 @@ fn a_query_over_a_mongo_collection_is_refused_by_every_command() {
     let (url, _m, _guard) = mongo_db("oc_query", 3);
     let rig = Rig::mongo_batch("t").source_url(&url);
     every_command_accepts(&rig, 3);
-    let rig = rig.query("SELECT _id FROM t");
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .query("SELECT * FROM t");
+    assert!(
+        rig.cli(&["check"]).status.success(),
+        "the whole collection is read"
+    );
+    let (server, _) = url.rsplit_once('/').unwrap();
+    let want = Refused::by_code("RIVET_CONFIG_SOURCE_URL_INVALID", 1);
+    every_command_refuses(&rig.source_url(server), true, want);
+    let rig = Rig::mongo_batch("t").source_url(&url);
     every_command_refuses(
-        &rig,
+        &rig.query("SELECT _id FROM t"),
         true,
         Refused::by_code("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED", 1),
     );
+}
+
+/// A row wider than 64 MiB, each value of it under `max_value_mb`, is delivered whole.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_over_sixty_four_megabytes_is_delivered() {
+    let _mysql = needs::<Mysql>();
+    let wide = "SELECT 1 AS id, REPEAT('a', 40000000) AS a, REPEAT('b', 40000000) AS b";
+    let rig = Rig::mysql_batch("wide").query(wide);
+    rig.run_ok();
+    let parts = read_all_parts(&rig.out_dir());
+    let widths = |i| {
+        let texts = |b: &arrow::record_batch::RecordBatch| {
+            arrow::util::display::array_value_to_string(b.column(i), 0)
+                .unwrap()
+                .len()
+        };
+        parts.iter().map(texts).collect::<Vec<_>>()
+    };
+    assert_eq!((widths(1), widths(2)), (vec![40_000_000], vec![40_000_000]));
 }
 
 #[test]

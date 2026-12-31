@@ -21,7 +21,6 @@ const NO_FIXTURE: &str = "no fixture:";
 
 const CONTROL_REFUSED: &str = "control refused:";
 
-const R_WRAP: &str = "2026-11-08: doctor and plan wrap a stop in their own code where run names it; closes when each passes the stop's code through";
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
@@ -40,39 +39,9 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_STRICT,
     ),
     (
-        "full/secret-missing",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
-        R_WRAP,
-    ),
-    (
-        "full/secret-malformed",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
-        R_WRAP,
-    ),
-    (
-        "full/secret-missing",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
-        R_WRAP,
-    ),
-    (
-        "full/secret-malformed",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
-        R_WRAP,
-    ),
-    (
         "full/override-time_spent-",
         "check-strict-run pre[exit=1 code=RIVET_TYPE_UNSAFE_MAPPING] run[exit=0 code=-]",
         R_STRICT_TYPE,
-    ),
-    (
-        "full/path-TlsConfig-ca_file-beside",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
-        R_WRAP,
-    ),
-    (
-        "full/path-TlsConfig-ca_file-beside",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
-        R_WRAP,
     ),
 ];
 

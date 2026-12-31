@@ -1223,22 +1223,14 @@ impl MssqlSource {
     pub fn cdc_health(&mut self, capture_instance: Option<&str>) -> Result<MssqlCdcProbe> {
         let (rt, client) = self.session()?;
         rt.block_on(async {
-            let max: Option<String> = client
-                .query(
-                    "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
-                    &[],
-                )
-                .await
-                .ms()?
-                .into_row()
-                .await
-                .ms()?
-                .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
-
             let instance = match capture_instance {
                 None => InstanceState::Missing,
                 Some(ci) => instance_state(client, ci).await?,
             };
+
+            let row = client.query(DATABASE_CDC_SQL, &[]).await.ms()?;
+            let row = row.into_row().await.ms()?;
+            let flag = |i: usize| (row.as_ref()).is_some_and(|r| r.get::<i32, _>(i) == Some(1));
 
             let agent: Option<bool> = async {
                 let row = client
@@ -1258,8 +1250,12 @@ impl MssqlSource {
             .await;
 
             Ok(MssqlCdcProbe {
-                cdc_enabled: max.is_some(),
-                max_lsn_hex: max.clone(),
+                cdc_enabled: flag(seeded!(
+                    "mssql-doctor-reads-an-unscanned-log-as-cdc-off",
+                    1,
+                    0
+                )),
+                log_scanned: flag(1),
                 instance,
                 agent_running: agent,
             })
@@ -1267,11 +1263,17 @@ impl MssqlSource {
     }
 }
 
+/// T-SQL: whether the catalog has CDC on for this database, and whether its capture job has recorded a scan.
+const DATABASE_CDC_SQL: &str = "SELECT \
+    (SELECT CONVERT(int, is_cdc_enabled) FROM sys.databases WHERE database_id = DB_ID()), \
+    CASE WHEN sys.fn_cdc_get_max_lsn() IS NULL THEN 0 ELSE 1 END";
+
 /// Result of [`MssqlSource::cdc_health`].
 pub struct MssqlCdcProbe {
+    /// Whether the catalog has change data capture on for the database.
     pub cdc_enabled: bool,
-    /// The database's current max LSN (`0x…` hex) — the `initial: snapshot` anchor position.
-    pub(crate) max_lsn_hex: Option<String>,
+    /// Whether the capture job has recorded a scan of the log, so that the database has a max LSN.
+    pub log_scanned: bool,
     /// What the catalog and the login's rights say of the capture instance.
     pub instance: InstanceState,
     /// `None` ⇒ could not verify (no `VIEW SERVER STATE`).

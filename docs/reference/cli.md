@@ -154,7 +154,7 @@ Generate a sealed execution plan artifact — no data is exported.
 
 `rivet plan` also stops with the stored-progress refusals `rivet run` meets (`RIVET_STATE_CURSOR_OWNER_MISMATCH`, `RIVET_STATE_CURSOR_DESTINATION_MISMATCH`, exit 5) and writes no plan file for any export.
 
-`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection). An export whose table does not exist ends with `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1) and writes no plan file, as `rivet run`, `reconcile` and `state accept` do.
+`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection). A fault of the config itself, such as a URL that names no database or a secret that cannot be read, ends `plan` and `doctor` with the `RIVET_CONFIG_...` code `rivet run` ends with. An export whose table does not exist ends with `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1) and writes no plan file, as `rivet run`, `reconcile` and `state accept` do.
 
 ```bash
 rivet plan --config <PATH> [OPTIONS]

@@ -4649,6 +4649,118 @@ seeds:
         cells: [a_check_opens_no_connection_for_each_export_mongo]
       oracle:
         cells: [a_check_opens_no_connection_for_each_export_oracle]
+  - name: mongo-read-takes-no-pause
+    class: "`tuning.throttle_ms` is accepted on MongoDB and an unpaged read takes no pause"
+    history: "2026-12-31 - 12 batches with throttle_ms 500 took 0.2 s on 4647f0712 and 6.2 s after the fix"
+    scope: source
+    switch: mongo-read-takes-no-pause
+    engines:
+      postgres:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+      mysql:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+      mssql:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+      mongo:
+        cells: ["lib:a_batch_of_documents_is_followed_by_its_pause"]
+      oracle:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+  - name: mongo-check-passes-an-unopened-query
+    class: "`check` and `plan` pass a MongoDB `query:` export whose source could not be opened: a URL without a database, or a server that is down"
+    history: "2026-12-31 - check and plan exited 0 on 4647f0712 for both, doctor and run refused"
+    scope: source
+    switch: mongo-check-passes-an-unopened-query
+    engines:
+      postgres:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+      mysql:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+      mssql:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+      mongo:
+        cells: [a_query_over_a_mongo_collection_is_refused_by_every_command, "lib:only_a_batch_export_requires_its_collection"]
+      oracle:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+  - name: mysql-client-packet-of-64-mib
+    class: "a row over 64 MiB is refused by a client packet limit the operator cannot raise"
+    history: "2026-12-31 - a 70 MB row failed with RIVET_SOURCE_QUERY_FAILED on 4647f0712, with and without max_allowed_packet in the URL"
+    scope: source
+    switch: mysql-client-packet-of-64-mib
+    engines:
+      postgres:
+        na: "the client packet limit is a setting of the MySQL driver only"
+      mysql:
+        cells: [a_row_over_sixty_four_megabytes_is_delivered, "lib:the_session_options_ask_the_server_for_no_variable"]
+      mssql:
+        na: "the client packet limit is a setting of the MySQL driver only"
+      mongo:
+        na: "the client packet limit is a setting of the MySQL driver only"
+      oracle:
+        na: "the client packet limit is a setting of the MySQL driver only"
+  - name: mssql-check-passes-no-capture-instance
+    class: "`check` passes a change stream that names no capture instance, which doctor and the run refuse"
+    history: "2026-12-31 - check exited 0 on 4647f0712, doctor and run refused with RIVET_CONFIG_MODE_SETTING_INVALID"
+    scope: source
+    switch: mssql-check-passes-no-capture-instance
+    engines:
+      postgres:
+        na: "capture instances exist only in SQL Server"
+      mysql:
+        na: "capture instances exist only in SQL Server"
+      mssql:
+        cells: [a_change_stream_of_no_capture_instance_is_refused_by_check_doctor_and_run]
+      mongo:
+        na: "capture instances exist only in SQL Server"
+      oracle:
+        na: "capture instances exist only in SQL Server"
+  - name: mssql-doctor-reads-an-unscanned-log-as-cdc-off
+    class: "before the first scan of the capture job doctor says CDC is not enabled, and the baseline is refused with the advice to enable it"
+    history: "2026-12-31 - #1598: a database with is_cdc_enabled 1 and no max LSN, doctor exit 1 and run exit 1 on 4647f0712"
+    scope: source
+    switch: mssql-doctor-reads-an-unscanned-log-as-cdc-off
+    engines:
+      postgres:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+      mysql:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+      mssql:
+        cells: [a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off]
+      mongo:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+      oracle:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+  - name: mssql-doctor-refuses-the-anchor-before-an-instance
+    class: "doctor calls the baseline anchor of a new capture instance, the position just before its start, lost to retention, and the run reads on from it"
+    history: "2026-12-31 - found by the #1598 lab: doctor exit 1, the run after it exit 0 with every change"
+    scope: source
+    switch: mssql-doctor-refuses-the-anchor-before-an-instance
+    engines:
+      postgres:
+        na: "capture instances exist only in SQL Server"
+      mysql:
+        na: "capture instances exist only in SQL Server"
+      mssql:
+        cells: [a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off, "lib:a_resume_is_below_the_floor_only_when_the_next_position_is"]
+      mongo:
+        na: "capture instances exist only in SQL Server"
+      oracle:
+        na: "capture instances exist only in SQL Server"
+  - name: pre-run-command-hides-a-config-fault
+    class: "`doctor` and `plan` end with their own general code for a config fault met while the source is opened, where the run names the fault"
+    history: "2026-12-31 - a MongoDB URL without a database: doctor RIVET_CLI_PREFLIGHT_FAILED and plan RIVET_PLAN_SOURCE_UNREADABLE on 4647f0712, run RIVET_CONFIG_SOURCE_URL_INVALID"
+    scope: source
+    switch: pre-run-command-hides-a-config-fault
+    engines:
+      postgres:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      mysql:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      mssql:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      mongo:
+        cells: [a_query_over_a_mongo_collection_is_refused_by_every_command, "lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      oracle:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
   - name: mongo-check-session-per-export
     class: "`rivet check` of a MongoDB config opens a session for every export it asks about, so a check of many collections opens three connections for each"
     history: "2026-12-30 - #1476: a check of one collection opened 12 connections and of three 30, a session for each question; this seed opens one for each export"
