@@ -590,6 +590,10 @@ the other entries fix runs that exited 0 with data missing, doubled or wrong. Ea
 
 ### Batch exports, stored progress and `--resume`
 
+- **`rivet metrics` showed a finished run as `running` for good.** When the disk of the state database filled up while a
+  run was ending, its run status could be stored and its metrics not, and no later run closed that row (0.34.0 does the
+  same). The data was not affected. **Now** the next run of the export marks the row `interrupted`, as it does for a run
+  that was killed. **What to do:** nothing.
 - **A MongoDB sub-document whose key names an extended JSON type was changed or stopped the run.** Since
   MongoDB support began, a stored `{"$numberLong": "5"}` was delivered as `5`, and
   `{"$numberLong": "5", "note": "x"}` as `5` too, without `note` and at exit 0; one that does not parse, such as
