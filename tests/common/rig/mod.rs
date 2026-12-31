@@ -1297,9 +1297,7 @@ impl CdcScenario {
 
     /// The PostgreSQL scenario with its slot and publication gone, so that the first run makes them; the slot's name.
     pub fn without_slot(self) -> (Self, String) {
-        let argv = self.rig.cdc_cli_argv(false);
-        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
-        let slot = argv[at + 1].clone();
+        let slot = self.slot();
         drop(crate::common::pg::Slot::new(slot.clone()));
         (self, slot)
     }
@@ -1585,6 +1583,107 @@ impl CdcScenario {
         }
     }
 
+    /// The replication slot a PostgreSQL stream reads.
+    pub fn slot(&self) -> String {
+        let argv = self.rig.cdc_cli_argv(false);
+        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
+        argv[at + 1].clone()
+    }
+
+    /// Take away the changes no run has read yet the way each engine loses them; what the refusal says of it.
+    pub fn lose_the_unread_log(&mut self) -> &'static str {
+        match &self.exec {
+            ScnExec::Pg(_) => {
+                let slot = self.slot();
+                self.sql(&format!("SELECT pg_drop_replication_slot('{slot}')"));
+                "is missing but this export's snapshot is on record"
+            }
+            ScnExec::MySql(_) => {
+                let gone = r#"{"file":"binlog.999999","pos":4}"#;
+                std::fs::write(self.rig.checkpoint(), gone).expect("a position that is gone");
+                "binlog.999999"
+            }
+            ScnExec::Mssql { ci, .. } => {
+                mssql::mssql_cdc_exec(&format!(
+                    "DECLARE @lw binary(10) = (SELECT MAX(__$start_lsn) FROM cdc.{ci}_CT); \
+                     EXEC sys.sp_cdc_cleanup_change_table @capture_instance = N'{ci}', \
+                     @low_water_mark = @lw, @threshold = 5000;"
+                ));
+                "older than the SQL Server CDC change-table retention"
+            }
+            ScnExec::Mongo(_) => panic!("only a replica set of the test's own may lose its oplog"),
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                crate::common::rewrite_checkpoint(&self.rig.checkpoint(), |v| {
+                    v["low_water"] = "1".into();
+                });
+                "LOST to this stream"
+            }
+        }
+    }
+
+    /// Add the column `w` and insert row `id` holding `w` in it; SQL Server reads it through a second capture instance, a stream of its own.
+    pub fn insert_with_an_added_column(&mut self, id: i64, w: i64) {
+        let t = self.qualified();
+        let kind = if self.pk() == "ID" {
+            "NUMBER(18)"
+        } else {
+            "BIGINT"
+        };
+        let add = format!("ALTER TABLE {t} ADD w {kind}");
+        let row = insert_into(&t, "id, v, w", &format!("{id}, {id}, {w}"));
+        if let ScnExec::Mongo(m) = &self.exec {
+            let document = mongodb::bson::doc! { "_id": id, "v": id, "w": w };
+            return m.insert_many(&self.table, vec![document]);
+        }
+        self.sql(&add);
+        if let ScnExec::Mssql { ci, changes } = &mut self.exec {
+            let next = format!("{ci}_w");
+            mssql::enable_cdc(&self.table, &next);
+            self._guards.push(Box::new(MssqlCdcTable {
+                table: self.table.clone(),
+                ci: next.clone(),
+            }));
+            self.rig = Rig::mssql_cdc(&self.table, &next);
+            (*ci, *changes) = (next, 0);
+        }
+        self.sql(&row);
+    }
+
+    /// Row `id` updated to each of `values` in one transaction.
+    pub fn set_in_one_transaction(&mut self, id: i64, values: std::ops::RangeInclusive<i64>) {
+        let t = self.qualified();
+        let steps: Vec<String> = values
+            .clone()
+            .map(|v| format!("UPDATE {t} SET v = {v} WHERE id = {id}"))
+            .collect();
+        let all = steps.join("; ");
+        match &mut self.exec {
+            ScnExec::MySql(conn) => {
+                use mysql::prelude::Queryable as _;
+                conn.query_drop("START TRANSACTION").expect("begin");
+                for q in &steps {
+                    conn.query_drop(q).expect(q);
+                }
+                conn.query_drop("COMMIT").expect("commit");
+            }
+            ScnExec::Pg(client) => client
+                .batch_execute(&format!("BEGIN; {all}; COMMIT"))
+                .expect("one transaction"),
+            ScnExec::Mssql { changes, .. } => {
+                *changes += 2 * i64::try_from(steps.len()).expect("a count");
+                mssql::mssql_cdc_exec(&format!("BEGIN TRAN; {all}; COMMIT"));
+            }
+            ScnExec::Mongo(m) => {
+                let values: Vec<String> = values.map(|v| v.to_string()).collect();
+                let ops: Vec<_> = values.iter().map(|v| (id, "v", v.as_str())).collect();
+                m.txn_updates(&self.table, &ops);
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => crate::common::ora_tx(&steps),
+        }
+    }
+
     /// SQL Server's change table holds an UPDATE as two rows, so the count `settle` waits for rises by one more.
     pub fn update(&mut self, id: i64) {
         self.churn(
@@ -1742,13 +1841,15 @@ impl CdcScenario {
         assert_eq!(id.to_data(), key.to_data(), "typed PK in the delete image");
     }
 
-    /// Source connections the second run of this stream opens through `forward`, after an anchoring run and two inserts.
-    pub fn steady_state_connections(&mut self, forward: &forward::TcpForward) -> usize {
-        self.rig.run_ok();
+    /// Source connections the first run of this stream opens through `forward`, and the next one after two inserts.
+    pub fn connections_of_two_runs(&mut self, forward: &forward::TcpForward) -> [usize; 2] {
+        let config = self.rig.config_path();
+        let first = forward::connections_opened_by_run(forward, &config);
         self.insert(1);
         self.insert(2);
         self.settle();
-        forward::connections_opened_by_run(forward, &self.rig.config_path())
+        let next = forward::connections_opened_by_run(forward, &config);
+        [first, next]
     }
 
     /// Drain the stream and read every part back.
@@ -1896,60 +1997,58 @@ mod rig_render_goldens {
     /// before any live suite meets it.
     #[test]
     fn every_engine_constructor_renders_the_pinned_shape() {
-        let cases: [(&str, Rig, &str); 6] = [
-            (
-                "mysql_batch",
-                Rig::mysql_batch("t")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3306/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "pg_batch",
-                Rig::pg_batch("t")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5432/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "mssql_batch",
-                Rig::mssql_batch("t")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source:\n  type: mssql\n  url: \"sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet\"\n  tls:\n    accept_invalid_certs: true\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "mysql_cdc",
-                Rig::mysql_cdc("t")
-                    .export_named("t")
-                    .checkpoint_path("/tmp/ck".into())
-                    .dest_path("/tmp/o".into()),
-                "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3307/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, checkpoint: \"/tmp/ck\", server_id: SID }\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "pg_cdc",
-                Rig::pg_cdc("t", "s1")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1 }\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            // relative_checkpoint on a marker-less constructor must SEED the
-            // marker, not no-op: pg_cdc renders no __CKPT__, and before the
-            // 2026-08-29 fix this combination silently dropped `checkpoint:`
-            // from the config — the barrier test's premise without its fixture.
-            (
-                "pg_cdc_relative_checkpoint",
-                Rig::pg_cdc("t", "s1")
-                    .export_named("t")
-                    .relative_checkpoint("./b.ckpt")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1, checkpoint: \"./b.ckpt\" }\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-        ];
-        for (name, rig, want) in cases {
+        let pinned = |name: &str, rig: Rig, want: &str| {
             let want = want.replace("SID", &env::server_id_for("t").to_string());
             assert_eq!(rig.yaml(), want, "constructor '{name}' drifted");
-        }
+        };
+        pinned(
+            "mysql_batch",
+            Rig::mysql_batch("t")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3306/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "pg_batch",
+            Rig::pg_batch("t")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5432/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "mssql_batch",
+            Rig::mssql_batch("t")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source:\n  type: mssql\n  url: \"sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet\"\n  tls:\n    accept_invalid_certs: true\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "mysql_cdc",
+            Rig::mysql_cdc("t")
+                .export_named("t")
+                .checkpoint_path("/tmp/ck".into())
+                .dest_path("/tmp/o".into()),
+            "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3307/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, checkpoint: \"/tmp/ck\", server_id: SID }\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "pg_cdc",
+            Rig::pg_cdc("t", "s1")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1 }\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        // relative_checkpoint on a marker-less constructor must SEED the
+        // marker, not no-op: pg_cdc renders no __CKPT__, and before the
+        // 2026-08-29 fix this combination silently dropped `checkpoint:`
+        // from the config — the barrier test's premise without its fixture.
+        pinned(
+            "pg_cdc_relative_checkpoint",
+            Rig::pg_cdc("t", "s1")
+                .export_named("t")
+                .relative_checkpoint("./b.ckpt")
+                .dest_path("/tmp/o".into()),
+            "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1, checkpoint: \"./b.ckpt\" }\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
     }
 }
 

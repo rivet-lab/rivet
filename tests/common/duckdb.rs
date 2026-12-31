@@ -575,15 +575,7 @@ impl OracleEngine {
 
     /// The server's own text of `{c}` (its type output function), where the engine has one.
     pub fn server_text(self) -> Option<&'static str> {
-        match self {
-            Self::Postgres | Self::PostgresCdc => Some(ledger_server_text("postgres")),
-            Self::MysqlMain
-            | Self::MssqlMain
-            | Self::MongoMain
-            | Self::MysqlCdc
-            | Self::MssqlCdc
-            | Self::MongoRs => None,
-        }
+        matches!(self, Self::Postgres | Self::PostgresCdc).then(|| ledger_server_text("postgres"))
     }
 
     /// The server's own cast of `{c}` to text, for a column the scanner would read as a number.
