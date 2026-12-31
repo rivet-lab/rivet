@@ -13,15 +13,9 @@ Each scenario is four steps, in this order:
   3. run `vhs <name>.tape` from inside that workdir, producing `<name>.gif`,
   4. drop the fixtures — always, including when the render blew up.
 
-Safe to run repeatedly. Ephemeral fixtures live in schema `rivet_gif` (tables
-addressed as `rivet_gif.*`), and teardown drops that schema and nothing else, so
-a teardown never reaches user data.
-
-One exception, carried over from the bash script and worth knowing before you
-run it: the `basic` / `plan-apply` fixture `TRUNCATE`s `public.orders` in the dev
-stack and reseeds it with 250K synthetic rows. That table belongs to the local
-docker stack, not to a user — but it is outside the `rivet_gif` sandbox, so point
-this at a dev database only.
+Safe to run repeatedly. Every table a fixture writes lives in the schema or the
+database `rivet_gif` (`basic`, `plan-apply` and the CDC tapes have a database of
+their own), and teardown drops that and nothing else.
 
 Deliberate departures from the bash original, each because the bash shape had a
 failure mode we can now see:
@@ -81,6 +75,8 @@ PG_USER = os.environ.get("PGUSER") or "rivet"
 PG_PASSWORD = os.environ.get("PGPASSWORD") or "rivet"
 PG_DB = os.environ.get("PGDATABASE") or "rivet"
 DATABASE_URL = f"postgresql://{PG_USER}:{PG_PASSWORD}@{PG_HOST}:{PG_PORT}/{PG_DB}"
+#: The database a tape that writes `orders` or `content_items` gets of its own, so no recording changes a seed table of the stand.
+GIF_DB = "rivet_gif"
 
 GCS_DEMO_BUCKET = os.environ.get("GCS_DEMO_BUCKET") or os.environ.get("RIVET_TEST_GCS_BUCKET") or ""
 GCS_DEMO_PREFIX = os.environ.get("GCS_DEMO_PREFIX") or "rivet-gif-demo/"
@@ -105,7 +101,7 @@ def gcloud_bin() -> str:
     return shutil.which("gcloud") or ""
 
 
-def _psql_argv() -> list[str]:
+def _psql_argv(db: str = PG_DB) -> list[str]:
     """psql on PATH → the Homebrew libpq keg → inside the compose container.
 
     The container arm drops `-h/-p` (it connects container-local) and passes
@@ -113,7 +109,7 @@ def _psql_argv() -> list[str]:
     environment, so bash's exported `PGPASSWORD` never reached the fallback and
     a host without psql got a password prompt instead of a fixture.
     """
-    conn = ["-h", PG_HOST, "-p", PG_PORT, "-U", PG_USER, "-d", PG_DB, "-v", "ON_ERROR_STOP=1"]
+    conn = ["-h", PG_HOST, "-p", PG_PORT, "-U", PG_USER, "-d", db, "-v", "ON_ERROR_STOP=1"]
     found = shutil.which("psql")
     if found:
         return [found, *conn]
@@ -122,14 +118,14 @@ def _psql_argv() -> list[str]:
     return [
         "docker", "compose", "-f", str(COMPOSE_FILE),
         "exec", "-T", "-e", f"PGPASSWORD={PG_PASSWORD}", "postgres",
-        "psql", "-U", PG_USER, "-d", PG_DB, "-v", "ON_ERROR_STOP=1",
+        "psql", "-U", PG_USER, "-d", db, "-v", "ON_ERROR_STOP=1",
     ]
 
 
-def psql(sql: str, *, what: str) -> shell.Proc:
+def psql(sql: str, *, what: str, db: str = PG_DB) -> shell.Proc:
     """Run a SQL script on stdin (bash's `psql_ <<'SQL'` heredoc)."""
     return run(
-        _psql_argv(), stdin=sql, env={"PGPASSWORD": PG_PASSWORD}, timeout=None
+        _psql_argv(db), stdin=sql, env={"PGPASSWORD": PG_PASSWORD}, timeout=None
     ).check(what)
 
 
@@ -428,10 +424,23 @@ def fixture_basic(work: Path) -> None:
     # chunked mode AND `rivet run` still finishes inside the recording window —
     # fewer rows and init scaffolds a plain full export, more and the run
     # outlasts the GIF.
+    fixture_basic_teardown(work)
+    psql(f"CREATE DATABASE {GIF_DB};", what=f"create the database {GIF_DB}")
     psql(
         """
-TRUNCATE orders RESTART IDENTITY CASCADE;
-INSERT INTO orders (user_id, product, quantity, price, status, notes, ordered_at, updated_at)
+CREATE TABLE orders (
+    id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL,
+    product VARCHAR(200) NOT NULL,
+    quantity INT NOT NULL,
+    price NUMERIC(10,2) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    notes TEXT,
+    ordered_at TIMESTAMP NOT NULL DEFAULT now(),
+    updated_at TIMESTAMP NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_orders_updated_at ON orders(updated_at);
+INSERT INTO rivet_gif.public.orders (user_id, product, quantity, price, status, notes, ordered_at, updated_at)
 SELECT (g % 500) + 1,
        'sku-' || g,
        (g % 5) + 1,
@@ -443,17 +452,26 @@ SELECT (g % 500) + 1,
 FROM generate_series(1, 250000) AS g;
 ANALYZE orders;
 """,
-        what="seed public.orders (250K rows)",
+        what=f"seed {GIF_DB}: public.orders (250K rows)",
+        db=GIF_DB,
     )
+
+
+def fixture_basic_teardown(work: Path) -> None:
+    """Drop the database the basic fixture made."""
+    psql(f"DROP DATABASE IF EXISTS {GIF_DB} WITH (FORCE);", what=f"drop the database {GIF_DB}")
+
+
+def fresh_schema() -> None:
+    """An empty `rivet_gif` schema in the stand's `rivet` database."""
+    psql_c("DROP SCHEMA IF EXISTS rivet_gif CASCADE; CREATE SCHEMA rivet_gif;", what="recreate schema rivet_gif")
 
 
 def fixture_chunked(work: Path) -> None:
     """10k deterministic rows in `rivet_gif.events` — the shared base fixture."""
+    fresh_schema()
     psql(
         """
-DROP SCHEMA IF EXISTS rivet_gif CASCADE;
-CREATE SCHEMA rivet_gif;
-
 CREATE TABLE rivet_gif.events (
     id          BIGINT PRIMARY KEY,
     user_id     BIGINT        NOT NULL,
@@ -552,10 +570,9 @@ exports:
 
 def fixture_chunked_progress(work: Path) -> None:
     # 50k rows so the chunk counter has enough steps to visibly advance.
+    fresh_schema()
     psql(
         """
-DROP SCHEMA IF EXISTS rivet_gif CASCADE;
-CREATE SCHEMA rivet_gif;
 CREATE TABLE rivet_gif.events (
     id BIGINT PRIMARY KEY,
     user_id BIGINT NOT NULL,
@@ -600,39 +617,21 @@ exports:
 def fixture_parallel_cards(work: Path) -> None:
     # Four narrow tables of different sizes so the parent-side card UI has four
     # cards advancing at visibly different rates.
+    tables = "".join(
+        f"""
+CREATE TABLE rivet_gif.{name} (
+    id BIGINT PRIMARY KEY,
+    payload TEXT
+);
+INSERT INTO rivet_gif.{name} (id, payload)
+SELECT g, repeat('{name[0]}', 32) FROM generate_series(1, {rows}) AS g;
+"""
+        for name, rows in (("orders", 60000), ("users", 30000), ("events", 80000), ("sessions", 40000))
+    )
+    fresh_schema()
     psql(
-        """
-DROP SCHEMA IF EXISTS rivet_gif CASCADE;
-CREATE SCHEMA rivet_gif;
-
-CREATE TABLE rivet_gif.orders (
-    id BIGINT PRIMARY KEY,
-    payload TEXT
-);
-INSERT INTO rivet_gif.orders (id, payload)
-SELECT g, repeat('o', 32) FROM generate_series(1, 60000) AS g;
-
-CREATE TABLE rivet_gif.users (
-    id BIGINT PRIMARY KEY,
-    payload TEXT
-);
-INSERT INTO rivet_gif.users (id, payload)
-SELECT g, repeat('u', 32) FROM generate_series(1, 30000) AS g;
-
-CREATE TABLE rivet_gif.events (
-    id BIGINT PRIMARY KEY,
-    payload TEXT
-);
-INSERT INTO rivet_gif.events (id, payload)
-SELECT g, repeat('e', 32) FROM generate_series(1, 80000) AS g;
-
-CREATE TABLE rivet_gif.sessions (
-    id BIGINT PRIMARY KEY,
-    payload TEXT
-);
-INSERT INTO rivet_gif.sessions (id, payload)
-SELECT g, repeat('s', 32) FROM generate_series(1, 40000) AS g;
-""",
+        f"""
+{tables}""",
         what="seed rivet_gif.{orders,users,events,sessions}",
     )
 
@@ -719,11 +718,9 @@ def fixture_coalesce(work: Path) -> None:
     # `updated_at` (deterministic on `id % 100 < 35`), which is what makes
     # `incremental_cursor_mode: coalesce` the only setting that tracks
     # progression without dropping the NULL-only rows.
+    fresh_schema()
     psql(
         """
-DROP SCHEMA IF EXISTS rivet_gif CASCADE;
-CREATE SCHEMA rivet_gif;
-
 CREATE TABLE rivet_gif.orders (
     id          BIGINT PRIMARY KEY,
     product     TEXT          NOT NULL,
@@ -778,11 +775,9 @@ def fixture_campaign(work: Path) -> None:
     # shared `source_group: replica_main` then trips
     # `shared_source_heavy_conflict` and the campaign-level warning the tape is
     # about. Narrow rows + generate_series + UNLOGGED keeps the seed ~20–40s.
+    fresh_schema()
     psql(
         """
-DROP SCHEMA IF EXISTS rivet_gif CASCADE;
-CREATE SCHEMA rivet_gif;
-
 CREATE UNLOGGED TABLE rivet_gif.events (
     id BIGINT PRIMARY KEY,
     payload TEXT
@@ -999,6 +994,7 @@ def fixture_cdc(work: Path) -> None:
     exactly three rows and exits inside the recording window. Without the
     anchor, rivet would tail from "now" and the GIF would record nothing.
     """
+    fixture_cdc_teardown(work)
     was = mysql("-N", "-B", root=True, sql="SELECT @@GLOBAL.binlog_row_metadata;")
     was.check("read binlog_row_metadata")
     shell.atomic_write(work / "binlog_row_metadata.was", was.stdout.strip())
@@ -1007,6 +1003,12 @@ def fixture_cdc(work: Path) -> None:
         SET GLOBAL binlog_row_metadata = 'FULL';
         FLUSH PRIVILEGES;
     """).check("grant the binlog privileges and name the columns in row events")
+    mysql(root=True, sql=f"""
+        CREATE DATABASE {GIF_DB};
+        GRANT ALL ON {GIF_DB}.* TO 'rivet'@'%';
+        CREATE TABLE {GIF_DB}.content_items LIKE rivet.content_items;
+        INSERT INTO {GIF_DB}.content_items SELECT * FROM rivet.content_items;
+    """).check(f"copy the seeded content_items into {GIF_DB}")
 
     # Read the position AS THE TAPE'S USER, so a grant that did not take effect
     # surfaces here rather than as ERROR 1227 halfway through the recording.
@@ -1027,15 +1029,16 @@ def fixture_cdc(work: Path) -> None:
         '{"file":"%s","pos":%s}' % (fields[0].strip(), fields[1].strip()),
     )
 
-    mysql(sql="""
-        UPDATE content_items SET view_count = view_count + 1 WHERE id = 1;
-        UPDATE content_items SET status = 'published'        WHERE id = 2;
-        UPDATE content_items SET view_count = view_count + 1 WHERE id = 3;
+    mysql(sql=f"""
+        UPDATE {GIF_DB}.content_items SET view_count = view_count + 1 WHERE id = 1;
+        UPDATE {GIF_DB}.content_items SET status = 'review'           WHERE id = 2;
+        UPDATE {GIF_DB}.content_items SET view_count = view_count + 1 WHERE id = 3;
     """).check("seed the CDC backlog (3 UPDATEs)")
 
 
 def fixture_cdc_teardown(work: Path) -> None:
-    """Put the server's binlog_row_metadata back to what the CDC fixture found."""
+    """Drop the CDC fixture's database and put the server's binlog_row_metadata back to what it found."""
+    mysql(root=True, sql=f"DROP DATABASE IF EXISTS {GIF_DB};").check(f"drop the database {GIF_DB}")
     saved = work / "binlog_row_metadata.was"
     if saved.is_file():
         was = saved.read_text().strip()
@@ -1067,21 +1070,21 @@ def fixture_cdc_parallel(work: Path) -> None:
     fixture_cdc(work)
     shell.atomic_write(
         work / "parallel.yaml",
-        """source:
+        f"""source:
   type: mysql
-  url: "mysql://rivet:rivet@127.0.0.1:3306/rivet"
+  url: "mysql://rivet:rivet@127.0.0.1:3306/{GIF_DB}"
 exports:
   - name: content_items_snapshot
     query: "SELECT id, title, status, view_count FROM content_items LIMIT 50000"
     mode: full
     format: parquet
-    destination: {type: local, path: ./output}
+    destination: {{type: local, path: ./output}}
   - name: content_items_cdc
     table: content_items
     mode: cdc
     format: parquet
-    cdc: {checkpoint: ./cdc.ckpt, until_current: true}
-    destination: {type: local, path: ./output}
+    cdc: {{checkpoint: ./cdc.ckpt, until_current: true}}
+    destination: {{type: local, path: ./output}}
 """,
     )
 
@@ -1095,11 +1098,12 @@ class Scenario:
     opt_in: bool = False
     alone: bool = False
     note: str = ""
+    database: str = PG_DB
 
 
 SCENARIOS: tuple[Scenario, ...] = (
-    Scenario("basic", fixture_basic, _noop),
-    Scenario("plan-apply", fixture_basic, _noop),
+    Scenario("basic", fixture_basic, fixture_basic_teardown, database=GIF_DB),
+    Scenario("plan-apply", fixture_basic, fixture_basic_teardown, database=GIF_DB),
     Scenario("reconcile-repair", fixture_chunked, fixture_chunked_teardown),
     Scenario("init-scaffold", _noop, _noop),
     Scenario("check-verdict", fixture_check, _noop),
@@ -1145,13 +1149,14 @@ def resolve(names: Sequence[str] | None) -> list[Scenario]:
 
 
 # ── the render loop ────────────────────────────────────────────────────────────
-def tape_env() -> dict[str, str]:
+def tape_env(database: str) -> dict[str, str]:
     """What the tapes' `Hide` preludes read: the release binaries' directory
     goes on PATH, and `$PSQL_BIN` / `$GCLOUD_BIN` let a tape script the source DB
-    or the bucket without assuming a Homebrew layout."""
+    or the bucket without assuming a Homebrew layout; `$DATABASE_URL` names the
+    scenario's own database."""
     return {
         "RIVET_BIN_DIR": str(BIN_DIR),
-        "DATABASE_URL": DATABASE_URL,
+        "DATABASE_URL": f"{DATABASE_URL.rpartition('/')[0]}/{database}",
         "PSQL_BIN": psql_bin(),
         "GCLOUD_BIN": gcloud_bin(),
     }
@@ -1180,7 +1185,7 @@ def render_one(scenario: Scenario, *, keep: bool = False) -> None:
         shutil.copyfile(tape, work / tape.name)
 
         log(f"[{name}] rendering with vhs ...", tag=TAG)
-        shell.stream(["vhs", tape.name], cwd=work, env=tape_env(), timeout=None).check(
+        shell.stream(["vhs", tape.name], cwd=work, env=tape_env(scenario.database), timeout=None).check(
             f"[{name}] vhs"
         )
 

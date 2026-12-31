@@ -2276,7 +2276,7 @@ const DRIFTED: Refused<'_> = Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4);
 /// The export of `rig`, whose last run left an unreadable column list: check, doctor, plan (a batch export) and run give one refusal under `fail`; under `warn` a batch `run` passes, and a stream, which could not tell a column added since, is refused again.
 fn an_unreadable_column_list_is_refused(rig: &mut Rig, batch: bool) {
     let list = if batch {
-        "{export}"
+        "{export}#at %"
     } else {
         "{export}#streamed %"
     };

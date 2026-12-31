@@ -615,26 +615,10 @@ fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sql_server_reader_without_server_grants_runs_without_permission_errors() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    mssql_cdc_exec(
-        "IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'rivet_lowpriv') \
-           CREATE LOGIN rivet_lowpriv WITH PASSWORD = N'Low_Passw0rd!', CHECK_POLICY = OFF; \
-         IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'rivet_lowpriv') \
-           CREATE USER rivet_lowpriv FOR LOGIN rivet_lowpriv; \
-         ALTER ROLE db_datareader ADD MEMBER rivet_lowpriv;",
-    );
-    let table = unique_name("rivet_lowpriv_read");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, v BIGINT); \
-         INSERT INTO dbo.{table} VALUES (1,1),(2,2),(3,3)"
-    ));
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: String::new(),
-    };
-    let rig = Rig::mssql_batch(&table)
-        .source_url("sqlserver://rivet_lowpriv:Low_Passw0rd!@127.0.0.1:1434/rivet");
+    let _mssql = needs::<Mssql>();
+    let login = crate::live_mssql_harm_permission::LowPermLogin::create();
+    let table = seed_mssql_numeric_table(3);
+    let rig = Rig::mssql_batch(table.name()).source_url(&login.url());
     let out = rig.run_args(&[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
