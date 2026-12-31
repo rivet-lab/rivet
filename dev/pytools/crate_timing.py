@@ -23,6 +23,8 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 EDIT = "crates/rivet-load/src/load/mod.rs"
@@ -39,7 +41,8 @@ def edit(path: Path, snapshot: bytes, n: int) -> None:
 
 
 def run(argv: tuple[str, ...]) -> None:
-    """Run `argv` at the repo root in its own process group, killed whole if this process is stopped; a failed build ends the measurement."""
+    """Run `argv` at the repo root in its own process group, killed whole if this process is stopped, also while the build is being started; a failed build ends the measurement."""
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
     child = subprocess.Popen(
         argv,
         cwd=ROOT,
@@ -49,6 +52,7 @@ def run(argv: tuple[str, ...]) -> None:
         start_new_session=True,
     )
     try:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
         _, stderr = child.communicate()
     except BaseException:
         with contextlib.suppress(ProcessLookupError):
@@ -239,9 +243,20 @@ def self_test() -> int:
         )
         assert path.read_bytes() == clean, "a SIGTERM during main must restore the file"
 
+        class SlowStart(subprocess.Popen):
+            """A build whose start returns after its SIGTERM was sent."""
+
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                """Start the build, then wait."""
+                super().__init__(*args, **kwargs)
+                time.sleep(0.2)
+
         pidfile = Path(tmp) / "grandchild.pid"
         before = signal.signal(signal.SIGTERM, stop_on_sigterm)
-        with contextlib.suppress(SystemExit):
+        with (
+            mock.patch.object(subprocess, "Popen", SlowStart),
+            contextlib.suppress(SystemExit),
+        ):
             run(("sh", "-c", f"sleep 600 & echo $! > {pidfile}; kill -TERM $PPID"))
             raise AssertionError("run must end when SIGTERM stops it")
         signal.signal(signal.SIGTERM, before)
