@@ -197,7 +197,7 @@ fn visible_log_end(client: &mut Client) -> Result<String> {
 
 /// Move the slot of `stream` past every change committed so far, once a new snapshot sees them all.
 pub(in crate::source::postgres) fn skip_to_now(
-    stream: &mut super::PgChangeStream,
+    stream: &mut crate::source::postgres::cdc::PgChangeStream,
     position: Option<&dyn crate::source::engine_interface::SlotPosition>,
 ) -> Result<()> {
     let now = visible_log_end(&mut stream.client)?;
