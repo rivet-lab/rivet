@@ -1476,8 +1476,8 @@ fn t_said(t: SourceType) -> bool { say("mysql"); t.name() == "mysql: gone" && t.
 fn the_reader_counts_engine_branches_and_not_comments_strings_or_test_code() {
     let enums = vec![EngineEnum {
         name: "SourceType".to_string(),
-        variants: ["Mysql", "Postgres", "Mssql", "Mongo"]
-            .map(String::from)
+        variants: rivet::config::SourceType::ALL
+            .map(|e| format!("{e:?}"))
             .to_vec(),
     }];
     let ast = parse_product("x.rs", READER_CODE);
@@ -1626,7 +1626,7 @@ fn an_enum_is_engine_like_when_two_variants_name_or_start_with_an_engine() {
         )
     };
     assert!(like(&["Oracle", "Mssql"]));
-    assert!(like(&["Postgresql", "MariaDb", "Oracle", "Mssql"]));
+    assert!(like(&["Postgresql", "MariaDb", "Mssql"]));
     assert!(like(&["Mssql", "MssqlOffset", "Oracle"]));
     assert!(like(&["MySql", "Postgres"]));
     assert!(!like(&["Oracle", "Parquet", "Csv"]));

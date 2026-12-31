@@ -62,7 +62,8 @@ const KNOWN_PRODUCT_DEFECT_CEILING: usize = 1; // ratchet-pin: failed-run-known-
 // 585 -> 577 (2026-12-24): eight Oracle cells share one rows-and-distinct-keys read, four new Oracle CDC cells read their parts through `assert_complete`, and the parallel MongoDB `_id` cell leaves its row count to the rig's own oracle.
 // 577 -> 574 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 574 -> 572 (2026-12-29): the two parallel keyset bodies read their keys once.
-const DUCKDB_HELPER_CEILING: usize = 572; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
+// 572 -> 548 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
+const DUCKDB_HELPER_CEILING: usize = 548; // ratchet-pin: duckdb-helper-sites (review 2027-02-01)
 
 /// Owned by a concurrent branch and migrated after it lands; not counted.
 const EXCLUDED: &[&str] = &["tests/live/live_cdc_type_parity.rs"];
@@ -264,7 +265,7 @@ const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
         "known defect: a PostgreSQL CDC failover without `cdc.checkpoint` creates a new slot",
     ),
     (
-        "postgres_cdc_rebaseline_remedy_recovers_the_lost_rows",
+        "the_rebaseline_remedy_delivers_what_was_lost",
         "undelivered rows",
         "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline",
     ),

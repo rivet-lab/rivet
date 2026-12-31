@@ -17,7 +17,13 @@ except ImportError:
 ROOT = shell.ROOT
 Fail = shell.Fail
 
-ENGINES = {"postgresql": "postgres", "postgres": "postgres", "mysql": "mysql", "sqlserver": "mssql"}
+
+
+def engine_of_scheme(scheme: str) -> str | None:
+    """The engine a URL scheme names, from the stand services that have a fixture seed; None for any other."""
+    schemes = {urlsplit(registry.url_of(e)).scheme: e["subject"]["engine"] for e in registry.stand_entries().values() if e["source"]}
+    engine = schemes.get({"postgres": "postgresql"}.get(scheme, scheme))
+    return engine if engine and "fixtures" in registry.dialect(engine) else None
 KNOBS = ("users", "orders_per_user", "events_per_user", "page_views", "content_items",
          "coalesce_rows", "sparse_rows", "sparse_gap")
 TIERS = {
@@ -26,11 +32,11 @@ TIERS = {
     "release": dict(users=1000, orders_per_user=5, events_per_user=5, page_views=5000,
                     content_items=1000000, coalesce_rows=2000, sparse_rows=0, sparse_gap=2000000),
 }
-TABLES = {
-    "postgres": ("users", "orders", "events", "page_views", "content_items", "orders_sparse", "orders_coalesce"),
-    "mysql": ("users", "orders", "events", "page_views", "content_items", "orders_sparse", "orders_coalesce"),
-    "mssql": ("users", "orders", "events", "page_views", "content_items"),
-}
+
+
+def fixture_tables(engine: str) -> tuple[str, ...]:
+    """The fixture tables the seed file of `engine` fills."""
+    return tuple(registry.dialect(engine)["fixtures"])
 
 
 def expected_counts(engine: str, k: dict[str, int]) -> dict[str, int]:
@@ -44,12 +50,12 @@ def expected_counts(engine: str, k: dict[str, int]) -> dict[str, int]:
         "orders_sparse": k["sparse_rows"],
         "orders_coalesce": k["coalesce_rows"],
     }
-    return {t: all_counts[t] for t in TABLES[engine]}
+    return {t: all_counts[t] for t in fixture_tables(engine)}
 
 
 def header(engine: str, k: dict[str, int]) -> str:
     """The parameter lines in the engine's own dialect that precede the seed file."""
-    fmt = {"postgres": "\\set {} {}\n", "mysql": "SET @{} = {};\n", "mssql": ":setvar {} {}\n"}[engine]
+    fmt = registry.dialect(engine)["set_knob"]
     return "".join(fmt.format(n, k[n]) for n in KNOBS)
 
 
@@ -77,7 +83,7 @@ def sql(engine: str, container: str, creds: tuple[str, str, str], text: str, *, 
     """Run `text` through the engine's client in `container`; `Fail` on any error, stdout otherwise."""
     flags, argv = client(engine, container, *creds)
     if raw:
-        argv += {"postgres": ["-At", "-F", "|"], "mysql": ["-N", "-B"], "mssql": ["-h", "-1", "-W", "-s", "|"]}[engine]
+        argv += registry.dialect(engine)["raw_client"]
     p = shell.run(["docker", "exec", "-i", *flags, container, *argv], stdin=text, timeout=3600)
     if not p.ok or (engine == "mssql" and "Msg " in p.stdout):
         raise Fail(f"{engine} client failed: {(p.stderr + p.stdout).strip()[-600:]}")
@@ -86,7 +92,7 @@ def sql(engine: str, container: str, creds: tuple[str, str, str], text: str, *, 
 
 def measure(engine: str, container: str, creds: tuple[str, str, str]) -> dict[str, tuple[int, str]]:
     """`{table: (rows, content hash)}` read back from the server."""
-    tables = TABLES[engine]
+    tables = fixture_tables(engine)
     out: dict[str, tuple[int, str]] = {}
     if engine == "postgres":
         q = " UNION ALL ".join(
@@ -150,9 +156,9 @@ def main(argv: list[str] | None = None) -> int:
     a = parse(sys.argv[1:] if argv is None else argv)
     url = a.url or registry.stand_source(a.source)["url"]
     u = urlsplit(url)
-    if u.scheme not in ENGINES:
+    engine = engine_of_scheme(u.scheme)
+    if engine is None:
         raise Fail(f"unsupported URL scheme: {u.scheme}", code=2)
-    engine = ENGINES[u.scheme]
     db = a.db or u.path.lstrip("/")
     creds = (unquote(u.username or ""), unquote(u.password or ""), db)
     container = a.container or (registry.stand_source(a.source)["container"] if a.source else container_of(u.port or 0))
@@ -160,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     if engine == "mssql" and (a.sparse_rows or a.coalesce_rows):
         raise Fail("SQL Server has no orders_sparse / orders_coalesce fixture tables", code=2)
     if not a.yes:
-        raise Fail(f"refusing to overwrite the fixture tables {TABLES[engine]} in {container}/{db}: pass --yes")
+        raise Fail(f"refusing to overwrite the fixture tables {fixture_tables(engine)} in {container}/{db}: pass --yes")
     runs = [seed(engine, container, creds, k) for _ in range(a.repeat)]
     for t, (n, h) in runs[0].items():
         print(f"{t} {n} {h}")

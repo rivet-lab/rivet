@@ -92,7 +92,7 @@ fn quality_gate_fails_a_duplicate_split_across_keyset_pages() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_parallel_keyset_ranges() {
-    let lines = ["chunk_by_key: k", "chunk_size: 3", "parallel: 4"];
+    let lines = ["chunk_by_key: k", "chunk_size: 1", "parallel: 4"];
     let r = pg_duplicate_run("qg_keyset_par", true, "chunked", &lines);
     assert_failed_as_single_does("keyset-parallel", r.status.code(), &r.stderr, DUPLICATE);
 }

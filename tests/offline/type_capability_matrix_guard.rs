@@ -285,19 +285,22 @@ fn render_violations(engine: &str, at: &str, render: &Value) -> Vec<String> {
 }
 
 /// Rows per engine; a ledger may grow past these, never fall below them.
-const ROW_FLOOR: [(&str, usize); 5] = [
-    // ratchet-pin: type-ledger-rows (review 2027-02-01) sum min
-    ("postgres", 101),
-    ("mysql", 80),
-    ("mssql", 55),
-    ("oracle", 57),
-    ("mongo", 20),
-]; // ratchet-pin: end
+fn row_floor(engine: SourceType) -> usize {
+    match engine {
+        // ratchet-pin: type-ledger-rows (review 2027-02-01) sum min
+        SourceType::Postgres => 101,
+        SourceType::Mysql => 80,
+        SourceType::Mssql => 55,
+        SourceType::Oracle => 57,
+        SourceType::Mongo => 20,
+    } // ratchet-pin: end
+}
 
 #[test]
 fn every_ledger_row_has_a_sample_and_a_real_delivery() {
     let doc = ledger();
-    for (engine, floor) in ROW_FLOOR {
+    for kind in SourceType::ALL {
+        let (engine, floor) = (kind.label(), row_floor(kind));
         let got = rows(&doc, engine).len();
         assert!(
             got >= floor,

@@ -17,6 +17,7 @@
 
 use std::fs;
 
+use rivet::config::SourceType;
 use serde_yaml_ng::Value;
 
 const MATRIX: &str = "docs/attestation-matrix.yaml";
@@ -226,12 +227,17 @@ fn the_type_coverage_fixture_and_its_driver_exist() {
          from tests/live/chunking_stand.rs — a renamed or deleted test leaves the ledger \
          asserting coverage that nothing produces."
     );
-    let engines = [
-        ("postgres", "TIMESTAMPTZ"),
-        ("mysql", "TIMESTAMP"),
-        ("mssql", "DATETIMEOFFSET"),
-    ];
-    for (eng, _) in engines {
+    let zoned = |engine: SourceType| match engine {
+        SourceType::Postgres => Some("TIMESTAMPTZ"),
+        SourceType::Mysql => Some("TIMESTAMP"),
+        SourceType::Mssql => Some("DATETIMEOFFSET"),
+        SourceType::Oracle | SourceType::Mongo => None,
+    };
+    let engines: Vec<(&str, &str)> = SourceType::ALL
+        .into_iter()
+        .filter_map(|e| Some((e.label(), zoned(e)?)))
+        .collect();
+    for (eng, _) in &engines {
         assert!(
             stand.contains(&format!("stand_type_matrix_every_consumer_{eng}")),
             "engine `{eng}` has no value-consumer test. The production failure this guards \

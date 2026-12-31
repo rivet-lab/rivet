@@ -729,6 +729,9 @@ fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_
 
 const FIRST_ROW_PROBE: &str = ") rivet_probe";
 
+/// The head of a MySQL packet that executes a prepared statement without parameters: a probe asked again on its connection sends no text.
+const MYSQL_EXECUTE: &str = "\n\0\0\0\u{17}";
+
 /// What one `rivet check --export name` cost the source: connections opened, first-row probes sent.
 struct CheckCost {
     connections: usize,
@@ -789,16 +792,16 @@ fn overridden_or_plain(rig: Rig, declared: Option<(&str, &str)>, out: &std::path
     }
 }
 
-/// `check` reads the first row of an overridden export once, on the plan's own connection; the plan and the preflight are the only two connections; the driver puts one probe on the wire `texts` times; the run after it delivers.
+/// `check` reads the first row of an overridden export once, on the plan's own connection, the only one the check opens; the driver puts `sent.0` of one probe on the wire `sent.1` times; the run after it delivers.
 fn check_probes_an_override_once(
     rig_of: impl Fn(&str) -> Rig,
     url: &str,
     column: &str,
     ty: &str,
     tag: &str,
-    texts: usize,
+    sent: (&str, usize),
 ) {
-    let probes_of = |forward: &TcpForward| forward.sent_count(FIRST_ROW_PROBE);
+    let probes_of = |forward: &TcpForward| forward.sent_count(sent.0);
     let out = tempfile::tempdir().unwrap();
     let name = unique_name(tag);
     let with = check_cost_through_forward(
@@ -809,12 +812,12 @@ fn check_probes_an_override_once(
         &probes_of,
     );
     assert_eq!(
-        with.probes, texts,
+        with.probes, sent.1,
         "the first-row probe of one overridden export is sent once"
     );
     assert_eq!(
-        with.connections, 2,
-        "the plan's connection and the preflight's, nothing else"
+        with.connections, 1,
+        "every question of the check over one connection"
     );
     let out = tempfile::tempdir().unwrap();
     let name = unique_name(tag);
@@ -827,8 +830,8 @@ fn check_probes_an_override_once(
     );
     assert_eq!(without.probes, 0, "no override, no first-row probe");
     assert_eq!(
-        without.connections, 2,
-        "the plan's connection and the preflight's"
+        without.connections, 1,
+        "every question of the check over one connection"
     );
 }
 
@@ -843,7 +846,7 @@ fn check_reads_the_first_row_of_an_overridden_export_once_postgres() {
         "n",
         "int64",
         "ovw_once_pg",
-        1,
+        (FIRST_ROW_PROBE, 1),
     );
 }
 
@@ -857,7 +860,7 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mysql() {
         "n",
         "decimal(12,2)",
         "ovw_once_my",
-        1,
+        (MYSQL_EXECUTE, 2),
     );
 }
 
@@ -871,7 +874,7 @@ fn check_reads_the_first_row_of_an_overridden_export_once_oracle() {
         "N",
         "decimal(12,2)",
         "ovw_once_or",
-        2,
+        (FIRST_ROW_PROBE, 2),
     );
 }
 
@@ -905,8 +908,8 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
         "the server executed the first-row probe of one overridden export once"
     );
     assert_eq!(
-        cost.connections, 2,
-        "the plan's connection and the preflight's, nothing else"
+        cost.connections, 1,
+        "every question of the check over one connection"
     );
 }
 

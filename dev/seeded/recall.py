@@ -1192,19 +1192,22 @@ def selector_self_test() -> None:
         assert {r.engine: r.cells for r in every if r.cells} == {"postgres": ("scn::first::postgres",), "mongo": ("scn::first::mongo",)}
         own = parse_manifest(seed(engines={"postgres": {"cells": ["t1", sel, {**sel, "boundary": "second"}]}}), root=root)
         assert own[0].cells == ("t1", "scn::first::postgres", "scn::second::postgres"), "a selector in an engine's own list is for that engine"
-        for label, doc, want in (
-                ("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine"),
-                ("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `third` crash point"),
-                ("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'"),
-                ("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs"),
-                ("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`"),
-                ("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")):
+
+        def refused(label: str, doc: dict, want: str) -> None:
+            """The manifest `doc` is refused with a message that holds `want`."""
             try:
                 parse_manifest(doc, root=root)
             except ValueError as e:
                 assert want in str(e), (label, str(e))
             else:
                 raise AssertionError(f"{label} was accepted")
+
+        refused("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine")
+        refused("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `third` crash point")
+        refused("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'")
+        refused("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs")
+        refused("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`")
+        refused("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")
         row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
         assert unknown_cells([row], root) == []
         (root / "tests" / "live" / "scn.rs").write_text(macro.replace("cells! {", "other! {"))
@@ -1256,11 +1259,11 @@ def self_test() -> int:
         pd = Path(d)
         WHY = "the code path does not exist on this engine"
         (pd / "p.patch").write_text("--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n")
-        eng = {"postgres": {"patch": "p.patch", "cells": ["t1", "lib:u1"]}, "mysql": {"patch": "p.patch", "cells": []},
-               "mssql": {"na": WHY}, "mongo": {"na": WHY}, "oracle": {"na": WHY}}
+        eng = {**{e: {"na": WHY} for e in SCOPES["source"]},
+               "postgres": {"patch": "p.patch", "cells": ["t1", "lib:u1"]}, "mysql": {"patch": "p.patch", "cells": []}}
         rows = parse_manifest({"seeds": [{"name": "s", "scope": "source", "engines": eng}]}, pd)
-        assert [(r.engine, r.cells, r.na) for r in rows][:3] == [
-            ("postgres", ("t1", "lib:u1"), None), ("mysql", (), None), ("mssql", (), WHY)], rows
+        assert {r.engine: (r.cells, r.na) for r in rows} == {
+            **{e: ((), WHY) for e in SCOPES["source"]}, "postgres": (("t1", "lib:u1"), None), "mysql": ((), None)}, rows
         bad = [
             ({"seeds": []}, "no seeds"),
             ({"seeds": [{"name": "s", "scope": "nope", "engines": eng}]}, "scope"),
@@ -1269,7 +1272,7 @@ def self_test() -> int:
              "missing ['mongo']"),
             ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"na": ""}}}]}, "takes a reason"),
             ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"na": "n/a"}}}]}, "takes a reason"),
-            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mssql": {"patch": "gone.patch",
+            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"patch": "gone.patch",
                                                                                       "cells": []}}}]}, "does not exist"),
             ({"seeds": [{"name": "s", "scope": "source", "engines": eng}] * 2}, "duplicate"),
             ({"seeds": [{"name": "s", "scope": "state", "engines": eng}]}, "outside the scope"),
@@ -1362,7 +1365,7 @@ def self_test() -> int:
     assert "src/a.rs, src/b.rs" in stale_message("s", patch, "fatal: corrupt patch")
     assert recompiled("   Compiling rivet-cli v0.30.0 (/x)\n") and not recompiled("       Fresh rivet-cli v0.30.0\n")
     table = render([Verdict(pg, CAUGHT, "t2"), Verdict(Row("s", "mysql", "p", ()), MISSED, "none"),
-                    Verdict(Row("s", "mongo", na="x"), NA, "x")])
+                    Verdict(Row("t", "mysql", na="x"), NA, "x")])
     assert "recall: 1/2" in table and "MISSED     s × mysql" in table, table
     skip = Row("s", "mysql", "p", ("t1", "t2"))
     v = grade(skip, {"t1": "SKIP", "t2": "SKIP"}, {}, {"t1": "no SNOWFLAKE_TEST_CONNECTION"})
@@ -1437,7 +1440,7 @@ def self_test() -> int:
     for status in (MISSED, STALE, BROKEN, NO_CONTROL, ABORTED):
         led = Ledger(colour=False)
         green = record(led, [Verdict(pg, CAUGHT, "t2"), Verdict(Row("s", "mysql", "p", ()), status, "x"),
-                             Verdict(Row("s", "mongo", na="x"), NA, "x")], ceiling=0)
+                             Verdict(Row("t", "mysql", na="x"), NA, "x")], ceiling=0)
         assert led.red and not green and [c.status.name for c in led.cells] == ["PASS", "FAIL", "NA"], (status, led.cells)
     real = parse_manifest(read_yaml(MANIFEST))
     assert not unknown_cells(real), unknown_cells(real)
