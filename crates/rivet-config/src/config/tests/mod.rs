@@ -626,13 +626,14 @@ exports:
 /// A `cursor_column` is named as unused in every mode but `incremental`.
 #[test]
 fn a_cursor_column_outside_incremental_is_named_as_unused() {
-    let unused = |rest: &str| {
+    let unused_on = |source: &str, rest: &str| {
         let yaml = format!(
-            "source: {{type: postgres, url: 'postgresql://h/d'}}\nexports:\n  - {{name: a, table: t, \
+            "source: {{{source}}}\nexports:\n  - {{name: a, table: t, \
              {rest}, format: parquet, destination: {{type: local, path: ./a}}}}\n"
         );
         unused_cursors(&Config::from_yaml(&yaml).unwrap())
     };
+    let unused = |rest: &str| unused_on("type: postgres, url: 'postgresql://h/d'", rest);
     for mode in [
         "mode: full",
         "mode: chunked, chunk_column: id",
@@ -647,7 +648,13 @@ fn a_cursor_column_outside_incremental_is_named_as_unused() {
             "{lines:?}"
         );
     }
-    assert_eq!(unused("cursor_column: u").len(), 1);
+    let sql = unused("cursor_column: u");
+    assert!(sql[0].contains("Set `mode: incremental`"), "{sql:?}");
+    let mongo = unused_on("type: mongo, url: 'mongodb://h/d'", "cursor_column: u");
+    assert!(
+        mongo[0].ends_with("reads from a cursor. Remove `cursor_column`."),
+        "{mongo:?}"
+    );
     assert!(unused("mode: incremental, cursor_column: u").is_empty());
 }
 

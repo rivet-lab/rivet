@@ -1207,6 +1207,17 @@ fn older_settings(config: &Config) -> Vec<String> {
 
 /// One line for each export whose `cursor_column` its mode does not use.
 fn unused_cursors(config: &Config) -> Vec<String> {
+    let has_incremental = config
+        .source
+        .source_type
+        .answer(Capability::Mode(ExportMode::Incremental))
+        .refusal()
+        .is_none();
+    let remedy = if has_incremental {
+        "Set `mode: incremental` to export only the rows after the last value, or remove `cursor_column`"
+    } else {
+        "Remove `cursor_column`"
+    };
     config
         .exports
         .iter()
@@ -1215,8 +1226,7 @@ fn unused_cursors(config: &Config) -> Vec<String> {
             let column = e.cursor_column.as_deref()?;
             Some(format!(
                 "export '{}': `cursor_column: {column}` is not used, because only \
-                 `mode: incremental` reads from a cursor. Set `mode: incremental` to export \
-                 only the rows after the last value, or remove `cursor_column`.",
+                 `mode: incremental` reads from a cursor. {remedy}.",
                 e.name
             ))
         })
