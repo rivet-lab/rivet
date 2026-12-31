@@ -32,7 +32,7 @@ pub(crate) struct Place {
 /// The footer of a Puffin file.
 #[derive(Serialize)]
 struct Footer<'a> {
-    blobs: Vec<Blob<'a>>,
+    blobs: [Blob<'a>; 1],
 }
 
 /// One blob of a Puffin file.
@@ -98,33 +98,28 @@ pub(crate) fn rows_of(bytes: &[u8]) -> Result<RoaringTreemap> {
     RoaringTreemap::deserialize_from(bitmap).or_code(&codes::LOAD_MANIFEST_INCONSISTENT)
 }
 
-/// The Puffin file of `masks`, and where each is in it.
-pub(crate) fn puffin(masks: &[Mask]) -> Result<(Vec<u8>, Vec<Place>)> {
+/// The Puffin file of `mask` alone, and where the vector is in it; DuckDB 1.5.5 reads the first vector of a file in place of the others.
+pub(crate) fn puffin(mask: &Mask) -> Result<(Vec<u8>, Place)> {
     let size = |n: usize| i64::try_from(n).or_code(&codes::LOAD_FILE_LIMIT_EXCEEDED);
+    let mut blob = blob_of(&mask.rows)?;
     let mut file = PUFFIN.to_vec();
-    let mut places = Vec::with_capacity(masks.len());
-    let mut blobs = Vec::with_capacity(masks.len());
-    for mask in masks {
-        let mut blob = blob_of(&mask.rows)?;
-        let place = Place {
-            offset: size(file.len())?,
-            len: size(blob.len())?,
-        };
-        file.append(&mut blob);
-        places.push(place);
-        blobs.push(Blob {
-            kind: "deletion-vector-v1",
-            fields: [ROW_NUMBER_FIELD],
-            snapshot_id: -1,
-            sequence_number: -1,
-            offset: place.offset,
-            length: place.len,
-            properties: BlobProperties {
-                referenced_data_file: &mask.data_file,
-                cardinality: mask.rows.len().to_string(),
-            },
-        });
-    }
+    let place = Place {
+        offset: size(file.len())?,
+        len: size(blob.len())?,
+    };
+    file.append(&mut blob);
+    let blobs = [Blob {
+        kind: "deletion-vector-v1",
+        fields: [ROW_NUMBER_FIELD],
+        snapshot_id: -1,
+        sequence_number: -1,
+        offset: place.offset,
+        length: place.len,
+        properties: BlobProperties {
+            referenced_data_file: &mask.data_file,
+            cardinality: mask.rows.len().to_string(),
+        },
+    }];
     let footer = serde_json::to_vec(&Footer { blobs }).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let footer_len = i32::try_from(footer.len()).or_code(&codes::LOAD_FILE_LIMIT_EXCEEDED)?;
     file.extend_from_slice(PUFFIN);
@@ -132,7 +127,7 @@ pub(crate) fn puffin(masks: &[Mask]) -> Result<(Vec<u8>, Vec<Place>)> {
     file.extend_from_slice(&footer_len.to_le_bytes());
     file.extend_from_slice(&[0; 4]);
     file.extend_from_slice(PUFFIN);
-    Ok((file, places))
+    Ok((file, place))
 }
 
 #[cfg(test)]
@@ -142,21 +137,20 @@ mod tests {
     use super::{Mask, blob_of, puffin, rows_of};
     use crate::error::{codes, registered_code};
 
-    /// Every vector of a file is read back from the place given for it.
+    /// A vector is read back from the place given for it.
     #[test]
     fn a_vector_is_read_back_from_its_place() {
-        let mask = |name: &str, rows: &[u64]| Mask {
-            data_file: name.to_string(),
-            rows: rows.iter().copied().collect(),
-        };
-        let masks = [mask("a", &[0, 7]), mask("b", &[1, 1 << 33])];
-        let (file, places) = puffin(&masks).unwrap();
-        for (mask, place) in masks.iter().zip(places) {
+        for rows in [&[0, 7][..], &[1, 1 << 33]] {
+            let mask = Mask {
+                data_file: "a".to_string(),
+                rows: rows.iter().copied().collect(),
+            };
+            let (file, place) = puffin(&mask).unwrap();
             let from = usize::try_from(place.offset).unwrap();
             let to = from + usize::try_from(place.len).unwrap();
             assert_eq!(rows_of(&file[from..to]).unwrap(), mask.rows);
+            assert!(file.starts_with(b"PFA1") && file.ends_with(b"PFA1"));
         }
-        assert!(file.starts_with(b"PFA1") && file.ends_with(b"PFA1"));
     }
 
     /// A vector with a changed byte or a missing tail is refused, never read as fewer rows.

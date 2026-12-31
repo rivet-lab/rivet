@@ -296,21 +296,21 @@ impl Written<'_> {
         Ok(())
     }
 
-    /// Write the vectors of `change` and the manifest of every vector the table has then.
+    /// Write the vectors of `change`, a file for each, and the manifest of every vector the table has then.
     fn add_vectors(&mut self, change: &Change<'_>) -> Result<()> {
-        let (body, places) = puffin(change.masks)?;
-        let key = format!("metadata/{}-dv.puffin", self.stamp.uuid);
-        let file = DataFile {
-            path: format!("{}/{key}", self.location),
-            rows: 0,
-            bytes: fits(i64::try_from(body.len()).ok(), "vector file length")?,
-        };
-        self.files.push((key, body));
         let id = self.stamp.snapshot_id;
-        let new = change.masks.iter().zip(places);
-        let new: Vec<Entry> = new
-            .map(|(mask, place)| vector_entry(mask, place, &file, id))
-            .collect::<Result<_>>()?;
+        let mut new = Vec::with_capacity(change.masks.len());
+        for (nth, mask) in change.masks.iter().enumerate() {
+            let (body, place) = puffin(mask)?;
+            let key = format!("metadata/{}-dv{nth}.puffin", self.stamp.uuid);
+            let file = DataFile {
+                path: format!("{}/{key}", self.location),
+                rows: 0,
+                bytes: fits(i64::try_from(body.len()).ok(), "vector file length")?,
+            };
+            new.push(vector_entry(mask, place, &file, id)?);
+            self.files.push((key, body));
+        }
         let held = match change.how {
             How::Append => change.vectors,
             How::Replace => &[],

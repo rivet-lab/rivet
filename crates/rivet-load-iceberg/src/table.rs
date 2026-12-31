@@ -13,6 +13,9 @@ use crate::vector::rows_of;
 /// The file that names the current version for readers that open the table by its directory.
 const HINT: &str = "metadata/version-hint.text";
 
+/// Files of a commit written at once.
+const WRITERS: usize = 8;
+
 /// A place a table is or will be: its address, and its directory in the store.
 #[derive(Clone, Copy)]
 pub(crate) struct Place<'a> {
@@ -187,8 +190,16 @@ impl Place<'_> {
             manifest_list: h.manifest_list.as_deref(),
         });
         let made = commit(self.location, previous, change, &stamp)?;
-        for (name, body) in &made.before {
-            self.store.put(&self.key(name)?, body)?;
+        let put = |(name, body): &(String, Vec<u8>)| self.store.put(&self.key(name)?, body);
+        for wave in made.before.chunks(WRITERS) {
+            let done: Vec<Result<()>> = std::thread::scope(|scope| {
+                let writers: Vec<_> = wave.iter().map(|f| scope.spawn(|| put(f))).collect();
+                let ended = writers.into_iter().map(std::thread::ScopedJoinHandle::join);
+                ended
+                    .map(|r| r.unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                    .collect()
+            });
+            done.into_iter().collect::<Result<()>>()?;
         }
         let (name, body) = &made.metadata;
         if !self.store.put_new(&self.key(name)?, body)? {
@@ -207,11 +218,11 @@ impl Place<'_> {
     pub(crate) fn point_at(&self, version: u64) -> Result<()> {
         let key = self.key(HINT)?;
         let text = version.to_string();
-        let held = self
-            .store
-            .read_each_within(&[key.clone()], u64::MAX, |_, body| {
-                Ok(body.unwrap_or_default())
-            })?;
+        let held =
+            self.store
+                .read_each_within(std::slice::from_ref(&key), u64::MAX, |_, body| {
+                    Ok(body.unwrap_or_default())
+                })?;
         match held.first() {
             Some(body) if body == text.as_bytes() => Ok(()),
             Some(_) | None => self.store.put(&key, text.as_bytes()),

@@ -161,6 +161,11 @@ impl Warehouse {
         verify::declared_pairs(dir, key, value, latest)
     }
 
+    /// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.
+    pub fn table_types(dir: &std::path::Path) -> (std::collections::HashMap<String, String>, u64) {
+        verify::table_types(dir)
+    }
+
     /// Whether this warehouse has a load leg at all (the local destination is what the run wrote).
     pub fn loads(&self) -> bool {
         self.kind != WarehouseKind::DuckDb

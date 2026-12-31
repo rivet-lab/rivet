@@ -251,3 +251,29 @@ fn a_nanosecond_timestamp_keeps_its_unit() {
     let types: Vec<String> = columns(&c).into_iter().map(|(_, _, ty)| ty).collect();
     assert_eq!(types, ["\"timestamp_ns\"", "\"timestamptz_ns\""]);
 }
+
+/// Each vector of a commit has a file of its own, since DuckDB 1.5.5 misreads the second one of a shared file.
+#[test]
+fn each_vector_has_its_own_file() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let mask = |name: &str| crate::vector::Mask {
+        data_file: name.to_string(),
+        rows: [0].into_iter().collect(),
+    };
+    let change = Change {
+        how: How::Append,
+        schemas: std::slice::from_ref(&schema),
+        files: &[file("a", 2), file("b", 2)],
+        masks: &[mask("a"), mask("b")],
+        vectors: &[],
+    };
+    let stamp = Stamp {
+        now_ms: 1,
+        snapshot_id: 1,
+        uuid: "u",
+    };
+    let made = commit(AT, None, &change, &stamp).unwrap();
+    let names = made.before.iter().map(|(name, _)| name.as_str());
+    let vectors: Vec<_> = names.filter(|n| n.ends_with(".puffin")).collect();
+    assert_eq!(vectors, ["metadata/u-dv0.puffin", "metadata/u-dv1.puffin"]);
+}

@@ -1855,6 +1855,16 @@ pub(crate) fn table_pairs(dir: &Path, key: &str, value: &str) -> Vec<(i64, i64)>
         .unwrap_or_else(|e| panic!("the rig oracle's table_pairs: {e}; got {verdict}"))
 }
 
+/// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.
+pub(crate) fn table_types(dir: &Path) -> (std::collections::HashMap<String, String>, u64) {
+    let spec = serde_json::json!({ "export": "*", "dir": dir.display().to_string() });
+    let verdict = run_rig_oracle(&spec, "table_types");
+    serde_json::from_value(verdict["types"].clone())
+        .ok()
+        .zip(verdict["apart"].as_u64())
+        .unwrap_or_else(|| panic!("the rig oracle's table_types: got {verdict}"))
+}
+
 /// Run `dev/release_oracle/rig_oracle.py <verb>` (pinned by uv.lock) over `spec`; its JSON verdict. A reader that crashed is read once more, logged `RIVET-ORACLE-RERUN`.
 fn run_rig_oracle(spec: &serde_json::Value, verb: &str) -> serde_json::Value {
     run_rig_oracle_once(spec, verb, true).unwrap_or_else(|crash| {

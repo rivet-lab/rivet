@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, OrCode as _, Result};
 use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt64Array};
 use arrow::compute::cast;
-use arrow::datatypes::{DataType, Schema as ArrowSchema, TimeUnit};
+use arrow::datatypes::{DataType, Schema as ArrowSchema};
 use arrow::row::{RowConverter, Rows, SortField};
 use parquet::arrow::arrow_reader::statistics::StatisticsConverter;
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
@@ -75,20 +75,22 @@ pub(crate) fn rows_in<'a>(parts: impl IntoIterator<Item = &'a Part>) -> Result<u
 
 /// The one type values of `ty` and of every type Iceberg promotes it to or from are compared in.
 fn compared_as(ty: &DataType) -> DataType {
-    match ty {
-        DataType::Int8 | DataType::Int16 | DataType::Int32 => DataType::Int64,
-        DataType::Float32 => DataType::Float64,
-        DataType::Decimal128(_, scale) => DataType::Decimal128(38, *scale),
-        DataType::LargeUtf8 => DataType::Utf8,
-        DataType::LargeBinary => DataType::Binary,
-        DataType::Timestamp(TimeUnit::Microsecond, Some(_)) => {
-            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
-        }
-        DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => {
-            DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
-        }
-        other => other.clone(),
+    if ty.is_signed_integer() {
+        return DataType::Int64;
     }
+    if let DataType::Decimal128(_, scale) = ty {
+        return DataType::Decimal128(38, *scale);
+    }
+    if let DataType::Timestamp(unit, Some(_)) = ty {
+        return DataType::Timestamp(*unit, Some("UTC".into()));
+    }
+    let pairs = [
+        (DataType::Float32, DataType::Float64),
+        (DataType::LargeUtf8, DataType::Utf8),
+        (DataType::LargeBinary, DataType::Binary),
+    ];
+    let wider = pairs.into_iter().find(|(narrow, _)| narrow == ty);
+    wider.map_or_else(|| ty.clone(), |(_, wide)| wide)
 }
 
 /// `columns` as rows of bytes that are equal, and ordered, as the values are.
@@ -122,12 +124,15 @@ struct Latest {
     deleted: bool,
 }
 
+/// The lowest and the highest of some values.
+type Span = (Box<[u8]>, Box<[u8]>);
+
 /// The changed keys one pass over the files looks for.
 #[derive(Default)]
 struct Changed {
     latest: HashMap<u128, Latest>,
     /// The lowest and the highest value of the first key column.
-    span: Option<(Box<[u8]>, Box<[u8]>)>,
+    span: Option<Span>,
 }
 
 /// Which share of the keys a pass takes.
@@ -180,17 +185,17 @@ fn typed_column<A: Array + Clone + 'static>(column: &ArrayRef, ty: &DataType) ->
     }
 }
 
+/// The columns of a batch of changes that rank its rows.
+struct ChangeColumns {
+    op: StringArray,
+    pos: StringArray,
+    seq: Int64Array,
+}
+
 /// How the rows of one batch rank.
 enum Ranks {
-    Change {
-        op: StringArray,
-        pos: StringArray,
-        seq: Int64Array,
-    },
-    Read {
-        run: usize,
-        cursor: Option<Rows>,
-    },
+    Change(Box<ChangeColumns>),
+    Read { run: usize, cursor: Option<Rows> },
 }
 
 /// Reads change positions, keeping the last one, since the rows of a transaction repeat it.
@@ -225,11 +230,11 @@ impl Ranks {
     fn of(batch: &RecordBatch, order: &CompactOrder, run: usize, part: &str) -> Result<Self> {
         let text = |name| typed_column::<StringArray>(column(batch, name, part)?, &DataType::Utf8);
         Ok(match order {
-            CompactOrder::Cdc(_) => Ranks::Change {
+            CompactOrder::Cdc(_) => Ranks::Change(Box::new(ChangeColumns {
                 op: text("__op")?,
                 pos: text("__pos")?,
                 seq: typed_column(column(batch, SEQ_COLUMN, part)?, &DataType::Int64)?,
-            },
+            })),
             CompactOrder::Cursor(cursor) => Ranks::Read {
                 run,
                 cursor: match batch.column_by_name(&cursor.column) {
@@ -243,7 +248,8 @@ impl Ranks {
     /// The rank of row `i`, and whether it is a delete.
     fn at(&self, i: usize, positions: &mut Positions) -> Result<(Rank, bool)> {
         Ok(match self {
-            Ranks::Change { op, pos, seq } => {
+            Ranks::Change(of) => {
+                let ChangeColumns { op, pos, seq } = of.as_ref();
                 let key = match pos.is_null(i) {
                     true => None,
                     false => Some(positions.read(pos.value(i))?),

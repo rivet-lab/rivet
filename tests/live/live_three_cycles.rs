@@ -785,6 +785,41 @@ fn full_into_clickhouse_three_cycles_mongo() {
 
 #[test]
 #[ignore = "live: needs Postgres + DuckDb"]
+fn full_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::Full,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn full_into_iceberg_three_cycles_mysql() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn full_into_iceberg_three_cycles_mssql() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn full_into_iceberg_three_cycles_oracle() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: needs Mongo + DuckDb"]
+fn full_into_iceberg_three_cycles_mongo() {
+    batch_cycles(ExportMode::Full, ExportTarget::Iceberg, SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn incremental_into_duckdb_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Incremental,
@@ -949,6 +984,47 @@ fn incremental_into_clickhouse_three_cycles_oracle() {
 
 #[test]
 #[ignore = "live: needs Postgres + DuckDb"]
+fn incremental_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn incremental_into_iceberg_three_cycles_mysql() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn incremental_into_iceberg_three_cycles_mssql() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn incremental_into_iceberg_three_cycles_oracle() {
+    batch_cycles(
+        ExportMode::Incremental,
+        ExportTarget::Iceberg,
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn chunked_into_duckdb_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Chunked,
@@ -1099,6 +1175,47 @@ fn chunked_into_clickhouse_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Chunked,
         ExportTarget::ClickHouse,
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Postgres + DuckDb"]
+fn chunked_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn chunked_into_iceberg_three_cycles_mysql() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn chunked_into_iceberg_three_cycles_mssql() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn chunked_into_iceberg_three_cycles_oracle() {
+    batch_cycles(
+        ExportMode::Chunked,
+        ExportTarget::Iceberg,
         SourceType::Oracle,
     )
 }
@@ -1268,6 +1385,47 @@ fn time_window_into_clickhouse_three_cycles_oracle() {
 }
 
 #[test]
+#[ignore = "live: needs Postgres + DuckDb"]
+fn time_window_into_iceberg_three_cycles_postgres() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mysql + DuckDb"]
+fn time_window_into_iceberg_three_cycles_mysql() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: needs Mssql + DuckDb"]
+fn time_window_into_iceberg_three_cycles_mssql() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn time_window_into_iceberg_three_cycles_oracle() {
+    batch_cycles(
+        ExportMode::TimeWindow,
+        ExportTarget::Iceberg,
+        SourceType::Oracle,
+    )
+}
+
+#[test]
 #[ignore = "live: needs PostgresCdc + DuckDb"]
 fn cdc_into_duckdb_three_cycles_postgres() {
     cdc_cycles(ExportTarget::DuckDb, SourceType::Postgres)
@@ -1389,6 +1547,37 @@ fn cdc_into_clickhouse_three_cycles_oracle() {
 #[ignore = "live: needs MongoRs + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_mongo() {
     cdc_cycles(ExportTarget::ClickHouse, SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: needs PostgresCdc + DuckDb"]
+fn cdc_into_iceberg_three_cycles_postgres() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: needs MysqlCdc + DuckDb"]
+fn cdc_into_iceberg_three_cycles_mysql() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: needs MssqlCdc + DuckDb"]
+fn cdc_into_iceberg_three_cycles_mssql() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: needs Oracle + DuckDb"]
+fn cdc_into_iceberg_three_cycles_oracle() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: needs MongoRs + DuckDb"]
+fn cdc_into_iceberg_three_cycles_mongo() {
+    cdc_cycles(ExportTarget::Iceberg, SourceType::Mongo)
 }
 
 // @generated end

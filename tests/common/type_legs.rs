@@ -137,9 +137,7 @@ pub fn derived_leg(native: &str, d: &str, target: ExportTarget) -> (TargetOutcom
             | ExportTarget::Snowflake
             | ExportTarget::DuckDb
             | ExportTarget::Iceberg,
-        ) => {
-            delivered.spec.target_type.to_string()
-        }
+        ) => delivered.spec.target_type.to_string(),
     };
     (delivered.outcome, built)
 }
