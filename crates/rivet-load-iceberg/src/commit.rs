@@ -17,6 +17,9 @@ const NAME_MAPPING: &str = "schema.name-mapping.default";
 /// The entry status of a file its snapshot added.
 const ADDED: i32 = 1;
 
+/// The table format version rivet writes.
+const FORMAT: i32 = 3;
+
 /// The highest partition field id of a table without partitions.
 const NO_PARTITION_FIELD: i32 = 999;
 
@@ -77,7 +80,7 @@ fn fits<T>(n: Option<T>, what: &str) -> Result<T> {
 /// A table at `location` that holds nothing yet.
 fn empty_table(location: &str, stamp: &Stamp<'_>) -> TableMetadata {
     TableMetadata {
-        format_version: 2,
+        format_version: FORMAT,
         table_uuid: stamp.uuid.to_string(),
         location: location.to_string(),
         last_sequence_number: 0,
@@ -88,6 +91,7 @@ fn empty_table(location: &str, stamp: &Stamp<'_>) -> TableMetadata {
         partition_specs: vec![json!({"spec-id": 0, "fields": []})],
         default_spec_id: 0,
         last_partition_id: NO_PARTITION_FIELD,
+        next_row_id: 0,
         sort_orders: vec![json!({"order-id": 0, "fields": []})],
         default_sort_order_id: 0,
         properties: BTreeMap::new(),
@@ -101,10 +105,10 @@ fn empty_table(location: &str, stamp: &Stamp<'_>) -> TableMetadata {
 
 /// Refuse a table rivet's commit would misread: another format version, or partitions.
 fn refuse_foreign_shape(table: &TableMetadata) -> Result<()> {
-    if table.format_version != 2 {
+    if table.format_version != FORMAT {
         rivet_bail!(
             codes::LOAD_TARGET_OBJECT_CONFLICT,
-            "the Iceberg table at `{}` has format version {}, and rivet writes version 2",
+            "the Iceberg table at `{}` has format version {}, and rivet writes version {FORMAT}",
             table.location,
             table.format_version
         );
@@ -172,6 +176,7 @@ fn entries_of(files: &[DataFile], snapshot_id: i64) -> Vec<Entry> {
             partition: NoPartition {},
             record_count: f.rows,
             file_size_in_bytes: f.bytes,
+            first_row_id: None,
         },
     };
     files.iter().map(entry).collect()
@@ -244,6 +249,7 @@ pub fn commit(
                 added_rows_count: rows,
                 existing_rows_count: 0,
                 deleted_rows_count: 0,
+                first_row_id: Some(table.next_row_id),
             },
         );
         before.push((key, body));
@@ -269,8 +275,11 @@ pub fn commit(
             ("added-files-size".to_string(), bytes.to_string()),
         ]),
         schema_id: Some(current.schema_id),
+        first_row_id: table.next_row_id,
+        added_rows: rows,
         rest: Map::new(),
     });
+    table.next_row_id = fits(table.next_row_id.checked_add(rows), "row id")?;
     table.current_snapshot_id = Some(stamp.snapshot_id);
     table.refs.insert(
         "main".to_string(),

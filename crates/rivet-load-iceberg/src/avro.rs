@@ -18,7 +18,8 @@ const MANIFEST: &str = r#"{"type":"record","name":"manifest_entry","fields":[
 {"name":"file_format","type":"string","field-id":101},
 {"name":"partition","field-id":102,"type":{"type":"record","name":"r102","fields":[]}},
 {"name":"record_count","type":"long","field-id":103},
-{"name":"file_size_in_bytes","type":"long","field-id":104}]}}]}"#;
+{"name":"file_size_in_bytes","type":"long","field-id":104},
+{"name":"first_row_id","type":["null","long"],"default":null,"field-id":142}]}}]}"#;
 
 /// The manifest list's Avro schema.
 const MANIFEST_LIST: &str = r#"{"type":"record","name":"manifest_file","fields":[
@@ -34,7 +35,8 @@ const MANIFEST_LIST: &str = r#"{"type":"record","name":"manifest_file","fields":
 {"name":"deleted_files_count","type":"int","field-id":506},
 {"name":"added_rows_count","type":"long","field-id":512},
 {"name":"existing_rows_count","type":"long","field-id":513},
-{"name":"deleted_rows_count","type":"long","field-id":514}]}"#;
+{"name":"deleted_rows_count","type":"long","field-id":514},
+{"name":"first_row_id","type":["null","long"],"default":null,"field-id":520}]}"#;
 
 /// One data file a snapshot adds; its sequence numbers are inherited from the manifest list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,8 @@ pub(crate) struct EntryFile {
     pub(crate) partition: NoPartition,
     pub(crate) record_count: i64,
     pub(crate) file_size_in_bytes: i64,
+    /// The id of the file's first row; NULL until a reader derives it from the manifest's.
+    pub(crate) first_row_id: Option<i64>,
 }
 
 /// The partition value of an unpartitioned table.
@@ -81,6 +85,8 @@ pub(crate) struct ManifestFile {
     pub(crate) added_rows_count: i64,
     pub(crate) existing_rows_count: i64,
     pub(crate) deleted_rows_count: i64,
+    /// The id of the first row the manifest adds.
+    pub(crate) first_row_id: Option<i64>,
 }
 
 /// `records` as an Avro file of `schema` with `notes` in its header.
@@ -115,7 +121,7 @@ pub(crate) fn manifest(entries: &[Entry], schema: &str, schema_id: i32) -> Resul
         ("schema-id", &id),
         ("partition-spec", "[]"),
         ("partition-spec-id", "0"),
-        ("format-version", "2"),
+        ("format-version", "3"),
         ("content", "data"),
     ];
     file_of(MANIFEST, &notes, entries)
@@ -134,7 +140,7 @@ pub(crate) fn manifest_list(
         ("snapshot-id", id.as_str()),
         ("parent-snapshot-id", &parent),
         ("sequence-number", &sequence),
-        ("format-version", "2"),
+        ("format-version", "3"),
     ];
     file_of(MANIFEST_LIST, &notes, manifests)
 }

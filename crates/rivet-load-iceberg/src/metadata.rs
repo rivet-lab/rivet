@@ -1,4 +1,4 @@
-//! `metadata.json` of an Iceberg v2 table: what rivet sets, and what another writer put there, kept as it was.
+//! `metadata.json` of an Iceberg v3 table: what rivet sets, and what another writer put there, kept as it was.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +22,9 @@ pub struct TableMetadata {
     pub partition_specs: Vec<Value>,
     pub default_spec_id: i32,
     pub last_partition_id: i32,
+    /// Above every row id the table has given out.
+    #[serde(default)]
+    pub next_row_id: i64,
     pub sort_orders: Vec<Value>,
     pub default_sort_order_id: i32,
     #[serde(default)]
@@ -51,6 +54,12 @@ pub struct Snapshot {
     pub summary: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_id: Option<i32>,
+    /// The first row id the snapshot gave out.
+    #[serde(default)]
+    pub first_row_id: i64,
+    /// How many row ids it gave out.
+    #[serde(default)]
+    pub added_rows: i64,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }

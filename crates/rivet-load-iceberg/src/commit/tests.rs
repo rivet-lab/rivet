@@ -169,8 +169,8 @@ fn a_type_iceberg_cannot_promote_is_refused_on_append_only() {
 /// A type with no Iceberg v2 form is refused by name, before anything is written.
 #[test]
 fn a_type_without_an_iceberg_form_is_refused() {
-    let nanos = DataType::Timestamp(TimeUnit::Nanosecond, None);
-    for ty in [DataType::UInt64, DataType::UInt32, nanos] {
+    let millis = DataType::Timestamp(TimeUnit::Millisecond, None);
+    for ty in [DataType::UInt64, DataType::UInt32, millis] {
         let refused = put(None, How::Append, &files_of(&[("c", ty)]), &[], 1);
         assert_eq!(code_of(refused), codes::LOAD_COLUMN_TYPE_UNSUPPORTED.id);
     }
@@ -191,7 +191,7 @@ fn an_append_without_the_held_manifest_list_is_refused() {
 fn a_table_rivet_would_misread_is_refused() {
     let schema = files_of(&[("id", DataType::Int64)]);
     let made = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
-    let change: [fn(&mut TableMetadata); 2] = [|t| t.format_version = 3, |t| t.default_spec_id = 1];
+    let change: [fn(&mut TableMetadata); 2] = [|t| t.format_version = 2, |t| t.default_spec_id = 1];
     for change in change {
         let mut c = made.clone();
         change(&mut c.table);
@@ -210,4 +210,37 @@ fn a_field_rivet_does_not_know_survives() {
     let next = put(Some(&c), How::Append, &schema, &[file("b", 1)], 2).unwrap();
     let read: serde_json::Value = serde_json::from_slice(&next.metadata.1).unwrap();
     assert_eq!(read["statistics"], note);
+}
+
+/// Every snapshot numbers its rows after the ones before it, and a kept manifest keeps its number.
+#[test]
+fn row_ids_go_on_from_the_snapshot_before() {
+    let schema = files_of(&[("id", DataType::Int64)]);
+    let c1 = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
+    let c2 = put(Some(&c1), How::Append, &schema, &[file("b", 3)], 2).unwrap();
+    let c3 = put(Some(&c2), How::Replace, &schema, &[file("c", 4)], 3).unwrap();
+    let given = |c: &Commit| {
+        let s = c.table.current_snapshot().unwrap();
+        (s.first_row_id, s.added_rows, c.table.next_row_id)
+    };
+    assert_eq!(
+        [&c1, &c2, &c3].map(given),
+        [(0, 2, 2), (2, 3, 5), (5, 4, 9)]
+    );
+    let listed = |c: &Commit| -> Vec<_> {
+        let manifests = read_manifest_list(&c.before.last().unwrap().1).unwrap();
+        manifests.iter().map(|m| m.first_row_id).collect()
+    };
+    assert_eq!(listed(&c2), [Some(2), Some(0)]);
+    assert_eq!(listed(&c3), [Some(5)]);
+}
+
+/// A nanosecond timestamp keeps its unit.
+#[test]
+fn a_nanosecond_timestamp_keeps_its_unit() {
+    let ty = |tz: Option<&str>| DataType::Timestamp(TimeUnit::Nanosecond, tz.map(Into::into));
+    let schema = files_of(&[("a", ty(None)), ("b", ty(Some("UTC")))]);
+    let c = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
+    let types: Vec<String> = columns(&c).into_iter().map(|(_, _, ty)| ty).collect();
+    assert_eq!(types, ["\"timestamp_ns\"", "\"timestamptz_ns\""]);
 }

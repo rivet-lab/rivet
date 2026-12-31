@@ -91,11 +91,11 @@ impl Ids {
     }
 }
 
-/// The refusal of a column whose type an Iceberg v2 table cannot hold.
+/// The refusal of a column whose type an Iceberg v3 table cannot hold.
 fn unsupported<T>(name: &str, dt: &DataType) -> Result<T> {
     rivet_bail!(
         codes::LOAD_COLUMN_TYPE_UNSUPPORTED,
-        "column '{name}' ({dt}) has no type in an Iceberg v2 table"
+        "column '{name}' ({dt}) has no type in an Iceberg v3 table"
     )
 }
 
@@ -118,6 +118,8 @@ fn primitive(name: &str, field: &Field) -> Result<String> {
         DataType::Time64(TimeUnit::Microsecond) => "time".into(),
         DataType::Timestamp(TimeUnit::Microsecond, None) => "timestamp".into(),
         DataType::Timestamp(TimeUnit::Microsecond, Some(_)) => "timestamptz".into(),
+        DataType::Timestamp(TimeUnit::Nanosecond, None) => "timestamp_ns".into(),
+        DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => "timestamptz_ns".into(),
         DataType::Utf8 | DataType::LargeUtf8 => "string".into(),
         DataType::Binary | DataType::LargeBinary => "binary".into(),
         DataType::FixedSizeBinary(16) if is_uuid(field) => "uuid".into(),
