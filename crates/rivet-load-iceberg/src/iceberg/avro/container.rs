@@ -290,7 +290,7 @@ pub(super) fn read<T: DeserializeOwned>(file: &[u8]) -> Result<Vec<T>> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Input, put_long, read, write};
+    use crate::iceberg::avro::container::{Input, put_long, read, write};
 
     /// An integer is read back over the whole range, in the bytes the Avro specification gives.
     #[test]

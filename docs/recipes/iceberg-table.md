@@ -71,8 +71,10 @@ local emulators.
 - **The files are the table.** Do not delete exported files under the prefix. `cleanup_source`,
   `gc_orphans`, `partition`, `cluster_by` columns, `layout` and `deleted_flag` are refused.
 - **No catalog yet.** A reader opens the table by its path.
-- **Nothing expires.** Every load adds a snapshot and small metadata files, and the files of
-  replaced versions stay. Load a stream every few minutes or hours, not every second.
+- **Nothing is compacted and nothing expires.** Every load adds files. Hidden rows keep their place in
+  the old ones, older snapshots still show a deleted row, and many small files slow down both reads
+  and merges. Load a stream every few hours rather than every minute. A `mode: full` export starts
+  the table on new files again; the space in the bucket is not given back.
 - **One load at a time per table.** Of two at once the second stops with
   `RIVET_LOAD_TARGET_OBJECT_CONFLICT` and changes nothing; run it again.
 - **Three types have no place in Iceberg**, so `rivet check` and `rivet load` refuse them with

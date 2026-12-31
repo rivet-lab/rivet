@@ -134,8 +134,8 @@ pub(crate) fn puffin(mask: &Mask) -> Result<(Vec<u8>, Place)> {
 mod tests {
     use roaring::RoaringTreemap;
 
-    use super::{Mask, blob_of, puffin, rows_of};
     use crate::error::{codes, registered_code};
+    use crate::iceberg::vector::{Mask, blob_of, puffin, rows_of};
 
     /// A vector is read back from the place given for it.
     #[test]

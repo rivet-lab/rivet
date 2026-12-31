@@ -110,15 +110,22 @@ pub(crate) struct ManifestFile {
     pub(crate) sequence_number: i64,
     pub(crate) min_sequence_number: i64,
     pub(crate) added_snapshot_id: i64,
+    #[serde(flatten)]
+    pub(crate) counts: ManifestCounts,
+    /// The id of the first row the manifest adds.
+    #[serde(default)]
+    pub(crate) first_row_id: Option<i64>,
+}
+
+/// What a manifest holds, by the status of its entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ManifestCounts {
     pub(crate) added_files_count: i32,
     pub(crate) existing_files_count: i32,
     pub(crate) deleted_files_count: i32,
     pub(crate) added_rows_count: i64,
     pub(crate) existing_rows_count: i64,
     pub(crate) deleted_rows_count: i64,
-    /// The id of the first row the manifest adds.
-    #[serde(default)]
-    pub(crate) first_row_id: Option<i64>,
 }
 
 /// The manifest file of `entries`, under the table schema `schema`.

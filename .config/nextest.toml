@@ -291,6 +291,7 @@ test(=live_stated_guarantees::a_failed_cdc_run_leaves_parts_without_a_manifest_a
 test(=live_three_cycles::cdc_into_bigquery_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_clickhouse_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_duckdb_three_cycles_mssql) or
+test(=live_three_cycles::cdc_into_iceberg_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_snowflake_three_cycles_mssql) or
 test(=property_check_equals_run::the_live_matrix_agrees) or
 test(=soak_spill::soak_spill_mssql)
@@ -575,6 +576,7 @@ test(=live_stated_guarantees::a_failed_cdc_run_leaves_parts_without_a_manifest_a
 test(=live_three_cycles::cdc_into_bigquery_three_cycles_oracle) or
 test(=live_three_cycles::cdc_into_clickhouse_three_cycles_oracle) or
 test(=live_three_cycles::cdc_into_duckdb_three_cycles_oracle) or
+test(=live_three_cycles::cdc_into_iceberg_three_cycles_oracle) or
 test(=live_three_cycles::cdc_into_snowflake_three_cycles_oracle) or
 test(=live_type_policy::oracle_cdc_timestamp9_is_delivered_as_text_undeclared_and_a_declared_timestamp_delivers_the_row)
 '''

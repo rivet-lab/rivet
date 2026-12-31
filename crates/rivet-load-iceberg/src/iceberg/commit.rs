@@ -8,9 +8,9 @@ use serde_json::{Map, json};
 
 use crate::error::codes;
 use crate::iceberg::avro::{
-    Content, Entry, EntryFile, ManifestFile, NoPartition, manifest, manifest_list,
+    Content, Entry, EntryFile, ManifestCounts, ManifestFile, NoPartition, manifest, manifest_list,
 };
-use crate::iceberg::metadata::{Snapshot, TableMetadata, WRITER};
+use crate::iceberg::metadata::{History, Layout, Schemas, Snapshot, TableMetadata, WRITER};
 use crate::iceberg::schema::{Column, Ids, Schema, StructKind, columns_of, name_mapping};
 use crate::iceberg::vector::{Mask, Place, puffin};
 
@@ -105,22 +105,28 @@ fn empty_table(location: &str, stamp: &Stamp<'_>) -> TableMetadata {
         format_version: FORMAT,
         table_uuid: stamp.uuid.to_string(),
         location: location.to_string(),
-        last_sequence_number: 0,
-        last_updated_ms: stamp.now_ms,
-        last_column_id: 0,
-        schemas: Vec::new(),
-        current_schema_id: 0,
-        partition_specs: vec![json!({"spec-id": 0, "fields": []})],
-        default_spec_id: 0,
-        last_partition_id: NO_PARTITION_FIELD,
-        next_row_id: 0,
-        sort_orders: vec![json!({"order-id": 0, "fields": []})],
-        default_sort_order_id: 0,
         properties: BTreeMap::from([(WRITER.to_string(), "rivet".to_string())]),
-        current_snapshot_id: None,
-        refs: BTreeMap::new(),
-        snapshots: Vec::new(),
-        snapshot_log: Vec::new(),
+        schema: Schemas {
+            last_column_id: 0,
+            schemas: Vec::new(),
+            current_schema_id: 0,
+        },
+        layout: Layout {
+            partition_specs: vec![json!({"spec-id": 0, "fields": []})],
+            default_spec_id: 0,
+            last_partition_id: NO_PARTITION_FIELD,
+            sort_orders: vec![json!({"order-id": 0, "fields": []})],
+            default_sort_order_id: 0,
+        },
+        history: History {
+            last_sequence_number: 0,
+            last_updated_ms: stamp.now_ms,
+            next_row_id: 0,
+            current_snapshot_id: None,
+            refs: BTreeMap::new(),
+            snapshots: Vec::new(),
+            snapshot_log: Vec::new(),
+        },
         rest: Map::new(),
     }
 }
@@ -135,7 +141,7 @@ fn refuse_foreign_shape(table: &TableMetadata) -> Result<()> {
             table.format_version
         );
     }
-    if table.default_spec_id != 0 || table.last_partition_id != NO_PARTITION_FIELD {
+    if table.layout.default_spec_id != 0 || table.layout.last_partition_id != NO_PARTITION_FIELD {
         rivet_bail!(
             codes::LOAD_TARGET_OBJECT_CONFLICT,
             "the Iceberg table at `{}` is partitioned, and rivet writes unpartitioned ones",
@@ -152,21 +158,21 @@ fn adopt_schema(table: &mut TableMetadata, change: &Change<'_>) -> Result<Schema
         .map(|s| s.fields.clone())
         .unwrap_or_default();
     let mut ids = Ids {
-        last: table.last_column_id,
+        last: table.schema.last_column_id,
     };
     let mut keep_rows = change.how == How::Append;
     for files in change.schemas.iter().rev() {
         fields = columns_of(files, &fields, keep_rows, &mut ids)?;
         keep_rows = true;
     }
-    table.last_column_id = ids.last;
+    table.schema.last_column_id = ids.last;
     let mapping = name_mapping(&fields).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     table.properties.insert(NAME_MAPPING.to_string(), mapping);
-    if let Some(same) = table.schemas.iter().find(|s| s.fields == fields) {
-        table.current_schema_id = same.schema_id;
+    if let Some(same) = table.schema.schemas.iter().find(|s| s.fields == fields) {
+        table.schema.current_schema_id = same.schema_id;
         return Ok(same.clone());
     }
-    let schema_id = match table.schemas.iter().map(|s| s.schema_id).max() {
+    let schema_id = match table.schema.schemas.iter().map(|s| s.schema_id).max() {
         Some(id) => fits(id.checked_add(1), "schema id")?,
         None => 0,
     };
@@ -175,8 +181,8 @@ fn adopt_schema(table: &mut TableMetadata, change: &Change<'_>) -> Result<Schema
         schema_id,
         fields,
     };
-    table.schemas.push(schema.clone());
-    table.current_schema_id = schema_id;
+    table.schema.schemas.push(schema.clone());
+    table.schema.current_schema_id = schema_id;
     Ok(schema)
 }
 
@@ -286,12 +292,14 @@ impl Written<'_> {
             sequence_number: self.sequence,
             min_sequence_number: oldest.unwrap_or(self.sequence),
             added_snapshot_id: self.stamp.snapshot_id,
-            added_files_count: added,
-            existing_files_count: kept,
-            deleted_files_count: removed,
-            added_rows_count: added_rows,
-            existing_rows_count: kept_rows,
-            deleted_rows_count: removed_rows,
+            counts: ManifestCounts {
+                added_files_count: added,
+                existing_files_count: kept,
+                deleted_files_count: removed,
+                added_rows_count: added_rows,
+                existing_rows_count: kept_rows,
+                deleted_rows_count: removed_rows,
+            },
             first_row_id,
         });
         self.files.push((key, body));
@@ -328,7 +336,7 @@ fn kept_manifests(previous: Option<Previous<'_>>, how: How) -> Result<Vec<Manife
     };
     match (previous.metadata.current_snapshot(), previous.manifest_list) {
         (Some(_), Some(bytes)) => crate::iceberg::avro::read_manifest_list(bytes),
-        (None, _) if previous.metadata.current_snapshot_id.is_none() => Ok(Vec::new()),
+        (None, _) if previous.metadata.history.current_snapshot_id.is_none() => Ok(Vec::new()),
         (Some(_), None) | (None, _) => rivet_bail!(
             codes::LOAD_MANIFEST_INCONSISTENT,
             "the manifest list of the current snapshot of the Iceberg table at `{}` is missing, \
@@ -351,7 +359,10 @@ pub(crate) fn commit(
         None => empty_table(location, stamp),
     };
     refuse_foreign_shape(&table)?;
-    let sequence = fits(table.last_sequence_number.checked_add(1), "sequence number")?;
+    let sequence = fits(
+        table.history.last_sequence_number.checked_add(1),
+        "sequence number",
+    )?;
     let version = fits(
         previous.map_or(0, |p| p.version).checked_add(1),
         "metadata version",
@@ -368,7 +379,7 @@ pub(crate) fn commit(
     if !change.files.is_empty() {
         let entries = change.files.iter();
         let entries: Vec<Entry> = entries.map(|f| data_entry(f, stamp.snapshot_id)).collect();
-        written.add(Content::Data, &entries, Some(table.next_row_id))?;
+        written.add(Content::Data, &entries, Some(table.history.next_row_id))?;
     }
     if !change.masks.is_empty() {
         written.add_vectors(change)?;
@@ -379,7 +390,7 @@ pub(crate) fn commit(
         .manifests
         .extend(kept.into_iter().filter(|m| !rewritten(m)));
     let list_key = format!("metadata/snap-{}-{}.avro", stamp.snapshot_id, stamp.uuid);
-    let parent = table.current_snapshot_id;
+    let parent = table.history.current_snapshot_id;
     let list = manifest_list(&written.manifests, stamp.snapshot_id, parent, sequence)?;
     let mut before = written.files;
     before.push((list_key.clone(), list));
@@ -433,10 +444,10 @@ fn add_snapshot(
     stamp: &Stamp<'_>,
     (sequence, manifest_list, schema_id): (i64, String, i32),
 ) -> Result<()> {
-    let now_ms = stamp.now_ms.max(table.last_updated_ms);
+    let now_ms = stamp.now_ms.max(table.history.last_updated_ms);
     let rows = total(change.files.iter().map(|f| f.rows), "row count")?;
-    let parent = table.current_snapshot_id;
-    table.snapshots.push(Snapshot {
+    let parent = table.history.current_snapshot_id;
+    table.history.snapshots.push(Snapshot {
         snapshot_id: stamp.snapshot_id,
         parent_snapshot_id: parent,
         sequence_number: sequence,
@@ -444,21 +455,22 @@ fn add_snapshot(
         manifest_list,
         summary: summary_of(change, rows, parent)?,
         schema_id: Some(schema_id),
-        first_row_id: table.next_row_id,
+        first_row_id: table.history.next_row_id,
         added_rows: rows,
         rest: Map::new(),
     });
-    table.next_row_id = fits(table.next_row_id.checked_add(rows), "row id")?;
-    table.current_snapshot_id = Some(stamp.snapshot_id);
-    table.refs.insert(
+    table.history.next_row_id = fits(table.history.next_row_id.checked_add(rows), "row id")?;
+    table.history.current_snapshot_id = Some(stamp.snapshot_id);
+    table.history.refs.insert(
         "main".to_string(),
         json!({"snapshot-id": stamp.snapshot_id, "type": "branch"}),
     );
     table
+        .history
         .snapshot_log
         .push(json!({"snapshot-id": stamp.snapshot_id, "timestamp-ms": now_ms}));
-    table.last_sequence_number = sequence;
-    table.last_updated_ms = now_ms;
+    table.history.last_sequence_number = sequence;
+    table.history.last_updated_ms = now_ms;
     Ok(())
 }
 

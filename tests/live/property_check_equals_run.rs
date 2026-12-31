@@ -1065,7 +1065,7 @@ fn the_axes_come_from_the_code() {
     );
     assert_eq!(engines().len(), 5, "{:?}", engines());
     assert_eq!(modes().len(), 5, "{:?}", modes());
-    assert_eq!(targets().len(), 4, "{:?}", targets());
+    assert_eq!(targets().len(), 5, "{:?}", targets());
     assert_eq!(shapes().len(), 10);
     assert!(
         registry().contains("RIVET_SOURCE_CONNECT_FAILED"),
@@ -1100,7 +1100,7 @@ fn the_axes_come_from_the_code() {
     }
     assert_eq!(
         enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind").len(),
-        3
+        4
     );
     let leaves = config_leaves("/nonexistent.yaml");
     assert!(

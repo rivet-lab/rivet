@@ -142,7 +142,7 @@ fn merge_leg(
     let done = control.merge(&plan.table, &change)?;
     let table = loader.fqtn(&plan.table);
     check_staged_rows(&table, done.rows, Some(expected_rows), || ())?;
-    super::after_append();
+    crate::load::after_append();
     eprintln!(
         "  merge → `{table}`: {} row(s) in the new files, {} older version(s) and deleted row(s) \
          taken out",

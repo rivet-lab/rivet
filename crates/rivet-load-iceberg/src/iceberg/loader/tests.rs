@@ -5,8 +5,8 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, Int64Array, RecordBatch};
 use parquet::arrow::ArrowWriter;
 
-use super::{IcebergLoader, MergeControl as _, TargetLoader as _};
 use crate::error::{codes, registered_code};
+use crate::iceberg::loader::{IcebergLoader, MergeControl as _, TargetLoader as _};
 
 /// A directory with one file of three rows, its loader and the file's address.
 fn three_rows() -> (tempfile::TempDir, IcebergLoader, Vec<String>) {

@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 
-use super::{Change, Commit, DataFile, How, Previous, Stamp, commit};
 use crate::error::{Result, codes, registered_code};
 use crate::iceberg::avro::{read_manifest, read_manifest_list};
+use crate::iceberg::commit::{Change, Commit, DataFile, How, Previous, Stamp, commit};
 use crate::iceberg::metadata::TableMetadata;
 
 const AT: &str = "file:///t";
@@ -62,7 +62,10 @@ fn put(
 fn listed_rows(c: &Commit) -> Vec<i64> {
     let (_, list) = c.before.last().unwrap();
     let manifests = read_manifest_list(list).unwrap();
-    manifests.iter().map(|m| m.added_rows_count).collect()
+    manifests
+        .iter()
+        .map(|m| m.counts.added_rows_count)
+        .collect()
 }
 
 /// `(name, id, type)` of the current schema, the type as JSON.
@@ -97,8 +100,8 @@ fn an_append_keeps_the_held_rows_and_a_replace_drops_them() {
         ["append", "append", "overwrite"]
     );
     assert_eq!(empty.metadata.0, "metadata/v4.metadata.json");
-    assert_eq!(empty.table.snapshots.len(), 4);
-    assert_eq!(empty.table.last_sequence_number, 4);
+    assert_eq!(empty.table.history.snapshots.len(), 4);
+    assert_eq!(empty.table.history.last_sequence_number, 4);
 }
 
 /// The manifest names each file with its rows and size, and leaves the sequence number to the list.
@@ -143,8 +146,8 @@ fn a_column_keeps_its_id() {
     assert_eq!(columns(&c2), both);
     let c3 = put(Some(&c2), How::Replace, &second, &[file("3", 1)], 3).unwrap();
     assert_eq!(columns(&c3), both[..2]);
-    assert_eq!(c3.table.last_column_id, 4);
-    assert_eq!(c3.table.schemas.len(), 3);
+    assert_eq!(c3.table.schema.last_column_id, 4);
+    assert_eq!(c3.table.schema.schemas.len(), 3);
     let mapping = &c1.table.properties["schema.name-mapping.default"];
     assert_eq!(
         mapping,
@@ -198,7 +201,8 @@ fn an_append_without_the_held_manifest_list_is_refused() {
 fn a_table_rivet_would_misread_is_refused() {
     let schema = files_of(&[("id", DataType::Int64)]);
     let made = put(None, How::Append, &schema, &[file("a", 2)], 1).unwrap();
-    let change: [fn(&mut TableMetadata); 2] = [|t| t.format_version = 2, |t| t.default_spec_id = 1];
+    let change: [fn(&mut TableMetadata); 2] =
+        [|t| t.format_version = 2, |t| t.layout.default_spec_id = 1];
     for change in change {
         let mut c = made.clone();
         change(&mut c.table);
@@ -228,7 +232,7 @@ fn row_ids_go_on_from_the_snapshot_before() {
     let c3 = put(Some(&c2), How::Replace, &schema, &[file("c", 4)], 3).unwrap();
     let given = |c: &Commit| {
         let s = c.table.current_snapshot().unwrap();
-        (s.first_row_id, s.added_rows, c.table.next_row_id)
+        (s.first_row_id, s.added_rows, c.table.history.next_row_id)
     };
     assert_eq!(
         [&c1, &c2, &c3].map(given),
