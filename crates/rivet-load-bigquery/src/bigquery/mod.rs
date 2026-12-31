@@ -1160,6 +1160,10 @@ impl crate::load::target::Warehouse for BigQuery {
         true
     }
 
+    fn table_identity(&self, table: &str) -> String {
+        table.to_string()
+    }
+
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
         let mut names = vec![full_load_staging(table)];
         if !matches!(mode, crate::load::plan::LoadMode::Full) {

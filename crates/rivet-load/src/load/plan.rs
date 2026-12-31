@@ -1312,14 +1312,28 @@ fn made_beside(
 }
 
 /// The refusal of load targets `a` and `b` that both write the warehouse object `object`.
-fn target_collision(object: &str, a: &str, b: &str) -> anyhow::Error {
+fn target_collision(
+    warehouse: &dyn crate::load::target::Warehouse,
+    object: &str,
+    (a, b): (&str, &str),
+) -> anyhow::Error {
+    let one_name = if a != b && warehouse.table_identity(a) == warehouse.table_identity(b) {
+        format!(
+            ": {} does not tell table names apart by letter case",
+            warehouse.label()
+        )
+    } else {
+        String::new()
+    };
     crate::error::coded(
         crate::error::codes::LOAD_TARGET_COLLISION,
         format!(
             "two exports resolve to the same warehouse object `{object}` (load targets `{a}` \
-         and `{b}`) — each would clobber the other (a full OVERWRITE vs a \
-         cdc/incremental append share the object and its ledger). Give each export \
-         its own `table:` or destination."
+             and `{b}`){one_name} — each would clobber the other (a full OVERWRITE vs a \
+             cdc/incremental append share the object and its ledger). An export with `query:` \
+             loads into a table named after its `name:`, so give it another one, and a \
+             `prefix:` of its own; or load one of the two with a config of its own whose `load:` \
+             block names another dataset, schema or database."
         ),
     )
 }
@@ -1333,32 +1347,42 @@ pub fn reject_duplicate_target_tables(
     for (t, mode) in plans {
         let beside = made_beside(warehouse, t, *mode);
         for o in std::iter::once(t.to_string()).chain(beside) {
-            if let Some(prior) = seen.insert(o.clone(), t) {
-                return Err(target_collision(&o, prior, t));
+            if let Some(prior) = seen.insert(warehouse.table_identity(&o), t) {
+                return Err(target_collision(warehouse, &o, (prior, t)));
             }
         }
     }
     Ok(())
 }
 
-/// Refuse a load that writes beside its table a name which an export of `cfg` outside the selection loads into.
+/// Refuse a load whose table, spelled another way, or a name it writes beside it is what an export of `cfg` outside the selection loads into.
 fn refuse_writing_over_an_unselected_target(
     cfg: &crate::config::Config,
     plans: &[LoadPlan],
 ) -> Result<()> {
     let declared = crate::config::declared_exports(cfg, None)?;
-    let targets: std::collections::HashSet<String> = declared
-        .iter()
-        .flat_map(|e| match e.multiplex_tables() {
+    let Some(first) = plans.first() else {
+        return Ok(());
+    };
+    let warehouse = first.targets.warehouse_of(&first.load.target);
+    let mut held: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for export in &declared {
+        let tables = match export.multiplex_tables() {
             Some(units) => units.iter().map(|u| folded_table(u)).collect(),
-            None => vec![folded_table(&source_table_of(e, None))],
-        })
-        .collect();
+            None => vec![folded_table(&source_table_of(export, None))],
+        };
+        for table in tables {
+            held.entry(warehouse.table_identity(&table))
+                .or_default()
+                .push(table);
+        }
+    }
     for plan in plans {
-        let warehouse = plan.targets.warehouse_of(&plan.load.target);
-        for name in made_beside(warehouse, &plan.table, plan.mode) {
-            if targets.contains(&name) {
-                return Err(target_collision(&name, &plan.table, &name));
+        let beside = made_beside(warehouse, &plan.table, plan.mode);
+        for name in std::iter::once(plan.table.clone()).chain(beside) {
+            let holders = held.get(&warehouse.table_identity(&name));
+            if let Some(other) = holders.and_then(|h| h.iter().find(|t| **t != plan.table)) {
+                return Err(target_collision(warehouse, &name, (&plan.table, other)));
             }
         }
     }
