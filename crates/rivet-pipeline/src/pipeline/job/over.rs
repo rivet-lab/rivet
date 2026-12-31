@@ -364,6 +364,31 @@ mod tests {
         crate::error::assert_coded(&stop, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
     }
 
+    /// A run published under the prefix of its own day is found and marked there by a run of a later day.
+    #[test]
+    fn a_run_published_under_an_earlier_day_is_closed_and_marked_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let [day, today] = ["2026-03-05", "2026-03-06"].map(|d| dir.path().join(d));
+        for at in [&day, &today] {
+            std::fs::create_dir_all(at).unwrap();
+        }
+        let mut plan = plan_into(&today);
+        plan.destination_written = Some(format!("file://{root}/{{date}}"));
+        publish(&day, "manifest.json", "r1", Some("7"), true);
+        let st = anchored_state(&plan);
+        let uri = format!("file://{}", day.display());
+        st.runs()
+            .begin_run("r1", "orders", &uri, "2026-03-05T23:00:00+00:00")
+            .unwrap();
+        close_a_delivered_run(&st, &plan, "orders", &claimed(&st, &plan)).unwrap();
+        assert!(day.join("_SUCCESS").is_file());
+        assert_eq!(std::fs::read_dir(&today).unwrap().count(), 0);
+        let source = plan.source.state_key();
+        let kept = st.cursors().get("orders", &source).unwrap();
+        assert_eq!(kept.last_cursor_value.as_deref(), Some("7"));
+    }
+
     /// `check` lets a parallel run start after a published sequential run and refuses it over one that was not.
     #[test]
     fn a_parallel_run_may_follow_a_published_sequential_run() {
