@@ -244,7 +244,10 @@ pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
     let userinfo = authority.userinfo.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_SOURCE_URL_INVALID,
-            format!("mssql url missing user@host: {url}"),
+            format!(
+                "mssql url missing user@host: {url}. A `/`, `?` or `#` in the user or the \
+                 password is written %2F, %3F or %23"
+            ),
         )
     })?;
     let (user, password) = match userinfo.split_once(':') {

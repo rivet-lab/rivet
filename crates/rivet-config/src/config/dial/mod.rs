@@ -94,6 +94,16 @@ pub fn require_url_has_host(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the user or the password of `url` holds a raw `/`, `?` or `#`, which ends the part the server is read from.
+fn credentials_cut_by_a_separator(url: &str) -> bool {
+    use crate::url_text::{CredentialsEnd, authority, credentials_end};
+    authority(url).is_some_and(|a| a.userinfo.is_none())
+        && matches!(
+            credentials_end(url, crate::redact::has_keyword_password),
+            CredentialsEnd::Server(_)
+        )
+}
+
 /// Marker error for the TLS-required policy refusal, so a caller whose remedy differs (init: a flag, not a config block) recognizes it by type.
 #[derive(Debug)]
 pub struct TlsRequiredError;
@@ -115,6 +125,15 @@ pub fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Result<()>
         require_url_has_host(url)?;
     }
     if tls.is_none() && !host_is_loopback(url) {
+        if credentials_cut_by_a_separator(url) {
+            crate::rivet_bail!(
+                crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+                "source: the user or the password in the URL holds a raw `/`, `?` or `#`, so the \
+                 server cannot be told from it. Percent-encode them (`/` as %2F, `?` as %3F, `#` \
+                 as %23), or use the structured fields (host, user, password_env, database), \
+                 which need no encoding."
+            );
+        }
         let msg = "source: TLS required — refusing to connect to a remote (non-loopback) \
              host without TLS; credentials and every exported row would cross the network \
              in cleartext. Add `source.tls: { mode: verify-full }` (with `ca_file:` for a \
@@ -180,6 +199,32 @@ mod tls_gate_tests {
         assert!(require_tls_or_loopback(loopback, None).is_ok());
         assert!(require_tls_or_loopback(remote, Some(&disable)).is_ok());
         assert!(require_tls_or_loopback(remote, Some(&verify)).is_ok());
+    }
+
+    /// A raw separator in the credentials is named as the cause without printing them; a URL without credentials or with encoded ones is not blamed for it.
+    #[test]
+    fn a_raw_separator_in_the_password_is_named_before_the_tls_policy() {
+        let said = |url: &str| {
+            let err = require_tls_or_loopback(url, None).unwrap_err();
+            (crate::error::error_code(&err).unwrap(), format!("{err:#}"))
+        };
+        for scheme in ["postgresql", "mysql", "sqlserver", "mongodb"] {
+            for raw in ["S3cret/x", "S3cret?x", "S3cret#x", "S3cret/x?y#z"] {
+                let (code, text) = said(&format!("{scheme}://u:{raw}@127.0.0.1:1/db"));
+                assert_eq!(code, "RIVET_CONFIG_SOURCE_URL_INVALID", "{raw}");
+                assert!(
+                    text.contains("`/` as %2F") && !text.contains("S3cret"),
+                    "{text}"
+                );
+            }
+        }
+        for url in [
+            "mysql://u:S3cret%2Fx@db.example.com/db",
+            "mongodb://db.example.com/db?appName=a@b",
+            "postgresql://db.example.com/db",
+        ] {
+            assert_eq!(said(url).0, "RIVET_CONFIG_SOURCE_TLS_REQUIRED", "{url}");
+        }
     }
 
     #[test]
