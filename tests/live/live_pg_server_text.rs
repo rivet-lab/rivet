@@ -680,7 +680,7 @@ fn set_baseline(rig: &Rig, columns_json: &str) -> usize {
     rusqlite::Connection::open(db)
         .expect("the state db")
         .execute(
-            "UPDATE export_schema SET columns_json = ?1 WHERE export_name = ?2",
+            "UPDATE export_schema SET columns_json = ?1 WHERE export_name LIKE ?2 || '#at %'",
             [columns_json, rig.export_name()],
         )
         .expect("the baseline update")

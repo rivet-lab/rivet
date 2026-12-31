@@ -81,7 +81,8 @@ const DSN_LITERAL_PIN: usize = 417; // ratchet-pin: stand-dsn-literals (review 2
 // 973 -> 969 (2026-12-25): the source conformance cells are generated, one body for the bounded scalar read.
 // 969 -> 968 (2026-12-25): the MySQL NULL-literal cell is an ordinary live cell now that `check` refuses like the run.
 // 968 -> 967 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
-const IGNORE_REASON_PIN: usize = 966; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 966 -> 890 (2026-12-31): 19 rows of the scenario registry call one body through generated cells, whose ignore reason names no service.
+const IGNORE_REASON_PIN: usize = 890; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 // 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.

@@ -941,9 +941,9 @@ def run_setup(service: str, entries: dict[str, dict], rows: Rows, script: Script
     (loaded if ok else problems).append(f"{service}: {name}" if ok else f"{service}: {name} was refused by the server")
 
 
-def compose_running() -> set[str]:
-    """The services of the root compose project that are running now."""
-    p = subprocess.run(["docker", "compose", "--profile", "*", "ps", "--services", "--status", "running"], cwd=ROOT, capture_output=True, text=True, check=True)
+def compose_running(file: str = "docker-compose.yaml", project: str = "rivet") -> set[str]:
+    """The services of the compose `project` of `file` that are running now."""
+    p = subprocess.run(["docker", "compose", "-p", project, "-f", file, "--profile", "*", "ps", "--services", "--status", "running"], cwd=ROOT, capture_output=True, text=True, check=True)
     return set(p.stdout.split())
 
 
@@ -1570,7 +1570,8 @@ def main(argv: list[str]) -> int:
     if "--outside-the-seed" in argv:
         from dev.release_oracle import engines
 
-        problems, listed = outside_the_seed(engines.objects, running=compose_running())
+        stands = {(entry["file"], entry["project"]) for entry in registry.stand_entries().values()}
+        problems, listed = outside_the_seed(engines.objects, running=set().union(*(compose_running(*stand) for stand in stands)))
         if not listed:
             problems.append("no seeded entry runs on this stand")
         for p in problems:
