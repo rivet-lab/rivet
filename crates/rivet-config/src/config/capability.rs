@@ -819,14 +819,6 @@ impl EngineCapabilities for SourceType {
     }
 }
 
-/// `url` with the scheme of an engine in lower case, the only spelling every driver reads.
-pub fn lower_scheme(url: String) -> String {
-    match (SourceType::from_url_scheme(&url), url.split_once("://")) {
-        (Some(_), Some((scheme, rest))) => format!("{}://{rest}", scheme.to_ascii_lowercase()),
-        _ => url,
-    }
-}
-
 /// What a batch runner needs of the engine it runs on, and the phases a config mode takes it through.
 pub trait RunnerCapabilities {
     /// The capability the runner's mode needs.
@@ -1271,8 +1263,8 @@ mod tests {
                 for spelled in [scheme.to_string(), scheme.to_ascii_uppercase()] {
                     let url = format!("{spelled}://h/db");
                     assert_eq!(SourceType::from_url_scheme(&url), Some(engine), "{url}");
-                    let read = crate::config::capability::lower_scheme(url);
-                    assert_eq!(read, format!("{scheme}://h/db"));
+                    let read = crate::secret::Secret::new(url).with_lower_scheme();
+                    assert_eq!(read.expose(), format!("{scheme}://h/db"));
                 }
             }
         }

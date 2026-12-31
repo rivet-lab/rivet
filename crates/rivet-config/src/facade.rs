@@ -20,7 +20,7 @@ pub mod config {
     pub mod capability {
         pub use crate::config::capability::{
             Answer, Capability, EngineCapabilities, KeysetRules, ProgressIdentity,
-            RunnerCapabilities, TableNames, lower_scheme, table_names,
+            RunnerCapabilities, TableNames, table_names,
         };
     }
     pub mod capability_cells {

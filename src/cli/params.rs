@@ -30,8 +30,7 @@ pub(super) fn resolve_init_source(
     source_file: Option<String>,
 ) -> Result<(crate::secret::Secret, crate::init::SourceProvenance)> {
     let (url, provenance) = written_source(source, source_env, source_file)?;
-    let url = crate::config::capability::lower_scheme(url.expose().to_string());
-    Ok((url.into(), provenance))
+    Ok((url.with_lower_scheme(), provenance))
 }
 
 /// The DB URL as the one given option holds it, and which option that is.

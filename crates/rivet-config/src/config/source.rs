@@ -546,9 +546,7 @@ impl SourceConfig {
         self.require_url_scheme_matches_type(&resolved)?;
         require_one_reading(&resolved)?;
 
-        Ok(Secret::new(crate::config::capability::lower_scheme(
-            resolved,
-        )))
+        Ok(Secret::new(resolved).with_lower_scheme())
     }
 }
 
