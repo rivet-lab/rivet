@@ -19,3 +19,7 @@
   overrode `max_allowed_packet` in the URL, so the run stopped with `RIVET_SOURCE_QUERY_FAILED`. **Now** the
   limit is 1 GiB, the most the protocol allows; a single value is still held by `tuning.max_value_mb`.
   **What to do:** nothing.
+- **`rivet check` could pass and refuse the same `columns:` override over the same rows.** It read the row
+  the source returned first, which on Oracle depends on where the rows lie on disk. **Now** the first row of
+  a `table:` is the first by its primary key; a `query:` and a table without a key are read as before.
+  **What to do:** nothing.

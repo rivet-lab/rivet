@@ -2154,7 +2154,7 @@ fn rules_over_an_empty_table_pass_every_command(kind: SourceType) {
     every_command_accepts(&rig, 0);
 }
 
-/// Settings the rows or the columns of the table cannot carry (a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column named `_rivet_row_hash`, a sparse key): check, doctor, plan and run give one answer.
+/// Settings the rows or the columns of the table cannot carry (a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column named `_rivet_row_hash`, a sparse key, a value of the first row by the key that its `columns:` type cannot hold): check, doctor, plan and run give one answer.
 fn a_read_the_table_cannot_carry_is_refused_by_every_command(kind: SourceType) {
     needs_source::<()>(kind);
     let engine = sql(kind);
@@ -2201,6 +2201,22 @@ fn a_read_the_table_cannot_carry_is_refused_by_every_command(kind: SourceType) {
             Refused::by_code("RIVET_PLAN_CHUNK_KEY_SPARSE", 1),
         );
     }
+
+    let cents = format!("{id} {int} PRIMARY KEY, {v} {}", engine.decimal(10, 2));
+    let (rig, _cents) = own("oc_firstrow", &cents, 2, &|i| match i {
+        1 => "(2, 1.00)".to_string(),
+        _ => "(1, 9.50)".to_string(),
+    });
+    let table = rig.export_name().to_string();
+    engine.exec(&format!("CREATE INDEX {table}_v ON {table} ({v})"));
+    let held = if engine.folds_upper() { "V" } else { v };
+    let whole = format!("columns: {{ {held}: \"decimal(20,0)\" }}");
+    let rig = engine.staged(rig, "full", &[&whole]);
+    every_command_refuses(
+        &rig,
+        true,
+        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+    );
 }
 
 /// A change stream whose files cannot hold the columns rivet adds (a `row_hash` list naming a missing column, a source column `_rivet_row_hash` or `__op`): check, doctor and run give one refusal.
