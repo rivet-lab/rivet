@@ -10,14 +10,31 @@ use crate::pipeline::{manifest_writer, refilled};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::state::{ProgressClaim, StateStore};
 
-/// The failure of a run whose rows and manifest are durable and whose incremental cursor was not stored.
-fn cursor_not_stored(kind: &str, export_name: &str, cause: &anyhow::Error) -> anyhow::Error {
+/// What makes the next run able to store a cursor this one could not.
+fn cursor_store_remedy(cursor: Option<&str>) -> &'static str {
+    match cursor.is_some_and(|c| c.contains('\0')) {
+        true => {
+            "The cursor value holds a NUL character, which a PostgreSQL state database cannot \
+             store: use a cursor column without it, or keep the state in SQLite."
+        }
+        false => "Repair the state database before the next run.",
+    }
+}
+
+/// The failure of a run whose rows and manifest are durable and whose incremental `cursor` was not stored.
+fn cursor_not_stored(
+    kind: &str,
+    export_name: &str,
+    cursor: Option<&str>,
+    cause: &anyhow::Error,
+) -> anyhow::Error {
     crate::error::coded_over(
         crate::error::codes::STATE_CURSOR_NOT_STORED,
         format!(
             "{kind} '{export_name}': the rows are delivered and the manifest is written, but \
              the incremental cursor could not be stored ({cause:#}), so the next run delivers \
-             the same rows again. Repair the state database before the next run."
+             the same rows again. {}",
+            cursor_store_remedy(cursor)
         ),
         cause,
     )
@@ -109,7 +126,12 @@ pub(super) fn settle_incremental_cursor(
     let Err(e) = commit_incremental_cursor(state, plan, summary) else {
         return Ok(());
     };
-    let stop = cursor_not_stored(kind, &summary.export_name, &e);
+    let stop = cursor_not_stored(
+        kind,
+        &summary.export_name,
+        summary.cursor_high.as_deref(),
+        &e,
+    );
     if seeded!("unstored-cursor-exits-zero", false, true) {
         return Err(stop);
     }
@@ -737,7 +759,7 @@ mod tests {
     #[test]
     fn a_cursor_that_was_not_stored_is_a_coded_failure_naming_its_cause() {
         let cause = test_anyhow!("attempt to write a readonly database");
-        let err = cursor_not_stored("export", "orders", &cause);
+        let err = cursor_not_stored("export", "orders", Some("7"), &cause);
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_CURSOR_NOT_STORED")
@@ -749,6 +771,14 @@ mod tests {
              incremental cursor could not be stored (attempt to write a readonly database), so \
              the next run delivers the same rows again. Repair the state database before the \
              next run."
+        );
+        let nul = cursor_not_stored("export", "orders", Some("a\0b"), &cause).to_string();
+        assert!(
+            nul.ends_with(
+                "again. The cursor value holds a NUL character, which a PostgreSQL state database \
+                 cannot store: use a cursor column without it, or keep the state in SQLite."
+            ),
+            "{nul}"
         );
     }
 
