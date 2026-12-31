@@ -31,8 +31,8 @@ const KEYS_AT_ONCE: u64 = 1 << 18;
 #[derive(Debug, Clone)]
 pub(crate) struct Part {
     pub(crate) file: DataFile,
-    key: String,
-    meta: ArrowReaderMetadata,
+    pub(crate) key: String,
+    pub(crate) meta: ArrowReaderMetadata,
 }
 
 impl Part {
@@ -389,9 +389,9 @@ impl Sources<'_> {
         let mut lost = Vec::new();
         let mut positions = Positions::default();
         let path = part.file.path.as_str();
-        self.batches(
-            &part.key,
-            &part.meta,
+        batches(
+            self.place.store,
+            (&part.key, &part.meta),
             &columns,
             |_| Ok(true),
             |start, batch| {
@@ -437,14 +437,20 @@ impl Sources<'_> {
         let meta = typed(meta)?;
         let columns: Vec<&str> = self.pk.iter().map(String::as_str).collect();
         let near = |group| self.may_hold(&meta, group, changed);
-        self.batches(key, &meta, &columns, near, |start, batch| {
-            let (keys, _) = keys_of(batch, self.pk, uri)?;
-            let found = (start..)
-                .zip(&keys)
-                .filter(|(_, key)| changed.latest.contains_key(&hash_of(key.as_ref())));
-            rows.extend(found.map(|(row, _)| row));
-            Ok(())
-        })
+        batches(
+            self.place.store,
+            (key, &meta),
+            &columns,
+            near,
+            |start, batch| {
+                let (keys, _) = keys_of(batch, self.pk, uri)?;
+                let found = (start..)
+                    .zip(&keys)
+                    .filter(|(_, key)| changed.latest.contains_key(&hash_of(key.as_ref())));
+                rows.extend(found.map(|(row, _)| row));
+                Ok(())
+            },
+        )
         .with_context(|| format!("looking for old versions in {uri}"))?;
         Ok((rows.len() > before).then_some(rows))
     }
@@ -479,31 +485,30 @@ impl Sources<'_> {
         let (least, most) = (as_rows(&[least])?, as_rows(&[most])?);
         Ok(least.row(0).as_ref() <= &**high && most.row(0).as_ref() >= &**low)
     }
+}
 
-    /// `each` over the batches of `columns` of the row groups `wanted` names, with the number of the batch's first row in the file.
-    fn batches(
-        &self,
-        key: &str,
-        meta: &ArrowReaderMetadata,
-        columns: &[&str],
-        wanted: impl Fn(usize) -> Result<bool>,
-        mut each: impl FnMut(u64, &RecordBatch) -> Result<()>,
-    ) -> Result<()> {
-        let mut start: u64 = 0;
-        for (group, held) in meta.metadata().row_groups().iter().enumerate() {
-            let mut row = start;
-            start += u64::try_from(held.num_rows()).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
-            if !wanted(group)? {
-                continue;
-            }
-            for batch in column_batches(self.place.store, key, meta, group, columns)? {
-                let batch = batch.or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
-                each(row, &batch)?;
-                row += u64::try_from(batch.num_rows()).or_code(&codes::INTERNAL_LOAD_INVARIANT)?;
-            }
+/// `each` over the batches of `columns` of the row groups `wanted` names of the file at `key`, with the number of the batch's first row in the file.
+pub(crate) fn batches(
+    store: &GcsStore,
+    (key, meta): (&str, &ArrowReaderMetadata),
+    columns: &[&str],
+    wanted: impl Fn(usize) -> Result<bool>,
+    mut each: impl FnMut(u64, &RecordBatch) -> Result<()>,
+) -> Result<()> {
+    let mut start: u64 = 0;
+    for (group, held) in meta.metadata().row_groups().iter().enumerate() {
+        let mut row = start;
+        start += u64::try_from(held.num_rows()).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
+        if !wanted(group)? {
+            continue;
         }
-        Ok(())
+        for batch in column_batches(store, key, meta, group, columns)? {
+            let batch = batch.or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
+            each(row, &batch)?;
+            row += u64::try_from(batch.num_rows()).or_code(&codes::INTERNAL_LOAD_INVARIANT)?;
+        }
     }
+    Ok(())
 }
 
 /// The vectors `held` has, by data file, each with the number of rows it hides.

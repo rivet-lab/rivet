@@ -1,6 +1,7 @@
 //! Warehouse load layer — the `TargetLoader` seam, its per-warehouse adapters, and the warehouse-neutral load driver.
 
-pub use crate::destination::gcs::GcsStore;
+pub use crate::destination::gcs::{GcsStore, StoreWriter};
+pub use crate::manifest::COMPACTED_PREFIX;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
 use anyhow::Result;
 use std::sync::Arc;

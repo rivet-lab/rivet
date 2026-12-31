@@ -1,6 +1,6 @@
 //! The Iceberg loader: the exported Parquet files become the table's data files where they are, and each load is one commit.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
 
 use anyhow::Result;
@@ -9,12 +9,14 @@ use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 use crate::config::DestinationConfig;
 use crate::error::codes;
 use crate::iceberg::commit::{Change, DataFile, How};
+use crate::iceberg::expire::sweep;
 use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
+use crate::iceberg::rewrite::compact;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::warehouse::Iceberg;
 use crate::load::GcsStore;
 use crate::load::cdc::CompactOrder;
-use crate::load::merge::{Merge, MergeControl, Merged};
+use crate::load::merge::{Exported, Merge, MergeControl, Merged, Rewritten, Swept};
 use crate::load::renamed::RenameControl;
 use crate::load::target::Warehouse;
 use crate::load::{CompactReport, ObjectKind, ShapeControl, TargetLoader, check_staged_rows};
@@ -98,7 +100,7 @@ fn schemas_of<'a>(parts: impl DoubleEndedIterator<Item = &'a Part>) -> Vec<Arrow
 
 /// Whether the table `held` consists of `files`, every row of them visible.
 fn is_made_of(held: &Held, files: &[DataFile]) -> bool {
-    let now: HashSet<_> = held.files.iter().map(|f| &f.path).collect();
+    let now: HashSet<_> = held.files.iter().map(|f| &f.data_file.file_path).collect();
     let new: HashSet<_> = files.iter().map(|f| &f.path).collect();
     held.vectors.is_empty() && now == new
 }
@@ -134,11 +136,13 @@ impl IcebergLoader {
         let (Some(whole), Some(held)) = (&change.whole, held) else {
             return Ok(change.whole.clone());
         };
-        let now: HashSet<&str> = held.files.iter().map(|f| f.path.as_str()).collect();
-        let there = whole.iter().filter(|u| now.contains(u.as_str())).count();
-        match there {
+        let now: HashSet<&str> = held.paths().collect();
+        let absent: Vec<&String> = whole.iter().filter(|u| !now.contains(u.as_str())).collect();
+        if !whole.is_empty() && self.place()?.compacted_away(held, &absent)? {
+            return Ok(None);
+        }
+        match whole.len() - absent.len() {
             0 => Ok(Some(whole.clone())),
-            n if n == whole.len() => Ok(None),
             n => rivet_bail!(
                 codes::LOAD_MANIFEST_INCONSISTENT,
                 "the Iceberg table at `{}` holds {n} of the {} files of one whole-table run: the \
@@ -165,11 +169,7 @@ impl MergeControl for IcebergLoader {
         let given = parts_at(place.store, &given)?;
         let mut rows = rows_in(&given)?;
         let kept = held.as_ref().filter(|_| whole.is_none());
-        let now: HashSet<&str> = kept
-            .map_or(&[][..], |h| &h.files)
-            .iter()
-            .map(|f| f.path.as_str())
-            .collect();
+        let now: HashSet<&str> = kept.into_iter().flat_map(Held::paths).collect();
         let mut changes = Vec::new();
         for (run, uris) in change.changes.iter().enumerate() {
             let parts = parts_at(place.store, uris)?;
@@ -182,7 +182,7 @@ impl MergeControl for IcebergLoader {
         check_staged_rows(&self.location, rows, Some(change.expected_rows), || ())?;
         let base: &[Part] = if whole.is_some() { &given } else { &[] };
         let older: Vec<String> = match kept {
-            Some(h) => h.files.iter().map(|f| f.path.clone()).collect(),
+            Some(h) => h.paths().map(str::to_string).collect(),
             None => base.iter().map(|p| p.file.path.clone()).collect(),
         };
         let vectors = vectors_of(kept);
@@ -214,6 +214,33 @@ impl MergeControl for IcebergLoader {
         };
         place.put(held.as_ref(), &change)?;
         Ok(Merged { rows, hidden })
+    }
+
+    fn rewrite(&self) -> Result<Rewritten> {
+        compact(self.place()?, &self.held()?)
+    }
+
+    fn sweep(
+        &self,
+        before_ms: i64,
+        exported: &Exported,
+        retire: &dyn Fn(&BTreeSet<String>) -> Result<()>,
+    ) -> Result<Swept> {
+        sweep(self.place()?, &self.held()?, before_ms, exported, retire)
+    }
+}
+
+impl IcebergLoader {
+    /// The table as it stands, or the refusal of a command that needs one.
+    fn held(&self) -> Result<Held> {
+        match crate::load::before_write(self.place()?.open())? {
+            Some(held) => Ok(held),
+            None => rivet_bail!(
+                codes::LOAD_TARGET_MISSING,
+                "there is no Iceberg table at `{}`: run `rivet load` first",
+                self.location
+            ),
+        }
     }
 }
 
@@ -325,7 +352,7 @@ impl TargetLoader for IcebergLoader {
         let Some(held) = self.place()?.open()? else {
             return Ok(0);
         };
-        let rows: i64 = held.files.iter().map(|f| f.rows).sum();
+        let rows: i64 = held.files.iter().map(|f| f.data_file.record_count).sum();
         let gone = held.vectors.iter().map(|v| v.data_file.record_count);
         Ok(crate::scalar::count_u64(rows - gone.sum::<i64>()))
     }

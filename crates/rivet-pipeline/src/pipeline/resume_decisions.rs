@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::destination::ObjectMeta;
-use crate::manifest::{RunManifest, is_table_metadata};
+use crate::manifest::RunManifest;
 use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
 
 /// What `--resume` should do with a single part on the next run.
@@ -66,7 +66,7 @@ impl ResumePlan {
     }
 }
 
-/// Apply ADR-0012 M8's decision matrix; a prefix that holds a table has no surplus, since the table is made of earlier runs' parts.
+/// Apply ADR-0012 M8's decision matrix.
 pub fn build_resume_plan(manifest: &RunManifest, listing: &[ObjectMeta]) -> ResumePlan {
     let rec = reconcile_manifest_against_listing(manifest, listing, "");
 
@@ -89,9 +89,6 @@ pub fn build_resume_plan(manifest: &RunManifest, listing: &[ObjectMeta]) -> Resu
                 decision,
             },
         );
-    }
-    if listing.iter().any(|o| is_table_metadata(&o.key, "")) {
-        return plan;
     }
     for obj in rec.untracked {
         plan.untracked.insert(obj.key);

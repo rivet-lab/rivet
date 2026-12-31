@@ -169,6 +169,27 @@ impl crate::load::merge::MergeControl for FakeLoader {
             hidden: 0,
         })
     }
+    fn rewrite(&self) -> Result<crate::load::merge::Rewritten> {
+        self.wrote("rewrite".to_string());
+        Ok(crate::load::merge::Rewritten::default())
+    }
+    fn sweep(
+        &self,
+        _before_ms: i64,
+        exported: &crate::load::merge::Exported,
+        retire: &dyn Fn(&std::collections::BTreeSet<String>) -> Result<()>,
+    ) -> Result<crate::load::merge::Swept> {
+        let files: std::collections::BTreeSet<String> = exported.loaded.iter().cloned().collect();
+        retire(&files)?;
+        self.wrote(format!(
+            "sweep {files:?}, {} pending",
+            exported.pending.len()
+        ));
+        Ok(crate::load::merge::Swept {
+            versions: 0,
+            files: files.len(),
+        })
+    }
 }
 
 impl renamed::RenameControl for FakeLoader {

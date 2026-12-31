@@ -2,9 +2,11 @@
 
 mod avro;
 mod commit;
+mod expire;
 pub(crate) mod loader;
 mod merge;
 mod metadata;
+mod rewrite;
 mod schema;
 mod table;
 mod vector;
