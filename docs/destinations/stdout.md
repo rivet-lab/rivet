@@ -51,7 +51,7 @@ rivet run --config export.yaml | csvjson | jq '.[] | select(.status == "active")
 
 ## Notes
 
-- Only **one export** can use `type: stdout` per config file (multiple exports would intermix output)
+- Give `type: stdout` to **one export** per run. rivet does not refuse a second one: the outputs follow each other in one stream and the run exits 0, so CSV carries two headers and Parquet cannot be read. With several such exports in a config, run them one by one with `rivet run --export <name>`
 - CSV output supports only `compression: none` — `zstd`/`gzip` on a CSV export is rejected at config load. For compressed (binary) stdout output use `format: parquet`; keep `format: csv` for human-readable output
 - Rivet streams to stdout without buffering the full result
 - Progress bars and log messages go to stderr, so they don't interfere with piped data

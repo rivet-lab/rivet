@@ -496,6 +496,8 @@ destination:
 
 With an export named `orders` running on 2026-05-14, this resolves to `exports/2026-05-14/orders/`.
 
+A token is replaced wherever it stands in the finished text, also inside a name: a table called `t{date}`, or an export of that name behind `{export}`, is written to `t2026-05-14`. rivet has no way to write such a token literally, so give the directory of such an export a name without one.
+
 ### Give every export a directory of its own
 
 A destination directory keeps one `manifest.json` and one `_SUCCESS`, and both describe one export. `rivet init` writes a directory per table (`./output/orders/`, `./output/users/`). In a config written or edited by hand, end `path:` or `prefix:` with `/{export}/`.
