@@ -12,6 +12,7 @@ use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use crate::iceberg::avro::{Entry, read_manifest_list};
+use crate::iceberg::commit::KEPT;
 use crate::iceberg::loader::IcebergLoader;
 use crate::iceberg::rewrite::{SMALL_BYTES, arranged, chosen, lineage};
 use crate::iceberg::table::{Held, Place};
@@ -180,6 +181,47 @@ fn a_compacted_table_holds_the_same_rows_and_none_hidden() {
     assert_eq!(d.seen(), before, "a row moved twice keeps its id");
 }
 
+/// A tenth of a file may be hidden before it is written again.
+#[test]
+fn a_file_is_written_again_when_over_a_tenth_is_hidden() {
+    let ids: Vec<i64> = (0..20).collect();
+    for (changed, want) in [(2, 0), (3, 1)] {
+        let d = Dir::new();
+        d.load(Some(&[d.rows("a.parquet", &ids, "a")]), &[], 20);
+        let change = d.rows("b.parquet", &ids[..changed], "b");
+        d.load(None, &[change], u64::try_from(changed).unwrap());
+        let before = d.seen();
+        let done = d.loader.rewrite().unwrap();
+        assert_eq!(done.files_before, want, "{changed} of 20 hidden");
+        assert_eq!(d.seen(), before);
+    }
+}
+
+/// A file left as it is keeps its hidden rows hidden when another file is written again.
+#[test]
+fn a_file_left_alone_keeps_its_vector() {
+    let ids: Vec<i64> = (0..20).collect();
+    let d = Dir::new();
+    d.load(Some(&[d.rows("a.parquet", &ids, "a")]), &[], 20);
+    d.load(None, &[d.rows("b.parquet", &[1, 30], "b")], 2);
+    d.load(None, &[d.rows("c.parquet", &[30], "c")], 1);
+    let before = d.seen();
+    let done = d.loader.rewrite().unwrap();
+    assert_eq!((done.files_before, done.hidden), (1, 1));
+    assert_eq!(d.seen(), before);
+    let held = d.held();
+    assert_eq!(held.vectors.len(), 1);
+    let kept = held
+        .files
+        .iter()
+        .filter(|e| !e.data_file.file_path.contains("compact-"));
+    let statuses: Vec<i32> = kept.chain(&held.vectors).map(|e| e.status).collect();
+    assert_eq!(
+        statuses, [KEPT; 3],
+        "two files and a vector the commit did not add"
+    );
+}
+
 /// A file whose rows are all hidden is taken out and nothing is written for it.
 #[test]
 fn a_file_of_hidden_rows_only_is_dropped() {
@@ -293,7 +335,7 @@ fn a_row_group_is_not_closed_early() {
     let d = Dir::new();
     let ids: Vec<i64> = (0..30_000).collect();
     d.load(Some(&[d.rows("a.parquet", &ids, "a")]), &[], 30_000);
-    d.load(None, &[d.rows("b.parquet", &[5], "b")], 1);
+    d.load(None, &[d.rows("b.parquet", &ids[..4_000], "b")], 4_000);
     d.loader.rewrite().unwrap();
     let held = d.held();
     let written = held.paths().find(|p| p.contains("/data/compact-")).unwrap();

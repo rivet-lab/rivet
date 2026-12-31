@@ -593,12 +593,13 @@ fn a_compacted_table_takes_the_next_changes(w: &Warehouse, scn: &mut CdcScenario
         assert!(said.contains("LOAD OK"), "{said}");
     };
 
+    next(scn, 10);
     let before = files();
     let said = compacted(scn, "the first compaction");
-    assert!(said.contains("3 hidden row(s) left out"), "{said}");
+    assert!(said.contains("6 hidden row(s) left out"), "{said}");
     assert!(said.contains(" 0 file(s) only they needed"), "{said}");
     assert!(files().is_superset(&before), "a reader may still read them");
-    next(scn, 10);
+    next(scn, 13);
     compacted(scn, "after the next changes");
 
     Warehouse::age(&dir, 6);
@@ -607,7 +608,7 @@ fn a_compacted_table_takes_the_next_changes(w: &Warehouse, scn: &mut CdcScenario
     assert!(!said.contains(" 0 file(s) only they needed"), "{said}");
     let gone: Vec<_> = before.difference(&files()).cloned().collect();
     assert!(gone.iter().any(|f| f.parent() == Some(&*dir)), "{gone:?}");
-    next(scn, 13);
+    next(scn, 16);
     let said = compacted(scn, "changes after the cleanup");
     assert!(said.contains(" 0 file(s) only they needed"), "{said}");
 }

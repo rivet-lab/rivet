@@ -166,8 +166,8 @@ pub enum Commands {
     /// `__is_deleted`) and drop the buffer — the billed step of the cycle
     /// `run → load → compact`, labelled `rivet_op:merge` per table.
     ///
-    /// For `target: iceberg`: write the files that hold hidden rows again without
-    /// them and join small files; with `cleanup_source: true`, also delete the table
+    /// For `target: iceberg`: write a file again without its hidden rows when they
+    /// are more than 10% of it, and join small files; with `cleanup_source: true`, also delete the table
     /// versions replaced over 5 days ago and the files only they need.
     Compact {
         /// Path to YAML config file — the same one `rivet load` reads.

@@ -22,7 +22,7 @@ pub trait MergeControl {
     /// Put `change` into `table` in one commit; a part the table already holds is not put in twice.
     fn merge(&self, table: &str, change: &Merge<'_>) -> Result<Merged>;
 
-    /// Write the files that hold hidden rows, and the small ones, again without them, in one commit.
+    /// Write the files with many hidden rows, and the small ones, again without those rows, in one commit.
     fn rewrite(&self) -> Result<Rewritten>;
 
     /// Delete the versions of the table that were replaced before `before_ms`, and the files nothing else needs; `retire` is told of those files first.

@@ -18,7 +18,7 @@ use crate::iceberg::vector::{Mask, Place, puffin};
 const NAME_MAPPING: &str = "schema.name-mapping.default";
 
 /// The entry status of a file an earlier snapshot added.
-const KEPT: i32 = 0;
+pub(crate) const KEPT: i32 = 0;
 
 /// The entry status of a file its snapshot added.
 const ADDED: i32 = 1;
@@ -89,7 +89,7 @@ pub(crate) struct Rewrite<'a> {
     pub(crate) kept: &'a [Entry],
     /// The data files the new ones stand for.
     pub(crate) gone: &'a [Entry],
-    /// The deletion vectors of `gone`.
+    /// The deletion vectors of the table; those of `gone` are taken out.
     pub(crate) vectors: &'a [Entry],
 }
 
@@ -490,22 +490,36 @@ pub(crate) fn rewrite(
         });
         gone.collect()
     };
-    let mut entries: Vec<Entry> = change.kept.to_vec();
-    for e in &mut entries {
-        e.status = KEPT;
-    }
+    let kept = |mut entries: Vec<Entry>| -> Vec<Entry> {
+        for e in &mut entries {
+            e.status = KEPT;
+        }
+        entries
+    };
+    let rewritten: HashSet<&str> = change
+        .gone
+        .iter()
+        .map(|e| e.data_file.file_path.as_str())
+        .collect();
+    let (dropped, staying): (Vec<Entry>, Vec<Entry>) =
+        change.vectors.iter().cloned().partition(|e| {
+            let of = e.data_file.referenced_data_file.as_deref();
+            of.is_some_and(|path| rewritten.contains(path))
+        });
+    let mut entries = kept(change.kept.to_vec());
     entries.extend(change.files.iter().map(|f| data_entry(f, id)));
     entries.extend(removed(change.gone));
     written.add(Content::Data, &entries, Some(table.history.next_row_id))?;
     if !change.vectors.is_empty() {
-        written.add(Content::Deletes, &removed(change.vectors), None)?;
+        let vectors = [kept(staying), removed(&dropped)].concat();
+        written.add(Content::Deletes, &vectors, None)?;
     }
     let count = |n: usize| n.to_string();
     let summary = [
         ("operation", "replace".to_string()),
         ("added-data-files", count(change.files.len())),
         ("deleted-data-files", count(change.gone.len())),
-        ("removed-dvs", count(change.vectors.len())),
+        ("removed-dvs", count(dropped.len())),
         ("added-records", rows.to_string()),
     ];
     let summary = summary.map(|(name, value)| (name.to_string(), value));

@@ -2,8 +2,8 @@
   writes Iceberg format v3 metadata beside the Parquet parts on a local disk, S3 or GCS; the parts are not
   copied. A full export replaces the table, an incremental or CDC export merges by primary key with deletion
   vectors, so the table holds the source's current rows. DuckDB 1.5.5 and 2.0.1 and ClickHouse 26.10 and
-  26.12 read it; ClickHouse 25.8 and 26.3 refuse deletion vectors. `rivet compact` writes files with
-  hidden rows again and joins small ones, and with `cleanup_source: true` deletes the versions replaced over
+  26.12 read it; ClickHouse 25.8 and 26.3 refuse deletion vectors. `rivet compact` writes a file
+  again when over 10% of its rows are hidden and joins small ones, and with `cleanup_source: true` deletes the versions replaced over
   5 days ago with the files only they need. There is no catalog yet, and Azure is refused.
   **What to do:** nothing unless you want such a table; see `docs/recipes/iceberg-table.md`.
 - **Changed: `rivet check` refuses a column the load target has no type for.** With a `load:` block, a column

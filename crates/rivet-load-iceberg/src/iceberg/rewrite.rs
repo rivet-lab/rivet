@@ -1,4 +1,4 @@
-//! Compaction: the files that hold hidden rows, and the small ones, written again as few files without them.
+//! Compaction: the files with many hidden rows, and the small ones, written again as few files without them.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -28,8 +28,11 @@ const FULL_BYTES: usize = 512 << 20;
 /// Below this size a file is small.
 const SMALL_BYTES: i64 = 384 << 20;
 
-/// How many files compaction must find before it glues small ones that have no hidden row.
+/// How many files compaction must find before it glues the small ones.
 const ENOUGH_FILES: usize = 5;
+
+/// A file is written again for its hidden rows when more than one row in this many is hidden.
+const HIDDEN_ONE_IN: i64 = 10;
 
 /// The encoded bytes held in memory before a row group is written.
 const GROUP_BYTES: usize = 64 << 20;
@@ -49,11 +52,14 @@ fn hidden_in(held: &Held, path: &str) -> i64 {
         .map_or(0, |e| e.data_file.record_count)
 }
 
-/// The data files compaction takes out: each that has hidden rows, and the small ones when there are enough to glue.
+/// The data files compaction takes out: each with too many hidden rows or no row at all, and the small ones when there are enough to glue.
 fn chosen(held: &Held) -> HashSet<&str> {
     let files = || held.files.iter().map(|e| &e.data_file);
     let mut out: HashSet<&str> = files()
-        .filter(|f| f.record_count == 0 || hidden_in(held, &f.file_path) > 0)
+        .filter(|f| {
+            let hidden = hidden_in(held, &f.file_path);
+            f.record_count == 0 || hidden > f.record_count / HIDDEN_ONE_IN
+        })
         .map(|f| f.file_path.as_str())
         .collect();
     let small: Vec<&str> = files()
@@ -226,7 +232,7 @@ fn copy(out: &mut Output<'_>, part: &Part, file: &Entry, hidden: &RoaringTreemap
     )
 }
 
-/// Compact the table `held`: afterwards no file of it has a hidden row.
+/// Compact the table `held`: the rows it serves stay the same.
 pub(crate) fn compact(place: Place<'_>, held: &Held) -> Result<Rewritten> {
     let chosen = chosen(held);
     let (gone, kept): (Vec<Entry>, Vec<Entry>) = held

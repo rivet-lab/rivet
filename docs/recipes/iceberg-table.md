@@ -46,12 +46,16 @@ new writes nothing. A load that was killed is run again.
 
 ## Compacting it
 
-Every load adds files, and a hidden row keeps its place in its file. `rivet compact` writes the files
-that hold hidden rows again without them, and joins small files once there are five:
+Every load adds files, and a hidden row keeps its place in its file. `rivet compact` writes a file
+again without its hidden rows when they are more than 10% of it, and joins small files once there are
+five:
 
 ```bash
 rivet compact -c rivet.yaml    # schedule it, for example once a day
 ```
+
+A file with fewer hidden rows is left as it is, so a deleted row can stay in the bucket, unseen by
+readers, until its file passes 10% or is joined with others.
 
 The rows do not change, and readers go on while it runs. It does not run beside a load of the same
 table: the second of the two waits, and stops with `RIVET_LOAD_TABLE_BUSY` if the first takes long.

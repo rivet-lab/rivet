@@ -733,7 +733,7 @@ rivet load -c my_export.yaml --pool 4
 
 ## `rivet compact`
 
-Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer. It is the billed step of the cycle `rivet run` → `rivet load` → `rivet compact`; the table's lease is shared with `rivet load`, so one that `rivet load` holds is refused. For `target: iceberg` it writes the files that hold hidden rows again without them and joins small files, in every mode; with `cleanup_source: true` it also deletes the table versions replaced over 5 days ago and the files only they need ([recipe](../recipes/iceberg-table.md)). See [cloud-destinations.md](../cloud-destinations.md).
+Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer. It is the billed step of the cycle `rivet run` → `rivet load` → `rivet compact`; the table's lease is shared with `rivet load`, so one that `rivet load` holds is refused. For `target: iceberg` it writes a file again without its hidden rows when they are more than 10% of it, and joins small files, in every mode; with `cleanup_source: true` it also deletes the table versions replaced over 5 days ago and the files only they need ([recipe](../recipes/iceberg-table.md)). See [cloud-destinations.md](../cloud-destinations.md).
 
 ```bash
 rivet compact --config <PATH> [OPTIONS]
