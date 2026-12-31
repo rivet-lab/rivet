@@ -83,8 +83,18 @@ impl Kind {
     }
 }
 
-/// The source engines of `SourceType`, as cell keys spell them.
-pub const ENGINES: [&str; 5] = ["mysql", "pg", "mssql", "oracle", "mongo"];
+/// The source engines, as cell keys spell them.
+pub fn engine_keys() -> Vec<&'static str> {
+    use rivet::config::SourceType;
+    let key = |engine: SourceType| {
+        if engine == SourceType::Postgres {
+            "pg"
+        } else {
+            engine.label()
+        }
+    };
+    SourceType::ALL.map(key).to_vec()
+}
 
 /// The part of the product a hook lives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

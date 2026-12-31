@@ -866,12 +866,20 @@ def check_group(name: str, cells: Sequence[Cell], pattern: re.Pattern[str]) -> b
     return True
 
 
-_STAND_CLIENTS: dict[str, tuple[str, re.Pattern[str], Callable[[str, int], Cell]]] = {
-    "postgres": ("one seed SQL (postgres, mysql)", SQL_TUPLE, pg_tuple),
-    "mysql": ("one seed SQL (postgres, mysql)", SQL_TUPLE, mysql_tuple),
-    "mssql": ("mssql seed", SQL_TUPLE, mssql_tuple),
-    "mongo": ("{role} Mongo (orders|events doc counts)", MONGO_TUPLE, mongo_counts),
-}
+def _stand_client(engine: str) -> tuple[str, re.Pattern[str], Callable[[str, int], Cell]]:
+    """(group title, tuple pattern, reader) of a seeded engine; an engine with no reader is refused."""
+    match engine:
+        case "postgres":
+            return "one seed SQL (postgres, mysql)", SQL_TUPLE, pg_tuple
+        case "mysql":
+            return "one seed SQL (postgres, mysql)", SQL_TUPLE, mysql_tuple
+        case "mssql":
+            return "mssql seed", SQL_TUPLE, mssql_tuple
+        case "mongo":
+            return "{role} Mongo (orders|events doc counts)", MONGO_TUPLE, mongo_counts
+    raise shell.Fail(f"the stand seeds `{engine}` and this check has no reader for it")
+
+
 STAND_COMPOSE = "dev/stand/docker-compose.yaml"
 
 
@@ -882,7 +890,7 @@ def _stand_groups() -> dict[str, tuple[re.Pattern[str], list[Cell]]]:
         if e["file"] != STAND_COMPOSE or not (e["seed"] or {}).get("files"):
             continue
         engine, port = e["subject"]["engine"], registry.port_of(e)
-        title, pattern, client = _STAND_CLIENTS[engine]
+        title, pattern, client = _stand_client(engine)
         groups.setdefault(title.format(role=e["role"]), (pattern, []))[1].append(client(f"{service}:{port}", port))
     return groups
 

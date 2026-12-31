@@ -1997,60 +1997,58 @@ mod rig_render_goldens {
     /// before any live suite meets it.
     #[test]
     fn every_engine_constructor_renders_the_pinned_shape() {
-        let cases: [(&str, Rig, &str); 6] = [
-            (
-                "mysql_batch",
-                Rig::mysql_batch("t")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3306/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "pg_batch",
-                Rig::pg_batch("t")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5432/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "mssql_batch",
-                Rig::mssql_batch("t")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source:\n  type: mssql\n  url: \"sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet\"\n  tls:\n    accept_invalid_certs: true\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "mysql_cdc",
-                Rig::mysql_cdc("t")
-                    .export_named("t")
-                    .checkpoint_path("/tmp/ck".into())
-                    .dest_path("/tmp/o".into()),
-                "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3307/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, checkpoint: \"/tmp/ck\", server_id: SID }\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            (
-                "pg_cdc",
-                Rig::pg_cdc("t", "s1")
-                    .export_named("t")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1 }\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-            // relative_checkpoint on a marker-less constructor must SEED the
-            // marker, not no-op: pg_cdc renders no __CKPT__, and before the
-            // 2026-08-29 fix this combination silently dropped `checkpoint:`
-            // from the config — the barrier test's premise without its fixture.
-            (
-                "pg_cdc_relative_checkpoint",
-                Rig::pg_cdc("t", "s1")
-                    .export_named("t")
-                    .relative_checkpoint("./b.ckpt")
-                    .dest_path("/tmp/o".into()),
-                "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1, checkpoint: \"./b.ckpt\" }\n    destination: { type: local, path: \"/tmp/o\" }\n",
-            ),
-        ];
-        for (name, rig, want) in cases {
+        let pinned = |name: &str, rig: Rig, want: &str| {
             let want = want.replace("SID", &env::server_id_for("t").to_string());
             assert_eq!(rig.yaml(), want, "constructor '{name}' drifted");
-        }
+        };
+        pinned(
+            "mysql_batch",
+            Rig::mysql_batch("t")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3306/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "pg_batch",
+            Rig::pg_batch("t")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5432/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "mssql_batch",
+            Rig::mssql_batch("t")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source:\n  type: mssql\n  url: \"sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet\"\n  tls:\n    accept_invalid_certs: true\nexports:\n  - name: t\n    table: t\n    mode: full\n    format: parquet\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "mysql_cdc",
+            Rig::mysql_cdc("t")
+                .export_named("t")
+                .checkpoint_path("/tmp/ck".into())
+                .dest_path("/tmp/o".into()),
+            "source: { type: mysql, url: \"mysql://rivet:rivet@127.0.0.1:3307/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, checkpoint: \"/tmp/ck\", server_id: SID }\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        pinned(
+            "pg_cdc",
+            Rig::pg_cdc("t", "s1")
+                .export_named("t")
+                .dest_path("/tmp/o".into()),
+            "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1 }\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
+        // relative_checkpoint on a marker-less constructor must SEED the
+        // marker, not no-op: pg_cdc renders no __CKPT__, and before the
+        // 2026-08-29 fix this combination silently dropped `checkpoint:`
+        // from the config — the barrier test's premise without its fixture.
+        pinned(
+            "pg_cdc_relative_checkpoint",
+            Rig::pg_cdc("t", "s1")
+                .export_named("t")
+                .relative_checkpoint("./b.ckpt")
+                .dest_path("/tmp/o".into()),
+            "source: { type: postgres, url: \"postgresql://rivet:rivet@127.0.0.1:5434/rivet\" }\nexports:\n  - name: t\n    table: t\n    mode: cdc\n    format: parquet\n    cdc: { until_current: true, slot: s1, checkpoint: \"./b.ckpt\" }\n    destination: { type: local, path: \"/tmp/o\" }\n",
+        );
     }
 }
 

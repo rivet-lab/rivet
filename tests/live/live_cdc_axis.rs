@@ -132,10 +132,12 @@ fn the_records_match_the_disk(rig: &Rig, crashed: Option<(&str, &str)>) -> BTree
 
 /// The ids the manifests under `dir` declare, each as often as it was delivered.
 pub(crate) fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
-    let (key, value) = match kind {
-        SourceType::Oracle => ("ID", "V"),
-        SourceType::Mongo => ("_id", "document.v"),
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql => ("id", "v"),
+    let (key, value) = if kind == SourceType::Mongo {
+        ("_id", "document.v")
+    } else if kind == SourceType::Oracle {
+        ("ID", "V")
+    } else {
+        ("id", "v")
     };
     let pairs = Warehouse::declared_pairs(dir, key, value, false);
     let own = pairs.iter().all(|(id, v)| id == v);

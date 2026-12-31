@@ -245,12 +245,9 @@ fn foreign_url(e: SourceType) -> &'static str {
     }
 }
 
-/// Whether the engine reads through SQL, one arm each.
+/// Whether the engine reads through SQL.
 fn sql_engine(e: SourceType) -> bool {
-    match e {
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => true,
-        SourceType::Mongo => false,
-    }
+    e != SourceType::Mongo
 }
 
 const ENGINES: [SourceType; SourceType::ALL.len()] = SourceType::ALL;
@@ -1639,19 +1636,20 @@ fn guard_cells(docs: &BTreeMap<String, Doc>, out: &mut Vec<(String, Verdict)>) {
 /// A delivered run whose prefix is then removed: validate must stop as data integrity, not answer clean.
 fn prefix_gone_cell(e: SourceType, out: &mut Vec<(String, Verdict)>) {
     let key = format!("guard/validate/prefix_gone/{}", engine_name(e));
-    let sel = match e {
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql => "SELECT 1 AS x",
-        SourceType::Oracle => "SELECT 1 AS x FROM dual",
-        SourceType::Mongo => {
-            out.push((
-                key,
-                Verdict::NotGraded(
-                    "a delivered mongo run needs a seeded collection the stand registry does not name"
-                        .to_string(),
-                ),
-            ));
-            return;
-        }
+    if !sql_engine(e) {
+        out.push((
+            key,
+            Verdict::NotGraded(
+                "a delivered mongo run needs a seeded collection the stand registry does not name"
+                    .to_string(),
+            ),
+        ));
+        return;
+    }
+    let sel = if e == SourceType::Oracle {
+        "SELECT 1 AS x FROM dual"
+    } else {
+        "SELECT 1 AS x"
     };
     let p = stand_run(e, &format!("    query: '{sel}'\n"), &[]);
     let dir = tempfile::tempdir().expect("tempdir");

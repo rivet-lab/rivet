@@ -544,15 +544,12 @@ def fixture(*, container: str = PK_CONTAINER, port: int = PK_PORT) -> int:
 # it on a fresh DB. `rivet state show` connects to the state DB and runs the
 # migration; the source URL is only needed so the config parses (state show does
 # not query the source).
-AIRFLOW_STATE_DBS: tuple[tuple[str, str], ...] = (
-    ("rivet_state_postgres", "postgres.yaml"),
-    ("rivet_state_mysql", "mysql.yaml"),
-    ("rivet_state_mssql", "mssql.yaml"),
-    ("rivet_state_postgres_s3", "postgres.s3.yaml"),
-    ("rivet_state_mysql_s3", "mysql.s3.yaml"),
-    ("rivet_state_mssql_s3", "mssql.s3.yaml"),
-    ("rivet_state_postgres_gcs", "postgres.gcs.yaml"),
-)
+def airflow_state_dbs(dags: Path) -> list[tuple[str, str]]:
+    """(state database, config file) of every config the recipe mounts; a folder with none is an error."""
+    found = [("rivet_state_" + p.stem.replace(".", "_"), p.name) for p in sorted(dags.glob("*.yaml"))]
+    if not found:
+        raise shell.Fail(f"no rivet config in {dags}")
+    return found
 
 
 def airflow_init_state_schema(
@@ -577,7 +574,8 @@ def airflow_init_state_schema(
     }
 
     failed: list[str] = []
-    for db, cfg in AIRFLOW_STATE_DBS:
+    dbs = airflow_state_dbs(Path(dags))
+    for db, cfg in dbs:
         p = shell.run(
             ["rivet", "state", "show", "--config", f"{Path(dags)}/{cfg}"],
             env={**base_env, "RIVET_STATE_URL": state_dsn.format(db=db)},
@@ -598,7 +596,7 @@ def airflow_init_state_schema(
         # themselves — they just have to race for it, which is the cost the
         # warm-up was meant to remove.
         shell.bad(
-            f"state schema init INCOMPLETE: {len(failed)} of {len(AIRFLOW_STATE_DBS)} "
+            f"state schema init INCOMPLETE: {len(failed)} of {len(dbs)} "
             f"failed ({', '.join(failed)})"
         )
         return 0

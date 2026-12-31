@@ -283,16 +283,13 @@ fn the_stand_answers_for_every_engine_destination_and_warehouse() {
             .any(|e| e.subject == subject && e.role == role)
     };
     for engine in rivet::config::SourceType::ALL {
-        let covered = stand::engine_coverage(engine);
-        assert_eq!(
+        assert!(
             has(Subject::Engine(engine), Role::Batch),
-            matches!(covered, Coverage::Stand),
-            "{engine:?}: coverage {covered:?} disagrees with the compose file"
+            "{engine:?}: the compose file has no batch entry"
         );
-        assert_eq!(
+        assert!(
             compose_defaults().primary_source(engine).is_ok(),
-            matches!(covered, Coverage::Stand),
-            "{engine:?}: coverage {covered:?} disagrees with the `primary: true` entries"
+            "{engine:?}: no entry is `primary: true`"
         );
     }
     for destination in stand::DESTINATIONS {

@@ -11,6 +11,7 @@ import re
 import socket
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -133,6 +134,31 @@ def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
 def sources() -> list[str]:
     """The stand services the harness creates test objects on: the entries marked `source: true`."""
     return [n for n, e in stand_entries().items() if e["source"]]
+
+
+def dialect(engine: str) -> dict:
+    """How `engine`'s own client and SQL spell what the stand's tools write; an engine without a row is an error."""
+    return load()["dialects"][engine]
+
+
+def cdc_services() -> dict[str, str]:
+    """engine -> the stand service whose changes the CDC tools read."""
+    return {e: d["cdc_service"] for e, d in load()["dialects"].items() if "cdc_service" in d}
+
+
+def short(engine: str) -> str:
+    """The name the CDC tools take on their command line for `engine`."""
+    return {"postgres": "pg"}.get(engine, engine)
+
+
+def engine_named(name: str) -> str:
+    """The engine a CDC tool's command line calls `name`."""
+    return {"pg": "postgres"}.get(name, name)
+
+
+def database_url(service: str) -> str:
+    """The service's URL at its `rivet` database."""
+    return urlsplit(url_of(stand_entries()[service]))._replace(path="/rivet").geturl()
 
 
 def engine_of(service: str) -> str:
