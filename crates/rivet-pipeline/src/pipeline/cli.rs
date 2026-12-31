@@ -1083,6 +1083,7 @@ pub fn show_journal(
         }
 
         print_files(journal);
+        print!("{}", file_lines(journal));
 
         print_findings(journal);
     }
@@ -1090,7 +1091,7 @@ pub fn show_journal(
     Ok(())
 }
 
-/// Print the files a run wrote.
+/// Print how much a run wrote.
 fn print_files(journal: &crate::journal::RunJournal) {
     let files = journal.files();
     if !files.is_empty() {
@@ -1120,23 +1121,29 @@ fn print_files(journal: &crate::journal::RunJournal) {
             total_rows,
             format_bytes(total_bytes),
         );
-        for e in &files {
-            if let RunEvent::FileWritten {
-                file_name,
+    }
+}
+
+/// One line for each file a run wrote.
+fn file_lines(journal: &crate::journal::RunJournal) -> String {
+    let mut out = String::new();
+    for e in journal.files() {
+        if let RunEvent::FileWritten {
+            file_name,
+            rows,
+            bytes,
+            ..
+        } = &e.event
+        {
+            out.push_str(&format!(
+                "    - {}  ({} rows, {})\n",
+                crate::redact::one_line(file_name),
                 rows,
-                bytes,
-                ..
-            } = &e.event
-            {
-                println!(
-                    "    - {}  ({} rows, {})",
-                    crate::redact::one_line(file_name),
-                    rows,
-                    format_bytes(*bytes),
-                );
-            }
+                format_bytes(*bytes),
+            ));
         }
     }
+    out
 }
 
 /// Print the retries, quality issues, schema changes and error of a run.
@@ -1337,6 +1344,14 @@ exports:
 
     #[test]
     fn a_file_named_with_a_line_break_is_one_row() {
+        let mut journal = RunJournal::new("r", "e");
+        journal.record(RunEvent::FileWritten {
+            file_name: "a\nb.parquet".into(),
+            rows: 2,
+            bytes: 4,
+            part_index: 0,
+        });
+        assert_eq!(file_lines(&journal), "    - a\\nb.parquet  (2 rows, 4 B)\n");
         let row = files_row("a\nb_1", "a\nb.parquet", 1, "1 B", "now");
         assert_eq!(row.lines().count(), 1, "{row}");
         assert!(row.contains(r"a\nb_1") && row.contains(r"a\nb.parquet"));

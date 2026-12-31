@@ -377,34 +377,37 @@ pub(super) fn print(agg: &RunAggregate) {
     if let Some(cp) = &agg.config_path {
         eprintln!("  config:      {}", cp);
     }
-    if agg.failed_count > 0 {
-        eprintln!();
-        eprintln!("  failed exports:");
-        let mut chunked_recovery: Vec<&str> = Vec::new();
-        for e in agg.per_export.iter().filter(|e| e.status == "failed") {
-            let msg = e
-                .error_message
-                .as_deref()
-                .unwrap_or("(no error message recorded)");
-            let (cause, has_chunked_hint) = strip_chunked_recovery_hint(msg);
-            if has_chunked_hint {
-                chunked_recovery.push(e.export_name.as_str());
-            }
-            eprintln!(
-                "    - {}: {}",
-                crate::redact::one_line(&e.export_name),
-                truncate(cause, 200)
-            );
-        }
-        if !chunked_recovery.is_empty() {
-            print_chunked_recovery(&chunked_recovery, agg.config_path.as_deref());
-        }
-    }
 }
 
-/// Print one consolidated recovery block for the failed chunked exports.
-fn print_chunked_recovery(exports: &[&str], config_path: Option<&str>) {
-    eprint!("{}", chunked_recovery_text(exports, config_path));
+/// The failed exports of the aggregate with their causes, and one recovery block for the chunked ones; empty when none failed.
+pub(super) fn failed_text(agg: &RunAggregate) -> String {
+    let mut out = String::new();
+    let mut chunked_recovery: Vec<&str> = Vec::new();
+    for e in agg.per_export.iter().filter(|e| e.status == "failed") {
+        if out.is_empty() {
+            out.push_str("\n  failed exports:\n");
+        }
+        let msg = e
+            .error_message
+            .as_deref()
+            .unwrap_or("(no error message recorded)");
+        let (cause, has_chunked_hint) = strip_chunked_recovery_hint(msg);
+        if has_chunked_hint {
+            chunked_recovery.push(e.export_name.as_str());
+        }
+        out.push_str(&format!(
+            "    - {}: {}\n",
+            crate::redact::one_line(&e.export_name),
+            truncate(cause, 200)
+        ));
+    }
+    if !chunked_recovery.is_empty() {
+        out.push_str(&chunked_recovery_text(
+            &chunked_recovery,
+            agg.config_path.as_deref(),
+        ));
+    }
+    out
 }
 
 /// The recovery block: a plain run resumes each interrupted checkpoint.
@@ -1088,6 +1091,21 @@ mod tests {
             agg.run_aggregate_id.starts_with("agg_"),
             "id should start with `agg_`, got {}",
             agg.run_aggregate_id
+        );
+    }
+
+    #[test]
+    fn a_failed_export_is_one_line_with_its_cause() {
+        let now = Utc::now();
+        let text = |entries| failed_text(&build(entries, now, now, Some("c.yaml"), "sequential"));
+        assert_eq!(text(vec![entry("a", "success", 1, 1, 1)]), "");
+        let mut first = entry("a\nb", "failed", 0, 0, 0);
+        first.error_message = Some("no route".into());
+        let mut second = entry("c", "failed", 0, 0, 0);
+        second.error_message = None;
+        assert_eq!(
+            text(vec![first, entry("ok", "success", 1, 1, 1), second]),
+            "\n  failed exports:\n    - a\\nb: no route\n    - c: (no error message recorded)\n"
         );
     }
 

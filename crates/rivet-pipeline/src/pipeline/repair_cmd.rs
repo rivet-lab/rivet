@@ -655,7 +655,10 @@ fn relabel_repair_chunk_index(path: &str, original_chunk_index: i64) -> Option<S
 
 fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
     match format {
-        RepairOutputFormat::Pretty => print_plan_pretty(plan),
+        RepairOutputFormat::Pretty => {
+            print!("{}", plan_heading(plan));
+            print_plan_pretty(plan);
+        }
         RepairOutputFormat::Json(None) => println!("{}", plan.to_json_pretty()?),
         RepairOutputFormat::Json(Some(path)) => {
             std::fs::write(path, plan.to_json_pretty()?).map_err(|e| {
@@ -687,16 +690,16 @@ fn emit_report(report: &RepairReport, format: &RepairOutputFormat) -> Result<()>
     Ok(())
 }
 
-fn print_plan_pretty(plan: &RepairPlan) {
-    println!();
-    println!(
-        "  Export            : {}",
-        crate::redact::one_line(&plan.export_name)
-    );
-    println!(
-        "  Reconcile run     : {}",
+/// The export and the reconcile run a repair plan is about.
+fn plan_heading(plan: &RepairPlan) -> String {
+    format!(
+        "\n  Export            : {}\n  Reconcile run     : {}\n",
+        crate::redact::one_line(&plan.export_name),
         crate::redact::one_line(&plan.reconcile_run_id)
-    );
+    )
+}
+
+fn print_plan_pretty(plan: &RepairPlan) {
     println!("  Actions           : {}", plan.actions.len());
     for a in &plan.actions {
         println!(
@@ -957,6 +960,17 @@ mod tests {
     use crate::pipeline::commit::chunk_part_filename;
     use crate::pipeline::repair_cmd::test_support::*;
     use crate::plan::{PartitionKind, PartitionResult, ReconcileReport};
+
+    #[test]
+    fn the_heading_of_a_plan_keeps_each_name_on_its_line() {
+        let mut plan = one_action(&crate::plan::test_support::test_plan(), "1");
+        plan.export_name = "a\nb".into();
+        plan.reconcile_run_id = "a\nb_1".into();
+        assert_eq!(
+            plan_heading(&plan),
+            "\n  Export            : a\\nb\n  Reconcile run     : a\\nb_1\n"
+        );
+    }
 
     /// The command refuses an export the config does not name, before any report, source or state is opened.
     #[test]

@@ -1106,6 +1106,14 @@ mod tests {
         );
         assert!(block.ends_with('\n'), "block should end with a newline");
         assert!(block.contains("── orders "));
+        s.destination_uri = Some("file:///out/a\nb".into());
+        assert_eq!(
+            s.output_row(),
+            Some(("output", r"file:///out/a\nb".to_string()))
+        );
+        s.files_produced = 0;
+        assert_eq!(s.output_row(), None);
+        s.files_produced = 11;
         assert!(
             block.contains("1,000,908"),
             "rows should be formatted with thousands separator: {}",

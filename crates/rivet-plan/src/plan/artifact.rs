@@ -341,8 +341,8 @@ impl PlanArtifact {
         }
     }
 
-    /// Print where the run writes and in which format.
-    fn print_output(&self) {
+    /// Where the run writes.
+    fn output_line(&self) -> String {
         let dest = &self.resolved_plan.destination;
         let dest_label = dest.destination_type.label();
         let dest_location = dest
@@ -350,12 +350,15 @@ impl PlanArtifact {
             .as_deref()
             .or(dest.bucket.as_deref())
             .unwrap_or("(default)");
-        println!(
+        format!(
             "  Output   : {} → {}",
             dest_label,
             rivet_core::facade::redact::one_line(dest_location)
-        );
+        )
+    }
 
+    /// Print in which format the run writes.
+    fn print_output(&self) {
         let fmt = self.resolved_plan.format.label();
         let comp = self.resolved_plan.compression.label();
         if let Some(level) = self.resolved_plan.compression_level {
@@ -433,6 +436,7 @@ impl PlanArtifact {
 
         self.print_priority();
         self.print_resources();
+        println!("{}", self.output_line());
         self.print_output();
         println!();
     }
@@ -649,9 +653,12 @@ mod tests {
         let row = plan.summary_line(8, Some(3));
         let cells: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(cells[..4], ["3", "—", "orders_…", "chunked"], "{row}");
+        assert!(plan.summary_line(14, None).contains(" orders_archive "));
         assert!(row.contains(&format!("~{}", format_rows(1500))), "{row}");
         assert!(row.contains(&plan.diagnostics.verdict), "{row}");
         plan.export_name = "a\nb".into();
+        plan.resolved_plan.destination.path = Some("out/a\nb".into());
+        assert!(plan.output_line().ends_with(r" → out/a\nb"));
         let row = plan.summary_line(8, None);
         assert!(row.contains(r"a\nb ") && row.lines().count() == 1, "{row}");
     }
