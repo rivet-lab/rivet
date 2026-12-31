@@ -2797,7 +2797,8 @@ fn a_stop_held_by_a_live_holder_exits_retryable_with_its_code() {
             "RIVET_STATE_LOCK_TIMEOUT",
             "RIVET_STATE_LEASE_LOST",
             "RIVET_STATE_RUN_LEASE_LOST",
-            "RIVET_LOAD_TABLE_BUSY"
+            "RIVET_LOAD_TABLE_BUSY",
+            "RIVET_STATE_COPY_BESIDE_LIVE_RUN"
         ]
     );
     let waits_refused: Vec<&str> = codes::ALL

@@ -741,14 +741,15 @@ impl<'a> Leases<'a> {
                     },
                     None => None,
                 };
-                Ok(Some(LoadLease {
+                let lease = LoadLease {
                     store: self.store,
                     key: key.to_string(),
                     holder: String::new(),
                     _file: Some(file),
                     _legacy: legacy,
                     kept: None,
-                }))
+                };
+                crate::state::copied::refuse_a_copied_state(db).map(|()| Some(lease))
             }
         }
     }

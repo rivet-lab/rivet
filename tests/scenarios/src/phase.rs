@@ -281,6 +281,8 @@ pub const PHASES: &[(&str, Phase)] = &[
     ("RIVET_STATE_COPY_TARGET_MISSING", Phase::Later(By::Command)),
     ("RIVET_STATE_COPY_TARGET_NOT_EMPTY", Phase::Later(By::Command)),
     ("RIVET_STATE_COPY_COUNT_MISMATCH", Phase::Later(By::Command)),
+    ("RIVET_STATE_COPY_BESIDE_LIVE_RUN", Phase::Later(By::Command)),
+    ("RIVET_STATE_COPIED_AWAY", Phase::Before(Cell::Row(Scenario::SabotageRefusalStateCopiedAway))),
     ("RIVET_STATE_MIGRATION_LOCKED", Phase::Later(By::Run)),
     ("RIVET_INTERNAL_DEST_INVARIANT", Phase::Internal),
     ("RIVET_INTERNAL_STATE_INVARIANT", Phase::Internal),

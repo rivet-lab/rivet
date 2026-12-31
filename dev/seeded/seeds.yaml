@@ -5075,6 +5075,38 @@ seeds:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_mongo", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
       oracle:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_oracle", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+  - name: state-copy-beside-a-live-run
+    class: "`rivet state copy` reads the SQLite state beside a live run or load, exit 0: what that run records afterwards stays in the file, and the runs on the copy do not know it"
+    history: "2026-12-31 - state walk for 0.36: a copy taken beside a run held mid-export passed on main b0496e4fe"
+    scope: source
+    switch: state-copy-beside-a-live-run
+    engines:
+      postgres:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_postgres, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mysql:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mysql, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mssql:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mssql, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mongo:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mongo, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      oracle:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_oracle, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+  - name: copied-state-goes-on
+    class: "after `rivet state copy` a job that lacks RIVET_STATE_URL goes on from the old SQLite file at exit 0, so two states of one config part"
+    history: "2026-12-31 - state walk for 0.36: a scheduled job left without the variable continued the old cursor on main b0496e4fe"
+    scope: source
+    switch: copied-state-goes-on
+    engines:
+      postgres:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_postgres, "lib:only_a_finished_copy_leaves_its_mark"]
+      mysql:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mysql, "lib:only_a_finished_copy_leaves_its_mark"]
+      mssql:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mssql, "lib:only_a_finished_copy_leaves_its_mark"]
+      mongo:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mongo, "lib:only_a_finished_copy_leaves_its_mark"]
+      oracle:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_oracle, "lib:only_a_finished_copy_leaves_its_mark"]
   - name: closed-state-session-stays-closed
     class: "a session the PostgreSQL state server closed (a restart, a failover, an idle timeout) is never opened again: the run delivers and exits 5, records no end, and every later first run of an incremental export does the same"
     history: "2026-12-31 - state walk for 0.36: the state sessions of a live first run ended with pg_terminate_backend on main b0496e4fe and on 0.34.0"

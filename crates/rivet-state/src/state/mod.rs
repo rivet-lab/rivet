@@ -27,6 +27,7 @@ use migrations::{migrate, migrate_pg};
 pub(crate) mod for_tests {
     pub use crate::state::migrations::{TABLE_ROLES, TableRole};
 }
+mod copied;
 mod pg_session;
 mod progression;
 mod row;
@@ -197,6 +198,7 @@ pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
 
 pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
+    copied::refuse_a_copied_state(db_path)?;
     let conn = Connection::open(db_path).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::STATE_NOT_WRITABLE,
@@ -482,6 +484,7 @@ impl StateStore {
         }
         let path = Self::state_db_path(config_path);
         refuse_a_state_left_behind(&config_dir_of(config_path).join(STATE_DB_NAME), &path)?;
+        copied::refuse_a_copied_state(&path)?;
         if path.exists() {
             let conn =
                 Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
