@@ -4,47 +4,20 @@ use crate::sql::dialect::SqlEngine;
 use std::borrow::Cow;
 
 /// The comments and strings of an engine that the shared readers do not know.
-struct Lexis {
+pub(crate) struct Lexis {
     /// `#` starts a comment, `--` starts one only before whitespace, and a backslash escapes in a string.
-    mysql_text: bool,
+    pub(crate) mysql_text: bool,
     /// `E'…'` with backslash escapes, and `$tag$…$tag$`.
-    postgres_strings: bool,
+    pub(crate) postgres_strings: bool,
     /// `q'[…]'`.
-    oracle_q_strings: bool,
+    pub(crate) oracle_q_strings: bool,
     /// A `/* */` comment ends at its first `*/`.
-    flat_comments: bool,
-}
-
-/// The lexis of `engine`.
-fn lexis(engine: SqlEngine) -> Lexis {
-    let shared = Lexis {
-        mysql_text: false,
-        postgres_strings: false,
-        oracle_q_strings: false,
-        flat_comments: false,
-    };
-    match engine {
-        SqlEngine::Postgres => Lexis {
-            postgres_strings: true,
-            ..shared
-        },
-        SqlEngine::Mysql => Lexis {
-            mysql_text: true,
-            flat_comments: true,
-            ..shared
-        },
-        SqlEngine::Oracle => Lexis {
-            oracle_q_strings: true,
-            flat_comments: true,
-            ..shared
-        },
-        SqlEngine::Mssql => shared,
-    }
+    pub(crate) flat_comments: bool,
 }
 
 /// `query` with every comment and string only `engine` knows replaced by a blank or an empty string, for a reader of the relations it names.
 pub fn shared_text(engine: SqlEngine, query: &str) -> Cow<'_, str> {
-    let lexis = lexis(engine);
+    let lexis = engine.lexis();
     let mut out = String::new();
     let mut rest = query;
     let mut in_word = false;
