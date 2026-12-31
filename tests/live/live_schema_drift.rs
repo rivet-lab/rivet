@@ -383,7 +383,7 @@ fn a_join_of_decimals_and_fine_times_reads_no_drift_mssql() {
             let guessed = "UPDATE export_schema SET columns_json = REPLACE(REPLACE(REPLACE(REPLACE(columns_json, \
                  'Decimal128(38, 2)', 'Decimal128(38, 0)'), 'Decimal128(38, 3)', 'Decimal128(38, 0)'), \
                  'Decimal128(38, 4)', 'Decimal128(38, 0)'), 'Nanosecond', 'Microsecond') \
-                 WHERE export_name = '{export}' AND columns_json LIKE '%Nanosecond%'";
+                 WHERE export_name LIKE '{export}#at %' AND columns_json LIKE '%Nanosecond%'";
             rig.edit_state(guessed, 1);
             assert!(rig.cli(&["check"]).status.success(), "the guessed baseline");
         }
@@ -443,7 +443,7 @@ fn an_unchanged_decimal_is_no_drift(
     passes("the first run", run());
     if let Some(guess) = windowed_guess(e) {
         let windows =
-            "export_name LIKE '{export}!_!_%' ESCAPE '!' OR export_name LIKE '{export}#%'";
+            "export_name LIKE '{export}!_!_%' ESCAPE '!' OR export_name GLOB '{export}#[0-9]*'";
         rig.edit_state(
             &format!(
                 "UPDATE export_schema SET columns_json = REPLACE(columns_json, 'Decimal128(10, 2)', '{guess}') \
@@ -461,6 +461,31 @@ fn an_unchanged_decimal_is_no_drift(
     }
     passes("a run over the stored baseline", run());
     passes("a later run", run());
+}
+
+/// Two configs with an export of one name on one state read no drift in each other's table, and the one whose table changed is refused alone.
+fn another_config_of_the_same_name_reads_no_drift(e: SqlEngine) {
+    let (table, _guard) = decimal_table(e, "same_name");
+    let (other, _other_guard) = e.range_table("same_name_other");
+    e.insert(&other, 1..=4, 10, Some(1));
+    let state_dir = tempfile::tempdir().unwrap();
+    let state = format!("sqlite:{}", state_dir.path().join("one.db").display());
+    let name = unique_name("same_name");
+    let [one, two] = [&table, &other].map(|t| {
+        e.staged(e.rig(t), "full", &["on_schema_drift: fail"])
+            .export_named(&name)
+            .on_state(state.clone())
+    });
+    for _ in 0..2 {
+        one.run_ok();
+        two.run_ok();
+    }
+    e.retype(&table, "amount", &e.decimal(12, 4));
+    two.run_ok();
+    for command in ["check", "plan", "run"] {
+        let refused = one.cli(&[command]);
+        assert_refused(&refused, Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4));
+    }
 }
 
 /// A `partition_by` export of an unchanged table reads no drift in any mode, on any command, and the decimal retyped at the source is refused.
@@ -489,6 +514,7 @@ fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
             assert_refused(&refused, Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4));
         }
     }
+    another_config_of_the_same_name_reads_no_drift(e);
 }
 
 /// The units of `apply --pool --split` over an unchanged table read no drift, keyset or range; before each split the large export is recorded as sixty times the small one, so it divides however slow the stand is.
@@ -532,7 +558,7 @@ fn a_split_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
 /// The stored baseline of the rig's export, as the columns it names, read from the state the run used.
 fn stored_baseline_has(rig: &Rig, column: &str) -> bool {
     rig.state_count(&format!(
-        "SELECT COUNT(*) FROM export_schema WHERE export_name = '{{export}}' \
+        "SELECT COUNT(*) FROM export_schema WHERE export_name LIKE '{{export}}#at %' \
          AND columns_json LIKE '%\"{column}\"%'"
     )) > 0
 }

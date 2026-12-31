@@ -76,14 +76,56 @@ impl SchemaChange {
 
 /// Baselines a run observed but has not stored: they reach `export_schema` only when the run ends clean.
 #[derive(Debug, Clone, Default)]
-pub struct PendingBaselines(std::collections::BTreeMap<String, Vec<SchemaColumn>>);
+pub struct PendingBaselines {
+    held: std::collections::BTreeMap<String, Vec<SchemaColumn>>,
+    /// The source and destination whose baselines these are; empty when the keys name them already.
+    place: String,
+}
 
 impl PendingBaselines {
+    /// The baselines of what reads `source` and delivers to `destination`, apart from those of another config's export of one name.
+    pub fn of(source: &str, destination: &str) -> Self {
+        Self {
+            held: Default::default(),
+            place: seeded!(
+                "schema-baseline-shared-by-name",
+                String::new(),
+                format!("#at {source} {destination}")
+            ),
+        }
+    }
+
+    /// The key `export_schema` and `export_shape` hold the baseline of `key` under.
+    pub fn stored_key(&self, key: &str) -> String {
+        format!("{key}{}", self.place)
+    }
+
+    /// The baseline stored for `key`, else the one a release up to 0.35 stored under the name alone.
+    fn stored(&self, state: &StateStore, key: &str) -> Result<Option<Vec<SchemaColumn>>> {
+        match state.schemas().get_stored_schema(&self.stored_key(key))? {
+            Some(columns) => Ok(Some(columns)),
+            None => state.schemas().get_stored_schema(key),
+        }
+    }
+
+    /// Store `columns` as the baseline of `key` when there is none yet.
+    pub fn store_if_absent(
+        &self,
+        state: &StateStore,
+        key: &str,
+        columns: &[SchemaColumn],
+    ) -> Result<()> {
+        if self.stored(state, key)?.is_some() {
+            return Ok(());
+        }
+        state.schemas().store_schema(&self.stored_key(key), columns)
+    }
+
     /// The baseline a check judges against: this run's pending one, else the stored one.
     pub fn effective(&self, state: &StateStore, key: &str) -> Result<Option<Vec<SchemaColumn>>> {
-        match self.0.get(key) {
+        match self.held.get(key) {
             Some(cols) => Ok(Some(cols.clone())),
-            None => state.schemas().get_stored_schema(key),
+            None => self.stored(state, key),
         }
     }
 
@@ -94,20 +136,23 @@ impl PendingBaselines {
 
     /// Hold `columns` as the baseline of `key` until `commit`.
     pub fn set(&mut self, key: &str, columns: Vec<SchemaColumn>) {
-        self.0.insert(key.to_string(), columns);
+        self.held.insert(key.to_string(), columns);
     }
 
     /// Store every held baseline, a failure logged and not raised, then forget them.
     pub fn commit(&mut self, state: &StateStore) {
-        for (key, columns) in std::mem::take(&mut self.0) {
-            if let Err(e) = state.schemas().store_schema(&key, &columns) {
+        for (key, columns) in std::mem::take(&mut self.held) {
+            if let Err(e) = state
+                .schemas()
+                .store_schema(&self.stored_key(&key), &columns)
+            {
                 log::warn!(target: "rivet::state::schema", "export '{key}': schema store update failed: {e:#}");
             }
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.held.is_empty()
     }
 }
 
@@ -150,19 +195,6 @@ impl Schemas<'_> {
             &[export_name.into()],
         )?;
         Ok(())
-    }
-
-    /// Store the schema ONLY when no baseline exists yet.
-    pub fn store_schema_if_absent(
-        &self,
-        export_name: &str,
-        columns: &[SchemaColumn],
-    ) -> Result<bool> {
-        if self.get_stored_schema(export_name)?.is_some() {
-            return Ok(false);
-        }
-        self.store_schema(export_name, columns)?;
-        Ok(true)
     }
 
     /// Detect structural drift versus the stored snapshot.
@@ -292,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn store_schema_if_absent_preserves_the_drift_baseline() {
+    fn store_if_absent_preserves_the_drift_baseline() {
         let s = store();
         let v1 = vec![SchemaColumn {
             name: "id".into(),
@@ -314,19 +346,42 @@ mod tests {
                 mark: None,
             },
         ];
-        assert!(
-            s.schemas().store_schema_if_absent("t", &v1).unwrap(),
-            "first open: baseline absent → stored",
-        );
-        assert!(
-            !s.schemas().store_schema_if_absent("t", &v2).unwrap(),
-            "baseline present → open-forensics must preserve it, not overwrite",
-        );
+        let own = PendingBaselines::default();
+        own.store_if_absent(&s, "t", &v1).unwrap();
+        own.store_if_absent(&s, "t", &v2).unwrap();
+        assert_eq!(s.schemas().get_stored_schema("t").unwrap(), Some(v1));
         let change = s.schemas().detect_schema_change("t", &v2).unwrap();
         assert!(
             change.is_some(),
             "an added column must be detected — a store-at-open must not clobber the baseline",
         );
+    }
+
+    /// Two configs with an export of one name hold a baseline each; one stored under the name alone is where both start.
+    #[test]
+    fn a_baseline_is_of_its_source_and_destination() {
+        let s = store();
+        let of = |name: &str| {
+            vec![SchemaColumn {
+                name: name.into(),
+                data_type: "Int64".into(),
+                fill: None,
+                mark: None,
+            }]
+        };
+        let place = |source: &str, to: &str| PendingBaselines::of(source, to);
+        s.schemas().store_schema("e", &of("old")).unwrap();
+        let mut a = place("a", "gs://b/a");
+        assert_eq!(a.effective(&s, "e").unwrap(), Some(of("old")));
+        a.store_if_absent(&s, "e", &of("opened")).unwrap();
+        assert_eq!(a.effective(&s, "e").unwrap(), Some(of("old")));
+        a.set("e", of("x"));
+        a.commit(&s);
+        assert_eq!(a.effective(&s, "e").unwrap(), Some(of("x")));
+        for (source, to) in [("b", "gs://b/a"), ("a", "gs://b/b")] {
+            let other = place(source, to).effective(&s, "e").unwrap();
+            assert_eq!(other, Some(of("old")), "{source} {to}");
+        }
     }
 
     #[test]

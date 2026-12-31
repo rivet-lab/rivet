@@ -183,7 +183,7 @@ impl StateDb {
     pub fn shape_rows(&self, export: &str) -> Vec<(String, i64)> {
         self.rows(
             "SELECT column_name, max_byte_len FROM export_shape \
-             WHERE export_name = $1 ORDER BY column_name",
+             WHERE export_name LIKE $1 || '#at %' ORDER BY column_name",
             &[export],
         )
         .iter()
