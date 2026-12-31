@@ -261,6 +261,14 @@ impl Served {
         rows.iter().map(|r| (int(r, "id"), int(r, "v"))).collect()
     }
 
+    /// A load of a change stream graded by the key the source declares, after which `db` serves the source; the runs stay folded by `id`.
+    fn load_under_the_source_key(&mut self, db: &str, id: &str) {
+        self.export_rig_mut().rebuilt(Rig::keyed_by_the_source);
+        self.w.load(self.export_rig());
+        assert_eq!(self.pairs_served_by(db), self.source_pairs());
+        self.export_rig_mut().rebuilt(|r| r.census_key(id));
+    }
+
     /// Two rounds loaded into the cell's own database, each load removing the files it read.
     pub(crate) fn two_rounds_loaded(&mut self) {
         match self.last {
@@ -560,15 +568,20 @@ fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
     assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
 }
 
-/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. Fix cell of #2106 (mysql).
-fn a_stream_load_over_a_changed_key(kind: SourceType) {
+/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres).
+fn a_changed_source_key_stops_a_stream_load(kind: SourceType) {
     let Some(mut s) = Served::stream_export::<()>(kind) else {
         return;
     };
+    let Feed::Stream(scn) = &s.feed else {
+        panic!("a change stream");
+    };
+    let id = scn.pk();
     let (db, envs) = (s.w.database().to_string(), s.w.load_envs());
     let line = s.w.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), "id");
     let line = line.replace("pk: [id]", "pk: auto");
     s.export_rig_mut().replace_top_line("load:", &line);
+    s.export_rig_mut().rebuilt(|r| r.census_key(id));
     s.export_rig().run_ok();
     for (updated, key) in [(1, "id, v"), (2, "id")] {
         let Feed::Stream(scn) = &mut s.feed else {
@@ -579,8 +592,7 @@ fn a_stream_load_over_a_changed_key(kind: SourceType) {
         s.export_rig().run_ok();
         let loaded = updated > 1;
         if loaded {
-            s.w.load(s.export_rig());
-            assert_eq!(s.pairs_served_by(&db), s.source_pairs(), "one key so far");
+            s.load_under_the_source_key(&db, id);
         }
         let Feed::Stream(scn) = &mut s.feed else {
             panic!("a change stream");
@@ -610,19 +622,16 @@ fn a_stream_load_over_a_changed_key(kind: SourceType) {
                         }
                         into_a_new_prefix(r);
                         r.run_ok();
+                        r.rebuilt(Rig::keyed_by_the_source);
                     },
                 )
                 .in_place(),
             ],
         );
         assert_eq!(s.pairs_served_by(&db), s.source_pairs(), "the new baseline");
+        s.export_rig_mut().rebuilt(|r| r.census_key(id));
         s.export_a_round();
-        s.w.load(s.export_rig());
-        assert_eq!(
-            s.pairs_served_by(&db),
-            s.source_pairs(),
-            "the round after it"
-        );
+        s.load_under_the_source_key(&db, id);
     }
 }
 
@@ -977,38 +986,38 @@ fn a_second_baseline_waits_for_an_emptied_log_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_stream_load_over_a_changed_key_postgres() {
+fn a_changed_source_key_stops_a_stream_load_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    a_stream_load_over_a_changed_key(SourceType::Postgres)
+    a_changed_source_key_stops_a_stream_load(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_stream_load_over_a_changed_key_mysql() {
+fn a_changed_source_key_stops_a_stream_load_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    a_stream_load_over_a_changed_key(SourceType::Mysql)
+    a_changed_source_key_stops_a_stream_load(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_stream_load_over_a_changed_key_mssql() {
+fn a_changed_source_key_stops_a_stream_load_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    a_stream_load_over_a_changed_key(SourceType::Mssql)
+    a_changed_source_key_stops_a_stream_load(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_stream_load_over_a_changed_key_oracle() {
+fn a_changed_source_key_stops_a_stream_load_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    a_stream_load_over_a_changed_key(SourceType::Oracle)
+    a_changed_source_key_stops_a_stream_load(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_stream_load_over_a_changed_key_mongo() {
+fn a_changed_source_key_stops_a_stream_load_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
-    a_stream_load_over_a_changed_key(SourceType::Mongo)
+    a_changed_source_key_stops_a_stream_load(SourceType::Mongo)
 }
 
 // @generated end
