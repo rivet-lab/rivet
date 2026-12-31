@@ -133,6 +133,22 @@ impl DestinationConfig {
         }
     }
 
+    /// Where the files are in the store that holds them: the bucket, empty for a local directory, and the key prefix.
+    pub fn bucket_and_prefix(&self) -> (Option<&str>, &str) {
+        match self.destination_type {
+            DestinationType::Local => {
+                let path = self.path.as_deref().or(self.prefix.as_deref());
+                (Some(""), path.unwrap_or("").trim_start_matches('/'))
+            }
+            DestinationType::S3
+            | DestinationType::Gcs
+            | DestinationType::Azure
+            | DestinationType::Stdout => {
+                (self.bucket.as_deref(), self.prefix.as_deref().unwrap_or(""))
+            }
+        }
+    }
+
     /// This destination with the location of `uri`, one of its own [`Self::uri`]s before its placeholders were resolved.
     pub fn written_as(&self, uri: Option<&str>) -> Self {
         let mut written = self.clone();

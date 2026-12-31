@@ -76,6 +76,7 @@ from typing import Sequence
 
 if __package__:
     from . import cdc_soak, cdc_stand, registry, shell, warehouse_env
+    from .engine_keys import source_keys
 else:  # executed as a plain script: `python3 dev/pytools/sweep.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cdc_soak  # type: ignore[no-redef]
@@ -83,6 +84,7 @@ else:  # executed as a plain script: `python3 dev/pytools/sweep.py`
     import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
     import warehouse_env  # type: ignore[no-redef]
+    from engine_keys import source_keys  # type: ignore[no-redef]
 
 ROOT = shell.ROOT
 
@@ -299,7 +301,11 @@ def source_parity(binary: str | Path | None = None) -> int:
     print("###### rivet source-parity sweep (batch) ######")
     missing: list[str] = []
     try:
-        for engine_sweep in (_sweep_postgres, _sweep_mysql, _sweep_mssql):
+        for engine in source_keys():
+            engine_sweep = globals().get(f"_sweep_{engine}")
+            if engine_sweep is None:
+                print(f"  {engine}: this sweep has no batch comparison for it")
+                continue
             reason = engine_sweep(t, rivet, out)
             if reason:
                 missing.append(reason)
@@ -634,17 +640,20 @@ def _container_up(name: str) -> bool:
     return shell.docker_exec(name, "true", timeout=30).ok
 
 
-CRUFT_ARMS = {
-    "postgres": (_pg_cruft, None), "mysql": (_my_cruft, None), "mssql": (_ms_cruft, _ms_server_cruft),
-    "mongo": (None, _mongo_cruft), "oracle": (None, _ora_cruft),
-}
-
-
 def _cruft_arms(engine: str, source: str) -> tuple:
     """(per-database sweep, per-server sweep) of an engine; a source of an engine with no arm is refused."""
-    if engine not in CRUFT_ARMS:
-        raise ValueError(f"stand source `{source}` runs engine `{engine}`, which has no sweep arm in CRUFT_ARMS")
-    return CRUFT_ARMS[engine]
+    match engine:
+        case "postgres":
+            return _pg_cruft, None
+        case "mysql":
+            return _my_cruft, None
+        case "mssql":
+            return _ms_cruft, _ms_server_cruft
+        case "mongo":
+            return None, _mongo_cruft
+        case "oracle":
+            return None, _ora_cruft
+    raise ValueError(f"stand source `{source}` runs engine `{engine}`, which has no sweep arm in _cruft_arms")
 
 
 def test_cruft(cloud: bool = False, gate: bool = False) -> int:

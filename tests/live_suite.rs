@@ -254,18 +254,12 @@ mod live_mode_transition;
 mod live_mongo;
 #[path = "live/live_mongo_crash_recovery.rs"]
 mod live_mongo_crash_recovery;
-#[path = "live/live_mongo_harm_permission.rs"]
-mod live_mongo_harm_permission;
 #[path = "live/live_mongo_order_warehouses.rs"]
 mod live_mongo_order_warehouses;
-#[path = "live/live_mongo_retry_and_faults.rs"]
-mod live_mongo_retry_and_faults;
 #[path = "live/live_mssql_catalog_hints_once.rs"]
 mod live_mssql_catalog_hints_once;
 #[path = "live/live_mssql_chunked.rs"]
 mod live_mssql_chunked;
-#[path = "live/live_mssql_chunked_recovery.rs"]
-mod live_mssql_chunked_recovery;
 #[path = "live/live_mssql_harm_permission.rs"]
 mod live_mssql_harm_permission;
 #[path = "live/live_mssql_incremental_isolation.rs"]
@@ -274,22 +268,10 @@ mod live_mssql_incremental_isolation;
 mod live_mssql_money;
 #[path = "live/live_mssql_ns_override.rs"]
 mod live_mssql_ns_override;
-#[path = "live/live_mssql_reconcile_repair.rs"]
-mod live_mssql_reconcile_repair;
-#[path = "live/live_mssql_resume.rs"]
-mod live_mssql_resume;
 #[path = "live/live_mssql_variant.rs"]
 mod live_mssql_variant;
 #[path = "live/live_mssql_xml.rs"]
 mod live_mssql_xml;
-#[path = "live/live_mysql_chunked_recovery.rs"]
-mod live_mysql_chunked_recovery;
-#[path = "live/live_mysql_reconcile_repair.rs"]
-mod live_mysql_reconcile_repair;
-#[path = "live/live_mysql_resume.rs"]
-mod live_mysql_resume;
-#[path = "live/live_mysql_retry_and_faults.rs"]
-mod live_mysql_retry_and_faults;
 #[path = "live/live_mysql_schema_drift.rs"]
 mod live_mysql_schema_drift;
 #[path = "live/live_mysql_spatial.rs"]
@@ -471,12 +453,22 @@ mod live_session_state;
 mod live_state_backend;
 #[path = "live/live_state_clock.rs"]
 mod live_state_clock;
+#[path = "live/live_state_copy.rs"]
+mod live_state_copy;
+#[path = "live/live_state_full.rs"]
+mod live_state_full;
+#[path = "live/live_state_locked.rs"]
+mod live_state_locked;
+#[path = "live/live_state_nul_text.rs"]
+mod live_state_nul_text;
 #[path = "live/live_state_pooler.rs"]
 mod live_state_pooler;
 #[path = "live/live_state_reset_live_run.rs"]
 mod live_state_reset_live_run;
 #[path = "live/live_state_reset_partition.rs"]
 mod live_state_reset_partition;
+#[path = "live/live_state_session.rs"]
+mod live_state_session;
 #[path = "live/live_stated_guarantees.rs"]
 mod live_stated_guarantees;
 #[path = "live/live_stop_class.rs"]

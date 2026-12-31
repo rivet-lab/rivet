@@ -704,11 +704,11 @@ guarantees:
       - file: docs/reference/cdc.md
         sentence: "the checkpoint/slot is **not advanced**, and the **next run re-reads** from the last good position. Rivet never silently loses a change"
     held_by:
-      postgres: { test: postgres_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the re-read parquet must hold exactly the un-acked changes" }
-      mysql: { test: mysql_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the re-read parquet must hold exactly the un-acked changes" }
-      mssql: { test: mssql_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "crash before the checkpoint → resume re-reads exactly the 2 un-checkpointed changes" }
-      mongo: { test: mongo_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "id {i} lost across the crash" }
-      oracle: { test: oracle_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "a crash before the checkpoint re-reads the un-acked change, and only it" }
+      postgres: { test: postgres_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the un-acked changes are read again" }
+      mysql: { test: mysql_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the un-acked changes are read again" }
+      mssql: { test: mssql_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the un-acked changes are read again" }
+      mongo: { test: mongo_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the un-acked changes are read again" }
+      oracle: { test: oracle_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the un-acked changes are read again" }
 
   - id: a_large_transaction_survives_a_mid_flush_crash_whole
     stated:
@@ -726,7 +726,7 @@ guarantees:
       - file: README.md
         sentence: "PostgreSQL's slot advances only after the parts are durable"
     held_by:
-      postgres: { test: postgres_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the re-read parquet must hold exactly the un-acked changes" }
+      postgres: { test: postgres_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the un-acked changes are read again" }
 
   - id: a_lost_log_position_is_a_loud_stop
     stated:
@@ -764,11 +764,11 @@ guarantees:
       - file: docs/reference/cdc.md
         sentence: "By default `rivet cdc` catches up to the source's log end **as of the moment the run opened**, then **exits** instead of streaming"
     held_by:
-      postgres: { test: postgres_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "run 1 must terminate at the open-time WAL bound under sustained writes" }
-      mysql: { test: mysql_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "run 1 must terminate under sustained writes" }
-      mssql: { test: mssql_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "run 1 must terminate at the open-time max-LSN bound under sustained writes" }
-      mongo: { test: mongo_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "run 1 must terminate at the open-time cluster-time bound under sustained writes" }
-      oracle: { test: oracle_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "run 1 must end at the SCN current at open while the writer keeps committing" }
+      postgres: { test: postgres_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "the run chased the writer" }
+      mysql: { test: mysql_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "the run chased the writer" }
+      mssql: { test: mssql_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "the run chased the writer" }
+      mongo: { test: mongo_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "the run chased the writer" }
+      oracle: { test: oracle_cdc_until_current_open_bound_two_runs_lose_nothing, asserts: "the run chased the writer" }
 
   - id: cdc_and_batch_deliver_every_shared_type_alike
     stated:

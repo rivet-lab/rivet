@@ -30,9 +30,9 @@ PR CI defines branch protection — the named gates (`fmt`, `clippy`, `test` —
 | MySQL — incremental (cursor) | ✅ | ✅ | partial | `live_resume` |
 | MySQL — chunked | ✅ | ✅ | partial | `live_chunked_recovery` |
 | MySQL — time_window | ✅ | ✅ | — | `time_window` |
-| SQL Server — full export | ✅ | ✅ | ✅ | `live_mssql_resume` (full), `live_mssql_crash_recovery` |
-| SQL Server — incremental (cursor) | ✅ | ✅ | ✅ | `live_mssql_resume`, `live_mssql_crash_recovery` |
-| SQL Server — chunked (range + keyset/seek) | ✅ | ✅ | ✅ | `live_mssql_chunked`, `live_mssql_chunked_recovery` |
+| SQL Server — full export | ✅ | ✅ | ✅ | `snapshot_full_mssql`, `live_mssql_crash_recovery` |
+| SQL Server — incremental (cursor) | ✅ | ✅ | ✅ | `incremental_cursor_mssql`, `live_mssql_crash_recovery` |
+| SQL Server — chunked (range + keyset/seek) | ✅ | ✅ | ✅ | `live_mssql_chunked`, `live_chunked_recovery` |
 | MongoDB — full snapshot (batch) | — | ✅ | — | `live_mongo`, `live_mongo_crash_recovery` (nightly `mongo-versions` 4.4→8.0) |
 | MongoDB — keyset / parallel / resume | — | ✅ | — | `live_mongo` (JSON-blob model; `mode: full` only) |
 | CDC — PostgreSQL (logical replication slot) | ✅ | ✅ | — | `live_cdc` (PG cases) |
@@ -54,14 +54,12 @@ PR CI defines branch protection — the named gates (`fmt`, `clippy`, `test` —
 | Crash and resume (live DB, Postgres) | ✅ | ✅ | ✅ | `live_crash_recovery` |
 | Crash and resume (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_crash_recovery` (parallel matrix to the PG suite) |
 | Crash and resume (live DB, SQL Server) | ✅ | ✅ | — | `live_mssql_crash_recovery` (4 crash-point twins to the PG suite) |
-| Chunked checkpoint resume (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_chunked_recovery` (C1–C4 twins) |
-| Chunked checkpoint resume (live DB, SQL Server) | ✅ | ✅ | — | `live_mssql_chunked_recovery` (C1–C4 twins, incl. parallel) |
-| Resume across modes (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_resume` (full / incremental / chunked --resume validation) |
-| Resume across modes (live DB, SQL Server) | ✅ | ✅ | — | `live_mssql_resume` (full / incremental / chunked --resume validation) |
+| Chunked checkpoint resume (live DB, MySQL, SQL Server, Oracle) | ✅ | ✅ | — | `live_chunked_recovery` (one body per crash point, sequential and parallel, both state backends) |
+| Resume across modes (live DB, MySQL, SQL Server, Oracle) | ✅ | ✅ | — | `incremental_cursor_*`, `live_resume` (`--resume` with nothing in progress) |
 | Schema drift (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_schema_drift` (added / removed / stable matrix) |
-| Retry + Toxiproxy faults (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_retry_and_faults` (baseline / latency / disabled / mid-stream / permanent) |
-| Reconcile + targeted repair (live DB, MySQL) | ✅ | ✅ | — | `live_mysql_reconcile_repair` (RR1–RR6 twins) |
-| Reconcile + targeted repair (live DB, SQL Server) | ✅ | ✅ | — | `live_mssql_reconcile_repair` (reconcile/repair twins) |
+| Retry + Toxiproxy faults (live DB, MySQL, MongoDB) | ✅ | ✅ | — | `live_retry_and_faults` (latency / closed route / mid-row cut) |
+| Permanent SQL error not retried (live DB, 4 SQL engines) | ✅ | ✅ | — | `permanent_sql_error_not_retried_*` |
+| Reconcile + targeted repair (live DB, MySQL, SQL Server, Oracle) | ✅ | ✅ | — | `live_reconcile_repair` |
 | Retry classification under injected faults | ✅ | ✅ | — | `live_retry_and_faults`, `error::retry` unit tests |
 | Toxiproxy-driven network chaos | ✅ | ✅ | — | `live_chaos` |
 | Schema drift between runs | ✅ | ✅ | — | `live_schema_drift`, `schema_evolution` |

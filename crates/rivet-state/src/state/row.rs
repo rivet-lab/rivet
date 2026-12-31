@@ -4,18 +4,18 @@ use crate::config::dial::postgres::Pg as _;
 use crate::error::Result;
 use crate::error::codes;
 use crate::scalar::to_usize;
+use crate::state::lite::Lite as _;
 use crate::state::write_turn;
-use anyhow::OrCode as _;
 
 use crate::state::{Db, StateConn, pg_sql};
 
 /// A bound parameter, dispatched to whichever backend runs the statement.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum StateParam {
     I64(i64),
     OptI64(Option<i64>),
-    Text(String),
-    OptText(Option<String>),
+    Text(StateText),
+    OptText(Option<StateText>),
     Bool(bool),
     OptBool(Option<bool>),
     OptF64(Option<f64>),
@@ -33,22 +33,22 @@ impl From<Option<i64>> for StateParam {
 }
 impl From<String> for StateParam {
     fn from(v: String) -> Self {
-        StateParam::Text(v)
+        StateParam::Text(StateText(v))
     }
 }
 impl From<&str> for StateParam {
     fn from(v: &str) -> Self {
-        StateParam::Text(v.to_string())
+        StateParam::Text(StateText(v.to_string()))
     }
 }
 impl From<Option<String>> for StateParam {
     fn from(v: Option<String>) -> Self {
-        StateParam::OptText(v)
+        StateParam::OptText(v.map(StateText))
     }
 }
 impl From<Option<&str>> for StateParam {
     fn from(v: Option<&str>) -> Self {
-        StateParam::OptText(v.map(str::to_string))
+        StateParam::OptText(v.map(|v| StateText(v.to_string())))
     }
 }
 impl From<bool> for StateParam {
@@ -72,13 +72,67 @@ impl rusqlite::types::ToSql for StateParam {
         match self {
             StateParam::I64(v) => v.to_sql(),
             StateParam::OptI64(v) => v.to_sql(),
-            StateParam::Text(v) => v.to_sql(),
-            StateParam::OptText(v) => v.to_sql(),
+            StateParam::Text(StateText(v)) => v.to_sql(),
+            StateParam::OptText(Some(StateText(v))) => v.to_sql(),
+            StateParam::OptText(None) => rusqlite::types::Null.to_sql(),
             StateParam::Bool(v) => v.to_sql(),
             StateParam::OptBool(v) => v.to_sql(),
             StateParam::OptF64(v) => v.to_sql(),
         }
     }
+}
+
+/// A text of the state. PostgreSQL text holds no U+0000, so there such a text is stored escaped behind [`StateText::ESCAPED`].
+#[derive(Clone, Debug)]
+pub(super) struct StateText(pub(super) String);
+
+impl StateText {
+    /// What an escaped text starts with; a text that starts with it is escaped too.
+    const ESCAPED: &str = "rivet:escaped:";
+
+    /// The text as PostgreSQL stores it.
+    fn to_pg(&self) -> std::borrow::Cow<'_, str> {
+        let Self(text) = self;
+        let plain = !text.contains('\0') && !text.starts_with(Self::ESCAPED);
+        if seeded!("nul-text-refused-by-the-pg-state", true, plain) {
+            return text.as_str().into();
+        }
+        let escaped = text.replace('\\', r"\\").replace('\0', r"\0");
+        format!("{}{escaped}", Self::ESCAPED).into()
+    }
+
+    /// The text PostgreSQL holds as `stored`.
+    fn from_pg(stored: String) -> String {
+        let Some(escaped) = stored.strip_prefix(Self::ESCAPED) else {
+            return stored;
+        };
+        let mut text = String::with_capacity(escaped.len());
+        let mut chars = escaped.chars();
+        while let Some(c) = chars.next() {
+            text.push(match c {
+                '\\' if chars.next() == Some('0') => '\0',
+                c => c,
+            });
+        }
+        text
+    }
+}
+
+impl postgres::types::ToSql for StateText {
+    fn to_sql(
+        &self,
+        ty: &postgres::types::Type,
+        out: &mut postgres::types::private::BytesMut,
+    ) -> std::result::Result<postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        self.to_pg().to_sql(ty, out)
+    }
+
+    fn accepts(ty: &postgres::types::Type) -> bool {
+        <&str as postgres::types::ToSql>::accepts(ty)
+    }
+
+    postgres::types::to_sql_checked!();
 }
 
 /// Borrow a `StateParam` slice as Postgres bind parameters.
@@ -151,17 +205,25 @@ impl<'a> StateRow<'a> {
         self.keep(
             i,
             match self.row {
-                BackendRow::Sqlite(r) => r.get(i).or_code(&codes::STATE_BACKEND_FAILED),
+                BackendRow::Sqlite(r) => r.get(i).lite(),
                 BackendRow::Postgres(r) => r.try_get(i).pg_as(&codes::STATE_BACKEND_FAILED),
             },
         )
     }
 
     pub(super) fn text(&self, i: usize) -> String {
-        self.get(i)
+        let stored = self.get(i);
+        match self.row {
+            BackendRow::Sqlite(_) => stored,
+            BackendRow::Postgres(_) => StateText::from_pg(stored),
+        }
     }
     pub(super) fn opt_text(&self, i: usize) -> Option<String> {
-        self.get(i)
+        let stored: Option<String> = self.get(i);
+        match self.row {
+            BackendRow::Sqlite(_) => stored,
+            BackendRow::Postgres(_) => stored.map(StateText::from_pg),
+        }
     }
     pub(super) fn i64(&self, i: usize) -> i64 {
         match self.row {
@@ -231,20 +293,20 @@ impl Db {
     ) -> Result<Vec<T>> {
         match &self.conn {
             StateConn::Sqlite(c) => {
-                let mut stmt = c.prepare(sql).or_code(&codes::STATE_BACKEND_FAILED)?;
+                let mut stmt = c.prepare(sql).lite()?;
                 let mut rows = stmt
                     .query(rusqlite::params_from_iter(params.iter()))
-                    .or_code(&codes::STATE_BACKEND_FAILED)?;
+                    .lite()?;
                 let mut out = Vec::new();
-                while let Some(row) = rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
+                while let Some(row) = rows.next().lite()? {
                     out.push(StateRow::mapped(BackendRow::Sqlite(row), &map)?);
                 }
                 Ok(out)
             }
-            StateConn::Postgres(client) => {
-                let mut c = client.borrow_mut();
-                let rows = c
-                    .query(&pg_sql(sql), &pg_params(params))
+            StateConn::Postgres(session) => {
+                let (sql, params) = (pg_sql(sql), params.to_vec());
+                let rows = self
+                    .ask(session, move |c| c.query(&sql, &pg_params(&params)))?
                     .pg_as(&codes::STATE_BACKEND_FAILED)?;
                 rows.iter()
                     .map(|row| StateRow::mapped(BackendRow::Postgres(row), &map))
@@ -269,12 +331,12 @@ impl Db {
             StateConn::Sqlite(c) => {
                 let _turn = self.write_turn();
                 c.execute(sql, rusqlite::params_from_iter(params.iter()))
-                    .or_code(&codes::STATE_BACKEND_FAILED)
+                    .lite()
             }
-            StateConn::Postgres(client) => {
-                let mut c = client.borrow_mut();
-                let rows = c
-                    .execute(&pg_sql(sql), &pg_params(params))
+            StateConn::Postgres(session) => {
+                let (sql, params) = (pg_sql(sql), params.to_vec());
+                let rows = self
+                    .ask(session, move |c| c.execute(&sql, &pg_params(&params)))?
                     .pg_as(&codes::STATE_BACKEND_FAILED)?;
                 Ok(to_usize(rows))
             }
@@ -326,14 +388,24 @@ impl Db {
         write_turn::take(db, write_turn::PATIENCE)
     }
 
+    /// What `statement` answers on `session`, opened again first only when no unit of work is open.
+    pub(super) fn ask<T: Send + 'static, E: Send + 'static>(
+        &self,
+        session: &crate::state::pg_session::PgSession,
+        statement: impl FnOnce(&mut postgres::Client) -> std::result::Result<T, E> + Send + 'static,
+    ) -> Result<std::result::Result<T, E>> {
+        session.ask(!self.in_tx.get(), statement)
+    }
+
     /// Run a parameterless statement on the active backend.
-    fn batch(&self, sql: &str) -> Result<()> {
+    pub(super) fn batch(&self, sql: &str) -> Result<()> {
         match &self.conn {
-            StateConn::Sqlite(c) => c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED),
-            StateConn::Postgres(client) => client
-                .borrow_mut()
-                .batch_execute(sql)
-                .pg_as(&codes::STATE_BACKEND_FAILED),
+            StateConn::Sqlite(c) => c.execute_batch(sql).lite(),
+            StateConn::Postgres(session) => {
+                let sql = sql.to_string();
+                self.ask(session, move |c| c.batch_execute(&sql))?
+                    .pg_as(&codes::STATE_BACKEND_FAILED)
+            }
         }
     }
 }
@@ -344,8 +416,9 @@ struct OpenTx<'a>(&'a Db);
 impl Drop for OpenTx<'_> {
     /// Roll back when the unit of work did not commit.
     fn drop(&mut self) {
-        if self.0.in_tx.replace(false) {
+        if self.0.in_tx.get() {
             crate::error::best_effort("rolling a transaction back", self.0.batch("ROLLBACK"));
+            self.0.in_tx.set(false);
         }
     }
 }
@@ -354,6 +427,30 @@ impl Drop for OpenTx<'_> {
 mod tests {
     use super::*;
     use crate::state::StateStore;
+
+    /// Every text comes back from its PostgreSQL form, which holds no NUL, and a text without one is stored as it is.
+    #[test]
+    fn a_text_with_a_nul_survives_its_pg_form() {
+        for text in ["", "a", r"a\0b", "\\", "rivet:escaped", "é 😀"] {
+            assert_eq!(StateText(text.into()).to_pg(), text);
+        }
+        for text in [
+            "\0",
+            "a\0b",
+            "a\\\0",
+            "\\0\0\\",
+            "\0\0é",
+            "rivet:escaped:",
+            r"rivet:escaped:a\0\\",
+            "rivet:escaped:rivet:escaped:\0",
+        ] {
+            let stored = StateText(text.into()).to_pg().into_owned();
+            assert!(!stored.contains('\0'), "{stored:?}");
+            assert_ne!(stored, text);
+            assert_eq!(StateText::from_pg(stored), text);
+        }
+        assert_eq!(StateText::from_pg(r"a\0b".into()), r"a\0b");
+    }
 
     /// A unit of work that reads before it writes holds the write lock from its start.
     #[test]

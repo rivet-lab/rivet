@@ -139,7 +139,7 @@ mod tests {
     /// Every delivery of a stamp under every warehouse: the column, or none and the declaration the note names.
     #[test]
     fn a_column_is_proposed_only_where_the_warehouse_partitions_by_it() {
-        use LoadTargetKind::{Bigquery, Clickhouse, Snowflake};
+        use LoadTargetKind::{Bigquery, Clickhouse, Iceberg, Snowflake};
         use TimeUnit::{Microsecond, Nanosecond};
         for (native, unit, zoned, text, taken_by, declare) in [
             (
@@ -176,7 +176,7 @@ mod tests {
                 "timestamp_tz",
             ),
         ] {
-            for target in LoadTargetKind::ALL {
+            for target in LoadTargetKind::ALL.into_iter().filter(|t| *t != Iceberg) {
                 let guess = guess(target, Granularity::Day);
                 let t = marked(guess, vec![stamp("#made", native, unit, zoned, text)]);
                 let pick = PartitionPick::of(&t);

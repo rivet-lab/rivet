@@ -277,25 +277,6 @@ pub struct External {
     pub test: &'static str,
 }
 
-/// One body per engine in a crate that cannot depend on this one: their source files (a `*` in a file name stands for any text) and the stem each engine's test name starts with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExternalPerSource {
-    pub files: &'static [&'static str],
-    pub stem: &'static str,
-}
-
-impl ExternalPerSource {
-    /// The name of the test fn of `column`: the stem, then the column's label.
-    fn test(self, column: Column) -> String {
-        per_column(self.stem, column)
-    }
-
-    /// The name of the test fn of `column` where the engine leads: the column's label, then the stem.
-    fn test_after_column(self, column: Column) -> String {
-        column_first(self.stem, column)
-    }
-}
-
 /// One body in a crate that cannot depend on this one, taking the engine: its file, the fn the generated cells call and the stem their names start with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiveBody {
@@ -308,6 +289,11 @@ impl LiveBody {
     /// The name of the generated test of `column`: the stem, then the column's label.
     fn test(self, column: Column) -> String {
         per_column(self.stem, column)
+    }
+
+    /// The name of the generated test of `column` where the engine leads: the column's label, then the stem.
+    fn test_after_column(self, column: Column) -> String {
+        column_first(self.stem, column)
     }
 }
 
@@ -328,9 +314,8 @@ pub enum Body {
     Destination(fn(DestinationType)),
     Source(fn(SourceType)),
     External(External),
-    ExternalPerSource(ExternalPerSource),
-    ExternalSourceFirst(ExternalPerSource),
     LiveSource(LiveBody),
+    LiveSourceFirst(LiveBody),
     Open(&'static str),
     OpenSource(&'static str),
 }
@@ -349,9 +334,8 @@ impl Body {
             Body::Once(_) | Body::External(_) | Body::Open(_) => Axis::Once,
             Body::Destination(_) => Axis::Destination,
             Body::Source(_)
-            | Body::ExternalPerSource(_)
-            | Body::ExternalSourceFirst(_)
             | Body::LiveSource(_)
+            | Body::LiveSourceFirst(_)
             | Body::OpenSource(_) => Axis::Source,
         }
     }
@@ -376,9 +360,8 @@ impl Body {
                 | Body::Destination(_)
                 | Body::Source(_)
                 | Body::External(_)
-                | Body::ExternalPerSource(_)
-                | Body::ExternalSourceFirst(_)
                 | Body::LiveSource(_)
+                | Body::LiveSourceFirst(_)
                 | Body::Open(_)
                 | Body::OpenSource(_),
                 _,
@@ -528,9 +511,8 @@ impl Decl {
         match self.body {
             Body::Open(why) | Body::OpenSource(why) => Some(why),
             Body::External(_)
-            | Body::ExternalPerSource(_)
-            | Body::ExternalSourceFirst(_)
             | Body::LiveSource(_)
+            | Body::LiveSourceFirst(_)
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_) => None,
@@ -560,24 +542,6 @@ impl Decl {
                     wrapped: true,
                 })
                 .collect(),
-            Body::ExternalPerSource(e) => self
-                .supported()
-                .into_iter()
-                .map(|c| Cell {
-                    column: Some(c),
-                    test: e.test(c),
-                    wrapped: false,
-                })
-                .collect(),
-            Body::ExternalSourceFirst(e) => self
-                .supported()
-                .into_iter()
-                .map(|c| Cell {
-                    column: Some(c),
-                    test: e.test_after_column(c),
-                    wrapped: false,
-                })
-                .collect(),
             Body::LiveSource(live) => self
                 .supported()
                 .into_iter()
@@ -587,27 +551,31 @@ impl Decl {
                     wrapped: false,
                 })
                 .collect(),
+            Body::LiveSourceFirst(live) => self
+                .supported()
+                .into_iter()
+                .map(|c| Cell {
+                    column: Some(c),
+                    test: live.test_after_column(c),
+                    wrapped: false,
+                })
+                .collect(),
         }
     }
 
-    /// Every test the row names outside this crate, as (the files one of which holds it, test fn).
-    pub fn externals(&self) -> Vec<(Vec<&'static str>, String)> {
+    /// Every test the row names outside this crate, as (the file that holds it, test fn).
+    pub fn externals(&self) -> Vec<(&'static str, String)> {
         match self.body {
-            Body::External(e) => vec![(vec![e.file], e.test.to_string())],
-            Body::ExternalPerSource(e) => self
-                .supported()
-                .into_iter()
-                .map(|c| (e.files.to_vec(), e.test(c)))
-                .collect(),
-            Body::ExternalSourceFirst(e) => self
-                .supported()
-                .into_iter()
-                .map(|c| (e.files.to_vec(), e.test_after_column(c)))
-                .collect(),
+            Body::External(e) => vec![(e.file, e.test.to_string())],
             Body::LiveSource(live) => self
                 .supported()
                 .into_iter()
-                .map(|c| (vec![live.file], live.test(c)))
+                .map(|c| (live.file, live.test(c)))
+                .collect(),
+            Body::LiveSourceFirst(live) => self
+                .supported()
+                .into_iter()
+                .map(|c| (live.file, live.test_after_column(c)))
                 .collect(),
             Body::Once(_)
             | Body::Destination(_)
@@ -620,8 +588,7 @@ impl Decl {
     /// The per-engine test names, in both name orders, the row's refused and open columns would have; a fn of such a name contradicts the refusal or the gap.
     pub fn refused_externals(&self) -> Vec<String> {
         let stem = match self.body {
-            Body::ExternalPerSource(e) | Body::ExternalSourceFirst(e) => e.stem,
-            Body::LiveSource(live) => live.stem,
+            Body::LiveSource(live) | Body::LiveSourceFirst(live) => live.stem,
             Body::External(_)
             | Body::Once(_)
             | Body::Destination(_)
@@ -641,10 +608,8 @@ impl Decl {
     /// The live body the row's generated cells call; none for a row of any other shape.
     pub const fn live(&self) -> Option<LiveBody> {
         match self.body {
-            Body::LiveSource(live) => Some(live),
+            Body::LiveSource(live) | Body::LiveSourceFirst(live) => Some(live),
             Body::External(_)
-            | Body::ExternalPerSource(_)
-            | Body::ExternalSourceFirst(_)
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_)
@@ -2625,8 +2590,9 @@ define_scenarios! {
         what: "`chunk_by_key` with `parallel:` and `keyset_incremental`: an unchanged re-run adds no row and the run after an insert adds only the new keys.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_keyset_parallel.rs", "tests/live/live_oracle.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_parallel.rs",
+            body: "a_parallel_keyset_reads_only_the_new_keys",
             stem: "parallel_keyset_incremental",
         }),
     };
@@ -3358,13 +3324,9 @@ define_scenarios! {
         what: "`initial: snapshot`: the first run's snapshot holds the pre-existing rows. PostgreSQL, MySQL, SQL Server and Oracle also assert that the next run delivers the later insert alone; the MongoDB body asserts the snapshot only (500 documents).",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "the_rows_before_the_stream_come_first",
             stem: "cdc_initial_snapshot_covers_preexisting_rows",
         }),
     };
@@ -3374,13 +3336,9 @@ define_scenarios! {
         what: "new rows are delivered, and a second run from the stored position (PostgreSQL slot, MySQL binlog checkpoint, SQL Server from-LSN, MongoDB resume token, Oracle SCN checkpoint) delivers only the changes made since the first. PostgreSQL, MySQL, SQL Server and Oracle assert the ids and ops of the second run (`insert`; Oracle an `update` beside it); for MongoDB the two runs are the ones after an anchor run, and MongoDB asserts the first of them delivers every new document and the second none.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_resumed_stream_delivers_only_the_new_changes",
             stem: "cdc_resume_captures_only_new_changes",
         }),
     };
@@ -3420,13 +3378,9 @@ define_scenarios! {
         what: "an UPDATE and a DELETE each arrive as a change: the update carries the row as it now is and the delete names the removed row's key. PostgreSQL, MySQL and SQL Server compare the update column by column with a batch export of the row; Oracle asserts the columns the UPDATE did not touch and the whole deleted row; MongoDB asserts the post-image document and the `_id`. SQL Server also grades a legacy LOB delete as refused and the deleted values of the MAX types.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "an_update_and_a_delete_carry_the_row",
             stem: "cdc_update_and_delete_carry_the_row",
         }),
     };
@@ -3436,13 +3390,9 @@ define_scenarios! {
         what: "a first run that captures nothing still pins the position: a change made after it is captured by the next run, never skipped to the current position.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "an_idle_first_run_keeps_its_position",
             stem: "cdc_idle_first_run_then_change_is_captured",
         }),
     };
@@ -3453,13 +3403,12 @@ define_scenarios! {
         what: "the position the stream must resume from is gone before the first changes run (PostgreSQL slot dropped under a baseline; SQL Server change rows cleaned up; MongoDB oplog rolled past the resume token; MySQL a checkpoint naming a binlog file the server does not hold; Oracle a checkpoint set below the retained redo): the run fails instead of re-anchoring. All but MySQL also follow the printed re-baseline remedy and assert what the re-read baseline holds (SQL Server and MongoDB refuse twice first); MySQL asserts the failure and that no `_SUCCESS` is written. MySQL and Oracle forge the position instead of purging the server's log.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_operator_contract.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        stands: &[
+            (SourceType::Mongo, "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"),
+        ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_log_gone_before_it_is_read_is_refused",
             stem: "cdc_log_gone_before_the_first_changes_run_is_refused",
         }),
     };
@@ -3469,13 +3418,9 @@ define_scenarios! {
         what: "a crash after a part is flushed and before the checkpoint or ack (`cdc_after_flush_before_ack`) does not advance the resume position: the next run delivers the un-acked changes again, none lost.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_crash_before_the_ack_is_read_again",
             stem: "cdc_crash_before_the_ack_is_reread_on_resume",
         }),
     };
@@ -3485,13 +3430,9 @@ define_scenarios! {
         what: "a column added to a captured table after the stream began is delivered with its value: PostgreSQL, MySQL and Oracle on the next run, SQL Server through a new capture instance; MongoDB has no column, and a field added while the run is open is in the `document` column.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_schema_drift.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_column_added_between_runs_is_delivered",
             stem: "cdc_delivers_a_column_added_to_the_source",
         }),
     };
@@ -3618,13 +3559,9 @@ define_scenarios! {
         what: "the changes of one source transaction are ordered, so a current-state dedup over them keeps the last write: PostgreSQL, MySQL, SQL Server and Oracle assert that N updates of one key share one `__pos` with `__seq` 0..N-1 and the greatest holds the committed value; MongoDB asserts that a log with two-write transactions, deduped by (`__pos`, `__seq`), equals the source.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "the_changes_of_one_transaction_keep_their_order",
             stem: "cdc_orders_the_changes_of_one_transaction",
         }),
     };
@@ -3684,13 +3621,9 @@ define_scenarios! {
         what: "with a writer committing during run 1, an `until_current` run ends; run 2 drains the rest, and the two runs together hold every id the source holds: the tail is deferred to run 2, never dropped. SQL Server compares the count, sum, minimum and maximum of the ids, not each id. Oracle also asserts that run 1 delivers the backlog, so it has no cdc_until_current_bounded row.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_bounded_run_ends_while_rows_keep_coming",
             stem: "cdc_until_current_open_bound_two_runs_lose_nothing",
         }),
     };
@@ -3782,11 +3715,9 @@ define_scenarios! {
         codes: &[],
         needs: CDC,
         oracle: "independent",
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc_type_parity.rs",
-                "tests/live/live_cdc_mongo.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_type_parity.rs",
+            body: "a_change_delivers_the_values_of_a_batch",
             stem: "cdc_delivers_values_as_batch_does",
         }),
     };
@@ -3950,13 +3881,9 @@ define_scenarios! {
         what: "the re-baseline remedy a data-loss warning or refusal prints, followed as printed from the state that printed it, delivers what the stream lost (Oracle, after a TRUNCATE: the remedy's baseline holds only the row written after it, so no removed row stays live). PostgreSQL's trigger is the slot-created warning, a run the body records as a known defect: the row written in the gap is undelivered until the remedy.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "the_rebaseline_remedy_delivers_what_was_lost",
             stem: "cdc_rebaseline_remedy_recovers_the_lost_rows",
         }),
     };
@@ -4059,13 +3986,9 @@ define_scenarios! {
         what: "`table:` pointed at another table while the destination holds the first one's completed baseline is refused, twice, with nothing written; pointed back, the stream continues and delivers the row written meanwhile.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_mssql.rs",
-                "tests/live/live_cdc_mongo.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_table_switched_over_a_baseline_is_refused",
             stem: "cdc_table_switched_over_a_baseline_is_refused_then_continues",
         }),
     };
@@ -4122,8 +4045,9 @@ define_scenarios! {
         what: "under `columns_from: grants` (MongoDB: a view account) a CDC run delivers no column or field the account may not read, by name or value, from the baseline or from an insert, update or delete, and the readable ones arrive. SQL Server reads a capture instance that holds exactly the granted columns; Oracle's hidden column is INVISIBLE and no statement rivet sends names it.",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_cdc_column_grants*.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_cdc_column_grants.rs",
+            body: "a_stream_under_column_grants_hides_the_rest",
             stem: "a_cdc_run_under_column_grants_delivers_no_hidden_value",
         }),
     };
@@ -4393,11 +4317,9 @@ define_scenarios! {
         what: "a steady-state CDC run opens at most two source connections, the run's own and the change stream's (MongoDB at most six).",
         codes: &[],
         needs: CDC,
-        body: Body::ExternalSourceFirst(ExternalPerSource {
-            files: &[
-                "tests/live/live_cdc.rs",
-                "tests/live/live_cdc_oracledb.rs",
-            ],
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_steady_run_opens_no_extra_connection",
             stem: "cdc_steady_state_run_opens_no_extra_source_connection",
         }),
     };
@@ -5747,6 +5669,18 @@ define_scenarios! {
             stem: "a_missing_success_marker_is_a_delivery",
         }),
     };
+    ContractFailedRunIsToldFailed => {
+        matrix: OperatorContract,
+        id: "failed_run_is_told_failed",
+        what: "a run that a failed `--validate`, a resume point the state keeps, or a refused `--resume` ends non-zero sends one failure webhook with its code and counts failed in `--summary-output`; a refused `--resume` is recorded and refused again",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_exits_failed_is_told_failed",
+            stem: "a_run_that_exits_failed_is_told_failed",
+        }),
+    };
     ContractCdcMissingSuccessMarker => {
         matrix: OperatorContract,
         id: "cdc_missing_success_marker_is_a_delivery",
@@ -5807,10 +5741,22 @@ define_scenarios! {
             stem: "a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part",
         }),
     };
+    ContractCleanRunReconcilesAndOwesNoRepair => {
+        matrix: OperatorContract,
+        id: "a_clean_run_reconciles_and_owes_no_repair",
+        what: "`rivet reconcile --format json` over an unchanged source reports every chunk as a match, `--output` writes the same report, and `repair` (from its own audit, from `--report`, as JSON and with `--execute`) plans nothing and leaves every delivered file as it was; MongoDB has no range chunks to reconcile",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_reconcile_repair.rs",
+            body: "a_clean_run_reconciles_and_owes_no_repair",
+            stem: "a_clean_run_reconciles_and_owes_no_repair",
+        }),
+    };
     ContractResumeWithNothingInProgress => {
         matrix: OperatorContract,
         id: "resume_with_nothing_in_progress_code",
-        what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; MongoDB has no range chunks",
+        what: "`--resume` of a checkpointed range-chunked export with no run in progress is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1) and names the plain run, which delivers every row; after that run `--resume` is refused as already complete (`RIVET_DEST_ALREADY_COMPLETE`, exit 5); MongoDB has no range chunks",
         codes: &[],
         needs: &[Capability::RangeSplit],
         body: Body::LiveSource(LiveBody {
@@ -7301,6 +7247,18 @@ define_scenarios! {
             stem: "a_silent_server_is_given_up",
         }),
     };
+    ContractASilentReadEndsOnlyWithItsServer => {
+        matrix: OperatorContract,
+        id: "a_silent_read_ends_only_with_its_server",
+        what: "a read whose server says nothing is waited for as long as the server answers a login on a second connection, and ends exit 2 once two such questions 30 seconds apart stay unanswered; 0.35.0 waited for a lost server without end on PostgreSQL, MySQL and Oracle, and on SQL Server until the statement timeout",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_stop_class.rs",
+            body: "a_silent_read_ends_only_with_its_server",
+            stem: "a_silent_read_ends_only_with_its_server",
+        }),
+    };
     ContractADestinationHostThatCannotResolveIsRetryable => {
         matrix: OperatorContract,
         id: "a_destination_host_that_cannot_resolve_is_retryable",
@@ -8201,6 +8159,30 @@ define_scenarios! {
             stem: "parallel_range_crash_resume_checkpoint",
         }),
     };
+    ResilienceParallelRangeCrashBeforeCommit => {
+        matrix: Resilience,
+        id: "parallel_range_crash_before_commit",
+        what: "`parallel` with `chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume` with another worker count: the chunk runs again (at-least-once), its first part is out of the destination's reach and every id lands once, on both state backends.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_chunked_recovery.rs",
+            body: "parallel_checkpoint_resume_after_a_crash_before_commit",
+            stem: "parallel_range_crash_before_commit",
+        }),
+    };
+    ResiliencePermanentSqlErrorNotRetried => {
+        matrix: Resilience,
+        id: "permanent_sql_error_not_retried",
+        what: "A query the server cannot parse, with `max_retries: 5`: the run ends at once, records the server's own error and no retry.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_retry_and_faults.rs",
+            body: "a_permanent_sql_error_is_not_retried",
+            stem: "permanent_sql_error_not_retried",
+        }),
+    };
     ResilienceParallelKeysetCrashRecovery => {
         matrix: Resilience,
         id: "parallel_keyset_crash_recovery",
@@ -8345,6 +8327,22 @@ define_scenarios! {
             codes::STATE_COPY_COUNT_MISMATCH,
         ],
         body: Body::External(External { file: "tests/live/live_init_delta.rs", test: "a_state_copy_into_a_state_with_rows_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCopyBesideLiveRun => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copy_beside_live_run",
+        what: "RIVET_STATE_COPY_BESIDE_LIVE_RUN: `rivet state copy` beside a live checkpointed run on the SQLite state it reads is refused as busy, into another target too, and leaves no mark; once the run has ended the copy passes, the file is refused and the copy takes the next run",
+        codes: &[codes::STATE_COPY_BESIDE_LIVE_RUN],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_state_copy_beside_a_live_run_is_refused_and_walked_out", stem: "a_state_copy_beside_a_live_run_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCopiedAway => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copied_away",
+        what: "RIVET_STATE_COPIED_AWAY: after `rivet state copy` a command without RIVET_STATE_URL, or with one that names the old file, is refused; the PostgreSQL state delivers, and so does the file once its mark is deleted; a copy that failed leaves the file in use",
+        codes: &[codes::STATE_COPIED_AWAY],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_run_on_a_copied_state_is_refused_and_walked_out", stem: "a_run_on_a_copied_state_is_refused_and_walked_out" }),
     };
     SabotageRefusalSourceSessionTimeZoneNotApplied => {
         matrix: Sabotage,
@@ -9258,6 +9256,27 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres" }),
     };
+    SabotageTakeawayStoreFallsSilentS3 => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_s3",
+        what: "the s3 store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_s3_store_falls_silent_waits_or_ends" }),
+    };
+    SabotageTakeawayStoreFallsSilentGcs => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_gcs",
+        what: "the gcs store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_gcs_store_falls_silent_waits_or_ends" }),
+    };
+    SabotageTakeawayStoreFallsSilentAzure => {
+        matrix: Sabotage,
+        id: "takeaway_store_falls_silent_azure",
+        what: "the azure store of a live range-checkpoint run keeps back its answers for 40 seconds and the run waits; then it answers nothing, a new request neither, and the wait ends within three minutes and is tried again, where 0.35.0 waited without end; with the store back the run delivers the source and `validate` passes",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_azure_store_falls_silent_waits_or_ends" }),
+    };
     SabotageTakeawayStateReadOnlyIncremental => {
         matrix: Sabotage,
         id: "takeaway_state_read_only_incremental",
@@ -9287,6 +9306,48 @@ define_scenarios! {
         what: "the Postgres state database of a live range-checkpoint run (a scratch database on the state server) closed to connections and its sessions ended, then opened again: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageStateSessionsEnded => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_sessions_ended",
+        what: "the sessions of a live first run (full, and `mode: incremental` on the SQL engines) on a PostgreSQL state ended by the server, which takes new ones at once: the run delivers the source, records its end as `success`, and the next run goes on",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_session.rs", body: "a_run_whose_state_sessions_are_ended_records_its_end", stem: "a_run_whose_state_sessions_are_ended_records_its_end" }),
+    };
+    SabotageStateFileHeldByAnotherProgram => {
+        matrix: Sabotage,
+        id: "takeaway_state_file_held_by_another_program",
+        what: "another program holds the write lock of the SQLite state for longer than rivet waits: `rivet run` and `rivet state reset` stop with exit 2 and name the cause, and once the file is free the same commands pass and the source is delivered",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_locked.rs", body: "a_held_state_file_stops_the_run_as_retryable", stem: "a_held_state_file_stops_the_run_as_retryable" }),
+    };
+    SabotageStateDiskFull => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_disk_full",
+        what: "the disk of the PostgreSQL state fills once a live run has a part (full, `mode: incremental` and range-chunked on the SQL engines): each stops with exit 2, and with room again the next run delivers the source",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_full_state_disk_stops_the_run_as_retryable", stem: "a_full_state_disk_stops_the_run_as_retryable" }),
+    };
+    SabotageStateEndNotStored => {
+        matrix: Sabotage,
+        id: "takeaway_state_refuses_the_end_of_a_run",
+        what: "the state refuses the row a run ends with: the run delivers the source and does not exit 0, and the next run does",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_run_whose_end_is_not_stored_does_not_exit_zero", stem: "a_run_whose_end_is_not_stored_does_not_exit_zero" }),
+    };
+    SabotageStateServerSilent => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_silent",
+        what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
+    SabotageStateTextWithANul => {
+        matrix: Sabotage,
+        id: "hostile_key_with_a_nul_in_the_state",
+        what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_nul_text.rs", body: "a_key_with_a_nul_is_kept_in_the_state", stem: "a_key_with_a_nul_is_kept_in_the_state" }),
     };
     SabotageTakeawaySelectRevoked => {
         matrix: Sabotage,
@@ -10411,7 +10472,7 @@ define_scenarios! {
         what: "`format: csv` over the PostgreSQL type matrix: four rows under a header, decimals as text at their scale",
         codes: &[],
         body: Body::External(External {
-            file: "tests/type_roundtrip/postgres_csv_roundtrip.rs",
+            file: "tests/type_roundtrip/csv_roundtrip.rs",
             test: "postgres_type_matrix_csv_decimal_and_row_count",
         }),
     };
@@ -10421,7 +10482,7 @@ define_scenarios! {
         what: "`format: csv` over the MySQL type matrix: decimals as text at their scale",
         codes: &[],
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_csv_roundtrip.rs",
+            file: "tests/type_roundtrip/csv_roundtrip.rs",
             test: "mysql_type_matrix_csv_decimal_text_preserved",
         }),
     };
@@ -10817,7 +10878,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "mysql_edge_json_content_round_trip",
         }),
     };
@@ -10828,7 +10889,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/pg_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "pg_edge_string_extremes_round_trip",
         }),
     };
@@ -10839,7 +10900,7 @@ define_scenarios! {
         codes: &[],
         oracle: "independent",
         body: Body::External(External {
-            file: "tests/type_roundtrip/mysql_edge_cases.rs",
+            file: "tests/type_roundtrip/edge_cases.rs",
             test: "mysql_edge_string_extremes_round_trip",
         }),
     };

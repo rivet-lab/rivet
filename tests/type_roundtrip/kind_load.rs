@@ -50,6 +50,21 @@ fn clickhouse_spelling(kind: CommonKind, got: &str, said: &str) -> String {
         .to_string()
 }
 
+/// The Iceberg type DuckDB reads as `got`.
+fn iceberg_words(got: &str) -> String {
+    if let Some(item) = got.strip_suffix("[]") {
+        return format!("list<{}>", iceberg_words(item));
+    }
+    match got {
+        "INTEGER" => "int".into(),
+        "BIGINT" => "long".into(),
+        "BLOB" => "binary".into(),
+        "VARCHAR" => "string".into(),
+        "TIMESTAMP WITH TIME ZONE" => "timestamptz".into(),
+        _ => got.to_lowercase().replace(',', ", "),
+    }
+}
+
 /// `got`, the type `target` names in its own schema listing, in the words of the report.
 fn in_report_words(target: ExportTarget, kind: CommonKind, got: &str, said: &str) -> String {
     match (target, got) {
@@ -58,6 +73,7 @@ fn in_report_words(target: ExportTarget, kind: CommonKind, got: &str, said: &str
         (ExportTarget::BigQuery, "INTEGER") => "INT64".into(),
         (ExportTarget::BigQuery, "FLOAT") => "FLOAT64".into(),
         (ExportTarget::BigQuery, "BOOLEAN") => "BOOL".into(),
+        (ExportTarget::Iceberg, _) => iceberg_words(got),
         (ExportTarget::Snowflake, "REAL") => "FLOAT".into(),
         (ExportTarget::Snowflake, _) if got.starts_with("NUMBER(") && said == "NUMBER(38,0)" => {
             said.into()

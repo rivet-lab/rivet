@@ -3705,7 +3705,7 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         plan.source.source_type = SourceType::Mssql;
         let uuid = |units: i64| {
-            uuid::Uuid::from_u128(u128::try_from(units).unwrap() << 96)
+            uuid::Uuid::from_u128(u128::try_from(units).unwrap() << 8)
                 .hyphenated()
                 .to_string()
         };

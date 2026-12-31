@@ -622,6 +622,13 @@ pub(super) fn collect_child_entries(
             None => {}
         }
 
+        if let (Some(e), Some(why)) = (&mut entry, child_failures.get(export.name.as_str()))
+            && e.status != "failed"
+            && seeded!("failed-child-counted-as-success", false, true)
+        {
+            e.status = "failed".into();
+            e.error_message.get_or_insert_with(|| why.clone());
+        }
         out.push(entry.unwrap_or_else(|| {
             RunAggregateEntry {
                 snapshot_rows: 0,
@@ -918,6 +925,31 @@ mod tests {
             ("failed", ""),
             "a child that reported no run of its own is failed, never another holder's success"
         );
+    }
+
+    /// A child that exited non-zero over a delivered run is counted failed, by the reason its row keeps or else by its exit.
+    #[test]
+    fn a_failed_child_of_a_delivered_run_is_not_counted_success() {
+        let failures = BTreeMap::from([("pg_cdc".to_string(), "exited with status 3".to_string())]);
+        let export = cdc_export("cdc: { initial: snapshot }\n");
+        for (kept, told) in [
+            (None, "exited with status 3"),
+            (Some("[RIVET_X] why"), "[RIVET_X] why"),
+        ] {
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            finished_metric(&state, "pg_cdc", 3, 1);
+            state.metrics().set_run_error("pg_cdc_run", kept).unwrap();
+            let entry = |failures| {
+                let reports = report_of(&[finished("pg_cdc", 3)]);
+                collect_child_entries(&state, &[&export], failures, &reports).remove(0)
+            };
+            let e = entry(&failures);
+            assert_eq!(
+                (e.status.as_str(), e.rows, e.error_message.as_deref()),
+                ("failed", 3, Some(told))
+            );
+            assert_eq!(entry(&BTreeMap::new()).status, "success");
+        }
     }
 
     /// A child's entry is the row of the run it reported, even when another holder wrote a newer row of the name.

@@ -47,6 +47,7 @@ fn warehouse_of(kind: LoadTargetKind) -> &'static dyn Warehouse {
         LoadTargetKind::Bigquery => &crate::bigquery::BigQuery,
         LoadTargetKind::Snowflake => &crate::snowflake::Snowflake,
         LoadTargetKind::Clickhouse => &crate::clickhouse::ClickHouse,
+        LoadTargetKind::Iceberg => &crate::iceberg::Iceberg,
     }
 }
 
@@ -140,6 +141,11 @@ pub(crate) fn build_loader(
             .cdc(plan.mode == crate::load::plan::LoadMode::Cdc)
             .journaled(journal.clone()),
         ),
+        LoadTarget::Iceberg => Box::new(crate::iceberg::IcebergLoader::new(
+            &plan.table,
+            &plan.gcs_prefix,
+            plan.destination.clone(),
+        )),
     }
 }
 
@@ -201,6 +207,7 @@ fn ask_warehouse(
                 schema,
             ))
         }
+        LoadTarget::Iceberg => Ok(None),
     }
 }
 
@@ -236,6 +243,7 @@ pub(crate) mod tests {
                     ca_file: None,
                     allow_plaintext: false,
                 },
+                LoadTargetKind::Iceberg => LoadTarget::Iceberg,
             })
             .collect()
     }

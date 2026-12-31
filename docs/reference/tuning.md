@@ -61,6 +61,12 @@ or 50,000 on PostgreSQL. The batch is a CLIENT-side fetch window: it never
 enters the source SQL (page size is `chunk_size`), so a larger batch adds no
 server work.
 
+### When a server stops answering
+
+No setting limits how long rivet waits for a source or a store that is alive: a long query is not cut by it (`statement_timeout_s` is the limit you set). When a connection has been silent for 30 seconds, rivet asks the server over a second connection, by a login for a source and by an unsigned request for an object store. Any answer, a refusal too, keeps the wait going, and the next question comes after a silence of 60 seconds, then 120, up to every 5 minutes. When two questions in a row stay unanswered, the wait ends with an error that `max_retries` covers: after about one minute when the address takes no connection, after about three when the server accepts it and says nothing. A request to an object store is tried again five times before the run counts it as failed, so a run into a frozen store ends after about 14 minutes. MongoDB's driver watches its server by itself.
+
+A server that answers logins while the one connection of the run is stuck counts as alive; the keepalive probes of the connection (every 30 seconds) end it when the network lost it. A PostgreSQL connection over a Unix socket is not watched.
+
 ### Settings of an older rivet
 
 A config that names one of these still runs. The run says once, as a warning,

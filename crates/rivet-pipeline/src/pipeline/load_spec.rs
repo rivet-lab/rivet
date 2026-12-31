@@ -126,7 +126,7 @@ fn warehouse_keeps_column_type(config: &Config, export: &ExportConfig) -> bool {
     config.source.source_type.gained_nanoseconds()
         && match config.load.as_ref().map(|l| &l.target) {
             Some(LoadTarget::Bigquery { .. }) => true,
-            Some(LoadTarget::Clickhouse { .. }) => {
+            Some(LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg) => {
                 crate::plan::load_settings::load_mode_of(config, export)
                     != crate::plan::load_settings::LoadMode::Full
             }

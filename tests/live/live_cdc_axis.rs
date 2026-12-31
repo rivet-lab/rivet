@@ -132,10 +132,12 @@ fn the_records_match_the_disk(rig: &Rig, crashed: Option<(&str, &str)>) -> BTree
 
 /// The ids the manifests under `dir` declare, each as often as it was delivered.
 pub(crate) fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
-    let (key, value) = match kind {
-        SourceType::Oracle => ("ID", "V"),
-        SourceType::Mongo => ("_id", "document.v"),
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql => ("id", "v"),
+    let (key, value) = if kind == SourceType::Mongo {
+        ("_id", "document.v")
+    } else if kind == SourceType::Oracle {
+        ("ID", "V")
+    } else {
+        ("id", "v")
     };
     let pairs = Warehouse::declared_pairs(dir, key, value, false);
     let own = pairs.iter().all(|(id, v)| id == v);
@@ -553,7 +555,880 @@ fn a_crash_at(kind: SourceType, hook: CdcHook) {
     assert_eq!(statuses, ["success", "interrupted", "success"]);
 }
 
+/// A stream of `kind` that keeps its position where the engine keeps it by default: PostgreSQL in its slot alone, SQL Server in none before it delivers, the others in a file.
+fn own_position(
+    kind: SourceType,
+    label: &str,
+    rows: i64,
+    shape: &dyn Fn(Rig) -> Rig,
+) -> CdcScenario {
+    CdcScenario::seeded(kind, label, rows, &|rig, _| shape(rig))
+}
+
+/// The `(id, operation)` pairs of the changes the declared parts directly under `dir` hold, read by DuckDB, sorted.
+fn ops_under(kind: SourceType, dir: &Path) -> Vec<(i64, String)> {
+    if declared_parquet_parts(dir).is_empty() {
+        return Vec::new();
+    }
+    let key = if kind == SourceType::Mongo {
+        "_id"
+    } else {
+        "id"
+    };
+    let mut ops = duckdb_declared_dir_pairs(dir, key, "__op");
+    ops.sort();
+    ops
+}
+
+/// `pairs` as [`ops_under`] reads them back.
+fn ops(pairs: &[(i64, &str)]) -> Vec<(i64, String)> {
+    pairs.iter().map(|(id, op)| (*id, op.to_string())).collect()
+}
+
+/// The first run of an `initial: snapshot` stream delivers the rows that were there, the next one only the change made since, and the baseline is not read again.
+fn the_rows_before_the_stream_come_first(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "rows_first", 2, &|rig| rig.cdc("initial: snapshot"));
+    let out = scn.rig.out_dir();
+    scn.rig.run_ok();
+    let baseline = delivered(kind, &out.join("snapshot"));
+    let source: Vec<i64> = scn.id_v_pairs().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(baseline, source, "the baseline holds every row there was");
+    assert_eq!(ops_under(kind, &out), [], "nothing changed since");
+    scn.insert(3);
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(ops_under(kind, &out), ops(&[(3, "insert")]));
+    assert_eq!(
+        delivered(kind, &out.join("snapshot")),
+        source,
+        "one baseline"
+    );
+}
+
+/// The SCN of the redo a run from the Oracle position in the file `at` reads first.
+fn redo_from(at: &Path) -> u64 {
+    let text = std::fs::read_to_string(at).expect("a position");
+    let position: serde_json::Value = serde_json::from_str(&text).expect("a JSON position");
+    let scn = position["low_water"].as_str().expect("low_water");
+    scn.parse().expect("an SCN")
+}
+
+/// A run after a run delivers the changes made since, an update of a delivered row among them, and nothing it delivered before.
+fn a_resumed_stream_delivers_only_the_new_changes(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "resumed", 0, &|rig| rig);
+    scn.rig.run_ok();
+    let position = scn.rig.checkpoint();
+    let anchored = if kind == SourceType::Oracle {
+        redo_from(&position)
+    } else {
+        0
+    };
+    scn.insert(1);
+    scn.insert(2);
+    scn.settle();
+    scn.rig.run_ok();
+    let first = ops_under(kind, &scn.rig.out_dir());
+    assert_eq!(first, ops(&[(1, "insert"), (2, "insert")]));
+    if kind == SourceType::Oracle {
+        assert!(redo_from(&position) > anchored, "a delivery moves it");
+    }
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.insert(3);
+    scn.update(1);
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(ops_under(kind, &out), ops(&[(1, "update"), (3, "insert")]));
+}
+
+/// A first run with nothing to read keeps the position it opened at, so the change made after it is delivered.
+fn an_idle_first_run_keeps_its_position(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "idle_first", 0, &|rig| rig);
+    scn.rig.run_ok();
+    assert_eq!(ops_under(kind, &scn.rig.out_dir()), [], "nothing to read");
+    let in_a_file = !matches!(kind, SourceType::Postgres | SourceType::Mssql);
+    assert_eq!(scn.rig.checkpoint().exists(), in_a_file, "a position kept");
+    scn.insert(1);
+    scn.settle();
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.rig.run_ok();
+    assert_eq!(ops_under(kind, &out), ops(&[(1, "insert")]));
+}
+
+/// A run that dies with its parts written and nothing acknowledged is read again by the next one: the changes it owed, and only them.
+fn a_crash_before_the_ack_is_read_again(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "before_ack", 0, &|rig| rig);
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
+    scn.insert(2);
+    scn.insert(3);
+    scn.settle();
+    let hook = CdcHook::AfterFlushBeforeAck.id();
+    let crashed = scn.rig.run_with_env("RIVET_TEST_PANIC_AT", hook);
+    let said = String::from_utf8_lossy(&crashed.stderr);
+    let died = said.contains(&format!("injected crash at '{hook}'"));
+    assert!(!crashed.status.success() && died, "{said}");
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.rig.run_ok();
+    let again = ops_under(kind, &out);
+    let owed = ops(&[(2, "insert"), (3, "insert")]);
+    assert_eq!(again, owed, "the un-acked changes are read again");
+    assert_eq!(delivered(kind, &out), [2, 3], "read by the second reader");
+}
+
+/// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest.
+fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "bounded", 0, &|rig| {
+        if kind == SourceType::Mssql {
+            rig.cdc("until_current: true")
+        } else {
+            rig
+        }
+    });
+    let out = scn.rig.out_dir();
+    scn.rig.run_ok();
+    let backlog: Vec<i64> = (1..=30).collect();
+    scn.insert_together(&backlog);
+    scn.settle();
+    let cfg = scn.rig.config_path();
+    let limit = std::time::Duration::from_secs(120);
+    let run = std::thread::spawn(move || run_rivet_bounded(&cfg, limit));
+    let mut next = 10_000;
+    while !run.is_finished() {
+        scn.insert(next);
+        next += 1;
+    }
+    assert!(run.join().unwrap().is_some(), "the run chased the writer");
+    let first: BTreeSet<i64> = delivered(kind, &out).into_iter().collect();
+    assert!(backlog.iter().all(|id| first.contains(id)), "{first:?}");
+    scn.settle();
+    scn.rig.run_ok();
+    let got: BTreeSet<i64> = delivered(kind, &out).into_iter().collect();
+    let source: BTreeSet<i64> = scn.id_v_pairs().into_iter().map(|(id, _)| id).collect();
+    assert!(source.len() > backlog.len(), "rows came during the run");
+    assert_eq!(got, source, "the two runs deliver every row");
+}
+
+/// The first run of a stream and the one after it open the run's own connection and the stream's, and on MongoDB the driver's pool of up to six.
+fn a_steady_run_opens_no_extra_connection(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "steady", 0, &|rig| rig);
+    let (rig, forward) = scn.rig.behind_a_forward();
+    scn.rig = rig;
+    let opened = scn.connections_of_two_runs(&forward);
+    let least = if kind == SourceType::Postgres { 2 } else { 1 };
+    let most = if kind == SourceType::Mongo { 6 } else { 2 };
+    let allowed = least..=most;
+    let within = opened.iter().all(|n| allowed.contains(n));
+    assert!(within, "{kind:?} opened {opened:?}");
+    if kind == SourceType::Oracle {
+        let asked = forward.sent_count("SELECT 1 INTO n FROM session_privs");
+        assert!(asked > 0, "a run asks for its rights by the probe");
+        let listed = forward.sent_count("SELECT object_name FROM all_objects");
+        assert_eq!(listed, 0, "the rights were listed");
+    }
+}
+
+/// The changes one transaction made to one row replay in the order they were made: SQL engines give them one `__pos` and count `__seq`, MongoDB gives each its own `__pos` and the document as it is when read.
+fn the_changes_of_one_transaction_keep_their_order(kind: SourceType) {
+    needs_stream::<()>(kind);
+    const N: i64 = 200;
+    let mut scn = own_position(kind, "one_tx", 0, &|rig| rig);
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.set_in_one_transaction(1, 2..=N);
+    scn.settle();
+    scn.rig.run_ok();
+    let mut changes: Vec<(String, i64, i64)> = if kind == SourceType::Mongo {
+        let v = |document: &str| -> i64 {
+            let document: serde_json::Value = serde_json::from_str(document).expect("a document");
+            document["v"].as_str().expect("v").parse().expect("v")
+        };
+        let read = read_mongo_cdc_changes(&out).into_iter();
+        read.map(|c| (c.pos, c.seq, v(&c.document))).collect()
+    } else {
+        let read = read_cdc_changes(&out).into_iter();
+        read.map(|c| (c.pos, c.seq, c.v)).collect()
+    };
+    changes.sort();
+    let values: Vec<i64> = changes.iter().map(|(_, _, v)| *v).collect();
+    let made: Vec<i64> = (2..=N).collect();
+    let positions: BTreeSet<&String> = changes.iter().map(|(pos, _, _)| pos).collect();
+    let seqs: Vec<i64> = changes.iter().map(|(_, seq, _)| *seq).collect();
+    if kind == SourceType::Mongo {
+        assert_eq!(positions.len(), made.len(), "each change has its own");
+        assert_eq!(values.last(), made.last(), "the last write replays last");
+    } else {
+        assert_eq!(values, made, "replayed in order");
+        assert_eq!(positions.len(), 1, "one commit, one position");
+        assert_eq!(seqs, (0..N - 1).collect::<Vec<i64>>());
+    }
+}
+
+/// The log a stream has not read yet goes away before its first changes run: refused twice with the re-baseline remedy, which delivers every row the source holds.
+fn a_log_gone_before_it_is_read_is_refused(kind: SourceType) {
+    if kind == SourceType::Mongo {
+        needs::<()>();
+        return crate::live_operator_contract::mongo_oplog_rolled_past_the_checkpoint(false);
+    }
+    needs_stream::<()>(kind);
+    let shape = |rig: Rig| rig.cdc_line("initial: snapshot");
+    let mut scn = own_position(kind, "log_gone", 2, &shape);
+    scn.rig.run_ok();
+    scn.insert(3);
+    scn.update(1);
+    scn.settle();
+    let cause = scn.lose_the_unread_log();
+    let refused = |scn: &CdcScenario| {
+        let said = scn.rig.run_expect_fail();
+        assert!(said.contains(cause), "names what is gone:\n{said}");
+        assert!(said.contains(REBASELINE_REMEDY), "{said}");
+    };
+    refused(&scn);
+    refused(&scn);
+    let out = scn.rig.out_dir();
+    assert_eq!(ops_under(kind, &out), [], "a refused run declares nothing");
+    follow_rebaseline_remedy(&mut scn.rig, true);
+    let baseline = dir_parquet_id_set(&scn.rig.out_dir().join("snapshot"));
+    assert_eq!(baseline, source_ids(&mut scn), "every row is delivered");
+}
+
+/// The ids the source holds.
+fn source_ids(scn: &mut CdcScenario) -> BTreeSet<i64> {
+    scn.id_v_pairs().into_iter().map(|(id, _)| id).collect()
+}
+
+/// A column added between two runs is absent from the first run's files and delivered with its value by the second.
+fn a_column_added_between_runs_is_delivered(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "added", 0, &|rig| rig);
+    scn.rig.run_ok();
+    scn.insert(1);
+    scn.settle();
+    scn.rig.run_ok();
+    let (key, added) = (scn.pk(), if scn.pk() == "ID" { "W" } else { "w" });
+    let before = scn.rig.out_dir();
+    let names = if kind == SourceType::Mongo {
+        read_mongo_cdc_changes(&before).remove(0).document
+    } else {
+        assert_eq!(ops_under(kind, &before), ops(&[(1, "insert")]));
+        dir_parquet_has_column(&before, added).to_string()
+    };
+    assert!(names != "true" && !names.contains("\"w\""), "{names}");
+    scn.insert_with_an_added_column(2, 7);
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(ops_under(kind, &out), ops(&[(2, "insert")]));
+    let field = format!("document.{added}");
+    let column = if kind == SourceType::Mongo {
+        &field
+    } else {
+        added
+    };
+    let landed = Warehouse::declared_pairs(&out, key, column, false);
+    assert_eq!(landed, [(2, 7)], "the added column's value");
+    if kind == SourceType::Mssql {
+        crate::live_cdc_mssql::a_legacy_lob_delete_is_refused_and_its_remedy_delivers();
+    }
+}
+
+/// `table:` pointed at a second table over the first one's baseline is refused, and pointed back the stream goes on.
+fn a_table_switched_over_a_baseline_is_refused(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut pair = ["a", "b"].map(|x| {
+        let label = format!("switch_{x}");
+        own_position(kind, &label, 0, &|rig| rig)
+    });
+    let names = [0, 1].map(|i| pair[i].rig.cdc_table().to_string());
+    let instances = [0, 1].map(|i| format!("dbo_{}", pair[i].table));
+    let spare = own_position(kind, "switch_c", 0, &|rig| rig);
+    let rig = std::mem::replace(&mut pair[0].rig, spare.rig);
+    a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
+        rig,
+        [&names[0], &names[1]],
+        &|rig, table| {
+            let rig = rig.repoint(table);
+            if kind == SourceType::Mssql {
+                rig.capture_instance(&instances[usize::from(table == names[1])])
+            } else {
+                rig
+            }
+        },
+        &mut |table, op| {
+            let mongo = kind == SourceType::Mongo;
+            let scn = &mut pair[usize::from(!mongo && table == names[1])];
+            if mongo {
+                scn.table = table.to_string();
+            }
+            match op {
+                Churn::Insert(id) => scn.insert(id),
+                Churn::Update(id) => scn.update(id),
+                Churn::Delete(id) => scn.delete(id),
+            }
+            scn.settle();
+        },
+    );
+}
+
+/// Rows a stream lost are named by a refusal, on PostgreSQL by a warning, and the re-baseline it prints delivers every row the source holds.
+fn the_rebaseline_remedy_delivers_what_was_lost(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let baselined = kind == SourceType::Mysql;
+    let mut scn = own_position(kind, "rebased", 0, &|rig| {
+        if baselined {
+            rig.cdc_line("initial: snapshot")
+        } else {
+            rig
+        }
+    });
+    scn.rig.run_ok();
+    match kind {
+        SourceType::Mongo => {
+            let mut scn = crate::live_cdc::missing_checkpoint_remedy_rebaselines(scn);
+            let baseline = delivered(kind, &scn.rig.out_dir().join("snapshot"));
+            assert_eq!(baseline, [1, 2], "every row is delivered");
+            assert_eq!(source_ids(&mut scn), [1, 2].into());
+            return;
+        }
+        SourceType::Postgres => {
+            scn.insert(1);
+            scn.rig.run_ok();
+            scn.lose_the_unread_log();
+            scn.insert(2);
+            let said = scn.rig.run_ok_capture_known_defect(
+                "undelivered rows",
+                "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline \
+                 is re-created with only a warning, so the row written in the gap is lost until the \
+                 warning's re-baseline runs",
+            );
+            let made = format!("pg cdc: creating replication slot '{}'", scn.slot());
+            assert!(said.contains(&made), "{said}");
+            assert!(said.contains(REBASELINE_REMEDY), "{said}");
+        }
+        SourceType::Mysql => {
+            scn.insert(1);
+            scn.rig.run_ok();
+            std::fs::remove_file(scn.rig.checkpoint()).expect("the checkpoint the run wrote");
+            scn.insert(2);
+            let said = scn.rig.run_expect_fail();
+            let cause = "is missing but prior-run evidence exists";
+            assert!(said.contains(cause), "{said}");
+            assert!(said.contains(REBASELINE_REMEDY), "{said}");
+        }
+        SourceType::Mssql => {
+            scn.insert(1);
+            scn.settle();
+            scn.rig.run_ok();
+            scn.insert(2);
+            scn.insert(3);
+            scn.settle();
+            let cause = scn.lose_the_unread_log();
+            let gap = Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5);
+            crate::live_cdc_mssql::assert_refused_alike(&scn.rig, gap);
+            let said = scn.rig.run_expect_fail();
+            assert!(said.contains(cause), "{said}");
+            assert!(said.contains(REBASELINE_REMEDY), "{said}");
+        }
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => {
+            scn.insert(1);
+            scn.rig.run_ok();
+            scn.truncate();
+            scn.insert(2);
+            let out = scn.rig.out_dir();
+            assert_eq!(ops_under(kind, &out), ops(&[(1, "insert")]));
+            crate::live_cdc_oracledb::expect_truncate_refusal(
+                &scn.rig,
+                &out,
+                &scn.table,
+                "the run after the truncate",
+            );
+        }
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => unreachable!("this build has no Oracle source"),
+    }
+    follow_rebaseline_remedy(&mut scn.rig, baselined);
+    let baseline = dir_parquet_id_set(&scn.rig.out_dir().join("snapshot"));
+    assert_eq!(baseline, source_ids(&mut scn), "every row is delivered");
+}
+
+/// An update arrives with the row as it is after it, a delete with its key; the typed columns of each engine are graded against a batch export.
+fn an_update_and_a_delete_carry_the_row(kind: SourceType) {
+    needs_stream::<()>(kind);
+    let mut scn = own_position(kind, "updel", 2, &|rig| rig);
+    scn.rig.run_ok();
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.update(1);
+    scn.delete(2);
+    scn.settle();
+    scn.rig.run_ok();
+    let made = ops(&[(1, "update"), (2, "delete")]);
+    let (value, first) = if kind == SourceType::Mongo {
+        let update = read_mongo_cdc_changes(&out).remove(0);
+        (update.document.contains("\"99\""), ops_under(kind, &out))
+    } else {
+        let read = read_cdc_changes(&out);
+        let update = read.iter().find(|c| c.op == "update").expect("an update");
+        (update.v == 99, ops_under(kind, &out))
+    };
+    assert!(value, "the update carries the row after it");
+    let made_since: Vec<_> = first.into_iter().filter(|(_, op)| op != "insert").collect();
+    assert_eq!(made_since, made);
+    match kind {
+        SourceType::Postgres => crate::live_cdc::typed_columns_of_an_update_and_a_delete_pg(),
+        SourceType::Mysql => crate::live_cdc::typed_columns_of_an_update_and_a_delete_mysql(),
+        SourceType::Mssql => crate::live_cdc_mssql::typed_columns_of_an_update_and_a_delete(),
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => crate::live_cdc_oracledb::typed_columns_of_an_update_and_a_delete(),
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => unreachable!("this build has no Oracle source"),
+        SourceType::Mongo => {}
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_log_gone_before_it_is_read_is_refused(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_log_gone_before_it_is_read_is_refused(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_log_gone_before_it_is_read_is_refused(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_log_gone_before_it_is_read_is_refused(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
+fn mongo_cdc_log_gone_before_the_first_changes_run_is_refused() {
+    let _driven = Driven::gate_only(SourceType::Mongo);
+    a_log_gone_before_it_is_read_is_refused(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_initial_snapshot_covers_preexisting_rows() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_rows_before_the_stream_come_first(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_initial_snapshot_covers_preexisting_rows() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_rows_before_the_stream_come_first(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_initial_snapshot_covers_preexisting_rows() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_rows_before_the_stream_come_first(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_initial_snapshot_covers_preexisting_rows() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_rows_before_the_stream_come_first(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_initial_snapshot_covers_preexisting_rows() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_rows_before_the_stream_come_first(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_resume_captures_only_new_changes() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_resumed_stream_delivers_only_the_new_changes(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_resume_captures_only_new_changes() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_resumed_stream_delivers_only_the_new_changes(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_resume_captures_only_new_changes() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_resumed_stream_delivers_only_the_new_changes(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_resume_captures_only_new_changes() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_resumed_stream_delivers_only_the_new_changes(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_resume_captures_only_new_changes() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_resumed_stream_delivers_only_the_new_changes(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_update_and_delete_carry_the_row() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_update_and_a_delete_carry_the_row(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_update_and_delete_carry_the_row() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_update_and_a_delete_carry_the_row(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_update_and_delete_carry_the_row() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_update_and_a_delete_carry_the_row(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_update_and_delete_carry_the_row() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_update_and_a_delete_carry_the_row(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_update_and_delete_carry_the_row() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_update_and_a_delete_carry_the_row(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_idle_first_run_then_change_is_captured() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_idle_first_run_keeps_its_position(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_idle_first_run_then_change_is_captured() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_idle_first_run_keeps_its_position(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_idle_first_run_then_change_is_captured() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_idle_first_run_keeps_its_position(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_idle_first_run_then_change_is_captured() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_idle_first_run_keeps_its_position(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_idle_first_run_then_change_is_captured() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_idle_first_run_keeps_its_position(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_crash_before_the_ack_is_read_again(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_crash_before_the_ack_is_read_again(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_crash_before_the_ack_is_read_again(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_crash_before_the_ack_is_read_again(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_crash_before_the_ack_is_read_again(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_delivers_a_column_added_to_the_source() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_added_between_runs_is_delivered(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_delivers_a_column_added_to_the_source() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_added_between_runs_is_delivered(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_delivers_a_column_added_to_the_source() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_added_between_runs_is_delivered(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_delivers_a_column_added_to_the_source() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_added_between_runs_is_delivered(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_delivers_a_column_added_to_the_source() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_column_added_between_runs_is_delivered(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_orders_the_changes_of_one_transaction() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_changes_of_one_transaction_keep_their_order(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_orders_the_changes_of_one_transaction() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_changes_of_one_transaction_keep_their_order(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_orders_the_changes_of_one_transaction() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_changes_of_one_transaction_keep_their_order(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_orders_the_changes_of_one_transaction() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_changes_of_one_transaction_keep_their_order(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_orders_the_changes_of_one_transaction() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_changes_of_one_transaction_keep_their_order(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_bounded_run_ends_while_rows_keep_coming(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_bounded_run_ends_while_rows_keep_coming(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_bounded_run_ends_while_rows_keep_coming(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_bounded_run_ends_while_rows_keep_coming(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_until_current_open_bound_two_runs_lose_nothing() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_bounded_run_ends_while_rows_keep_coming(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_rebaseline_remedy_delivers_what_was_lost(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_rebaseline_remedy_delivers_what_was_lost(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_rebaseline_remedy_delivers_what_was_lost(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_rebaseline_remedy_delivers_what_was_lost(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_rebaseline_remedy_recovers_the_lost_rows() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_rebaseline_remedy_delivers_what_was_lost(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_switched_over_a_baseline_is_refused(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_switched_over_a_baseline_is_refused(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_table_switched_over_a_baseline_is_refused(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_switched_over_a_baseline_is_refused(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_switched_over_a_baseline_is_refused(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_steady_run_opens_no_extra_connection(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_steady_run_opens_no_extra_connection(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_steady_run_opens_no_extra_connection(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_steady_run_opens_no_extra_connection(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_steady_state_run_opens_no_extra_source_connection() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_steady_run_opens_no_extra_connection(SourceType::Mongo)
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]

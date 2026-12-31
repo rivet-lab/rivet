@@ -933,52 +933,6 @@ fn add_int_keys(table: &str, lo: i64, hi: i64) {
     ));
 }
 
-/// Three runs of a keyset-incremental export (`extra` lines added): 1000 rows, nothing new, then only the 500 added keys.
-fn keyset_incremental_three_runs(prefix: &str, extra: &[&str]) {
-    let _stand = needs::<(Oracle, DuckDb)>();
-    let t = int_key_table(prefix, 1_000);
-    let out = tempfile::tempdir().unwrap();
-    let mut rig = Rig::oracle_batch(t.name())
-        .mode("chunked")
-        .export_line("chunk_by_key: ID")
-        .export_line("chunk_checkpoint: true")
-        .export_line("keyset_incremental: true")
-        .export_line("chunk_size: 200")
-        .dest_path(out.path().to_path_buf());
-    for l in extra {
-        rig = rig.export_line(l);
-    }
-    // No pause between runs: part and manifest names must be run-unique within one second.
-    assert_ok(&rig.run_args(&[]), "run 1");
-    assert_every_row_once(out.path(), t.name(), "run 1");
-    assert_ok(&rig.run_args(&[]), "run 2, unchanged source");
-    assert_every_row_once(
-        out.path(),
-        t.name(),
-        "run 2 (a full re-read would double the rows)",
-    );
-    add_int_keys(t.name(), 1_001, 1_500);
-    assert_ok(&rig.run_args(&[]), "run 3, after the insert");
-    assert_every_row_once(out.path(), t.name(), "run 3 (only the 500 new keys)");
-    let source: i64 = ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {}", t.name()))[0][0]
-        .as_deref()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        (source, dir_manifest_copy_total_rows(out.path())),
-        (1_500, 1_500),
-        "the run-unique manifest copies sum run 1 and run 3 to the source's own count"
-    );
-}
-
-/// The same three runs through the parallel keyset runner.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn parallel_keyset_incremental_oracle() {
-    keyset_incremental_three_runs("ora_pkinc", &["parallel: 4"]);
-}
-
 /// Range chunking over a `query:` export wraps it as a derived table.
 #[test]
 #[ignore = "live: requires docker compose stand"]

@@ -35,7 +35,13 @@ checkpoints, the CDC snapshot records, the load journal and load specs, metrics 
 
 - A state of an older release is brought to this release's schema on an in-memory copy; the file
   itself is only read, and keeps its schema version. It is the way back: unset `RIVET_STATE_URL`
-  to use it again (it does not see what the runs did after the copy).
+  and delete the mark below to use it again (it does not see what the runs did after the copy).
+- The copy leaves a mark beside the file, `.rivet_state.db.copied`, that names the PostgreSQL state.
+  While it is there, a command that would use the file (a job that was not given `RIVET_STATE_URL`)
+  is refused, `RIVET_STATE_COPIED_AWAY` (exit 5), before it reads or writes anything. A copy that
+  failed takes its mark back; one that was killed leaves it, and is run again.
+- A run or load that is live on the SQLite state refuses the copy, `RIVET_STATE_COPY_BESIDE_LIVE_RUN`
+  (exit 2): what it records after the copy would stay in the file.
 - The copy is one transaction. Each table's row count is compared with the source before the
   commit (`RIVET_STATE_COPY_COUNT_MISMATCH`, exit 3, commits nothing).
 - The target must hold no rivet state: a database, or a schema reached through `search_path`
@@ -57,6 +63,27 @@ table and source since v38, so configs of one export name reading different data
 state each load by their own spec and their own `rivet init` key. A row written before v38 has no
 source and stays the spec of any source of that name until the source records its own; the v38
 migration rebuilds the table, and the copy it leaves behind restores the v37 shape.
+
+## When the PostgreSQL state server goes away
+
+A session the server closed (a restart, a failover, an idle timeout) is opened again before the next
+statement, and the run goes on; a statement that was inside a transaction fails, and the transaction is
+not repeated. When a statement has no answer for 30 seconds, rivet opens a second connection and asks
+the server there. A server that answers is waited for, so a slow statement or a lock is never cut short.
+One that does not answer ends the command with exit 2: `RIVET_STATE_BACKEND_FAILED`, or
+`RIVET_STATE_RUN_LEASE_LOST` when the run's lease expired meanwhile. Such a run publishes no manifest;
+run the export again once the server answers.
+
+The state connection asks an idle server for a sign of life after 30 seconds (`tcp_user_timeout` and
+TCP keepalive). Settings of your own in the state URL (`keepalives`, `keepalives_idle`,
+`tcp_user_timeout`) are kept.
+
+## A NUL character in the PostgreSQL state
+
+PostgreSQL text cannot hold the character U+0000. A cursor or key that holds one is stored in the
+PostgreSQL state as `rivet:escaped:` and the text with `\0` for the character and `\\` for a
+backslash. Every `rivet` command shows the text itself; only a query of your own against the state
+tables sees the escape. Every other text is stored as it is.
 
 ## The shape a run was opened with (v39)
 

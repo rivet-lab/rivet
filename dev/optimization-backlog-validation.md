@@ -106,7 +106,7 @@ OPT-6).
 - Existing `tests/{config_fuzz,planner_fuzz,format_fuzz}.rs` are explicitly
   *smoke* tests; headers say "Real corpus-driven fuzzing (cargo-fuzz) is
   deferred."
-- Type coverage is enumerated fixtures + `tests/type_roundtrip/pg_edge_cases.rs`
+- Type coverage is enumerated fixtures + `tests/type_roundtrip/edge_cases.rs`
   — by-example, which is why `UNSIGNED BIGINT → Decimal128` was caught late.
 
 **Implementation plan.**
