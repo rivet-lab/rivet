@@ -171,6 +171,7 @@ mod tests {
             (Mysql, "SELECT /* a /* b */ id FROM t"),
             (Oracle, "SELECT q'[it's from w x]' FROM t"),
             (Oracle, "SELECT Q'!it's from w x!' FROM t"),
+            (Oracle, "SELECT q'!' from w x!' FROM t"),
             (
                 Oracle,
                 "SELECT q'{it's }from w x}', q'(a')', q'<b'>' FROM t",
@@ -194,6 +195,7 @@ mod tests {
             (Mssql, r"SELECT '\', [a'b] FROM #t -- it's"),
             (Oracle, r"SELECT '\', seq'x', q'  FROM t"),
             (Oracle, "SELECT a$b# FROM t"),
+            (Postgres, "SELECT $1$, 1 FROM t WHERE $1$ = 1"),
             (Postgres, "SELECT 'größe', \"größe\" FROM t"),
         ] {
             assert_eq!(shared_text(engine, query), query, "{engine:?}");
