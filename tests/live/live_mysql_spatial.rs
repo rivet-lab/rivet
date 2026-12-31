@@ -1109,7 +1109,9 @@ fn warehouse_hex_of(kind: WarehouseKind, col: &str) -> String {
         WarehouseKind::ClickHouse => format!("lower(hex({col}))"),
         WarehouseKind::BigQuery => format!("LOWER(TO_HEX({col}))"),
         WarehouseKind::Snowflake => format!("LOWER(HEX_ENCODE({col}))"),
-        WarehouseKind::DuckDb => panic!("the local destination has no second client"),
+        WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+            panic!("{kind:?} is read where the rig landed it")
+        }
     }
 }
 

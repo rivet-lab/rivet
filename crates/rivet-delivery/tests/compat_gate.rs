@@ -19,19 +19,28 @@ const DIR: &str = concat!(
 
 #[test]
 fn v016_checkpoint_files_are_still_valid_json_for_every_engine() {
-    for (engine, file, key) in [
-        ("mysql", "mysql_cdc.ckpt", "file"),
-        ("postgres", "pg_cdc.ckpt", "lsn"),
-        ("mssql", "mssql_cdc.ckpt", "lsn"),
-    ] {
-        let body = std::fs::read_to_string(format!("{DIR}/{file}")).unwrap();
+    let mut read = 0;
+    for entry in std::fs::read_dir(DIR).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "ckpt") {
+            continue;
+        }
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let body = std::fs::read_to_string(&path).unwrap();
         let v: serde_json::Value =
-            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{engine} ckpt: {e}"));
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let key = if file.starts_with("mysql") {
+            "file"
+        } else {
+            "lsn"
+        };
         assert!(
             v.get(key).is_some(),
-            "{engine}: the v0.16 checkpoint key '{key}' must stay readable"
+            "{file}: the v0.16 checkpoint key '{key}' must stay readable"
         );
+        read += 1;
     }
+    assert_eq!(read, 3, "the fixtures hold one checkpoint per v0.16 engine");
 }
 
 #[test]

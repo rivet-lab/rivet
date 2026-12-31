@@ -234,6 +234,18 @@ mod tests {
         );
     }
 
+    /// The parts of the table `rivet load` keeps at the prefix stay where the table names them.
+    #[test]
+    fn nothing_is_surplus_where_a_table_is_kept() {
+        let m = manifest(vec![part(1, "part-000001.parquet", 4096)]);
+        let listing = vec![
+            obj("part-000001.parquet", 4096),
+            obj("earlier.parquet", 99),
+            obj("metadata/v1.metadata.json", 9),
+        ];
+        assert!(build_resume_plan(&m, &listing).untracked.is_empty());
+    }
+
     /// Row: manifest no + obj no → new (write).
     #[test]
     fn new_part_not_yet_committed_has_no_decision_entry() {

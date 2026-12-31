@@ -285,9 +285,10 @@ impl Eng {
     }
 
     fn col(self, c: &str) -> String {
-        match self {
-            Eng::Oracle => c.to_uppercase(),
-            Eng::Mysql | Eng::Postgres | Eng::Mssql => c.to_string(),
+        if matches!(self, Eng::Oracle) {
+            c.to_uppercase()
+        } else {
+            c.to_string()
         }
     }
 

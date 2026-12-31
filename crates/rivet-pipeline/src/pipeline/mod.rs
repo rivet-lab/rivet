@@ -19,6 +19,7 @@ mod dead_parts;
 mod finalize;
 pub(crate) use sink::batch_partition_buckets;
 mod fan_in;
+mod flow_item;
 pub(crate) mod frame;
 mod governor;
 mod incarnation;
@@ -79,7 +80,7 @@ mod value_readback;
 
 pub use apply_cmd::run_apply_command;
 pub use cli::{
-    accept_state, reset_chunk_checkpoint, reset_chunk_checkpoints_stuck, reset_state,
+    accept_state, finish_run, reset_chunk_checkpoint, reset_chunk_checkpoints_stuck, reset_state,
     show_chunk_checkpoint, show_files, show_journal, show_metrics, show_progression, show_state,
 };
 pub use plan_cmd::{PlanOutputFormat, run_plan_command};

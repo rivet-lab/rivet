@@ -576,11 +576,6 @@ pub(crate) fn unmarked_record(why: &str) -> String {
     format!("[{code}] {}", crate::redact::redact_secrets(why))
 }
 
-/// Whether `outcome` is a stop whose run delivered and only lacks its marker.
-pub(super) fn is_unmarked(outcome: &Result<()>) -> bool {
-    outcome.as_ref().is_err_and(is_unmarked_stop)
-}
-
 /// Whether `stop` is the coded stop of a delivery whose only missing piece is `_SUCCESS`.
 pub(crate) fn is_unmarked_stop(stop: &anyhow::Error) -> bool {
     crate::error::error_code(stop) == Some(crate::error::codes::DEST_SUCCESS_MARKER_NOT_WRITTEN.id)
@@ -964,9 +959,10 @@ mod tests {
         let code = "RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN";
         assert_eq!(unmarked_record("no route"), format!("[{code}] no route"));
         let marker = Marker::Missing("no route".into());
-        assert!(is_unmarked(&Delivery::Delivered { marker }.stop()));
-        assert!(!is_unmarked(&Ok(())));
-        assert!(!is_unmarked(&Err(test_anyhow!("no route"))));
+        assert!(is_unmarked_stop(
+            &Delivery::Delivered { marker }.stop().unwrap_err()
+        ));
+        assert!(!is_unmarked_stop(&test_anyhow!("no route")));
     }
 
     /// A held `_SUCCESS` whose destination cannot be opened is a delivery with its marker missing, worded as the `--validate` stop.

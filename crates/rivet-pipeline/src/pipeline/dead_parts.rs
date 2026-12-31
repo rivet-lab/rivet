@@ -471,7 +471,7 @@ fn refuse_a_lost_run_lease(
     }
     crate::rivet_bail!(
         crate::error::codes::STATE_RUN_LEASE_LOST,
-        "export '{}': another run took over this export's lease while this one was stalled, so this run publishes no manifest and no `_SUCCESS`; the parts it wrote were removed, or are named in the log when they could not be. Run the export again.",
+        "export '{}': this run no longer holds this export's lease (another run took it over while this one was stalled, or the state did not answer until the lease expired), so it publishes no manifest and no `_SUCCESS`; the parts it wrote were removed, or are named in the log when they could not be. Run the export again.",
         plan.export_name
     )
 }

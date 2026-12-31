@@ -290,8 +290,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             publication: None,
             capture_instance: a.capture_instance,
             engine: source_type,
-            canonical_json: false,
-            verify_json: false,
+            mongo: None,
             configured_tables: a.table.clone(),
             keyed_tables: Vec::new(),
             resolved_grants: None,
@@ -1114,19 +1113,14 @@ fn vacuum_cmd(config: &str) -> Result<()> {
 fn finish_run_cmd(config: &str, run_id: &str) -> Result<()> {
     use crate::state::FinishOutcome;
     require_config_file(config)?;
-    let store = StateStore::open(config)?;
-    match store
-        .runs()
-        .finish_run_checked(run_id, &chrono::Utc::now().to_rfc3339())?
-    {
+    match pipeline::finish_run(config, run_id)? {
         FinishOutcome::Stamped => {
             println!(
                 "run '{run_id}' stamped `interrupted` — the ledger no longer counts it as \
                  writing. If the export writes to a CLOUD destination, its crash left a \
                  `running` marker in the bucket too; the next `rivet load` over this state \
                  DB retires that marker in its gc pass (a load from another host cannot, \
-                 and keeps sparing conservatively). Only stamp runs you KNOW are dead: a \
-                 LIVE co-located run stamped here loses its ledger-side gc protection."
+                 and keeps sparing conservatively)."
             );
             Ok(())
         }

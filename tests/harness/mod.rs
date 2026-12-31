@@ -115,6 +115,18 @@ impl Engine {
             Engine::Mongo => "mongo",
         }
     }
+
+    /// The engine of this harness for `kind`; Oracle has no lane here.
+    pub fn of(kind: rivet::config::SourceType) -> Option<Self> {
+        use rivet::config::SourceType;
+        match kind {
+            SourceType::Postgres => Some(Engine::Postgres),
+            SourceType::Mysql => Some(Engine::Mysql),
+            SourceType::Mssql => Some(Engine::Mssql),
+            SourceType::Mongo => Some(Engine::Mongo),
+            SourceType::Oracle => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -921,9 +933,10 @@ impl Verification {
             // Mongo serialises `_id` to a STRING in the warehouse (SQL sources keep a
             // numeric `id`), so the mid-row literal must be quoted for Mongo or the
             // `_id = <int>` comparison is a type error.
-            let mid_lit = match cell.engine {
-                Engine::Mongo => format!("'{mid}'"),
-                Engine::Postgres | Engine::Mysql | Engine::Mssql => mid.to_string(),
+            let mid_lit = if cell.engine == Engine::Mongo {
+                format!("'{mid}'")
+            } else {
+                mid.to_string()
             };
             let mid_live = cell.wh_scalar(&format!(
                 "SELECT COUNT(*) FROM {vt} WHERE {pk} = {mid_lit} AND NOT __is_deleted"
@@ -1776,9 +1789,10 @@ impl Verification {
         // CDC/incremental loads carry the dedup view's PK in the `load:` block —
         // the CLI no longer takes `--pk`. SQL sources key on `id`, Mongo on `_id`.
         let load_block = if self.mode == Mode::Cdc {
-            let pk = match self.engine {
-                Engine::Mongo => "_id",
-                Engine::Postgres | Engine::Mysql | Engine::Mssql => "id",
+            let pk = if self.engine == Engine::Mongo {
+                "_id"
+            } else {
+                "id"
             };
             // A Snowflake stream names a baseline (`initial: snapshot`) to keep a base; one without
             // grades the change log and its current-state view.
@@ -2197,12 +2211,10 @@ mod generated_configs {
     #[test]
     fn every_config_a_cell_generates_loads_without_a_refusal() {
         let env = offline_env();
-        for engine in [
-            Engine::Postgres,
-            Engine::Mysql,
-            Engine::Mssql,
-            Engine::Mongo,
-        ] {
+        for engine in rivet::config::SourceType::ALL
+            .into_iter()
+            .filter_map(Engine::of)
+        {
             for (mode, snapshot) in [(Mode::Batch, false), (Mode::Cdc, false), (Mode::Cdc, true)] {
                 for warehouse in [Warehouse::BigQuery, Warehouse::Snowflake] {
                     let mut cell =

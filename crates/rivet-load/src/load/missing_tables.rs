@@ -31,6 +31,12 @@ fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
     }
 }
 
+/// Whether `runs`, none of which read the whole table, start after the rows of an earlier run.
+fn starts_after_rows_not_loaded(mode: LoadMode, runs: &[Keyed]) -> bool {
+    let continues = || runs.iter().any(|(_, m)| m.continues_an_earlier_run());
+    mode == LoadMode::Incremental && seeded!("first-load-of-a-tail-alone", false, continues())
+}
+
 /// The delivered runs this load does not read again.
 fn not_read_again(delivered: Vec<DeliveredRun>, runs: &[Keyed]) -> Vec<DeliveredRun> {
     delivered
@@ -79,6 +85,23 @@ pub(crate) fn missing_table_refusal(
          without the rows they delivered. Nothing was written. If the table was renamed or \
          `load:` names another database by mistake, put that back and load again. To deliver \
          the whole table again, {}",
+        remedy(mode, export)
+    )
+}
+
+/// The refusal of a first load on record whose runs start after rows this state has no load of.
+pub(crate) fn first_load_misses_earlier_rows(
+    missing: &str,
+    mode: LoadMode,
+    export: &str,
+) -> String {
+    format!(
+        "`{missing}` does not exist in the warehouse, and every run to load holds only what \
+         changed since an earlier run of this export. This state records no load of that earlier \
+         run and its files are not under the prefix: this load would leave a table without the \
+         rows it delivered. That happens when the state was put back from an older copy after a \
+         load with `cleanup_source: true`, and when the staged files were deleted before their \
+         load. Nothing was written. To deliver the whole table again, {}",
         remedy(mode, export)
     )
 }
@@ -159,7 +182,8 @@ pub fn refuse_missing_table(
     }
     let delivered = before_write(state.loads().delivered_runs(&plan.table, &plan.gcs_prefix))?;
     let earlier = not_read_again(delivered, runs);
-    if !earlier.iter().any(|r| r.carried_rows) {
+    let on_record = earlier.iter().any(|r| r.carried_rows);
+    if !on_record && !starts_after_rows_not_loaded(plan.mode, runs) {
         return Ok(None);
     }
     let changes = format!("{}__changes", plan.table);
@@ -167,6 +191,15 @@ pub fn refuse_missing_table(
         table: before_write(loader.object_kind(&plan.table))?,
         changes: before_write(loader.object_kind(&changes))?,
     };
+    if !on_record {
+        if held.table != ObjectKind::Absent || held.changes != ObjectKind::Absent {
+            return Ok(None);
+        }
+        return Err(refused(
+            crate::error::codes::LOAD_TARGET_MISSING,
+            first_load_misses_earlier_rows(&loader.fqtn(&plan.table), plan.mode, &plan.export_name),
+        ));
+    }
     if seeded!(
         "load-into-a-missing-table",
         false,
@@ -273,6 +306,14 @@ mod tests {
                     && refusal.contains("Nothing was written")
                     && refusal.contains(remedy),
                 "{refusal}"
+            );
+            let first = first_load_misses_earlier_rows("db.orders", mode, "orders");
+            assert!(
+                first.starts_with("`db.orders` does not exist in the warehouse, and every run")
+                    && first.contains("put back from an older copy")
+                    && first.contains("Nothing was written")
+                    && first.contains(remedy),
+                "{first}"
             );
             let note = emptied_table_note("db.orders", mode, "orders");
             assert!(

@@ -546,7 +546,7 @@ impl SourceConfig {
         self.require_url_scheme_matches_type(&resolved)?;
         require_one_reading(&resolved)?;
 
-        Ok(Secret::new(resolved))
+        Ok(Secret::new(resolved).with_lower_scheme())
     }
 }
 
@@ -1120,6 +1120,21 @@ mod tests {
         src.database = Some("orders".into());
         let url = src.resolve_url().unwrap().expose().to_string();
         assert_eq!(url, "mysql://bob@my.internal:3306/orders");
+    }
+
+    /// A driver gets the scheme in lower case and the rest of the URL as written.
+    #[test]
+    fn an_upper_case_scheme_reaches_the_driver_in_lower_case() {
+        let read = |url: &str| {
+            let mut src = make_source(SourceType::Postgres);
+            src.url = Some(url.into());
+            src.resolve_url().unwrap().expose().to_string()
+        };
+        assert_eq!(
+            read("POSTGRESQL://U:P@H/Db?X=Y"),
+            "postgresql://U:P@H/Db?X=Y"
+        );
+        assert_eq!(read("Host=H user=U"), "Host=H user=U");
     }
 
     #[test]

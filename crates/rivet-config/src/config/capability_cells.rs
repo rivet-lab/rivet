@@ -47,6 +47,17 @@ fn connection(target: LoadTargetKind) -> &'static str {
         LoadTargetKind::Clickhouse => {
             "url: \"http://localhost:8123\", database: d, user: u, password_env: CH_PASSWORD"
         }
+        LoadTargetKind::Iceberg => "",
+    }
+}
+
+/// The export's `load:` block that lets a stream load with no key, where the target has layouts.
+fn keyless_layout(target: LoadTargetKind) -> &'static str {
+    match target {
+        LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Clickhouse => {
+            "    load: { layout: log_view }\n"
+        }
+        LoadTargetKind::Iceberg => "",
     }
 }
 
@@ -70,7 +81,7 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
         ),
         Capability::CdcLoad(target) => Some(build(
             "cdc",
-            &format!("{checkpointed}    load: {{ layout: log_view }}\n"),
+            &format!("{checkpointed}{}", keyless_layout(target)),
             &format!(
                 "load: {{ target: {}, {} }}\n",
                 target.label(),

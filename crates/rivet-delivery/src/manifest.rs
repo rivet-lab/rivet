@@ -20,6 +20,23 @@ pub const SUCCESS_FILENAME: &str = "_SUCCESS";
 /// Prefix untracked or corrupt parts move under on resume: `<prefix>/_quarantine/<run_id>/<original-name>`.
 pub const QUARANTINE_PREFIX: &str = "_quarantine";
 
+/// The directory of an Iceberg table's own files, beside the parts the table is made of.
+const TABLE_METADATA_DIR: &str = "metadata";
+
+/// The start of the names, under a table's location, of the files `rivet compact` writes.
+pub const COMPACTED_PREFIX: &str = "data/compact-";
+
+/// Whether `key` is a metadata file of the Iceberg table `rivet load` keeps in `manifest_dir`.
+pub fn is_table_metadata(key: &str, manifest_dir: &str) -> bool {
+    let dir = format!("{}/", join_key(manifest_dir, TABLE_METADATA_DIR));
+    key.strip_prefix(&dir).is_some_and(|name| {
+        name == "version-hint.text"
+            || [".metadata.json", ".avro", ".puffin"]
+                .iter()
+                .any(|end| name.ends_with(end))
+    })
+}
+
 /// `manifest-<sanitized run_id>.json`, the immutable per-run copy written beside the canonical [`MANIFEST_FILENAME`].
 pub fn run_unique_manifest_name(run_id: &str) -> String {
     format!("manifest-{}.json", file_token(run_id))
@@ -416,6 +433,34 @@ pub use crate::error::ManifestInconsistency;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The files of an Iceberg table are known by their directory and their endings; a part or a stranger's file there is not one.
+    #[test]
+    fn the_files_of_a_table_are_known_by_place_and_ending() {
+        for name in [
+            "version-hint.text",
+            "v1.metadata.json",
+            "a-m0.avro",
+            "a-dv0.puffin",
+        ] {
+            assert!(
+                is_table_metadata(&format!("p/metadata/{name}"), "p"),
+                "{name}"
+            );
+            assert!(is_table_metadata(&format!("metadata/{name}"), ""), "{name}");
+            assert!(!is_table_metadata(&format!("p/{name}"), "p"), "{name}");
+            assert!(
+                !is_table_metadata(&format!("q/metadata/{name}"), "p"),
+                "{name}"
+            );
+        }
+        for name in ["part-000000.parquet", "other.text", "v1.json"] {
+            assert!(
+                !is_table_metadata(&format!("p/metadata/{name}"), "p"),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn the_manifest_read_cap_is_64_mib() {

@@ -3,7 +3,7 @@
 - **Status:** Accepted, partly implemented. State of the steps on 2026-12-31:
   - Done: H0, H1, H2, H3, H4, H6, H7, H8, H12.
   - H5: the file locks and queues are in; the two gate scripts take their locks after the 0.35.0 gate has run.
-  - H9: `tests/offline/harness_census_ratchet.rs` holds the counts and they only shrink; 176 engine lists, 74 hand cells and 13 sibling families are left.
+  - H9: `tests/offline/harness_census_ratchet.rs` holds the counts and they only shrink; 92 engine lists (84 of them in the release gate) and 5 sibling families are left; those five are no copies (the engine drivers of `tests/common`, the harm drivers of `dev/cdc/harm`, and the live files of what one engine alone has). No matrix row names a hand cell, and the registry has no variant that could.
   - H10: PR 1 is in; the typed nightly class entry and the offline check of a stale `skip_allow` are open.
   - H11: 28 of 34 matrices are generated; attestation, cdc-evidence, guarantee, perf, release-gate and type-capability are written by hand.
   - H13: not started.

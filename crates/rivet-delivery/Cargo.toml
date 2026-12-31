@@ -26,6 +26,7 @@ parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "
 opendal-executor-tokio = "0.60"
 opendal-http-transport-reqwest = { version = "0.60", default-features = false, features = ["rustls-no-provider"] }
 reqsign = { version = "0.21", default-features = false, features = ["aws-v4", "default-crypto", "google"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }
@@ -43,7 +44,7 @@ rivet-core = { workspace = true, features = ["testkit"] }
 rivet-env = { workspace = true, features = ["testkit"] }
 rivet-state = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
-tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time", "test-util"] }
+tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 
 [features]
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-state/seeded"]

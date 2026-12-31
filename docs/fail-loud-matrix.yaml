@@ -819,6 +819,24 @@ scenarios:
     varies: none
     cell: { test: a_state_copy_into_a_state_with_rows_is_refused_and_walked_out }
 
+  - id: refusal_state_copy_beside_live_run
+    what: "RIVET_STATE_COPY_BESIDE_LIVE_RUN: `rivet state copy` beside a live checkpointed run on the SQLite state it reads is refused as busy, into another target too, and leaves no mark; once the run has ended the copy passes, the file is refused and the copy takes the next run"
+    code: [RIVET_STATE_COPY_BESIDE_LIVE_RUN]
+    postgres: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_postgres }
+    mysql: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mysql }
+    mssql: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mssql }
+    oracle: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_oracle }
+    mongo: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mongo }
+
+  - id: refusal_state_copied_away
+    what: "RIVET_STATE_COPIED_AWAY: after `rivet state copy` a command without RIVET_STATE_URL, or with one that names the old file, is refused; the PostgreSQL state delivers, and so does the file once its mark is deleted; a copy that failed leaves the file in use"
+    code: [RIVET_STATE_COPIED_AWAY]
+    postgres: { test: a_run_on_a_copied_state_is_refused_and_walked_out_postgres }
+    mysql: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mysql }
+    mssql: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mssql }
+    oracle: { test: a_run_on_a_copied_state_is_refused_and_walked_out_oracle }
+    mongo: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mongo }
+
   - id: refusal_source_session_time_zone_not_applied
     what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses"
     code: [RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED]
@@ -996,6 +1014,30 @@ scenarios:
     mysql: { test: an_incremental_load_over_a_dropped_table_mysql }
     mssql: { test: an_incremental_load_over_a_dropped_table_mssql }
     oracle: { test: an_incremental_load_over_a_dropped_table_oracle }
+
+  - id: state_put_back_from_an_older_copy__incremental
+    what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_after_an_older_state_postgres }
+    mysql: { test: an_incremental_load_after_an_older_state_mysql }
+    mssql: { test: an_incremental_load_after_an_older_state_mssql }
+    oracle: { test: an_incremental_load_after_an_older_state_oracle }
+
+  - id: state_put_back_from_an_older_copy__keyset_incremental
+    what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_chunked]
+    postgres: { test: a_keyset_incremental_load_after_an_older_state_postgres }
+    mysql: { test: a_keyset_incremental_load_after_an_older_state_mysql }
+    mssql: { test: a_keyset_incremental_load_after_an_older_state_mssql }
+    oracle: { test: a_keyset_incremental_load_after_an_older_state_oracle }
+
+  - id: state_put_back_from_an_older_copy__resume
+    what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    varies: none
+    cell: { test: a_resume_load_after_an_older_state }
 
   - id: warehouse_table_dropped__keyset_incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run, which stopped after its first page and was resumed, are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"

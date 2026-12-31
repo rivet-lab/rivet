@@ -114,6 +114,7 @@ impl Warehouse for ClickHouse {
             TargetType::BigQuery(_)
             | TargetType::Snowflake(_)
             | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
             | TargetType::Unmapped => None,
         }
     }

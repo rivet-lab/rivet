@@ -589,12 +589,14 @@ impl EngineCapabilities for SourceType {
                 Answer::Supported
             }
             SourceType::Oracle => match target {
-                LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => Answer::Supported,
+                LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse | LoadTargetKind::Iceberg => {
+                    Answer::Supported
+                }
                 LoadTargetKind::Snowflake => Answer::Refused(Refusal::new(
                     codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                     format!(
                         "loading an Oracle CDC stream into {} is not supported yet: the \
-                             stream loads into ClickHouse and BigQuery only \
+                             stream loads into ClickHouse, BigQuery and Iceberg only \
                              (ADR-0037); load its parts with your own tooling",
                         target.label()
                     ),
@@ -744,9 +746,7 @@ impl EngineCapabilities for SourceType {
         latin: &str,
         cdc_recovery: &str,
     ) -> String {
-        let marks = quote_for_source(self, "");
-        let (open, close) = marks.split_at(1);
-        let quote = |id: &str| format!("{open}{id}{close}");
+        let quote = |id: &str| quote_for_source(self, id);
         let Some(table) = table else {
             return format!("alias it in the export's query: {} AS {latin}", quote(file));
         };
@@ -764,12 +764,17 @@ impl EngineCapabilities for SourceType {
                 l = quote(latin)
             ),
             SourceType::Mssql => format!(
-                "EXEC sp_rename N'{table}.{file}', N'{latin}', N'COLUMN'; (on a table enabled for \
+                "EXEC sp_rename N'{}', N'{latin}', N'COLUMN'; (on a table enabled for \
                  change data capture: let `rivet run` drain the stream first — disabling the \
-                 capture instance drops its change table — then rename and re-enable. {cdc_recovery})"
+                 capture instance drops its change table — then rename and re-enable. {cdc_recovery})",
+                format!("{qualified}.{}", quote(file)).replace('\'', "''")
             ),
             SourceType::Mongo => {
-                format!("db.{table}.updateMany({{}}, {{$rename: {{\"{file}\": \"{latin}\"}}}})")
+                format!(
+                    "db.getCollection({}).updateMany({{}}, {{$rename: {{{}: \"{latin}\"}}}})",
+                    serde_json::json!(table),
+                    serde_json::json!(file)
+                )
             }
         }
     }
@@ -950,6 +955,7 @@ mod tests {
                 "cdc_load_bigquery",
                 "cdc_load_snowflake",
                 "cdc_load_clickhouse",
+                "cdc_load_iceberg",
                 "range_split",
                 "partition_by",
                 "continuous_cdc",
@@ -1022,6 +1028,7 @@ mod tests {
             (LoadTargetKind::Bigquery, vec![]),
             (LoadTargetKind::Snowflake, vec![Oracle]),
             (LoadTargetKind::Clickhouse, vec![]),
+            (LoadTargetKind::Iceberg, vec![]),
         ] {
             assert_eq!(refused_by(Capability::CdcLoad(target)), engines);
         }
@@ -1146,41 +1153,44 @@ mod tests {
         }
     }
 
-    /// Each engine's rename reads in its own SQL, a dotted table is quoted per part and no name is escaped.
+    /// Each engine's rename reads in its own SQL, a dotted table is quoted per part and a quote inside a name is escaped.
     #[test]
     fn a_rename_remedy_is_the_statement_each_engine_runs() {
-        let act = |e: SourceType, table| e.rename_column_remedy(table, "\u{441}]\"`d", "cd", "GO");
+        let act = |e: SourceType, table| e.rename_column_remedy(table, "\u{441}]\"`'d", "cd", "GO");
         for (engine, want, alias) in [
             (
                 SourceType::Postgres,
-                "ALTER TABLE \"s\".\"t\" RENAME COLUMN \"\u{441}]\"`d\" TO \"cd\";",
-                "\"\u{441}]\"`d\"",
+                "ALTER TABLE \"s\".\"o'\"\"r]` d\" RENAME COLUMN \"\u{441}]\"\"`'d\" TO \"cd\";",
+                "\"\u{441}]\"\"`'d\"",
             ),
             (
                 SourceType::Oracle,
-                "ALTER TABLE \"s\".\"t\" RENAME COLUMN \"\u{441}]\"`d\" TO \"cd\";",
-                "\"\u{441}]\"`d\"",
+                "ALTER TABLE \"s\".\"o'\"\"r]` d\" RENAME COLUMN \"\u{441}]\"\"`'d\" TO \"cd\";",
+                "\"\u{441}]\"\"`'d\"",
             ),
             (
                 SourceType::Mysql,
-                "ALTER TABLE `s`.`t` RENAME COLUMN `\u{441}]\"`d` TO `cd`; (MySQL 8.0.3+; on 5.7: \
-                 ALTER TABLE `s`.`t` CHANGE `\u{441}]\"`d` `cd` <its full column definition>;)",
-                "`\u{441}]\"`d`",
+                "ALTER TABLE `s`.`o'\"r]`` d` RENAME COLUMN `\u{441}]\"``'d` TO `cd`; (MySQL \
+                 8.0.3+; on 5.7: ALTER TABLE `s`.`o'\"r]`` d` CHANGE `\u{441}]\"``'d` `cd` <its \
+                 full column definition>;)",
+                "`\u{441}]\"``'d`",
             ),
             (
                 SourceType::Mssql,
-                "EXEC sp_rename N's.t.\u{441}]\"`d', N'cd', N'COLUMN'; (on a table enabled for \
-                 change data capture: let `rivet run` drain the stream first — disabling the \
-                 capture instance drops its change table — then rename and re-enable. GO)",
-                "[\u{441}]\"`d]",
+                "EXEC sp_rename N'[s].[o''\"r]]` d].[\u{441}]]\"`''d]', N'cd', N'COLUMN'; (on a \
+                 table enabled for change data capture: let `rivet run` drain the stream first — \
+                 disabling the capture instance drops its change table — then rename and \
+                 re-enable. GO)",
+                "[\u{441}]]\"`'d]",
             ),
             (
                 SourceType::Mongo,
-                "db.s.t.updateMany({}, {$rename: {\"\u{441}]\"`d\": \"cd\"}})",
-                "\"\u{441}]\"`d\"",
+                "db.getCollection(\"s.o'\\\"r]` d\").updateMany({}, {$rename: \
+                 {\"\u{441}]\\\"`'d\": \"cd\"}})",
+                "\"\u{441}]\"\"`'d\"",
             ),
         ] {
-            assert_eq!(act(engine, Some("s.t")), want, "{engine:?}");
+            assert_eq!(act(engine, Some("s.o'\"r]` d")), want, "{engine:?}");
             assert_eq!(
                 act(engine, None),
                 format!("alias it in the export's query: {alias} AS cd"),
@@ -1263,6 +1273,8 @@ mod tests {
                 for spelled in [scheme.to_string(), scheme.to_ascii_uppercase()] {
                     let url = format!("{spelled}://h/db");
                     assert_eq!(SourceType::from_url_scheme(&url), Some(engine), "{url}");
+                    let read = crate::secret::Secret::new(url).with_lower_scheme();
+                    assert_eq!(read.expose(), format!("{scheme}://h/db"));
                 }
             }
         }

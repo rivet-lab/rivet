@@ -97,6 +97,7 @@ WAREHOUSES = {
     "bigquery": Leg("warehouse", store="gcs"),
     "snowflake": Leg("warehouse", store="gcs", offline=R_SF_ENDPOINT, cloud=R_SF_CLOUD),
     "clickhouse": Leg("not_cloud"),
+    "iceberg": Leg("not_cloud"),
 }
 STORES = {
     "local": Leg("not_cloud"),

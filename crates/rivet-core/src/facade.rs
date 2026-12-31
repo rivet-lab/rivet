@@ -16,7 +16,7 @@ pub mod change_order {
 pub mod durable {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::durable::steps_of;
-    pub use crate::durable::{create_dir_all, publish};
+    pub use crate::durable::{create_dir_all, publish, publish_new};
 }
 pub mod engine {
     pub use crate::engine::SourceType;
@@ -112,8 +112,9 @@ pub mod error {
             STATE_ACCEPT_PARTITIONED, STATE_BACKEND_FAILED, STATE_BACKUP_FAILED,
             STATE_CDC_TABLE_REJOINED, STATE_CHUNK_CHECKPOINT_GONE, STATE_CHUNK_PLAN_CHANGED,
             STATE_CHUNK_RUN_MISSING, STATE_CHUNK_RUN_OWNER_UNKNOWN, STATE_CHUNK_RUN_SUPERSEDED,
-            STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN, STATE_COPY_COUNT_MISMATCH,
-            STATE_COPY_SOURCE_EMPTY, STATE_COPY_TARGET_MISSING, STATE_COPY_TARGET_NOT_EMPTY,
+            STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN, STATE_COPIED_AWAY,
+            STATE_COPY_BESIDE_LIVE_RUN, STATE_COPY_COUNT_MISMATCH, STATE_COPY_SOURCE_EMPTY,
+            STATE_COPY_TARGET_MISSING, STATE_COPY_TARGET_NOT_EMPTY,
             STATE_CURSOR_DESTINATION_MISMATCH, STATE_CURSOR_INCOMPARABLE, STATE_CURSOR_NOT_STORED,
             STATE_CURSOR_OWNER_MISMATCH, STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_PAST_SOURCE,
             STATE_CURSOR_SOURCE_RESPELLED, STATE_CURSOR_STREAM_MISMATCH, STATE_EXPORT_RENAMED,
@@ -189,14 +190,14 @@ pub mod sql {
         bind_marker, bounded_count_sql, count_expr, derived, first_relation, first_rows,
         null_key_probe_sql, oracle_catalog_name, oracle_catalog_preds, outer_from_relation,
         page_limit, quote_ident, relations_read, row_at, row_estimate_sql, row_set, select_over,
-        single_relation, strip_select_star_from, strip_simple_projection_from,
+        shared_text, single_relation, strip_select_star_from, strip_simple_projection_from,
         table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
             NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
-            date_format, date_literal, default_batch_rows, orders_uuid_as_text, quote_for_source,
-            sampler_estimate_sql, spelled_dialect, timestamp_literal,
+            date_format, date_literal, default_batch_rows, quote_for_source, sampler_estimate_sql,
+            spelled_dialect, timestamp_literal, uuid_byte_order,
         };
     }
 }
@@ -291,8 +292,8 @@ pub mod types {
     pub mod target {
         pub use crate::types::target::{
             BIGQUERY_TEMPORAL_RANGES, BqType, CLICKHOUSE_TEMPORAL_RANGES,
-            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, FileColumn, SfType, TargetColumnSpec,
-            TargetInput, TargetStatus, TargetType, TemporalKind, ValueRange,
+            CLICKHOUSE_TIMESTAMP_ZONE, ChType, ExportTarget, FileColumn, IceType, SfType,
+            TargetColumnSpec, TargetInput, TargetStatus, TargetType, TemporalKind, ValueRange,
         };
     }
 }

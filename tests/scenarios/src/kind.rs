@@ -84,6 +84,7 @@ pub const fn load_test(target: ExportTarget) -> &'static str {
         ExportTarget::BigQuery => "bigquery_validates_postgres_type_matrix_parquet",
         ExportTarget::Snowflake => "snowflake_validates_postgres_type_matrix_parquet",
         ExportTarget::ClickHouse => "clickhouse_validates_postgres_type_matrix_parquet",
+        ExportTarget::Iceberg => "iceberg_validates_postgres_type_matrix_parquet",
     }
 }
 

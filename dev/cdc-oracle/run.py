@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 from dev.pytools import registry  # noqa: E402
+from dev.pytools.engine_keys import source_keys  # noqa: E402
 from dev.pytools.shell import loopback_publish  # noqa: E402
 # The sink must join the SAME network as the source, or Debezium cannot resolve it.
 NET = "rivet_default"
@@ -125,8 +126,8 @@ ORACLE_URL = os.environ.get("ORACLE_CDC_URL", ORACLE["url"].replace("//rivet:", 
 ORACLE_CONTAINER = os.environ.get("CDC_ORACLE_ORACLE_CONTAINER", ORACLE["container"])
 ORACLE_HOST_IN_NET = os.environ.get("CDC_ORACLE_ORACLE_HOST", "oracle")
 ORACLE_REDO_SCENARIOS = ("trailing-null", "long-row", "log-switch", "rollback")
-#: The engines whose reference must deliver a probe row before a scenario starts.
-PROBED = ("mysql", "mongo", "oracle")
+#: The engines whose server keeps the start position (a slot, a capture instance); every other reference must deliver a probe row before a scenario starts.
+SERVER_KEEPS_START = ("postgres", "mssql")
 
 
 def oracle(sql: str, login: str = "rivet/rivet@localhost/FREEPDB1") -> str:
@@ -347,10 +348,24 @@ def _fresh_work(path: str) -> str:
     return path
 
 
+def sql_client(engine: str):
+    """The function that runs SQL on `engine`; an engine without one is refused."""
+    match engine:
+        case "postgres":
+            return psql
+        case "mysql":
+            return mysql
+        case "mssql":
+            return mssql
+        case "oracle":
+            return oracle
+    raise ValueError(f"no SQL client for `{engine}`")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default="postgres",
-                    choices=["postgres", "mysql", "mssql", "mongo", "oracle"])
+                    choices=source_keys())
     ap.add_argument("--table", default="oracle_t")
     ap.add_argument("--scenario", default="crud",
                     choices=["crud", "mid-stream-table", "key-update", "wide-txn", *ORACLE_REDO_SCENARIOS],
@@ -624,7 +639,7 @@ quarkus.log.level=WARN
         # tail). A probe row through a SEPARATE included table (excluded from
         # the comparison by compare.py's `%_probe` filter) proves the pipe
         # delivers DATA before the scenario is allowed to start.
-        if a.engine in PROBED:
+        if a.engine not in SERVER_KEEPS_START:
             # A per-run key, so a leaked probe table from an interrupted run
             # cannot make the next INSERT a duplicate-key failure (which
             # mysql() turns into SystemExit -> a SKIPPED gate cell).
@@ -698,8 +713,7 @@ quarkus.log.level=WARN
         elif a.scenario in ORACLE_REDO_SCENARIOS:
             run_redo_scenario(a.scenario, t)
         else:
-            exec_sql = {"postgres": psql, "mysql": mysql, "mssql": mssql, "oracle": oracle}[a.engine]
-            run_scenario(a.scenario, exec_sql, t)
+            run_scenario(a.scenario, sql_client(a.engine), t)
         # Wait for the SOURCE to have made the changes readable, then let the
         # reference flush. A fixed sleep produced an intermittent false
         # disagreement on SQL Server: its capture job is asynchronous, and 75
@@ -750,7 +764,7 @@ quarkus.log.level=WARN
                                # its events are harness plumbing on the
                                # reference side and must not read as a finding.
                                *(["--exclude-table", f"{t}_probe".upper() if a.engine == "oracle" else f"{t}_probe"]
-                                 if a.engine in PROBED else []),
+                                 if a.engine not in SERVER_KEEPS_START else []),
                                # MongoDB's key is `_id` on both sides — rivet writes
                                # it under that name and Debezium's after-document
                                # carries it likewise.
@@ -789,7 +803,7 @@ quarkus.log.level=WARN
         # Positive control: with the probe NOT excluded the reference holds one row
         # rivet never saw, so the same comparison must DISAGREE — an oracle that
         # cannot is blind, and its AGREE above means nothing.
-        if rc == 0 and a.engine in PROBED:
+        if rc == 0 and a.engine not in SERVER_KEEPS_START:
             ex = argv.index("--exclude-table")
             ctl = subprocess.run(argv[:ex] + argv[ex + 2:], capture_output=True, text=True)
             if ctl.returncode == 0:

@@ -12,7 +12,7 @@ fn root() -> PathBuf {
 }
 
 fn engines() -> Vec<String> {
-    ENGINES.iter().map(|e| e.to_string()).collect()
+    engine_keys().iter().map(|e| e.to_string()).collect()
 }
 
 #[test]
@@ -162,8 +162,11 @@ fn the_engine_axis_is_the_source_type_enum() {
                 other => other.to_lowercase(),
             })
             .collect();
-    let declared: BTreeSet<String> = ENGINES.iter().map(|e| e.to_string()).collect();
-    assert_eq!(scanned, declared, "ENGINES must be the SourceType variants");
+    let declared: BTreeSet<String> = engines().into_iter().collect();
+    assert_eq!(
+        scanned, declared,
+        "engine_keys must be the SourceType variants"
+    );
     let sql: BTreeSet<String> = enum_variants(&root(), "tests/common/sql_engine.rs", "SqlEngine")
         .iter()
         .map(|v| v.to_lowercase())
@@ -583,7 +586,9 @@ fn a_known_red_entry_is_dated_matches_a_cell_and_names_a_finding() {
             k.keys
         );
         assert!(
-            ENGINES.iter().any(|e| k.keys.starts_with(&format!("{e}/"))),
+            engines()
+                .iter()
+                .any(|e| k.keys.starts_with(&format!("{e}/"))),
             "{} names no engine",
             k.keys
         );

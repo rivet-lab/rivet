@@ -665,10 +665,8 @@ pub struct CdcOpts {
     pub publication: Option<String>,
     /// SQL Server capture instance (required for `sqlserver://`).
     pub capture_instance: Option<String>,
-    /// Whether a MongoDB document is written as canonical Extended JSON.
-    pub canonical_json: bool,
-    /// Whether a MongoDB document is read back from its text and compared.
-    pub verify_json: bool,
+    /// The `source.mongo:` block as the config holds it.
+    pub mongo: Option<crate::config::MongoConfig>,
     /// The `table:` values the CONFIG asked for.
     pub configured_tables: Vec<String>,
     /// The MongoDB collections a keyed `load:` merges by `_id`.
@@ -690,8 +688,7 @@ impl CdcOpts {
             slot: crate::config::DEFAULT_PG_SLOT.to_string(),
             publication: None,
             capture_instance: None,
-            canonical_json: false,
-            verify_json: false,
+            mongo: None,
             configured_tables: tables,
             keyed_tables: Vec::new(),
             resolved_grants: None,

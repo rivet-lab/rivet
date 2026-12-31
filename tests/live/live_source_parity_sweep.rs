@@ -11,6 +11,7 @@
 //! package; batch: postgres/mysql/mssql; CDC: the `cdc` profile with `rivet` seeded on mssql-cdc).
 
 use crate::common::need::*;
+use rivet::config::SourceType;
 use std::process::Command;
 
 /// Run one sweep as `uv run python -m <module> source-parity`, on the uv-pinned duckdb.
@@ -64,16 +65,24 @@ fn run_sweep(module: &str) {
     );
 }
 
+/// The engines both sweeps read: SQL, without Oracle.
+fn swept() -> Vec<SourceType> {
+    let left_out = [SourceType::Oracle, SourceType::Mongo];
+    let kinds = SourceType::ALL.into_iter();
+    kinds.filter(|e| !left_out.contains(e)).collect()
+}
+
 #[test]
 #[ignore = "live: full docker stack (batch engines) + uv"]
 fn source_parity_batch_matches_source_independently() {
-    needs::<(Postgres, Mysql, Mssql)>();
+    let sources: Vec<_> = swept().into_iter().map(source_entry).collect();
+    needs_beside::<()>(&sources);
     run_sweep("dev.pytools.sweep");
 }
 
 #[test]
 #[ignore = "live: cdc docker profile + uv"]
 fn source_parity_cdc_matches_source_independently() {
-    needs::<(PostgresCdc, MysqlCdc, InTurn<MssqlCdc>)>();
+    needs_streams::<()>(&swept());
     run_sweep("dev.pytools.cdc_soak");
 }
