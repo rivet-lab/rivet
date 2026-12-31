@@ -227,8 +227,9 @@ pub(super) fn through_rivet_http(
 
 #[cfg(test)]
 mod tests {
-    use crate::destination::transport::{answered, longest_answer, silence_of};
+    use crate::destination::transport::{answered, longest_answer, silence_of, store_at};
     use crate::silence::Server;
+    use std::sync::Arc;
     use std::time::Duration;
 
     const LONG: Duration = Duration::from_secs(20);
@@ -274,6 +275,19 @@ mod tests {
     fn the_longest_wait_grows_with_the_body() {
         assert_eq!(longest_answer(0), Duration::from_secs(600));
         assert_eq!(longest_answer(16_000_000), Duration::from_secs(1600));
+    }
+
+    /// Every request to one address asks one store, and a store on another port is another.
+    #[test]
+    fn the_requests_to_an_address_share_its_store() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let client = crate::http::shared_client().expect("a client");
+        let store = |uri: &str| store_at(&client, &uri.parse().expect(uri)).expect("a store");
+        let first = store("https://one-store.invalid/bucket/a?uploads");
+        assert!(Arc::ptr_eq(&first, &store("https://one-store.invalid/b")));
+        let other = store("https://one-store.invalid:9000/b");
+        assert!(!Arc::ptr_eq(&first, &other));
     }
 
     /// Any HTTP answer is a sign of life, a refusal too; a closed port is silence.

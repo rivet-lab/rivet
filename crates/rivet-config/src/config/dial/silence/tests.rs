@@ -82,6 +82,51 @@ fn only_a_server_that_leaves_two_questions_unanswered_is_given_up() {
     }
 }
 
+/// The two questions are one patience apart, and nothing is waited for after the last.
+#[test]
+fn a_server_gets_one_patience_between_two_questions() {
+    let patience = Patience {
+        first: Duration::from_secs(1),
+        longest: Duration::from_secs(1),
+    };
+    let (tell, asked) = std::sync::mpsc::channel();
+    let ask = move || {
+        tell.send(Instant::now()).ok();
+        Some("gone".to_string())
+    };
+    let server = Server::with("h:1".to_string(), Box::new(ask), patience);
+    let begun = Instant::now();
+    assert!(!server.answers(begun));
+    let whole = begun.elapsed();
+    let at: Vec<Instant> = asked.try_iter().collect();
+    assert_eq!(at.len(), 2);
+    assert!(at[1] - at[0] >= patience.first);
+    assert!(whole < patience.first * 2, "{whole:?}");
+}
+
+/// An answer holds for one patience, for silences that begin after it too.
+#[test]
+fn an_answer_holds_for_one_patience() {
+    let count = Arc::new(AtomicU32::new(0));
+    let asked = Arc::clone(&count);
+    let ask = move || {
+        asked.fetch_add(1, Ordering::SeqCst);
+        None
+    };
+    let patience = Patience {
+        first: Duration::from_secs(1),
+        longest: Duration::from_secs(1),
+    };
+    let server = Server::with("h:1".to_string(), Box::new(ask), patience);
+    for questions in [1, 2] {
+        assert!(server.answers(Instant::now()));
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(server.answers(Instant::now()));
+        assert_eq!(count.load(Ordering::SeqCst), questions);
+        std::thread::sleep(patience.first);
+    }
+}
+
 /// A server that answers is asked less and less often, up to a limit.
 #[test]
 fn the_wait_between_questions_doubles_to_its_limit() {
@@ -219,6 +264,8 @@ mod stream {
             }
             io.flush().await.expect("flushed");
             io.shutdown().await.expect("shut down");
+            let end = io.read_u8().await.expect_err("the peer saw the end");
+            assert_eq!(end.kind(), std::io::ErrorKind::UnexpectedEof);
         });
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
@@ -268,6 +315,51 @@ mod socket {
         assert_eq!(read(tcp).expect("the answer"), 1);
         let asked = asked.load(Ordering::SeqCst);
         assert!((1..=3).contains(&asked), "asked {asked} times");
+    }
+
+    /// Two connections are watched side by side, and one to another port is not touched.
+    #[test]
+    fn each_connection_to_the_port_is_watched_and_no_other() {
+        let (server, _) = server(is_gone);
+        let (one, two, bystander) = (connected(mute), connected(mute), connected(mute));
+        for tcp in [&one, &two] {
+            watch_connections_to(tcp.peer_addr().expect("a peer").port(), &server);
+        }
+        for tcp in [one, two] {
+            assert_eq!(read(tcp).expect("ended"), 0);
+        }
+        bystander.set_nonblocking(true).expect("nonblocking");
+        let met = (&bystander).read(&mut [0; 8]).expect_err("still open");
+        assert_eq!(met.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// Data that came in ends a silence, so pauses shorter than the patience never add up to a question.
+    #[test]
+    fn pauses_between_data_do_not_add_up() {
+        const PAUSE: Duration = Duration::from_millis(250);
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&asked);
+        let ask = move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            None
+        };
+        let patience = Patience {
+            first: Duration::from_secs(1),
+            longest: Duration::from_secs(1),
+        };
+        let mut tcp = connected(|mut peer| {
+            while peer.write_all(b"x").is_ok() {
+                std::thread::sleep(PAUSE * 2);
+            }
+        });
+        let server = Server::with("h:1".to_string(), Box::new(ask), patience);
+        watch(tcp.as_raw_fd(), Arc::new(server));
+        for _ in 0..6 {
+            tcp.peek(&mut [0; 1]).expect("data");
+            std::thread::sleep(PAUSE);
+            assert_eq!(tcp.read(&mut [0; 1]).expect("read"), 1);
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     /// Data that waits for a busy driver is not silence, and the watch takes none of it.
