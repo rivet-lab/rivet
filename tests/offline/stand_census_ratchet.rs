@@ -58,7 +58,8 @@ const PORT_LITERAL_PIN: usize = 640; // ratchet-pin: stand-port-literals (review
 // 228 -> 226 (2026-12-18): the hand CDC sabotage cells that named their container in the ignore reason are generated from docs/sabotage-matrix.yaml.
 // 226 -> 215 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 215.
 // 210 -> 209 (2026-12-25): as above.
-const CONTAINER_LITERAL_PIN: usize = 207; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 207 -> 199 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
+const CONTAINER_LITERAL_PIN: usize = 199; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
@@ -82,7 +83,8 @@ const DSN_LITERAL_PIN: usize = 417; // ratchet-pin: stand-dsn-literals (review 2
 // 969 -> 968 (2026-12-25): the MySQL NULL-literal cell is an ordinary live cell now that `check` refuses like the run.
 // 968 -> 967 (2026-12-25): the `rivet cdc` flag cells are generated over one body per command.
 // 966 -> 890 (2026-12-31): 19 rows of the scenario registry call one body through generated cells, whose ignore reason names no service.
-const IGNORE_REASON_PIN: usize = 890; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 890 -> 874 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
+const IGNORE_REASON_PIN: usize = 874; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 // 297 -> 3 (2026-12-23): the groups are generated from the declarations; two time budgets and one cell that runs alone are left.

@@ -173,9 +173,8 @@ fn unreadable_table(label: &str) -> OracleTable {
     t
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_cdc_run_under_column_grants_delivers_no_hidden_value_oracle() {
+/// No value the login may not read is in a delivered change, a baseline file or the log of a run.
+pub(crate) fn a_stream_hides_what_the_login_may_not_read() {
     let _oracle = needs::<InTurn<Oracle>>();
     let t = invisible_table("ogr_cdc", HIDDEN_PASS);
     let audit = ReadAudit::of(t.name());
