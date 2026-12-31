@@ -19,6 +19,7 @@ mod dead_parts;
 mod finalize;
 pub(crate) use sink::batch_partition_buckets;
 mod fan_in;
+mod flow_item;
 pub(crate) mod frame;
 mod governor;
 mod incarnation;

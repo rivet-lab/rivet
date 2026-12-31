@@ -1,5 +1,6 @@
 //! **`rivet plan`** — build and display a `PlanArtifact` without executing.
 
+use crate::pipeline::flow_item::FlowItem;
 use anyhow::OrCode as _;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -154,7 +155,8 @@ fn annotate(
     if !unmatched.is_empty() {
         log::warn!(
             "plan: {} export(s) had recommendations but NO matching `- name:` line in {} — \
-             nothing was written for them: {:?}",
+             nothing was written for them: {:?}. Start each of them with `- name: <export>` on \
+             its own line, or write it whole on one line as `- {{ name: <export>, ... }}`",
             unmatched.len(),
             config_path,
             unmatched
@@ -973,9 +975,21 @@ fn apply_field_annotations(
     let mut out = String::with_capacity(yaml.len() + 64);
     let mut written: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut current: Option<(String, usize, usize)> = None;
+    let mut exports = ExportsList::default();
 
     for line in yaml.split_inclusive('\n') {
         let content = line.strip_suffix('\n').unwrap_or(line);
+        exports.see(content);
+
+        if let Some(item) = FlowItem::of(content).filter(|_| exports.holds(content))
+            && let Some((name, items)) = item.name().and_then(|n| fields.get_key_value(n))
+        {
+            out.push_str(&item.with(items));
+            out.push_str(line.get(content.len()..).unwrap_or_default());
+            written.insert(name.clone());
+            current = None;
+            continue;
+        }
 
         if let Some((dash_indent, name)) = parse_export_name(content) {
             out.push_str(line);
@@ -1009,6 +1023,33 @@ fn apply_field_annotations(
         out.push_str(line);
     }
     (out, written)
+}
+
+/// Where a walk over the config's lines stands in its top-level `exports:` list.
+#[derive(Default)]
+struct ExportsList {
+    inside: bool,
+    dash_indent: Option<usize>,
+}
+
+impl ExportsList {
+    /// Take the next line in.
+    fn see(&mut self, line: &str) {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let item = trimmed.starts_with("- ");
+        if indent == 0 && !item && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            self.inside = trimmed.starts_with("exports:");
+            self.dash_indent = None;
+        } else if item && self.inside {
+            self.dash_indent.get_or_insert(indent);
+        }
+    }
+
+    /// Whether `line` starts an item of the list itself, not of a list inside one.
+    fn holds(&self, line: &str) -> bool {
+        self.inside && self.dash_indent == Some(line.len() - line.trim_start().len())
+    }
 }
 
 /// Parse a `<indent>- name: <name>` export list item → `(indent_of_dash, name)`.
@@ -1674,6 +1715,33 @@ mod tests {
         assert!(out.contains("- name: events\n    wave: 1\n"), "{out}");
         assert!(out.contains("cursor_column: updated_at"));
         assert!(out.contains("destination:\n  type: local"));
+    }
+
+    /// An export on one line takes the fields inside its braces; a list inside an export or another section is left alone.
+    #[test]
+    fn wave_annotations_go_into_an_export_on_one_line() {
+        let yaml = "other:\n  - { name: orders }\nexports:\n\n# at the margin\n  # all\n  - { name: orders, mode: full }\n  \
+                    - name: events\n    wave: 9\n    list:\n      - { name: orders }\n  \
+                    - {name: last, wave: 9}\nmore:\n  - { name: orders }";
+        let fields = wave_fields(&[("orders", 2), ("events", 1), ("last", 3)]);
+        let (out, written) = apply_field_annotations(yaml, &fields);
+        assert_eq!(written.len(), 3);
+        assert_eq!(
+            out,
+            "other:\n  - { name: orders }\nexports:\n\n# at the margin\n  # all\n  - { name: orders, wave: 2, mode: full }\n  \
+             - name: events\n    wave: 1\n    list:\n      - { name: orders }\n  \
+             - { name: last, wave: 3 }\nmore:\n  - { name: orders }"
+        );
+        let margin = "exports:\n- { name: orders }\n- { name: last }\n";
+        assert_eq!(
+            apply_field_annotations(margin, &fields).0,
+            "exports:\n- { name: orders, wave: 2 }\n- { name: last, wave: 3 }\n"
+        );
+        assert_eq!(
+            apply_field_annotations(&out, &fields).0,
+            out,
+            "once is enough"
+        );
     }
 
     /// An export whose name isn't in the map is left byte-identical.
