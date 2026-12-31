@@ -1726,7 +1726,9 @@ fn committed_pages_gone(export: &str, names: &[&str]) -> anyhow::Error {
         crate::error::codes::DEST_COMMITTED_PART_GONE,
         format!(
             "keyset resume: {} committed page part(s) are GONE from the destination \
-             ({}) — a gc/cleanup pass deleted them between attempts. Refusing to \
+             ({}): a cleanup of the bucket deleted them, or a `rivet load` with \
+             `cleanup_source: true` that this state does not record because it was put back \
+             from an older copy. Refusing to \
              finalize a Success manifest naming deleted files (their rows would be \
              silently absent). Reset this export's keyset state (`rivet state \
              reset -c <config> --export {export}`) so the whole range is re-read, \

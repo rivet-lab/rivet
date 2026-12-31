@@ -659,7 +659,9 @@ fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -
             "refusing to {verb} `{fqtn}`: it exists, and this state DB's load ledger has no \
              record of a successful rivet load into it — it may hold someone else's data, or \
              what a first rivet load that never completed left behind (such a load consumed no \
-             run, so the next load delivers its rows again). {way_on}"
+             run, so the next load delivers its rows again), or what rivet loaded before this \
+             state was put back from an older copy (then `rivet state reset -c <config> --export \
+             <name>` and `rivet run` deliver the whole table again for the next load). {way_on}"
         ),
         Ownership::Elsewhere { known, here } => crate::rivet_bail!(
             crate::error::codes::LOAD_TARGET_NOT_RIVETS,
