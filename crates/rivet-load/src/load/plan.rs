@@ -296,6 +296,7 @@ impl LoadPlan {
         if let Some(why) = &self.refusal {
             crate::rivet_bail!(crate::error::codes::LOAD_LOOKALIKE_COLUMN, "{why}");
         }
+        crate::load::admit_table_name(&self.table)?;
         if seeded!(
             "reserved-column-checked-on-the-unpinned-plan-only",
             false,
