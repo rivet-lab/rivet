@@ -703,6 +703,23 @@ mod tests {
         Records::of(&export_to("/tmp/x"), table)
     }
 
+    /// The columns a baseline leg ended with are kept for its own stream, over what another config's leg of the name records later.
+    #[test]
+    fn a_baseline_leg_leaves_its_columns_to_its_own_stream() {
+        let state = StateStore::open_in_memory().unwrap();
+        let mut held = PendingBaselines::of("pg/a", "/tmp/x");
+        keep_baseline_columns(&state, &at("t"), &held).unwrap();
+        assert!(known(&state, &[]).columns.is_none());
+        held.set(&at("t").leg_name, vec![col("id")]);
+        keep_baseline_columns(&state, &at("t"), &held).unwrap();
+        let other = [col("id"), col("x")];
+        state
+            .schemas()
+            .store_schema(&at("t").leg_name, &other)
+            .unwrap();
+        assert_eq!(known(&state, &[]).columns, Some(vec![col("id")]));
+    }
+
     /// The stream's own columns answer first, the baseline leg's before a first run, and with neither no column is new.
     #[test]
     fn a_column_is_new_against_the_stream_then_its_baseline_and_never_against_nothing() {

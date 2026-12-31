@@ -470,6 +470,19 @@ mod tests {
         RunSummary::stub_for_testing("run-1", "orders")
     }
 
+    /// A plan's columns are stored under its source and destination, and another destination has a key of its own.
+    #[test]
+    fn a_plans_baselines_are_of_its_source_and_destination() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.destination_written = Some("s3://b/{date}/".into());
+        let source = plan.source.state_key();
+        let key = |plan: &ResolvedRunPlan| baselines_of(plan).stored_key("e");
+        assert_eq!(key(&plan), format!("e#at {source} s3://b/{{date}}/"));
+        plan.destination_written = None;
+        let uri = plan.destination.uri();
+        assert_eq!(key(&plan), format!("e#at {source} {uri}"));
+    }
+
     fn mapping(name: &str, native: &str, t: crate::types::RivetType) -> crate::types::TypeMapping {
         crate::types::TypeMapping::from_source(
             &crate::types::SourceColumn::simple(name, native, true),
