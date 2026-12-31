@@ -131,7 +131,13 @@ pub fn derived_leg(native: &str, d: &str, target: ExportTarget) -> (TargetOutcom
                 format!("Nullable({t})")
             }
         }
-        (_, ExportTarget::BigQuery | ExportTarget::Snowflake | ExportTarget::DuckDb) => {
+        (
+            _,
+            ExportTarget::BigQuery
+            | ExportTarget::Snowflake
+            | ExportTarget::DuckDb
+            | ExportTarget::Iceberg,
+        ) => {
             delivered.spec.target_type.to_string()
         }
     };

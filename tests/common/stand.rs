@@ -146,6 +146,7 @@ labelled_enum! {
         Bigquery => "bigquery",
         Snowflake => "snowflake",
         Clickhouse => "clickhouse",
+        Iceberg => "iceberg",
     }
 }
 
@@ -156,6 +157,7 @@ impl WarehouseKind {
             LoadTarget::Bigquery { .. } => WarehouseKind::Bigquery,
             LoadTarget::Snowflake { .. } => WarehouseKind::Snowflake,
             LoadTarget::Clickhouse { .. } => WarehouseKind::Clickhouse,
+            LoadTarget::Iceberg => WarehouseKind::Iceberg,
         }
     }
 }
@@ -217,6 +219,7 @@ pub fn destination_coverage(destination: DestinationType) -> Coverage {
 pub fn warehouse_coverage(warehouse: WarehouseKind) -> Coverage {
     match warehouse {
         WarehouseKind::Clickhouse => Coverage::Stand,
+        WarehouseKind::Iceberg => Coverage::Absent("files at the destination, no service"),
         WarehouseKind::Bigquery => {
             Coverage::Absent("cloud only; graded offline through bq_rest::stand")
         }

@@ -207,6 +207,7 @@ fn target_key(t: ExportTarget) -> &'static str {
         ExportTarget::BigQuery => "bigquery",
         ExportTarget::Snowflake => "snowflake",
         ExportTarget::ClickHouse => "clickhouse",
+        ExportTarget::Iceberg => "iceberg",
     }
 }
 

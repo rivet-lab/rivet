@@ -366,6 +366,19 @@ def pairs(spec: dict) -> dict:
         return {"pairs": [[int(a), int(b)] for a, b in con.execute(sql).fetchall()]}
 
 
+def table_pairs(spec: dict) -> dict:
+    """`(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, its deletion vectors applied."""
+    import duckdb
+
+    sql = (
+        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({_qi(spec['value'])} AS BIGINT) "
+        "FROM iceberg_scan(?) ORDER BY 1, 2"
+    )
+    with duckdb.connect() as con:
+        con.execute("INSTALL iceberg; LOAD iceberg")
+        return {"pairs": [[int(a), int(b)] for a, b in con.execute(sql, [spec["dir"]]).fetchall()]}
+
+
 def in_run_order(root: str, manifests: list[str]) -> list[str]:
     """The named manifests ordered by when their run finished."""
     return sorted(manifests, key=lambda n: (str(_load(root, n).get("finished_at") or ""), n))
@@ -2169,7 +2182,7 @@ def grade_load(spec: dict) -> dict:
             src = f"(SELECT * EXCLUDE (document) FROM {src})"
             partial.append("Mongo: `document` is graded in ClickHouse only, elsewhere only `_id`")
         f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key)
-        if target == "bigquery" and any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in f["pairs"]):
+        if target == "bigquery" and any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in f["pairs"], ["table_pairs"]):
             # DuckDB's BigQuery reader types TIMESTAMP and DATETIME alike; BigQuery's own catalog tells them apart.
             proj, ds_, tbl = fq.split(".")
             sql = f"SELECT column_name, data_type FROM `{proj}.{ds_}`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = '{tbl}'"
@@ -3411,7 +3424,7 @@ if __name__ == "__main__":
         from .stand_health import UNAVAILABLE_EXIT
 
         spec = json.load(sys.stdin)
-        run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs}[sys.argv[1]]
+        run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs, "table_pairs": table_pairs}[sys.argv[1]]
         try:
             sys.stdout.write(json.dumps(verdict_of(run, spec), default=str))
         except duck.OracleUnavailable as e:

@@ -1,10 +1,9 @@
 //! The two Avro files of a snapshot: the manifest, which lists data files, and the manifest list.
 
-use anyhow::{OrCode as _, Result};
-use apache_avro::{Codec, DeflateSettings, Reader, Schema, Writer};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
-use crate::error::codes;
+mod container;
 
 /// A manifest's Avro schema for an unpartitioned table, with the field ids the Iceberg specification gives.
 const MANIFEST: &str = r#"{"type":"record","name":"manifest_entry","fields":[
@@ -68,7 +67,6 @@ impl Content {
 
 /// One file of a snapshot, a data file or a deletion vector; the sequence numbers of an added one are inherited from the manifest list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename = "manifest_entry")]
 pub(crate) struct Entry {
     pub(crate) status: i32,
     pub(crate) snapshot_id: Option<i64>,
@@ -79,7 +77,6 @@ pub(crate) struct Entry {
 
 /// The file of an [`Entry`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename = "r2")]
 pub(crate) struct EntryFile {
     pub(crate) content: i32,
     pub(crate) file_path: String,
@@ -101,12 +98,10 @@ pub(crate) struct EntryFile {
 
 /// The partition value of an unpartitioned table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename = "r102")]
 pub(crate) struct NoPartition {}
 
 /// One manifest of a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename = "manifest_file")]
 pub(crate) struct ManifestFile {
     pub(crate) manifest_path: String,
     pub(crate) manifest_length: i64,
@@ -126,30 +121,6 @@ pub(crate) struct ManifestFile {
     pub(crate) first_row_id: Option<i64>,
 }
 
-/// `records` as an Avro file of `schema` with `notes` in its header.
-fn file_of<T: Serialize>(schema: &str, notes: &[(&str, &str)], records: &[T]) -> Result<Vec<u8>> {
-    let write = || {
-        let schema = Schema::parse_str(schema)?;
-        let codec = Codec::Deflate(DeflateSettings::default());
-        let mut writer = Writer::with_codec(&schema, Vec::new(), codec)?;
-        for (key, value) in notes {
-            writer.add_user_metadata((*key).to_string(), value)?;
-        }
-        for record in records {
-            writer.append_ser(record)?;
-        }
-        writer.into_inner()
-    };
-    write().or_code(&codes::RUN_PART_NOT_WRITTEN)
-}
-
-/// The records of the Avro file `bytes`.
-fn records_of<T: DeserializeOwned>(bytes: &[u8]) -> Result<Vec<T>> {
-    Reader::new(bytes)
-        .and_then(|r| r.into_deser_iter::<T>().collect())
-        .or_code(&codes::LOAD_MANIFEST_INCONSISTENT)
-}
-
 /// The manifest file of `entries`, under the table schema `schema`.
 pub(crate) fn manifest(
     content: Content,
@@ -166,7 +137,7 @@ pub(crate) fn manifest(
         ("format-version", "3"),
         ("content", content.name()),
     ];
-    file_of(MANIFEST, &notes, entries)
+    container::write(MANIFEST, &notes, entries)
 }
 
 /// The manifest list of the snapshot `snapshot_id`.
@@ -184,15 +155,15 @@ pub(crate) fn manifest_list(
         ("sequence-number", &sequence),
         ("format-version", "3"),
     ];
-    file_of(MANIFEST_LIST, &notes, manifests)
+    container::write(MANIFEST_LIST, &notes, manifests)
 }
 
 /// The manifests a snapshot's list names.
 pub(crate) fn read_manifest_list(bytes: &[u8]) -> Result<Vec<ManifestFile>> {
-    records_of(bytes)
+    container::read(bytes)
 }
 
 /// The entries of a manifest.
 pub(crate) fn read_manifest(bytes: &[u8]) -> Result<Vec<Entry>> {
-    records_of(bytes)
+    container::read(bytes)
 }

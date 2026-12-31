@@ -20,6 +20,20 @@ pub const SUCCESS_FILENAME: &str = "_SUCCESS";
 /// Prefix untracked or corrupt parts move under on resume: `<prefix>/_quarantine/<run_id>/<original-name>`.
 pub const QUARANTINE_PREFIX: &str = "_quarantine";
 
+/// The directory of an Iceberg table's own files, beside the parts the table is made of.
+const TABLE_METADATA_DIR: &str = "metadata";
+
+/// Whether `key` is a file of the Iceberg table `rivet load` keeps in `manifest_dir`.
+pub fn is_table_metadata(key: &str, manifest_dir: &str) -> bool {
+    let dir = format!("{}/", join_key(manifest_dir, TABLE_METADATA_DIR));
+    key.strip_prefix(&dir).is_some_and(|name| {
+        name == "version-hint.text"
+            || [".metadata.json", ".avro", ".puffin"]
+                .iter()
+                .any(|end| name.ends_with(end))
+    })
+}
+
 /// `manifest-<sanitized run_id>.json`, the immutable per-run copy written beside the canonical [`MANIFEST_FILENAME`].
 pub fn run_unique_manifest_name(run_id: &str) -> String {
     format!("manifest-{}.json", file_token(run_id))

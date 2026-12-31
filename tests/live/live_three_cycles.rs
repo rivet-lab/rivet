@@ -211,7 +211,7 @@ fn three_base_cycles(e: SqlEngine, batch: Batch, kind: WarehouseKind, parallel: 
 fn compacts(kind: WarehouseKind) -> bool {
     match kind {
         WarehouseKind::BigQuery | WarehouseKind::Snowflake => true,
-        WarehouseKind::DuckDb | WarehouseKind::ClickHouse => false,
+        WarehouseKind::DuckDb | WarehouseKind::ClickHouse | WarehouseKind::Iceberg => false,
     }
 }
 
@@ -469,10 +469,14 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
                 "the live values must be the source's: the update must have landed"
             );
         }
+        let held = match warehouse == WarehouseKind::Iceberg {
+            true => (FIRST + 4, FIRST + 4),
+            false => (FIRST + 7, FIRST + 5),
+        };
         assert_eq!(
             w.log_rows(&scn.rig, &table, key, false),
-            (FIRST + 7, FIRST + 5),
-            "the log holds the snapshot and the seven changes, nothing twice"
+            held,
+            "the log holds the snapshot and the seven changes, a merged table the source's rows, nothing twice"
         );
     } else {
         let stream = w.log_rows(&scn.rig, &table, key, false);
@@ -491,7 +495,7 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
         crate::live_load_missing_part::a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
             &w, &mut scn,
         );
-    } else if w.loads() {
+    } else if w.loads() && warehouse != WarehouseKind::Iceberg {
         a_second_baseline_waits_for_a_truncate(&w, &mut scn);
     }
 }
@@ -530,11 +534,11 @@ fn a_second_baseline_waits_for_a_truncate(w: &Warehouse, scn: &mut CdcScenario) 
     serves_the_source(scn, "the second baseline after a TRUNCATE");
 }
 
-/// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket is left as it is.
+/// Removes every object `rig` staged for `warehouse`, the baseline's `_SUCCESS` among them, where the stand owns the store; a live bucket, and the files a table is made of, are left as they are.
 fn empty_the_staging(rig: &Rig, warehouse: WarehouseKind) {
     if matches!(
         warehouse,
-        WarehouseKind::BigQuery | WarehouseKind::Snowflake
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake | WarehouseKind::Iceberg
     ) {
         return;
     }
@@ -568,7 +572,7 @@ fn baseline_objects(rig: &Rig, warehouse: WarehouseKind) -> Vec<String> {
             .flatten()
             .map(|e| e.expect("a staged file").path().display().to_string())
             .collect(),
-        WarehouseKind::BigQuery | WarehouseKind::Snowflake => Vec::new(),
+        WarehouseKind::BigQuery | WarehouseKind::Snowflake | WarehouseKind::Iceberg => Vec::new(),
     }
 }
 

@@ -25,7 +25,7 @@ use crate::table::{Held, Place};
 use crate::vector::Mask;
 
 /// Changed keys held in memory at once; a load of more reads the key columns again for each further share.
-const KEYS_AT_ONCE: u64 = 1 << 20;
+const KEYS_AT_ONCE: u64 = 1 << 18;
 
 /// A Parquet part of this load.
 #[derive(Debug, Clone)]

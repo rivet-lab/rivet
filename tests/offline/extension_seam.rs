@@ -23,12 +23,13 @@ fn seam_resolve_column(t: ExportTarget, input: TargetInput<'_>) -> TargetColumnS
 }
 
 // The four warehouse variants rivet-pro matches on.
-fn seam_variants() -> [ExportTarget; 4] {
+fn seam_variants() -> [ExportTarget; 5] {
     [
         ExportTarget::DuckDb,
         ExportTarget::BigQuery,
         ExportTarget::Snowflake,
         ExportTarget::ClickHouse,
+        ExportTarget::Iceberg,
     ]
 }
 

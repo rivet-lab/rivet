@@ -13,10 +13,10 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = { workspace = true }
-apache-avro = "0.23"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 chrono = { version = "0.4", features = ["serde"] }
 crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
