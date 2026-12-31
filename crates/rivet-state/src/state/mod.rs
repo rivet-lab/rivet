@@ -1314,6 +1314,24 @@ mod sqlite_state_url_tests {
         assert_eq!(state_file_rows(&dir.path().join("none.db")).unwrap(), 0);
     }
 
+    /// A state file another program holds is a failure to retry, never a file without rows.
+    #[test]
+    fn a_state_file_another_program_holds_is_not_read_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("held.db");
+        let holder = Connection::open(&db).unwrap();
+        holder
+            .execute_batch(
+                "CREATE TABLE export_state (n); CREATE TABLE run_status (n); \
+                 INSERT INTO export_state VALUES (1); BEGIN EXCLUSIVE;",
+            )
+            .unwrap();
+        let err = state_file_rows(&db).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_STATE_BACKEND_FAILED", 2);
+        holder.execute_batch("COMMIT;").unwrap();
+        assert_eq!(state_file_rows(&db).unwrap(), 1);
+    }
+
     /// Each condition that lets a `sqlite:` target open, alone.
     #[test]
     fn each_reason_to_open_a_sqlite_target_is_enough_on_its_own() {
