@@ -1290,6 +1290,10 @@ def pin_run(rivet: Path, cfg: Path, label: str) -> None:
 
 
 # ── baseline_mem.sh ────────────────────────────────────────────────────────────
+#: The one-backlog drains by the engine name the command line takes; each drain enters itself below its body.
+BASELINES: dict[str, Callable[..., None]] = {}
+
+
 def baseline_pg(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
     """PostgreSQL: hypothesis under test is that the slot peek is O(total backlog)."""
     db = pg_db()
@@ -1354,6 +1358,9 @@ exports:
         )
 
 
+BASELINES["pg"] = baseline_pg
+
+
 def baseline_mysql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
     """MySQL: hypothesis is that streaming the binlog gives O(largest txn) — flat RSS."""
     db = mysql_db()
@@ -1408,6 +1415,9 @@ exports:
             "retained_wal=n/a",
             flush=True,
         )
+
+
+BASELINES["mysql"] = baseline_mysql
 
 
 def baseline_mssql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
@@ -1515,10 +1525,7 @@ exports:
         )
 
 
-def baselines() -> dict[str, Callable[..., None]]:
-    """The one-backlog drains of this module (`baseline_<engine>`), by the engine name the command line takes."""
-    named = {n: globals().get(f"baseline_{n}") for n in map(registry.short, registry.cdc_services())}
-    return {n: fn for n, fn in named.items() if fn}
+BASELINES["mssql"] = baseline_mssql
 
 
 def baseline_mem(
@@ -1531,8 +1538,7 @@ def baseline_mem(
 ) -> int:
     """`dev/cdc_interval/baseline_mem.sh` — one big backlog, one drain, per engine."""
     only = target or "all"
-    known = baselines()
-    if only not in ("all", *known):
+    if only not in ("all", *BASELINES):
         # The bash printed exactly this and exited 1 (its `case` DID have a
         # default arm — soak_all.sh's did not).
         print(f"unknown target: {only}")
@@ -1549,7 +1555,7 @@ def baseline_mem(
         f"=== CDC memory baseline: N={n_rows}, batch={batch_rows}, "
         f"bin={rivet_path}, only={only} ==="
     )
-    for fn in known.values() if only == "all" else [known[only]]:
+    for fn in BASELINES.values() if only == "all" else [BASELINES[only]]:
         fn(n=n_rows, batch=batch_rows, work=work_dir, rivet=rivet_path, tt=tt, log=log)
     log.say("=== baseline complete ===")
     return 0
