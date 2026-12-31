@@ -46,7 +46,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 647 -> 646 (2026-12-26): the least-privilege Oracle account moved into the shared `OracleUser`.
 // 646 -> 645 (2026-12-26): the CDC sweep script is deleted; the cdc-axis cells run in the live suite.
 // 643 -> 642 (2026-12-26): the engine matrix reads S3 parts through DuckDB, no `mc` client.
-const PORT_LITERAL_PIN: usize = 642; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 642 -> 640 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
+const PORT_LITERAL_PIN: usize = 640; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -65,7 +66,8 @@ const CONTAINER_LITERAL_PIN: usize = 207; // ratchet-pin: stand-container-litera
 // 424 -> 423 (2026-12-26): the least-privilege Oracle account moved into the shared `OracleUser`.
 // 423 -> 422 (2026-12-26): the CDC sweep script is deleted, as above.
 // 420 -> 419 (2026-12-26): the `mc` client is gone, as above.
-const DSN_LITERAL_PIN: usize = 419; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 419 -> 417 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
+const DSN_LITERAL_PIN: usize = 417; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).

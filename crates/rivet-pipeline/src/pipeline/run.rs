@@ -434,7 +434,7 @@ fn run_in_children(
                 Some(config_path),
                 run_mode_label(exports.len(), true),
             );
-            aggregate::print(&agg);
+            eprint!("{}", aggregate::text(&agg));
             self_check_throughput(
                 &state,
                 &agg.per_export,
@@ -876,7 +876,7 @@ fn finish_run_tail(
         machine_document_requested(summary_output, json_output),
     );
     if plan.aggregate {
-        aggregate::print(&agg);
+        eprint!("{}", aggregate::text(&agg));
     }
     match state {
         Ok(state) => {
@@ -3502,3 +3502,62 @@ mod wave_grouping_tests {
 }
 
 pub(crate) use crate::error::representative_failure_idx;
+
+#[cfg(test)]
+mod run_end_tests {
+    use crate::pipeline::run::{Ended, RunModes, RunOptions, finish_run_tail, run_in_children};
+    use crate::pipeline::run_set::RunSet;
+
+    #[test]
+    fn children_are_not_started_over_a_state_that_does_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".rivet_state.db"),
+            "not a sqlite database ".repeat(60),
+        )
+        .unwrap();
+        let path = dir.path().join("rivet.yaml");
+        let config = crate::config::Config::from_yaml("source: { type: postgres, url: 'postgresql://h/d' }\nexports: [{ name: a, query: 'SELECT 1', format: csv, destination: { type: local, path: ./out } }]\n").unwrap();
+        let set = RunSet::select(&config, None).unwrap();
+        let (children_ok, exports) = set.child_processes(true).unwrap().unwrap();
+        let err = run_in_children(
+            children_ok,
+            path.to_str().unwrap(),
+            &config.source,
+            dir.path(),
+            &exports,
+            &RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            (None, false),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("before spawning children"));
+    }
+
+    #[test]
+    fn a_failure_of_the_run_comes_back_from_its_tail() {
+        let now = chrono::Utc::now();
+        let ended = Ended {
+            entries: Vec::new(),
+            started_at: now,
+            finished_at: now,
+            modes: RunModes::uniform("sequential"),
+        };
+        let unopened = crate::error::coded(crate::error::codes::INTERNAL_RUN_INVARIANT, "no state");
+        let err = finish_run_tail(
+            Err(&unopened),
+            "rivet.yaml",
+            ended,
+            None,
+            (
+                vec![crate::error::coded(
+                    crate::error::codes::INTERNAL_RUN_INVARIANT,
+                    "the export broke",
+                )],
+                "",
+            ),
+            (None, false),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("the export broke"));
+    }
+}

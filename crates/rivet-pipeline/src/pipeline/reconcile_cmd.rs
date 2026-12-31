@@ -301,8 +301,16 @@ fn write_report_pretty(
     report: &ReconcileReport,
 ) -> std::io::Result<()> {
     writeln!(w)?;
-    writeln!(w, "  Export    : {}", report.export_name)?;
-    writeln!(w, "  Run       : {}", report.run_id)?;
+    writeln!(
+        w,
+        "  Export    : {}",
+        crate::redact::one_line(&report.export_name)
+    )?;
+    writeln!(
+        w,
+        "  Run       : {}",
+        crate::redact::one_line(&report.run_id)
+    )?;
     writeln!(w, "  Strategy  : {}", report.strategy)?;
     writeln!(
         w,

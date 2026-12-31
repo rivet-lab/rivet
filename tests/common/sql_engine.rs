@@ -640,17 +640,24 @@ impl SqlEngine {
 
     /// A database of the caller's own on the stand server, dropped with the value; no compose service beside the engine's own is reached.
     pub fn scratch_database(self, tag: &str) -> SecondDatabase {
+        self.scratch_database_with(tag, "")
+    }
+
+    /// [`SqlEngine::scratch_database`] with `options` after the name in its `CREATE DATABASE`.
+    pub fn scratch_database_with(self, tag: &str, options: &str) -> SecondDatabase {
         self.drove();
         let name = unique_name(tag);
         match self {
             SqlEngine::Mysql => mysql_root_connect()
                 .query_drop(format!(
-                    "CREATE DATABASE {name}; GRANT ALL ON {name}.* TO 'rivet'@'%'"
+                    "CREATE DATABASE {name} {options}; GRANT ALL ON {name}.* TO 'rivet'@'%'"
                 ))
                 .expect("mysql create database as root"),
-            SqlEngine::Pg | SqlEngine::Mssql => self.exec(&format!("CREATE DATABASE {name}")),
+            SqlEngine::Pg | SqlEngine::Mssql => {
+                self.exec(&format!("CREATE DATABASE {name} {options}"))
+            }
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => self.exec(&format!("CREATE DATABASE {name}")),
+            SqlEngine::Oracle => self.exec(&format!("CREATE DATABASE {name} {options}")),
         }
         SecondDatabase {
             engine: self,
