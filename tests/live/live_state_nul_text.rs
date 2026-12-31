@@ -76,7 +76,7 @@ fn goes_on_after_a_nul(rig: Rig, state: String, more: impl FnOnce(), first: i64,
     }
 }
 
-/// An export whose last key holds a NUL goes on after it, with the state in SQLite and in PostgreSQL. Fix cell of #2120.
+/// An export whose last key holds a NUL goes on after it, with the state in SQLite and in PostgreSQL. Fix cell of #2122.
 fn a_key_with_a_nul_is_kept_in_the_state(kind: SourceType) {
     needs_source::<PostgresState>(kind);
     let states = || {
