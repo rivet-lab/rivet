@@ -839,17 +839,35 @@ pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()
     } else {
         None
     };
-    let n = state
-        .chunk_runs()
-        .reset_chunk_checkpoint(export_name, &source)?;
-    state
-        .progression()
-        .delete_progression(export_name, &source)?;
-    println!(
-        "Removed {} chunk run record(s) for export '{}'.",
-        n, export_name
-    );
+    remove_chunk_checkpoint(&state, export_name, &source)
+}
+
+/// Remove the chunk checkpoint of `export` on `source` and the boundary its chunks committed.
+fn remove_chunk_checkpoint(state: &StateStore, export: &str, source: &str) -> Result<()> {
+    let n = state.chunk_runs().reset_chunk_checkpoint(export, source)?;
+    state.progression().delete_progression(export, source)?;
+    println!("Removed {n} chunk run record(s) for export '{export}'.");
     Ok(())
+}
+
+/// Close the run `run_id` for `rivet state finish-run`, refused while a live process holds the lease of its export.
+pub fn finish_run(config_path: &str, run_id: &str) -> Result<crate::state::FinishOutcome> {
+    let state = StateStore::open(config_path)?;
+    let what = format!("close run '{run_id}'");
+    let running = state.runs().run_status_of(run_id)?.as_deref() == Some("running");
+    let _held = match state.runs().scope_of_run(run_id)? {
+        Some((export, source))
+            if running && seeded!("finish-run-closes-a-live-run", false, true) =>
+        {
+            Some(chunked::claim_export_progress(
+                &state, &export, &source, &what,
+            )?)
+        }
+        _ => None,
+    };
+    state
+        .runs()
+        .finish_run_checked(run_id, &chrono::Utc::now().to_rfc3339())
 }
 
 /// The source `state reset-chunks` removes checkpoints of, or the refusal when `config`'s source does not resolve.
@@ -927,8 +945,7 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
             };
             Some(held)
         };
-        let n = state.chunk_runs().reset_chunk_checkpoint(&name, &source)?;
-        println!("Removed {} chunk run record(s) for export '{}'.", n, name);
+        remove_chunk_checkpoint(&state, &name, &source)?;
     }
     Ok(())
 }
@@ -2776,10 +2793,22 @@ exports:
             .unwrap()
             .expect("the live run's lease");
 
+        run.runs()
+            .begin_run_under_lease("r_tx", "transactions", &source, "out", "2026-09-01")
+            .unwrap();
+        run.progression()
+            .record_committed_chunked("transactions", &source, 4, "r_tx")
+            .unwrap();
+        let committed = || {
+            let held = run.progression().get_progression("transactions", &source);
+            held.unwrap().committed.is_some()
+        };
+
         for cycle in 0..2 {
             for refused in [
                 reset_state(&config_path, "transactions"),
                 reset_chunk_checkpoint(&config_path, "transactions"),
+                finish_run(&config_path, "r_tx").map(|_| ()),
             ] {
                 let err = refused.expect_err("a reset against a live run");
                 assert_eq!(
@@ -2801,10 +2830,27 @@ exports:
                 2,
                 "cycle {cycle}: the live run keeps its cursor row"
             );
+            assert!(
+                committed(),
+                "cycle {cycle}: the live run keeps its boundary"
+            );
         }
 
         drop(held);
+        use crate::state::FinishOutcome;
+        assert_eq!(
+            finish_run(&config_path, "r_tx").unwrap(),
+            FinishOutcome::Stamped
+        );
+        let taken = crate::pipeline::chunked::try_run_lease(&run, "transactions", &source);
+        assert_eq!(
+            finish_run(&config_path, "r_tx").unwrap(),
+            FinishOutcome::AlreadyTerminal("interrupted".into()),
+            "a closed run is told as closed while another one holds the lease"
+        );
+        drop(taken);
         reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        assert!(!committed(), "the boundary goes with the checkpoint");
         assert!(
             run.chunk_runs()
                 .find_in_progress_chunk_run("transactions")

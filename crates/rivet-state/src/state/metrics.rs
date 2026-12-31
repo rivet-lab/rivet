@@ -268,7 +268,12 @@ impl Metrics<'_> {
         export_name: &str,
         run_id: &str,
     ) -> Result<Option<ExportMetric>> {
-        let (own, others) = match self.store.runs().source_of_run(run_id)? {
+        let (own, others) = match self
+            .store
+            .runs()
+            .scope_of_run(run_id)?
+            .map(|(_, source)| source)
+        {
             Some(source) => self.store.runs().drop_other_sources(
                 RunTable::Metrics,
                 RunScope::new(export_name, &source),

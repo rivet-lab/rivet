@@ -333,17 +333,13 @@ impl Runs<'_> {
         ))
     }
 
-    /// The source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
-    pub(super) fn source_of_run(&self, run_id: &str) -> Result<Option<String>> {
-        Ok(self
-            .store
-            .db
-            .query_opt(
-                "SELECT source FROM run_status WHERE run_id = ?1",
-                &[run_id.into()],
-                |r| r.opt_text(0),
-            )?
-            .flatten())
+    /// The export and the source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
+    pub fn scope_of_run(&self, run_id: &str) -> Result<Option<(String, String)>> {
+        self.store.db.query_opt(
+            "SELECT export_name, source FROM run_status WHERE run_id = ?1 AND source IS NOT NULL",
+            &[run_id.into()],
+            |r| (r.text(0), r.text(1)),
+        )
     }
 
     /// Whether a run of `scope` finished `success` at the destination `uri`.
@@ -579,11 +575,18 @@ impl Runs<'_> {
 
     /// The `rivet state finish-run` escape hatch.
     pub fn finish_run_checked(&self, run_id: &str, finished_at: &str) -> Result<FinishOutcome> {
-        let n = self.store.db.execute(
-            "UPDATE run_status SET status = 'interrupted', finished_at = ?2
-             WHERE run_id = ?1 AND status = 'running'",
-            &[run_id.into(), finished_at.into()],
-        )?;
+        let n = self.store.db.transaction(|| {
+            self.store.db.execute(
+                "UPDATE export_metrics SET status = 'interrupted'
+                 WHERE run_id = ?1 AND status = 'running'",
+                &[run_id.into()],
+            )?;
+            self.store.db.execute(
+                "UPDATE run_status SET status = 'interrupted', finished_at = ?2
+                 WHERE run_id = ?1 AND status = 'running'",
+                &[run_id.into(), finished_at.into()],
+            )
+        })?;
         if n > 0 {
             return Ok(FinishOutcome::Stamped);
         }
@@ -1292,6 +1295,24 @@ mod tests {
         assert_eq!(rows[0].run_id, "r1");
         assert_eq!(rows[0].status, "interrupted");
         assert!(s.runs().recent_run_status(10, true).unwrap().is_empty());
+    }
+
+    /// Closing a run closes its metric row and no other run's.
+    #[test]
+    fn a_closed_run_leaves_no_running_metric() {
+        let s = StateStore::open_in_memory().unwrap();
+        for run in ["r1", "r2"] {
+            seed_run(&s, run, Some("pg/a"), "running", "2026-08-21T00:00:00Z");
+            seed_metric(&s, run, "running");
+        }
+        s.runs()
+            .finish_run_checked("r1", "2026-08-21T01:00:00Z")
+            .unwrap();
+        let status = |run: &str| {
+            let row = s.metrics().get_metric_by_run_id(run).unwrap();
+            row.unwrap().status
+        };
+        assert_eq!([status("r1"), status("r2")], ["interrupted", "running"]);
     }
 
     /// Round-10 mutants: `run_status_of` stubbed to Some("xyzzy") survived.
