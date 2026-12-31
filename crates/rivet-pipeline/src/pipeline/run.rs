@@ -434,8 +434,7 @@ fn run_in_children(
                 Some(config_path),
                 run_mode_label(exports.len(), true),
             );
-            aggregate::print(&agg);
-            eprint!("{}", aggregate::failed_text(&agg));
+            eprint!("{}", aggregate::text(&agg));
             self_check_throughput(
                 &state,
                 &agg.per_export,
@@ -877,8 +876,7 @@ fn finish_run_tail(
         machine_document_requested(summary_output, json_output),
     );
     if plan.aggregate {
-        aggregate::print(&agg);
-        eprint!("{}", aggregate::failed_text(&agg));
+        eprint!("{}", aggregate::text(&agg));
     }
     match state {
         Ok(state) => {

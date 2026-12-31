@@ -655,10 +655,7 @@ fn relabel_repair_chunk_index(path: &str, original_chunk_index: i64) -> Option<S
 
 fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
     match format {
-        RepairOutputFormat::Pretty => {
-            print!("{}", plan_heading(plan));
-            print_plan_pretty(plan);
-        }
+        RepairOutputFormat::Pretty => print!("{}", plan_text(plan)),
         RepairOutputFormat::Json(None) => println!("{}", plan.to_json_pretty()?),
         RepairOutputFormat::Json(Some(path)) => {
             std::fs::write(path, plan.to_json_pretty()?).map_err(|e| {
@@ -690,33 +687,31 @@ fn emit_report(report: &RepairReport, format: &RepairOutputFormat) -> Result<()>
     Ok(())
 }
 
-/// The export and the reconcile run a repair plan is about.
-fn plan_heading(plan: &RepairPlan) -> String {
-    format!(
-        "\n  Export            : {}\n  Reconcile run     : {}\n",
+/// A repair plan as text: the export, the reconcile run and each action or skipped range.
+fn plan_text(plan: &RepairPlan) -> String {
+    let mut out = format!(
+        "\n  Export            : {}\n  Reconcile run     : {}\n  Actions           : {}\n",
         crate::redact::one_line(&plan.export_name),
-        crate::redact::one_line(&plan.reconcile_run_id)
-    )
-}
-
-fn print_plan_pretty(plan: &RepairPlan) {
-    println!("  Actions           : {}", plan.actions.len());
+        crate::redact::one_line(&plan.reconcile_run_id),
+        plan.actions.len()
+    );
     for a in &plan.actions {
-        println!(
-            "    • chunk {} [{}..{}] — {}",
+        out.push_str(&format!(
+            "    • chunk {} [{}..{}] — {}\n",
             a.chunk_index, a.start_key, a.end_key, a.reason
-        );
+        ));
     }
     if !plan.skipped.is_empty() {
-        println!("  Skipped           :");
+        out.push_str("  Skipped           :\n");
         for s in &plan.skipped {
-            println!("    • {s}");
+            out.push_str(&format!("    • {s}\n"));
         }
     }
     if plan.is_empty() && plan.skipped.is_empty() {
-        println!("  (nothing to repair)");
+        out.push_str("  (nothing to repair)\n");
     }
-    println!();
+    out.push('\n');
+    out
 }
 
 fn print_report_pretty(report: &RepairReport) {
@@ -971,13 +966,26 @@ mod tests {
     }
 
     #[test]
-    fn the_heading_of_a_plan_keeps_each_name_on_its_line() {
+    fn a_plan_is_shown_with_what_it_repairs_and_skips() {
         let mut plan = one_action(&crate::plan::test_support::test_plan(), "1");
         plan.export_name = "a\nb".into();
         plan.reconcile_run_id = "a\nb_1".into();
+        let head = |n| {
+            format!(
+                "\n  Export            : a\\nb\n  Reconcile run     : a\\nb_1\n  Actions           : {n}\n"
+            )
+        };
+        let action = "    • chunk 0 [1..10] — \n";
+        assert_eq!(plan_text(&plan), format!("{}{action}\n", head(1)));
+        plan.skipped = vec!["p1".into()];
+        let skipped = "  Skipped           :\n    • p1\n";
+        assert_eq!(plan_text(&plan), format!("{}{action}{skipped}\n", head(1)));
+        plan.actions.clear();
+        assert_eq!(plan_text(&plan), format!("{}{skipped}\n", head(0)));
+        plan.skipped.clear();
         assert_eq!(
-            plan_heading(&plan),
-            "\n  Export            : a\\nb\n  Reconcile run     : a\\nb_1\n"
+            plan_text(&plan),
+            format!("{}  (nothing to repair)\n\n", head(0))
         );
     }
 

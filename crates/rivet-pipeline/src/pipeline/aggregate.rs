@@ -337,13 +337,28 @@ fn throughput_pair(e: &RunAggregateEntry, prev: &ExportMetric) -> ThroughputPair
     }
 }
 
-/// Pretty-print the aggregate after all per-export blocks.
-pub(super) fn print(agg: &RunAggregate) {
-    eprintln!();
-    eprintln!("════════════════════════════════════════════════════════");
-    eprintln!("  Run summary ({} exports)", agg.total_exports);
-    eprintln!("════════════════════════════════════════════════════════");
-    eprintln!("  id:          {}", agg.run_aggregate_id);
+/// Add one formatted line to a text under construction.
+macro_rules! ln {
+    ($out:ident, $($arg:tt)*) => {{
+        $out.push_str(&format!($($arg)*));
+        $out.push('\n');
+    }};
+}
+
+/// The aggregate as the block shown after all per-export blocks.
+pub(super) fn text(agg: &RunAggregate) -> String {
+    let mut out = String::new();
+    out.push('\n');
+    ln!(
+        out,
+        "════════════════════════════════════════════════════════"
+    );
+    ln!(out, "  Run summary ({} exports)", agg.total_exports);
+    ln!(
+        out,
+        "════════════════════════════════════════════════════════"
+    );
+    ln!(out, "  id:          {}", agg.run_aggregate_id);
     let mut status_line = format!(
         "{} success · {} failed",
         agg.success_count, agg.failed_count
@@ -351,36 +366,39 @@ pub(super) fn print(agg: &RunAggregate) {
     if agg.skipped_count > 0 {
         status_line.push_str(&format!(" · {} skipped", agg.skipped_count));
     }
-    eprintln!("  status:      {}", status_line);
-    eprintln!("  rows:        {}", agg.total_rows);
-    eprintln!("  files:       {}", agg.total_files);
+    ln!(out, "  status:      {}", status_line);
+    ln!(out, "  rows:        {}", agg.total_rows);
+    ln!(out, "  files:       {}", agg.total_files);
     if agg.total_bytes_read > 0 {
-        eprintln!("  bytes read:  {}", format_bytes(agg.total_bytes_read));
+        ln!(out, "  bytes read:  {}", format_bytes(agg.total_bytes_read));
     }
     if agg.total_bytes > 0 {
-        eprintln!("  bytes writ:  {}", format_bytes(agg.total_bytes));
+        ln!(out, "  bytes writ:  {}", format_bytes(agg.total_bytes));
     }
-    eprintln!(
+    ln!(
+        out,
         "  duration:    {} (wall clock)",
         format_duration(agg.duration_ms)
     );
     if let Some(v) =
         crate::destination::transient_retries_summary(crate::destination::transient_retries_total())
     {
-        eprintln!("  dest retries: {v}");
+        ln!(out, "  dest retries: {v}");
     }
     if agg.duration_ms > 0 && agg.total_rows > 0 {
         let rps = to_f64(agg.total_rows) * 1000.0 / to_f64(agg.duration_ms);
-        eprintln!("  throughput:  {} rows/s", format_rate(rps));
+        ln!(out, "  throughput:  {} rows/s", format_rate(rps));
     }
-    eprintln!("  mode:        {}", agg.parallel_mode);
+    ln!(out, "  mode:        {}", agg.parallel_mode);
     if let Some(cp) = &agg.config_path {
-        eprintln!("  config:      {}", cp);
+        ln!(out, "  config:      {}", cp);
     }
+    out.push_str(&failed_text(agg));
+    out
 }
 
 /// The failed exports of the aggregate with their causes, and one recovery block for the chunked ones; empty when none failed.
-pub(super) fn failed_text(agg: &RunAggregate) -> String {
+fn failed_text(agg: &RunAggregate) -> String {
     let mut out = String::new();
     let mut chunked_recovery: Vec<&str> = Vec::new();
     for e in agg.per_export.iter().filter(|e| e.status == "failed") {
@@ -1092,6 +1110,54 @@ mod tests {
             "id should start with `agg_`, got {}",
             agg.run_aggregate_id
         );
+    }
+
+    #[test]
+    fn the_block_of_a_run_shows_only_what_the_run_had() {
+        let now = Utc::now();
+        let rule = "════════════════════════════════════════════════════════";
+        let block = |agg: &RunAggregate| {
+            let text = text(agg);
+            text.lines()
+                .filter(|l| !l.starts_with("  dest retries"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        };
+        let mut agg = build(
+            vec![entry("a", "success", 0, 0, 0)],
+            now,
+            now,
+            None,
+            "sequential",
+        );
+        agg.run_aggregate_id = "agg_1".into();
+        agg.total_bytes_read = 0;
+        assert_eq!(
+            block(&agg),
+            format!(
+                "\n{rule}\n  Run summary (1 exports)\n{rule}\n  id:          agg_1\n  status:      1 success · 0 failed\n  rows:        0\n  files:       0\n  duration:    0ms (wall clock)\n  mode:        sequential\n"
+            )
+        );
+        agg.duration_ms = 2000;
+        assert!(!block(&agg).contains("throughput"));
+        agg.duration_ms = 0;
+        agg.total_rows = 10;
+        assert!(!block(&agg).contains("throughput"));
+        agg.duration_ms = 2000;
+        agg.skipped_count = 1;
+        agg.total_bytes_read = 1024;
+        agg.total_bytes = 2048;
+        agg.config_path = Some("c.yaml".into());
+        let full = block(&agg);
+        for line in [
+            " · 0 failed · 1 skipped\n",
+            "  bytes read:  1.0 KB\n",
+            "  bytes writ:  2.0 KB\n",
+            "  throughput:  5 rows/s\n",
+            "  config:      c.yaml\n",
+        ] {
+            assert!(full.contains(line), "{line:?} in {full}");
+        }
     }
 
     #[test]

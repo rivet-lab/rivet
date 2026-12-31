@@ -1082,8 +1082,7 @@ pub fn show_journal(
             println!("  accepted: {message}");
         }
 
-        print_files(journal);
-        print!("{}", file_lines(journal));
+        print!("{}", files_text(journal));
 
         print_findings(journal);
     }
@@ -1091,43 +1090,11 @@ pub fn show_journal(
     Ok(())
 }
 
-/// Print how much a run wrote.
-fn print_files(journal: &crate::journal::RunJournal) {
+/// How much a run wrote and one line for each file; empty when it wrote none.
+fn files_text(journal: &crate::journal::RunJournal) -> String {
     let files = journal.files();
-    if !files.is_empty() {
-        let total_rows: i64 = files
-            .iter()
-            .filter_map(|e| {
-                if let RunEvent::FileWritten { rows, .. } = &e.event {
-                    Some(*rows)
-                } else {
-                    None
-                }
-            })
-            .sum();
-        let total_bytes: u64 = files
-            .iter()
-            .filter_map(|e| {
-                if let RunEvent::FileWritten { bytes, .. } = &e.event {
-                    Some(*bytes)
-                } else {
-                    None
-                }
-            })
-            .sum();
-        println!(
-            "  files:  {}  rows: {}  size: {}",
-            files.len(),
-            total_rows,
-            format_bytes(total_bytes),
-        );
-    }
-}
-
-/// One line for each file a run wrote.
-fn file_lines(journal: &crate::journal::RunJournal) -> String {
-    let mut out = String::new();
-    for e in journal.files() {
+    let (mut total_rows, mut total_bytes, mut lines) = (0, 0, String::new());
+    for e in &files {
         if let RunEvent::FileWritten {
             file_name,
             rows,
@@ -1135,7 +1102,9 @@ fn file_lines(journal: &crate::journal::RunJournal) -> String {
             ..
         } = &e.event
         {
-            out.push_str(&format!(
+            total_rows += rows;
+            total_bytes += bytes;
+            lines.push_str(&format!(
                 "    - {}  ({} rows, {})\n",
                 crate::redact::one_line(file_name),
                 rows,
@@ -1143,7 +1112,15 @@ fn file_lines(journal: &crate::journal::RunJournal) -> String {
             ));
         }
     }
-    out
+    if files.is_empty() {
+        return lines;
+    }
+    format!(
+        "  files:  {}  rows: {}  size: {}\n{lines}",
+        files.len(),
+        total_rows,
+        format_bytes(total_bytes),
+    )
 }
 
 /// Print the retries, quality issues, schema changes and error of a run.
@@ -1345,13 +1322,19 @@ exports:
     #[test]
     fn a_file_named_with_a_line_break_is_one_row() {
         let mut journal = RunJournal::new("r", "e");
-        journal.record(RunEvent::FileWritten {
-            file_name: "a\nb.parquet".into(),
-            rows: 2,
-            bytes: 4,
-            part_index: 0,
-        });
-        assert_eq!(file_lines(&journal), "    - a\\nb.parquet  (2 rows, 4 B)\n");
+        assert_eq!(files_text(&journal), "");
+        for (file_name, rows, bytes) in [("a\nb.parquet", 2, 4), ("c.parquet", 3, 5)] {
+            journal.record(RunEvent::FileWritten {
+                file_name: file_name.into(),
+                rows,
+                bytes,
+                part_index: 0,
+            });
+        }
+        assert_eq!(
+            files_text(&journal),
+            "  files:  2  rows: 5  size: 9 B\n    - a\\nb.parquet  (2 rows, 4 B)\n    - c.parquet  (3 rows, 5 B)\n"
+        );
         let row = files_row("a\nb_1", "a\nb.parquet", 1, "1 B", "now");
         assert_eq!(row.lines().count(), 1, "{row}");
         assert!(row.contains(r"a\nb_1") && row.contains(r"a\nb.parquet"));
