@@ -217,12 +217,12 @@ fn table() -> Vec<Case> {
         case(
             "bit (unmapped)",
             of(&Type::BIT),
-            "unsupported(bit) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(bit) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "varbit (unmapped)",
             of(&Type::VARBIT),
-            "unsupported(varbit) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(varbit) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "xml (unmapped)",
@@ -287,7 +287,7 @@ fn table() -> Vec<Case> {
         case(
             "num range (unmapped)",
             of(&Type::NUM_RANGE),
-            "unsupported(numrange) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(numrange) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "date range (unmapped)",
@@ -297,27 +297,27 @@ fn table() -> Vec<Case> {
         case(
             "ts range (unmapped)",
             of(&Type::TS_RANGE),
-            "unsupported(tsrange) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(tsrange) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "tstz range (unmapped)",
             of(&Type::TSTZ_RANGE),
-            "unsupported(tstzrange) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(tstzrange) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "int4multi range (unmapped)",
             of(&Type::INT4MULTI_RANGE),
-            "unsupported(int4multirange) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(int4multirange) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "regclass (unmapped)",
             of(&Type::REGCLASS),
-            "unsupported(regclass) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(regclass) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "regtype (unmapped)",
             of(&Type::REGTYPE),
-            "unsupported(regtype) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(regtype) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "xid (unmapped)",
@@ -357,7 +357,7 @@ fn table() -> Vec<Case> {
         case(
             "jsonpath (unmapped)",
             of(&Type::JSONPATH),
-            "unsupported(jsonpath) | Utf8 | text:server_text | logical_string | reads string,json,unsupported(x)",
+            "unsupported(jsonpath) | Utf8 | text:server_text | logical_string | reads string,unsupported(x)",
         ),
         case(
             "aclitem (unmapped)",
