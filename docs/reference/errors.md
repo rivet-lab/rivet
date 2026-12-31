@@ -119,7 +119,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_PRIMARY_KEY_MISSING` | usage | 1 | declare the key under the export's `load:` block, e.g. `pk: [id]` |
 | `RIVET_LOAD_RESERVED_COLUMN` | usage | 1 | rename or exclude the column in the export's query, or load the table with `mode: full` |
 | `RIVET_LOAD_LOOKALIKE_COLUMN` | usage | 1 | rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names |
-| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give each export its own `table:` or destination |
+| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own |
 | `RIVET_LOAD_STAGING_PREFIX_INVALID` | usage | 1 | set a non-empty `destination.prefix` with no `{date}` or `{run_id}` above `{partition}`, and a literal segment before `{partition}` |
 | `RIVET_LOAD_DESTINATION_TYPE_UNSUPPORTED` | usage | 1 | stage the export to a destination the target reads (GCS; ClickHouse also S3 and Azure), or drop the `load:` block |
 | `RIVET_LOAD_PARTITION_BUDGET_EXCEEDED` | usage | 1 | partition by a coarser `granularity`, or export a narrower range per run, as the message names |

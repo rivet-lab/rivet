@@ -455,6 +455,16 @@ load:
         enriched
             .refused()
             .expect("`_rivet_row_hash` is rivet's own enrich column, a different namespace");
+
+        for name in ["order items", "a;b", "a`b", "1st"] {
+            let mut odd = fitted.clone();
+            odd.table = name.to_string();
+            assert_eq!(
+                code_of(odd.refused()),
+                Some("RIVET_LOAD_IDENTIFIER_UNSAFE"),
+                "`{name}`"
+            );
+        }
     }
 
     /// The reserved `__` vocabulary is one predicate, and it holds all four names.
@@ -994,6 +1004,38 @@ load:
         crate::targets::targets().warehouse_of(&load_with(target, serde_json::json!({})).target)
     }
 
+    /// Two targets that differ only by letter case are one table in Snowflake and two in BigQuery and ClickHouse, also where one is a name the other's load makes beside it.
+    #[test]
+    fn targets_that_differ_only_by_case_collide_where_the_warehouse_folds_names() {
+        use LoadMode::{Cdc, Full, Incremental};
+        for (target, folds) in [
+            ("bigquery", false),
+            ("clickhouse", false),
+            ("snowflake", true),
+        ] {
+            for plans in [
+                [("Orders", Full), ("ORDERS", Full)],
+                [("Orders", Cdc), ("orders", Incremental)],
+                [("orders", Cdc), ("ORDERS__CHANGES", Full)],
+                [("ORDERS__CHANGES__merging", Full), ("orders", Incremental)],
+            ] {
+                let got = reject_duplicate_target_tables(warehouse(target), &plans);
+                assert_eq!(got.is_err(), folds, "{target}: {plans:?}: {got:?}");
+                if folds {
+                    assert_eq!(code_of(got), Some("RIVET_LOAD_TARGET_COLLISION"));
+                }
+            }
+        }
+        let told = |a, b| {
+            reject_duplicate_target_tables(warehouse("snowflake"), &[(a, Full), (b, Full)])
+                .unwrap_err()
+                .to_string()
+        };
+        let by_case = "Snowflake does not tell table names apart by letter case";
+        assert!(told("Orders", "ORDERS").contains(by_case));
+        assert!(!told("orders", "orders").contains(by_case));
+    }
+
     /// Every name a load creates beside `orders` is reserved in the warehouse that creates it, in every mode, and free in the others.
     #[test]
     fn reject_duplicate_target_tables_reserves_the_staging_name_in_every_mode() {
@@ -1251,6 +1293,8 @@ load:
     /// A load of one export refuses to write over the table an unselected export loads into, and takes the harmless selections.
     #[test]
     fn a_load_of_one_export_never_writes_over_the_table_of_another() {
+        const CH: &str = "target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P";
+        const SF: &str = "target: snowflake, account: a, user: u, private_key_path: k, warehouse: w, database: d, schema: s, storage_integration: i";
         use crate::types::{RivetType, TypeFidelity};
         let destination =
             "format: parquet, destination: { type: gcs, bucket: b, prefix: \"p/{export}/\" }";
@@ -1263,21 +1307,42 @@ load:
             nullable: false,
             warnings: Vec::new(),
         };
-        for (mode, other, selected, refused) in [
-            ("mode: full", "table: orders__rivet_swap", "a", true),
-            ("mode: full", "table: orders.__rivet_swap", "a", false),
-            ("mode: full", "table: orders__rivet_swap", "b", false),
-            ("mode: full", "table: orders__changes", "a", false),
-            ("mode: full", "table: orders", "a", false),
+        for (load, mode, other, selected, refused) in [
+            (CH, "mode: full", "table: orders__rivet_swap", "a", true),
+            (CH, "mode: full", "table: orders.__rivet_swap", "a", false),
+            (CH, "mode: full", "table: orders__rivet_swap", "b", false),
+            (CH, "mode: full", "table: orders__changes", "a", false),
+            (CH, "mode: full", "table: orders", "a", false),
             (
+                CH,
                 "mode: incremental, cursor_column: id",
                 "table: orders__changes",
                 "a",
                 true,
             ),
             (
+                CH,
                 "mode: full",
                 "mode: cdc, cdc: { checkpoint: ./c }, tables: [x, orders__rivet_swap]",
+                "a",
+                true,
+            ),
+            (CH, "mode: full", "table: ORDERS", "a", false),
+            (SF, "mode: full", "table: orders", "a", false),
+            (SF, "mode: full", "table: ORDERS", "a", true),
+            (SF, "mode: full", "table: ORDERS", "b", true),
+            (SF, "mode: full", "table: events", "a", false),
+            (
+                SF,
+                "mode: incremental, cursor_column: id",
+                "table: Orders__Changes",
+                "a",
+                true,
+            ),
+            (
+                SF,
+                "mode: full",
+                "mode: cdc, cdc: { checkpoint: ./c, initial: snapshot }, tables: [x, Orders]",
                 "a",
                 true,
             ),
@@ -1285,8 +1350,7 @@ load:
             let (_dir, path) = cfg_file(&format!(
                 "source: {{ type: postgres, url: \"postgresql://u@127.0.0.1:1/x\" }}\nexports:\n  \
                  - {{ name: a, table: orders, {mode}, {destination} }}\n  \
-                 - {{ name: b, {other}, {destination} }}\nload: {{ target: clickhouse, \
-                 url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P }}\n"
+                 - {{ name: b, {other}, {destination} }}\nload: {{ {load} }}\n"
             ));
             let state = crate::state::StateStore::open(&path).unwrap();
             for export in ["a", "b"] {
@@ -1307,7 +1371,7 @@ load:
                 table: None,
             };
             let got = plan_loads(&path, &selection).map(|p| p.len());
-            let case = format!("{mode}, {other}, -e {selected}: {got:?}");
+            let case = format!("{load}, {mode}, {other}, -e {selected}: {got:?}");
             match got {
                 Ok(n) => assert!(!refused && n == 1, "{case}"),
                 Err(e) => assert!(

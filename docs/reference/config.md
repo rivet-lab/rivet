@@ -496,6 +496,8 @@ destination:
 
 With an export named `orders` running on 2026-05-14, this resolves to `exports/2026-05-14/orders/`.
 
+A token is replaced wherever it stands in the finished text, also inside a name: a table called `t{date}`, or an export of that name behind `{export}`, is written to `t2026-05-14`. rivet has no way to write such a token literally, so give the directory of such an export a name without one.
+
 ### Give every export a directory of its own
 
 A destination directory keeps one `manifest.json` and one `_SUCCESS`, and both describe one export. `rivet init` writes a directory per table (`./output/orders/`, `./output/users/`). In a config written or edited by hand, end `path:` or `prefix:` with `/{export}/`.
@@ -551,6 +553,8 @@ Any string value can reference environment variables:
 source:
   url: "postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:5432/mydb"
 ```
+
+The config text is substituted once: a value that itself holds `${...}`, such as a password, is used as it is. The URL that `url_env`, `url_file` or `url_secret` names is substituted once too, so write a literal `${` inside its password as `%24%7B`. The values of `password_env` and `password_secret` are never substituted.
 
 ## Query parameters
 

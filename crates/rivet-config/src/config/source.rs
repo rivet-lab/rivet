@@ -354,7 +354,7 @@ impl SourceConfig {
                             "source config contains plaintext password -- consider using password_env"
                         );
                     });
-                    resolve_env_vars(p.expose())?
+                    p.expose().to_string()
                 }
                 (None, Some(env), None) => crate::host_env::operator_var(env).map_err(|e| {
                     crate::error::coded(
@@ -526,7 +526,7 @@ impl SourceConfig {
             ),
         };
 
-        let resolved = resolve_env_vars(&raw)?;
+        let resolved = if inline { raw } else { resolve_env_vars(&raw)? };
 
         if let Some(userinfo) = crate::url_text::authority(&resolved).and_then(|a| a.userinfo)
             && userinfo.contains(':')
