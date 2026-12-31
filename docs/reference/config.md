@@ -554,6 +554,8 @@ source:
   url: "postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:5432/mydb"
 ```
 
+The config text is substituted once: a value that itself holds `${...}`, such as a password, is used as it is. The URL that `url_env`, `url_file` or `url_secret` names is substituted once too, so write a literal `${` inside its password as `%24%7B`. The values of `password_env` and `password_secret` are never substituted.
+
 ## Query parameters
 
 Queries can use `${key}` placeholders filled by `--param key=value`:
