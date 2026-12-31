@@ -64,12 +64,17 @@ def previous_release(version: str, changelog: str) -> str:
     return max(older, key=key)
 
 
-def old_release(repo: Path) -> str:
-    """The release the checkout at `repo` upgrades from, read from its Cargo.toml and CHANGELOG.md."""
+def cargo_version(repo: Path) -> str:
+    """The version the checkout at `repo` builds, read from its Cargo.toml."""
     version = re.search(r'^version = "([^"]+)"', (repo / "Cargo.toml").read_text(), re.M)
     if not version:
         raise ValueError(f"{repo}/Cargo.toml names no version")
-    return previous_release(version[1], (repo / "CHANGELOG.md").read_text())
+    return version[1]
+
+
+def old_release(repo: Path) -> str:
+    """The release the checkout at `repo` upgrades from, read from its Cargo.toml and CHANGELOG.md."""
+    return previous_release(cargo_version(repo), (repo / "CHANGELOG.md").read_text())
 
 
 def old_binary(cache: Path, release: str) -> Path:
@@ -698,29 +703,42 @@ def tool_check(repo: Path, argv: list[str], log: Path, label: str) -> tuple[str,
     return {0: (PASS, f"{label}: clean"), 1: (FAIL, tail), 2: (NOT_RUN, tail)}.get(rc, (FAIL, f"{label} exit {rc}: {tail}"))
 
 
-def unreleased_entries(changelog: str) -> int:
-    """The number of entries under `## Unreleased` of a CHANGELOG text."""
-    m = re.search(r"^## Unreleased[ \t]*\n(.*?)(?=^## )", changelog, re.M | re.S)
+def section_entries(changelog: str, name: str) -> int:
+    """The number of entries under `## NAME` of a CHANGELOG text."""
+    m = re.search(rf"^## {re.escape(name)}(?: [^\n]*)?\n(.*?)(?=^## |\Z)", changelog, re.M | re.S)
     return len(re.findall(r"^- \*\*", m.group(1), re.M)) if m else 0
 
 
+def notes_assembled(changelog: str, version: str, tagged: bool) -> tuple[str, str]:
+    """The verdict on a tree with no fragment: PASS only for an untagged `version` whose own CHANGELOG section holds the entries and `## Unreleased` none."""
+    if tagged:
+        return NOT_RUN, f"changelog.d holds no fragment and v{version} is tagged: nothing to assemble"
+    if left := section_entries(changelog, "Unreleased"):
+        return FAIL, f"changelog.d holds no fragment but {left} entries are still under `## Unreleased`"
+    if not (own := section_entries(changelog, version)):
+        return FAIL, f"changelog.d holds no fragment and CHANGELOG.md has no entry under `## {version}`"
+    return PASS, f"release commit: no fragment left, {own} entries under `## {version}`"
+
+
 def notes_assemble(run: Run, repo: Path) -> tuple[str, str]:
-    """`changelog.py assemble` on a clone: every fragment entry lands under `## Unreleased` and no fragment is left."""
+    """`changelog.py assemble` on a clone: every fragment entry lands under `## Unreleased` and no fragment is left; on a release commit, `notes_assembled`."""
     log = run.log("release-notes-assemble")
     fragments = [p for p in sorted((repo / "changelog.d").glob("*.md")) if p.name != "README.md"]
     if not fragments:
-        return NOT_RUN, "changelog.d holds no fragment: nothing to assemble"
+        version = cargo_version(repo)
+        tagged = sh(["git", "rev-parse", "-q", "--verify", f"refs/tags/v{version}"], log, cwd=repo)[0] == 0
+        return notes_assembled((repo / "CHANGELOG.md").read_text(), version, tagged)
     want = sum(len(re.findall(r"^- \*\*", p.read_text(), re.M)) for p in fragments)
     with tempfile.TemporaryDirectory(prefix="satellite-notes-") as tmp:
         clone = Path(tmp) / "clone"
         rc, text = sh(["git", "clone", "-q", "--no-hardlinks", str(repo), str(clone)], log)
         if rc:
             return FAIL, f"cannot clone for the dry run: {first_failing_line(text)}"
-        before = unreleased_entries((clone / "CHANGELOG.md").read_text())
+        before = section_entries((clone / "CHANGELOG.md").read_text(), "Unreleased")
         rc, text = sh([sys.executable, "dev/pytools/changelog.py", "assemble"], log, cwd=clone)
         if rc:
             return FAIL, f"assemble exit {rc}: {first_failing_line(text)}"
-        got = unreleased_entries((clone / "CHANGELOG.md").read_text()) - before
+        got = section_entries((clone / "CHANGELOG.md").read_text(), "Unreleased") - before
         left = [p.name for p in (clone / "changelog.d").glob("*.md") if p.name != "README.md"]
     if left:
         return FAIL, f"{len(left)} fragment(s) left after assemble: {', '.join(left[:3])}"
@@ -968,7 +986,12 @@ def self_test() -> int:
     assert nextest_verdict(one, "RIVET-SKIP t - no creds\n")[0] == NOT_RUN, "a skipped cell is not a pass"
     assert nextest_verdict("     Summary [   1.2s] 1 test run: 0 passed, 1 failed", "")[0] == FAIL
     assert nextest_verdict("     Summary [   0.0s] 0 tests run: 0 passed", "")[0] == FAIL, "zero tests run proves nothing"
-    assert unreleased_entries("# c\n\n## Unreleased\n\n- **a** x\n\n- **b** y\n\n## 0.1.0 - d\n\n- **old**\n") == 2
+    log = "# c\n\n## Unreleased\n\n- **a** x\n\n- **b** y\n\n## 0.1.0 - d\n\n- **old**\n"
+    assert (section_entries(log, "Unreleased"), section_entries(log, "0.1.0"), section_entries(log, "0.1")) == (2, 1, 0)
+    done = log.replace("- **a** x\n\n- **b** y\n\n", "")
+    for text, version, tagged, want in [(done, "0.1.0", False, PASS), (done, "0.1.0", True, NOT_RUN), (done, "0.2.0", False, FAIL),
+                                        (log, "0.1.0", False, FAIL), (done.replace("- **old**\n", ""), "0.1.0", False, FAIL)]:
+        assert notes_assembled(text, version, tagged)[0] == want, (text, version, tagged)
     assert first_failing_line("fine\nError: boom\nlast") == "Error: boom"
     assert first_failing_line("a\nb") == "b"
     home = str(Path.home())
