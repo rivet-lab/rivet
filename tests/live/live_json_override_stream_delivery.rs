@@ -96,27 +96,29 @@ fn a_json_override_over_json_text_is_delivered_on_the_stream_postgres() {
 #[ignore = "live: requires docker compose stand"]
 fn an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let (checked, ran, got) = stream_json(
-        &postgres_scenario,
-        "arr",
-        ("INT[]", "'{1,2}'"),
-        "v",
-        &str::to_string,
-    );
-    let said = String::from_utf8_lossy(&ran.stderr).replace('\n', " ");
-    eprintln!(
-        "STREAMJSON postgres | INT[] | check {:?} run {:?} | {got:?} | {said}",
-        checked.status.code(),
-        ran.status.code()
-    );
-    assert!(checked.status.success(), "{said}");
-    assert_eq!(ran.status.code(), Some(1), "{said}");
-    assert!(got.is_empty(), "{got:?}");
-    assert!(
-        said.contains("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH")
-            && said.contains("is an array, which a text column cannot hold"),
-        "{said}"
-    );
+    for (ty, literal) in [("INT[]", "'{1,2}'"), ("MONEY[]", "'{}'")] {
+        let (checked, ran, got) = stream_json(
+            &postgres_scenario,
+            "arr",
+            (ty, literal),
+            "v",
+            &str::to_string,
+        );
+        let said = String::from_utf8_lossy(&ran.stderr).replace('\n', " ");
+        eprintln!(
+            "STREAMJSON postgres | {ty} | check {:?} run {:?} | {got:?} | {said}",
+            checked.status.code(),
+            ran.status.code()
+        );
+        assert_eq!(checked.status.code(), Some(1), "{ty}: {said}");
+        assert_eq!(ran.status.code(), Some(1), "{ty}: {said}");
+        assert!(got.is_empty(), "{ty}: {got:?}");
+        assert!(
+            said.contains("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH")
+                && said.contains("its text is never JSON"),
+            "{ty}: {said}"
+        );
+    }
 }
 
 #[test]

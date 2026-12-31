@@ -364,8 +364,8 @@ def agree_on_code(results: list[Result]) -> list[Result]:
     return [Result(r.cell, r.verdict, CDC_DIFFERS, why, r.code) if (why := differs(r)) else r for r in results]
 
 
-def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, core.Proc], checks: dict[str, core.Proc], d: Path, tag: str) -> list[Result]:
-    """Grade every leg of one unit from the whole output directory against the seed literals; each run is held to the check made right before it."""
+def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, core.Proc], checks: dict[str, core.Proc], d: Path, tag: str, texts: dict[str, list[str | None] | None] | None = None) -> list[Result]:
+    """Grade every leg of one unit from the whole output directory against the seed literals, or against the source's own text (`texts`) of a column delivered as that text; each run is held to the check made right before it."""
     graded = cols if u.target == "none" else [u.col]
     try:
         got = nsn.read_parts(d / "out", u.fmt, key="")
@@ -405,11 +405,17 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             if missing:
                 out.append(Result(cell, DELIVERED, EMPTY, f"{len(missing)} of {len(exp)} change rows not delivered, e.g. {missing[:3]}"))
                 continue
+            as_text = nsn.cell_text_graded(engine, c, u.target)
+            text = (texts or {}).get(c.name)
+            if as_text and text is None:
+                out.append(Result(cell, DELIVERED, NOT_GRADED, "the source's own text of the seeded values could not be read", fidelity=fid))
+                continue
             nulled, wrong, wrong_vals = [], [], []
             run = leg_run(leg)
             zeros = 0
             for op, i, k in exp:
-                v = nsn.compare(engine, lit(c, k), c.family, u.target, seen[(op, i)].get(key), u.fmt == "csv", c.native)
+                v = nsn.server_text_verdict(text[k] if k < len(text) else None, seen[(op, i)].get(key), u.fmt == "csv") if as_text \
+                    else nsn.compare(engine, lit(c, k), c.family, u.target, seen[(op, i)].get(key), u.fmt == "csv", c.native)
                 if nsn.is_zero_date_null(engine, lit(c, k), v):
                     zeros += 1
                 elif v == NULLED:
@@ -423,7 +429,7 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
                     nulled.append(unwarned)
             if nulled:
                 out.append(Result(cell, DELIVERED, NULLED, f"{len(nulled)} non-NULL values delivered as NULL, e.g. {nulled[:3]}", fidelity=fid))
-            elif wrong and nsn.excused_by_fidelity(engine, wrong_vals, fid, c.native, u.target):
+            elif wrong and not as_text and nsn.excused_by_fidelity(engine, wrong_vals, fid, c.native, u.target):
                 out.append(Result(cell, nsn.DECLARED, "", f"{len(wrong)} values changed under fidelity {fid}", fidelity=fid))
             elif wrong:
                 out.append(Result(cell, DELIVERED, WRONG, f"{len(wrong)} values changed under fidelity {fid or '?'}, e.g. {wrong[:3]}", fidelity=fid))
@@ -468,6 +474,7 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
         with cf.ThreadPoolExecutor(WORKERS) as ex:
             list(ex.map(lambda i: go(i, leg), range(len(units))))
 
+    texts = {c.name: nsn.server_text_of(url, t, c.name, n) for c in cols if nsn.server_text_graded(engine, c.delivery)}
     try:
         each("snapshot")
         exec_all(engine, dml_url, dml(engine, cols, t, n), "delete", t, n)
@@ -481,7 +488,7 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
     else:
         results = []
     for i, u in enumerate(units):
-        results += grade_unit(engine, u, cols, n, runs[i], checks[i], dirs[i], tag)
+        results += grade_unit(engine, u, cols, n, runs[i], checks[i], dirs[i], tag, texts)
         shutil.rmtree(dirs[i], ignore_errors=True)
     drop(engine, url, t, slots)
     return results
@@ -756,6 +763,23 @@ def self_test() -> None:
     assert all(rs[f"mysql/INT->none/cdc-{x}/parquet"].klass == "" for x in ("snapshot", "insert", "delete", "added")), rs
     rs = grade_unit("mysql", Unit("none", None, "parquet"), [c], 3, {"snapshot": nsn._proc(5, "[RIVET_SOURCE_VALUE_UNREPRESENTABLE]")}, {"snapshot": ok}, d, "@MINIMAL")
     assert rs[0].cell.endswith("cdc-snapshot@MINIMAL/parquet") and rs[0].verdict == REFUSED and rs[1].klass == NOT_GRADED
+    logical = core.Proc(["rivet"], 0, json.dumps({"columns": [{"column": "p00", "fidelity": "logical_string"}]}) + "\n", "", gated=False)
+    pair = Col("p00", "rivet_pair", "server_text", "other", ("ROW(NULL,NULL)", "ROW(1,'a')"))
+
+    def paired(first: object, texts: dict | None) -> set[str]:
+        """The classes of a composite column whose value index 0 was delivered as `first`."""
+        held = [first, "(1,a)", None]
+        rows = [{"id": i, "__op": op or None, "p00": held[k] if k < len(held) else None} for leg in legs() for op, i, k in expected(leg, 3)]
+        nsn.read_parts = lambda out, fmt, key="": ({"id": "INTEGER", "p00": "VARCHAR", "__op": "VARCHAR"}, rows, 1)
+        try:
+            return {r.klass for r in grade_unit("postgres", Unit("none", None, "parquet"), [pair], 3, {k: ok for k in ("snapshot", "stream", *ddl_kinds())}, {"snapshot": logical}, d, "", texts)}
+        finally:
+            nsn.read_parts = saved
+
+    served = {"p00": ["(,)", "(1,a)", None]}
+    assert paired("(,)", served) == {""}, "a composite delivered as the source's own text is right on every leg"
+    assert WRONG in paired("(1,zz)", served) and NULLED in paired(None, served), "a changed or nulled composite is red, whatever fidelity the column carries"
+    assert paired("(,)", None) == paired("(,)", {"p00": None}) == {NOT_GRADED}, "a text that could not be read grades nothing"
     day = Col("d00", "DATE", "Date32", "date", ("'0000-00-00'",))
     zero_rows = [{"id": i, "__op": op or None, "d00": None} for leg in legs() for op, i, _ in expected(leg, 1)]
     nsn.read_parts = lambda out, fmt, key="": ({"id": "INTEGER", "d00": "DATE", "__op": "VARCHAR"}, zero_rows, 1)
