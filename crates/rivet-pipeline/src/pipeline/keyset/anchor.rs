@@ -2,6 +2,7 @@
 
 use crate::error::Result;
 use crate::pipeline::RunSummary;
+use crate::pipeline::job::over::delivered;
 use crate::pipeline::keyset::pages::{keyset_plan, rehydrate_keyset_pages_probed};
 use crate::pipeline::keyset::ranges::{ranges_cover_the_span, ranges_with_parts};
 use crate::plan::{KeysetPlan, ResolvedRunPlan};
@@ -49,6 +50,7 @@ pub(crate) fn refuse_unresumable_anchor(
         return Ok(());
     }
     match progress.resume_run_id()? {
+        Some(rid) if delivered(state, plan, &plan.export_name, &rid)?.is_some() => Ok(()),
         Some(rid) => refuse_a_sequential_anchor(state, &plan.export_name, &rid),
         None => Ok(()),
     }

@@ -155,6 +155,18 @@ impl Served {
 
     /// Add one round of rows at the source and export them; the first round of a paged export is one row, so the table's first key is also where that run ends.
     pub(crate) fn export_a_round(&mut self) {
+        self.add_a_round();
+        match self.feed {
+            Feed::Batch(..) | Feed::Resume(..) => {
+                let stops = std::mem::take(&mut self.stops_once);
+                run_beside(&self.files, self.export_rig(), stops);
+            }
+            Feed::Stream(_) => self.export_rig().run_ok(),
+        }
+    }
+
+    /// Add one round of rows at the source.
+    fn add_a_round(&mut self) {
         let rows = match self.paged && self.last == 0 {
             true => 1,
             false => ROUND,
@@ -168,13 +180,6 @@ impl Served {
                 ids.for_each(|id| scn.insert(id));
                 scn.settle();
             }
-        }
-        match self.feed {
-            Feed::Batch(..) | Feed::Resume(..) => {
-                let stops = std::mem::take(&mut self.stops_once);
-                run_beside(&self.files, self.export_rig(), stops);
-            }
-            Feed::Stream(_) => self.export_rig().run_ok(),
         }
     }
 
@@ -276,6 +281,12 @@ impl Served {
     fn load_into(&mut self, w: &Warehouse) {
         let key = self.key_column();
         aim(self.export_rig_mut(), w, key);
+    }
+
+    /// Point the export's `load:` at the cell's own database with the staged files kept.
+    pub(crate) fn keep_staged_files(&mut self) {
+        let line = (self.w).clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), self.key_column());
+        self.export_rig_mut().replace_top_line("load:", &line);
     }
 
     /// Point the export's `load:` back at the cell's own database.
