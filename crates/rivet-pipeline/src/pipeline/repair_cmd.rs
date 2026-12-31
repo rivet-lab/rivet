@@ -962,6 +962,15 @@ mod tests {
     use crate::plan::{PartitionKind, PartitionResult, ReconcileReport};
 
     #[test]
+    fn a_plan_that_cannot_be_written_is_refused_by_code() {
+        let plan = one_action(&crate::plan::test_support::test_plan(), "1");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        let err = emit_plan(&plan, &RepairOutputFormat::Json(Some(path))).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CLI_OUTPUT_UNWRITABLE", 1);
+    }
+
+    #[test]
     fn the_heading_of_a_plan_keeps_each_name_on_its_line() {
         let mut plan = one_action(&crate::plan::test_support::test_plan(), "1");
         plan.export_name = "a\nb".into();
