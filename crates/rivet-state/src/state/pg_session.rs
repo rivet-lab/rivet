@@ -42,8 +42,8 @@ enum Silence {
 
 impl Wire {
     /// Dial `url` and start the thread that owns the connection.
-    fn dial(url: &str) -> Result<Self> {
-        let mut client = crate::state::connect_pg(url)?;
+    fn dial(url: &Secret) -> Result<Self> {
+        let mut client = crate::state::connect_pg_again(url)?;
         let (statements, asked) = mpsc::channel::<Statement>();
         let (ending, ended) = mpsc::channel();
         std::thread::Builder::new()
@@ -106,6 +106,8 @@ struct Refused {
 /// The state's session with the PostgreSQL server at `url`.
 pub(crate) struct PgSession {
     url: Secret,
+    /// The URL without its secrets, for messages.
+    named: String,
     patience: Patience,
     wire: RefCell<Option<Wire>>,
     /// When the last statement succeeded, if the last one did.
@@ -121,10 +123,13 @@ impl PgSession {
 
     /// [`Self::open`] with the waits of `patience`.
     fn open_with(url: &str, patience: Patience) -> Result<Self> {
+        let named = crate::redact::redact_secrets(url).to_string();
+        let url = Secret::from(url);
         Ok(Self {
-            url: url.into(),
+            wire: RefCell::new(Some(Wire::dial(&url)?)),
+            url,
+            named,
             patience,
-            wire: RefCell::new(Some(Wire::dial(url)?)),
             answered: Cell::new(Some(Instant::now())),
             refused: RefCell::default(),
         })
@@ -169,7 +174,7 @@ impl PgSession {
             ));
         }
         let asked = Instant::now();
-        let dialled = Wire::dial(self.url.expose());
+        let dialled = Wire::dial(&self.url);
         let took = asked.elapsed();
         match dialled {
             Ok(wire) => {
@@ -224,7 +229,7 @@ impl PgSession {
 
     /// Whether the server answers a second connection; a statement that waits on a server that does is slow, not lost.
     fn server_answers(&self) -> Result<()> {
-        let probe = Wire::dial(self.url.expose())?;
+        let probe = Wire::dial(&self.url)?;
         let told = probe.send(|client| client.simple_query("SELECT 1").map(drop));
         match within(&told, self.patience.answer) {
             Ok(answer) => answer.pg_as(&codes::STATE_BACKEND_FAILED),
@@ -253,11 +258,10 @@ impl PgSession {
 
     /// The state backend's refusal of a server that gave no answer.
     fn unanswered(&self, kind: std::io::ErrorKind, met: String) -> anyhow::Error {
-        let url = self.url.expose();
         let met = std::io::Error::new(kind, met);
         crate::state::state_connect_failed(
-            url,
-            &crate::config::dial::postgres::state_unanswered(url, &met),
+            &self.named,
+            &crate::config::dial::postgres::state_unanswered(&self.named, &met),
         )
     }
 }
@@ -348,7 +352,7 @@ mod tests {
                 std::thread::spawn(move || serve(peer, &silenced));
             }
         });
-        let url = format!("postgresql://u:p@127.0.0.1:{port}/db");
+        let url = format!("postgresql://u:hidden@127.0.0.1:{port}/db");
         (url, dialled, silenced)
     }
 
@@ -413,9 +417,10 @@ mod tests {
             .expect("a silent server is given up");
         let given_up = said.unwrap_err();
         assert_eq!(refusal(&given_up), RETRYABLE, "{given_up:#}");
+        let text = format!("{given_up:#}");
         assert!(
-            format!("{given_up:#}").contains("no answer to a statement"),
-            "{given_up:#}"
+            text.contains("no answer to a statement") && !text.contains("hidden"),
+            "{text}"
         );
         let waited = dialled.load(Ordering::SeqCst);
         assert_eq!(waited, 2, "the session and one question to the server");

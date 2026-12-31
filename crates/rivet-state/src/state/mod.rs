@@ -97,6 +97,11 @@ pub(super) fn connect_pg(url: &str) -> Result<postgres::Client> {
         .map_err(|e| state_connect_failed(url, &e))
 }
 
+/// [`connect_pg`] for a session that keeps its URL to dial again.
+fn connect_pg_again(url: &crate::secret::Secret) -> Result<postgres::Client> {
+    connect_pg(url.expose())
+}
+
 /// The state backend's refusal of a failed connect, over the verdict the connect seam gave its cause.
 fn state_connect_failed(url: &str, cause: &anyhow::Error) -> anyhow::Error {
     let message = format!(
@@ -340,6 +345,21 @@ pub(crate) fn state_url_var() -> Option<crate::secret::Secret> {
     crate::host_env::EnvVar::StateUrl.var().ok().map(Into::into)
 }
 
+/// The PostgreSQL state `RIVET_STATE_URL` names, if it names one.
+fn named_state_server(url: &crate::secret::Secret) -> Result<Option<&str>> {
+    let named = postgres_state_url(url.expose());
+    seeded!(
+        "state-url-typo-falls-back-to-sqlite",
+        Ok(named.ok().flatten()),
+        named
+    )
+}
+
+/// The SQLite file `RIVET_STATE_URL` names for the config at `config_path`, if it names one.
+fn named_state_file(url: &crate::secret::Secret, config_path: &str) -> Option<std::path::PathBuf> {
+    sqlite_state_path(url.expose(), config_path)
+}
+
 /// The PostgreSQL URL a `RIVET_STATE_URL` value names, `None` for an empty one (SQLite).
 fn postgres_state_url(url: &str) -> Result<Option<&str>> {
     if url.is_empty() || url.starts_with("sqlite:") {
@@ -390,16 +410,11 @@ impl StateStore {
     /// Open the appropriate backend.
     pub fn open(config_path: &str) -> Result<Self> {
         if let Some(url) = state_url_var() {
-            let url = url.expose();
-            if let Some(path) = sqlite_state_path(url, config_path) {
+            if let Some(path) = named_state_file(&url, config_path) {
                 refuse_a_state_left_behind(&config_dir_of(config_path).join(STATE_DB_NAME), &path)?;
                 return Self::open_at_path(&path);
             }
-            if let Some(url) = seeded!(
-                "state-url-typo-falls-back-to-sqlite",
-                postgres_state_url(url).ok().flatten(),
-                postgres_state_url(url)?
-            ) {
+            if let Some(url) = named_state_server(&url)? {
                 return Self::open_postgres(url);
             }
         }
@@ -442,12 +457,7 @@ impl StateStore {
     /// Which state `config_path` uses and that it answers, without creating or migrating it.
     pub fn probe(config_path: &str) -> Result<String> {
         if let Some(url) = state_url_var()
-            && let text = url.expose()
-            && let Some(url) = seeded!(
-                "state-url-typo-falls-back-to-sqlite",
-                postgres_state_url(text).ok().flatten(),
-                postgres_state_url(text)?
-            )
+            && let Some(url) = named_state_server(&url)?
         {
             let session = pg_session::PgSession::open(url)?;
             session
@@ -567,7 +577,7 @@ impl StateStore {
     /// Path to `.rivet_state.db` for SQLite deployments.
     pub fn state_db_path(config_path: &str) -> std::path::PathBuf {
         state_url_var()
-            .and_then(|url| sqlite_state_path(url.expose(), config_path))
+            .and_then(|url| named_state_file(&url, config_path))
             .unwrap_or_else(|| config_dir_of(config_path).join(STATE_DB_NAME))
     }
 
