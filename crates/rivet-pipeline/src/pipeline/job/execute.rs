@@ -16,7 +16,7 @@ use crate::pipeline::job::ledger::{
 };
 use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::job::metrics::{
-    RunMeter, record_metrics, warn_unrecorded_metrics, warn_unstored_journal,
+    RunMeter, record_metrics, settled_and_recorded, warn_unstored_journal,
 };
 use crate::pipeline::job::open_columns_check::capture_open_forensics;
 use crate::pipeline::job::plan_warnings::{journal_plan_warnings, plan_warnings};
@@ -321,11 +321,8 @@ impl EndedRun<'_> {
         ];
         let settled = resolve_final_result(outcome.failed, result, delivery, gates);
         keep_the_reason(summary, &settled);
-        warn_unrecorded_metrics(
-            record_metrics(self.state, summary, self.plan),
-            summary,
-            kind,
-        );
+        let recorded = record_metrics(self.state, summary, self.plan);
+        let settled = settled_and_recorded(settled, recorded, summary, kind);
         commit_baselines_of_a_clean_run(self.state, summary, &settled);
         report_a_stopped_delivery_failed(summary, &settled);
         summary.print();

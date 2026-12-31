@@ -10,10 +10,10 @@ static SQLITE: Driver = Driver {
     ..NO_DRIVER
 };
 
-/// Another connection holds the file, which ends by itself; what any other SQLite error says is not told here.
+/// Another connection holds the file, or its disk is full: neither is of the command, as on PostgreSQL; what any other SQLite error says is not told here.
 fn classify(e: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
     let e = e.downcast_ref::<rusqlite::Error>()?;
-    held(e).then_some(RetryClass::Transient {
+    (held(e) || full(e)).then_some(RetryClass::Transient {
         needs_reconnect: false,
         extra_delay_ms: 0,
     })
@@ -28,6 +28,15 @@ pub(super) fn held(e: &rusqlite::Error) -> bool {
             e.sqlite_error_code(),
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
         )
+    )
+}
+
+/// Whether the disk under the state file is full.
+fn full(e: &rusqlite::Error) -> bool {
+    seeded!(
+        "full-state-disk-not-retryable",
+        false,
+        e.sqlite_error_code() == Some(ErrorCode::DiskFull)
     )
 }
 
@@ -61,20 +70,20 @@ pub(super) fn failed(e: rusqlite::Error) -> anyhow::Error {
 mod tests {
     use super::*;
 
-    /// A statement a held lock stopped is retryable and says who to look for; any other SQLite failure is final.
+    /// A statement a held lock stopped is retryable and says who to look for, one a full disk stopped is retryable; any other SQLite failure is final.
     #[test]
     fn a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not() {
-        for (code, exit) in [
-            (rusqlite::ffi::SQLITE_BUSY, 2),
-            (rusqlite::ffi::SQLITE_LOCKED, 2),
-            (rusqlite::ffi::SQLITE_FULL, 1),
-            (rusqlite::ffi::SQLITE_CONSTRAINT, 1),
+        for (code, held, exit) in [
+            (rusqlite::ffi::SQLITE_BUSY, true, 2),
+            (rusqlite::ffi::SQLITE_LOCKED, true, 2),
+            (rusqlite::ffi::SQLITE_FULL, false, 2),
+            (rusqlite::ffi::SQLITE_CONSTRAINT, false, 1),
         ] {
             let met = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
             let e = Err::<(), _>(met).lite().unwrap_err();
             crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", exit);
             let said = format!("{e:#}").contains("another program held the SQLite state");
-            assert_eq!(said, exit == 2, "{e:#}");
+            assert_eq!(said, held, "{e:#}");
         }
     }
 }

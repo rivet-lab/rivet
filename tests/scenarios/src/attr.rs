@@ -9295,6 +9295,20 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_state_locked.rs", body: "a_held_state_file_stops_the_run_as_retryable", stem: "a_held_state_file_stops_the_run_as_retryable" }),
     };
+    SabotageStateDiskFull => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_disk_full",
+        what: "the disk of the PostgreSQL state fills once a live run has a part (full, `mode: incremental` and range-chunked on the SQL engines): each stops with exit 2, and with room again the next run delivers the source",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_full_state_disk_stops_the_run_as_retryable", stem: "a_full_state_disk_stops_the_run_as_retryable" }),
+    };
+    SabotageStateEndNotStored => {
+        matrix: Sabotage,
+        id: "takeaway_state_refuses_the_end_of_a_run",
+        what: "the state refuses the row a run ends with: the run delivers the source and does not exit 0, and the next run does",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_run_whose_end_is_not_stored_does_not_exit_zero", stem: "a_run_whose_end_is_not_stored_does_not_exit_zero" }),
+    };
     SabotageStateServerSilent => {
         matrix: Sabotage,
         id: "takeaway_postgres_state_silent",
