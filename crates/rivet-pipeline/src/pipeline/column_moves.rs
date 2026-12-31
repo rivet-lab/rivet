@@ -134,9 +134,22 @@ fn is_a_bystander(column: &SchemaColumn, was: &[SchemaColumn], now: &[SchemaColu
     }
 }
 
+/// Give each column of `known` the server wrote down again beside an altered one its mark in `now`, and nothing else of it: the next look has no altered column left to explain it by.
+pub(super) fn mark_bystanders(known: &mut [SchemaColumn], now: &[SchemaColumn]) {
+    let beside: Vec<_> = now
+        .iter()
+        .filter(|column| is_a_bystander(column, known, now))
+        .collect();
+    for held in known {
+        if let Some(column) = beside.iter().find(|c| same_column(held, c)) {
+            held.mark.clone_from(&column.mark);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::column_moves::Moves;
+    use crate::pipeline::column_moves::{Moves, mark_bystanders};
     use crate::state::{CatalogMark, SchemaColumn};
 
     /// Columns as (name, number, definition, rows); number 0 is a column without a mark.
@@ -347,5 +360,33 @@ mod tests {
             got.sort_by(|a, b| b.cmp(a));
             assert_eq!(got.join(","), want, "{said}");
         }
+    }
+
+    /// Once the altered column is taken as it is, its neighbours are not refused in its place, and a rename or a change of their own stays to be told.
+    #[test]
+    fn a_neighbour_of_an_accepted_column_is_marked_and_keeps_its_name() {
+        const I: &str = "23.-1.0";
+        const L: &str = "20.-1.0";
+        let was = [
+            ("w", 2, "1", I, "", false),
+            ("n", 3, "2", I, "", false),
+            ("z", 4, "2", I, "", false),
+        ];
+        let now = [
+            ("w", 2, "9", I, "", false),
+            ("m", 3, "9", I, "", false),
+            ("z", 4, "9", L, "", false),
+        ];
+        let (mut known, now) = (signed(&was, "r1"), signed(&now, "r2"));
+        mark_bystanders(&mut known, &now);
+        assert_eq!(known[0].mark, signed(&was, "r1")[0].mark);
+        assert_eq!(
+            (&known[1].name, &known[1].mark),
+            (&"n".into(), &now[1].mark)
+        );
+        known[0] = now[0].clone();
+        let moves = Moves::between(&known, &now);
+        assert_eq!(moves.rewritten, names(&["z"]));
+        assert_eq!(moves.renamed, [("n".to_string(), "m".to_string())]);
     }
 }
