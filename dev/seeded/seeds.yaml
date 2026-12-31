@@ -12488,19 +12488,19 @@ seeds:
     engines:
       postgres:
         cells:
-          - a_stream_load_over_a_changed_key_postgres
+          - a_changed_source_key_stops_a_stream_load_postgres
           - "lib:a_changed_source_key_stops_a_stream_load_on_every_cycle"
           - "lib:a_compact_waits_for_the_load_that_carries_a_changed_key"
       mysql:
         cells:
-          - a_stream_load_over_a_changed_key_mysql
+          - a_changed_source_key_stops_a_stream_load_mysql
       oracle:
         cells:
-          - a_stream_load_over_a_changed_key_oracle
+          - a_changed_source_key_stops_a_stream_load_oracle
       mssql:
-        na: "SQL Server refuses to drop the PRIMARY KEY of a table with a capture instance (Msg 22979); a_stream_load_over_a_changed_key_mssql asserts it"
+        na: "SQL Server refuses to drop the PRIMARY KEY of a table with a capture instance (Msg 22979); a_changed_source_key_stops_a_stream_load_mssql asserts it"
       mongo:
-        na: "the key is always `_id`, which no update can change; a_stream_load_over_a_changed_key_mongo asserts it"
+        na: "the key is always `_id`, which no update can change; a_changed_source_key_stops_a_stream_load_mongo asserts it"
 
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
