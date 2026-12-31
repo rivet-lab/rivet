@@ -127,16 +127,28 @@ impl RunMeter {
     }
 }
 
-/// Warn that the run's metrics row was not stored.
-pub(super) fn warn_unrecorded_metrics(recorded: Result<()>, summary: &RunSummary, kind: &str) {
-    if let Err(e) = recorded {
+/// `settled`, or for a run nothing else stopped, why the state did not take the row of its end.
+pub(crate) fn settled_and_recorded(
+    settled: Result<()>,
+    recorded: Result<()>,
+    summary: &RunSummary,
+    kind: &str,
+) -> Result<()> {
+    let Err(e) = recorded else {
+        return settled;
+    };
+    let export = &summary.export_name;
+    if seeded!("unrecorded-end-exits-zero", true, settled.is_err()) {
         log::warn!(target: "rivet_pipeline::pipeline::job",
-            "{} '{}': metrics write failed (run outcome not stored): {:#}",
-            kind,
-            summary.export_name,
-            e
+            "{kind} '{export}': metrics write failed (run outcome not stored): {e:#}"
         );
+        return settled;
     }
+    Err(e.context(format!(
+        "{kind} '{export}': the run delivered its rows ({}), and the state database did not \
+         store its end",
+        summary.total_rows
+    )))
 }
 
 /// Warn that the run's event journal was not stored.

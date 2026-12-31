@@ -163,11 +163,7 @@ fn crash_rig(rig: Rig) -> Rig {
 
 // ── Incremental-by-key (iteration 3) across every engine ─────────────────────
 
-/// Parallel incremental: a CLEAN re-run pulls only keys past the persisted anchor,
-/// across N workers. Discriminator = the TOTAL row count on disk (a set dedups):
-/// 1000 → 1000 (unchanged) → 1500 (after +500 insert), never a full re-read (2000).
-/// `parallel: 4` + `chunk_checkpoint: true` + `keyset_incremental: true`. The
-/// `seed_more` closure inserts the 500 higher keys between run 2 and run 3.
+/// Three runs of the parallel keyset `rig`: 1000 rows, none over an unchanged source, then only the 500 `seed_more` adds, read by the total row count on disk.
 fn assert_parallel_incremental(rig: Rig, seed_more: impl FnOnce()) {
     rig.run_ok();
     assert_eq!(
@@ -191,99 +187,33 @@ fn assert_parallel_incremental(rig: Rig, seed_more: impl FnOnce()) {
     assert_eq!(keys, (1..=1500i64).collect::<BTreeSet<i64>>());
 }
 
-fn incremental_rig(rig: Rig) -> Rig {
-    rig.mode("chunked")
-        .export_line("chunk_by_key: id")
-        .export_line("parallel: 4")
-        .export_line("chunk_checkpoint: true")
-        .export_line("keyset_incremental: true")
-        .export_line("chunk_size: 200")
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn parallel_keyset_incremental_postgres() {
-    let _pg = needs::<Postgres>();
-    let table = unique_name("pk_inc_pg");
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {table};
-         CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL);
-         INSERT INTO {table} SELECT g, g FROM generate_series(1, 1000) g;"
-    ))
-    .unwrap();
-    let t2 = table.clone();
-    assert_parallel_incremental(
-        incremental_rig(Rig::pg_batch(&format!("public.{table}"))),
-        || {
-            let mut c2 = pg_connect();
-            c2.execute(
-                &format!("INSERT INTO {t2} SELECT g, g FROM generate_series(1001, 1500) g"),
-                &[],
-            )
-            .unwrap();
-        },
-    );
-    let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn parallel_keyset_incremental_mysql() {
-    let _mysql = needs::<Mysql>();
-    use mysql::prelude::Queryable;
-    let table = unique_name("pk_inc_my");
-    let mut c = mysql_connect();
-    c.query_drop(format!("DROP TABLE IF EXISTS {table}"))
-        .unwrap();
-    c.query_drop(format!(
-        "CREATE TABLE {table} (id BIGINT PRIMARY KEY, payload INT NOT NULL)"
-    ))
-    .unwrap();
-    c.query_drop("SET SESSION cte_max_recursion_depth = 20000")
-        .unwrap();
-    c.query_drop(format!(
-        "INSERT INTO {table} (id, payload) \
-         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 1000) \
-         SELECT n, n FROM seq"
-    ))
-    .unwrap();
-    let t2 = table.clone();
-    assert_parallel_incremental(incremental_rig(Rig::mysql_batch(&table)), || {
-        let mut c2 = mysql_connect();
-        c2.query_drop("SET SESSION cte_max_recursion_depth = 20000")
-            .unwrap();
-        c2.query_drop(format!(
-            "INSERT INTO {t2} (id, payload) \
-             WITH RECURSIVE seq AS (SELECT 1001 n UNION ALL SELECT n+1 FROM seq WHERE n < 1500) \
-             SELECT n, n FROM seq"
-        ))
-        .unwrap();
-    });
-    let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn parallel_keyset_incremental_mssql() {
-    let _mssql = needs::<Mssql>();
-    let table = unique_name("pk_inc_ms");
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
-    mssql_exec(&format!(
-        "CREATE TABLE {table} (id BIGINT NOT NULL PRIMARY KEY, payload INT NOT NULL)"
-    ));
-    mssql_exec(&format!(
-        "WITH nums AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM nums WHERE n < 1000) \
-         INSERT INTO {table} (id, payload) SELECT n, n FROM nums OPTION (MAXRECURSION 0)"
-    ));
-    let t2 = table.clone();
-    assert_parallel_incremental(incremental_rig(Rig::mssql_batch(&table)), || {
-        mssql_exec(&format!(
-            "WITH nums AS (SELECT 1001 AS n UNION ALL SELECT n + 1 FROM nums WHERE n < 1500) \
-             INSERT INTO {t2} (id, payload) SELECT n, n FROM nums OPTION (MAXRECURSION 0)"
-        ));
-    });
-    mssql_exec(&format!("DROP TABLE IF EXISTS {table}"));
+/// Three runs of a parallel incremental keyset: every row, nothing over an unchanged source, then the new keys alone; the manifest copies add up to the source.
+fn a_parallel_keyset_reads_only_the_new_keys(kind: SourceType) {
+    let engine = sql(kind);
+    engine.alive_with::<DuckDb>();
+    let int = engine.range_int();
+    let columns = format!("id {int} NOT NULL PRIMARY KEY, v {int} NOT NULL");
+    let (table, _guard) = engine.create("pk_inc", &columns);
+    let add = |ids| engine.insert_rows(&table, "id, v", ids, |id| format!("({id}, {id})"));
+    add(1..=1000);
+    let lines = [
+        "chunk_by_key: id",
+        "parallel: 4",
+        "chunk_checkpoint: true",
+        "keyset_incremental: true",
+        "chunk_size: 200",
+    ];
+    let rig = engine.staged(engine.rig(&table), "chunked", &lines);
+    let out = rig.out_dir();
+    for (last, run) in [(1000, "first"), (1000, "unchanged"), (1500, "grown")] {
+        if run == "grown" {
+            add(1001..=1500);
+        }
+        rig.run_ok();
+        let every: Vec<i64> = (1..=last).collect();
+        assert_eq!(read_ids(&out), every, "the {run} run leaves each key once");
+    }
+    assert_eq!(dir_manifest_copy_total_rows(&out), 1500);
 }
 
 // ── Edge-case scenarios (regression guards for the under-tested surface) ──────
@@ -2690,6 +2620,35 @@ fn pause_after_the_read_mssql() {
 fn pause_after_the_read_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_chunk_rests_after_its_read_not_inside_it(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_parallel_keyset_reads_only_the_new_keys(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_parallel_keyset_reads_only_the_new_keys(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_parallel_keyset_reads_only_the_new_keys(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_parallel_keyset_reads_only_the_new_keys(SourceType::Oracle)
 }
 
 #[test]

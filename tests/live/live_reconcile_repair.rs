@@ -3,17 +3,11 @@
 //! Both commands require a chunked export previously run with
 //! `chunk_checkpoint: true`.
 //!
-//! | ID | Scenario | Contract |
-//! |---|---|---|
-//! | RR2 | `reconcile --format json` | RC1 — JSON report with partitions array |
-//! | RR3 | `reconcile --format json --output FILE` | RC1 — report written to file |
-//! | RR4 | `repair` dry-run — no mismatches | RR1 — 0 actions, exit 0 |
-//! | RR4b | `repair --report` uses precomputed reconcile JSON | RR1 — skips live reconcile |
-//! | RR5 | `repair --execute` — no mismatches | RR1 — execute with 0 repairs, exit 0 |
-//! | RR6 | `repair --format json` dry-run | RR1 — JSON plan output |
+//! `a_clean_run_reconciles_and_owes_no_repair` walks the report and plan forms on every engine with range chunks (RC1, RR1).
 
 use crate::common::need::{Postgres, needs};
 use crate::common::*;
+use rivet::config::SourceType;
 
 // ─── setup helper ─────────────────────────────────────────────────────────────
 
@@ -42,215 +36,84 @@ fn seed_and_run_chunked(row_count: i64, chunk_size: u32) -> (PgTable, Rig) {
     (table, rig)
 }
 
-// ─── RR2: reconcile --format json ─────────────────────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn reconcile_format_json_emits_valid_json_report() {
-    let _pg = needs::<Postgres>();
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-
-    let result = rig.cli(&["reconcile", "--export", table.name(), "--format", "json"]);
-
-    assert!(
-        result.status.success(),
-        "reconcile --format json must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
+/// `reconcile` over an unchanged source matches every chunk, in the printed report and in the `--output` file, and `repair` in each of its forms plans nothing and leaves every delivered file as it was.
+fn a_clean_run_reconciles_and_owes_no_repair(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let columns = format!(
+        "id {} PRIMARY KEY, name VARCHAR(20) NOT NULL",
+        e.range_int()
     );
+    let (table, _guard) = e.create("clean_reconcile", &columns);
+    e.insert_rows(&table, "id, name", 1..=100, |i| format!("({i}, 'n{i}')"));
+    let lines = [
+        "chunk_column: id",
+        "chunk_size: 50",
+        "chunk_checkpoint: true",
+    ];
+    let rig = e
+        .staged(e.rig(&table), "chunked", &lines)
+        .query(&format!("SELECT id, name FROM {table}"));
+    rig.run_ok();
+    let delivered = || {
+        let files = std::fs::read_dir(rig.out_dir()).unwrap();
+        files
+            .map(|f| f.unwrap().path())
+            .map(|p| (std::fs::read(&p).unwrap(), p))
+            .map(|(bytes, p)| (p, bytes))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = delivered();
+    let ok = |args: &[&str]| {
+        let out = rig.cli(&[&[args[0], "--export", rig.export_name()], &args[1..]].concat());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} must exit 0:\n{said}");
+        String::from_utf8(out.stdout).expect("UTF-8 output")
+    };
+    let json = |text: &str| -> serde_json::Value {
+        serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("{e} in\n{text}"))
+    };
 
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    let json: serde_json::Value =
-        serde_json::from_str(stdout.trim()).expect("reconcile --format json must be valid JSON");
-
+    let printed = json(&ok(&["reconcile", "--format", "json"]));
+    let statuses: Vec<_> = printed["partitions"]
+        .as_array()
+        .expect("partitions")
+        .iter()
+        .map(|p| p["status"].as_str())
+        .collect();
     assert_eq!(
-        json["export_name"].as_str().unwrap_or(""),
-        table.name(),
-        "JSON report must have correct export_name"
+        (printed["export_name"].as_str(), statuses),
+        (Some(rig.export_name()), vec![Some("match"); 2]),
+        "100 rows by 50 are two chunks and both match"
     );
-    assert!(
-        json["partitions"].is_array(),
-        "JSON report must have 'partitions' array"
+    let scratch = tempfile::tempdir().unwrap();
+    let report = scratch.path().join("reconcile.json");
+    let report = report.to_str().unwrap();
+    ok(&["reconcile", "--format", "json", "--output", report]);
+    let written = json(&std::fs::read_to_string(report).expect("the --output report"));
+    assert_eq!(
+        written["partitions"], printed["partitions"],
+        "--output writes the report reconcile prints"
     );
 
-    let partitions = json["partitions"].as_array().unwrap();
-    assert_eq!(
-        partitions.len(),
-        2,
-        "100 rows / chunk_size 50 → 2 partitions; got {partitions:?}"
-    );
-    // All partitions must be "match".
-    for p in partitions {
-        assert_eq!(
-            p["status"].as_str().unwrap_or(""),
-            "match",
-            "all partitions must match after a clean run; partition:\n{p}"
-        );
+    let planned = [
+        json(&ok(&["repair", "--format", "json"])),
+        json(&ok(&["repair", "--format", "json", "--report", report])),
+    ];
+    for plan in &planned {
+        assert_eq!(plan["actions"], serde_json::json!([]), "{plan:#}");
     }
-}
-
-// ─── RR3: reconcile --format json --output FILE ───────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn reconcile_format_json_output_flag_writes_report_to_file() {
-    let _pg = needs::<Postgres>();
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-    let report_dir = tempfile::tempdir().unwrap();
-    let report_path = report_dir.path().join("reconcile_report.json");
-
-    let result = rig.cli(&[
-        "reconcile",
-        "--export",
-        table.name(),
-        "--format",
-        "json",
-        "--output",
-        report_path.to_str().unwrap(),
-    ]);
-
+    for args in [
+        &["repair"][..],
+        &["repair", "--report", report],
+        &["repair", "--execute"],
+    ] {
+        let said = ok(args);
+        assert!(said.contains("nothing to repair"), "{args:?}:\n{said}");
+    }
     assert!(
-        result.status.success(),
-        "reconcile --output must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(
-        report_path.exists(),
-        "reconcile --output must write the report file"
-    );
-
-    let raw = std::fs::read_to_string(&report_path).expect("read report file");
-    let json: serde_json::Value =
-        serde_json::from_str(raw.trim()).expect("report must be valid JSON");
-    assert!(
-        json["partitions"].is_array(),
-        "written report must have partitions array"
-    );
-}
-
-// ─── RR4b: repair --report uses precomputed reconcile JSON ────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn repair_report_flag_uses_precomputed_reconcile_json() {
-    let _pg = needs::<Postgres>();
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-    let report_dir = tempfile::tempdir().unwrap();
-    let reconcile_path = report_dir.path().join("reconcile.json");
-
-    // Step 1: generate reconcile report.
-    let rec_out = rig.cli(&[
-        "reconcile",
-        "--export",
-        table.name(),
-        "--format",
-        "json",
-        "--output",
-        reconcile_path.to_str().unwrap(),
-    ]);
-
-    assert!(
-        rec_out.status.success(),
-        "reconcile must succeed before repair --report; stderr:\n{}",
-        String::from_utf8_lossy(&rec_out.stderr)
-    );
-    assert!(
-        reconcile_path.exists(),
-        "reconcile must write the report file"
-    );
-
-    // Step 2: repair dry-run using the precomputed reconcile JSON.
-    let repair_out = rig.cli(&[
-        "repair",
-        "--export",
-        table.name(),
-        "--report",
-        reconcile_path.to_str().unwrap(),
-    ]);
-
-    assert!(
-        repair_out.status.success(),
-        "repair --report must exit 0 when all partitions match; stderr:\n{}",
-        String::from_utf8_lossy(&repair_out.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&repair_out.stdout);
-    // With all partitions matching, repair has nothing to do.
-    assert!(
-        stdout.contains('0') || stdout.contains("nothing") || stdout.contains("match"),
-        "repair --report must report 0 actions for a clean run; got:\n{stdout}"
-    );
-}
-
-// ─── RR4: repair dry-run — no mismatches ──────────────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn repair_dryrun_exits_zero_when_nothing_to_repair() {
-    let _pg = needs::<Postgres>();
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-
-    let result = rig.cli(&["repair", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "repair dry-run must exit 0 when no mismatches; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    // When nothing needs repair, the output says "0 actions" or "nothing to repair".
-    assert!(
-        stdout.contains('0') || stdout.contains("nothing"),
-        "repair dry-run must report 0 actions when partitions all match; got:\n{stdout}"
-    );
-}
-
-// ─── RR5: repair --execute — no mismatches ────────────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn repair_execute_flag_exits_zero_when_nothing_to_repair() {
-    let _pg = needs::<Postgres>();
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-
-    let result = rig.cli(&["repair", "--export", table.name(), "--execute"]);
-
-    assert!(
-        result.status.success(),
-        "repair --execute must exit 0 when nothing to repair; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-}
-
-// ─── RR6: repair --format json dry-run ────────────────────────────────────────
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn repair_format_json_emits_valid_json_plan() {
-    let _pg = needs::<Postgres>();
-
-    let (table, rig) = seed_and_run_chunked(100, 50);
-
-    let result = rig.cli(&["repair", "--export", table.name(), "--format", "json"]);
-
-    assert!(
-        result.status.success(),
-        "repair --format json must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    // Repair JSON plan must be valid JSON with an "actions" field.
-    let json: serde_json::Value =
-        serde_json::from_str(stdout.trim()).expect("repair --format json must be valid JSON");
-    assert!(
-        json.get("actions").is_some() || json.get("export_name").is_some(),
-        "repair JSON must have 'actions' or 'export_name' field; got:\n{stdout}"
+        delivered() == before,
+        "a repair that owes nothing must leave every delivered file as it was"
     );
 }
 
@@ -444,3 +307,36 @@ fn repair_after_a_chunk_column_edit_is_refused_by_code_mysql() {
 fn repair_after_a_chunk_column_edit_is_refused_by_code_mssql() {
     repair_after_a_chunk_column_edit_is_refused_by_code(SqlEngine::Mssql);
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_clean_run_reconciles_and_owes_no_repair_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_clean_run_reconciles_and_owes_no_repair(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_clean_run_reconciles_and_owes_no_repair_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_clean_run_reconciles_and_owes_no_repair(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_clean_run_reconciles_and_owes_no_repair_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_clean_run_reconciles_and_owes_no_repair(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_clean_run_reconciles_and_owes_no_repair_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_clean_run_reconciles_and_owes_no_repair(SourceType::Oracle)
+}
+
+// @generated end

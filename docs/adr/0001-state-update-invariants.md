@@ -118,6 +118,10 @@ If these stores are updated in the wrong order — or if failures leave them in 
 >    manifest-verification verdict only because step 2 ran first.
 > 4. **Notification** — `notify::maybe_send` fires last so the Slack/webhook
 >    payload reflects the most complete summary.
+>
+> The verdict of the run (its own error, then the gates) is taken before the card,
+> the report and the notification, so all three say what the exit says. The state
+> rows of a run that delivered stay `success` and keep the reason.
 
 **Rationale**: Reordering breaks the trust contract.  If the report writes
 before the manifest is verified, downstream consumers (Airflow sensors,
@@ -178,4 +182,5 @@ prior cursor (at-least-once).
 **I8.** Step 1 is no longer non-fatal. A manifest that cannot be written fails the run: the
 status becomes `failed`, the run-status ledger row is re-closed, the cursor is not advanced,
 and the exit is non-zero (it outranks a reconcile verdict). The later steps remain
-best-effort. The order is manifest → cursor → validate → metrics → report → notification.
+best-effort. The order is manifest → validate → cursor → verdict → metrics → card → report →
+notification: a run that a gate stops is told failed, never success.

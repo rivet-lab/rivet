@@ -207,6 +207,7 @@ fn target_key(t: ExportTarget) -> &'static str {
         ExportTarget::BigQuery => "bigquery",
         ExportTarget::Snowflake => "snowflake",
         ExportTarget::ClickHouse => "clickhouse",
+        ExportTarget::Iceberg => "iceberg",
     }
 }
 
@@ -765,10 +766,12 @@ fn stand_free_url(e: SourceType) -> &'static str {
 }
 
 fn raw_query(e: SourceType) -> &'static str {
-    match e {
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql => "query: \"SELECT 1 AS id\"",
-        SourceType::Oracle => "query: \"SELECT 1 AS id FROM dual\"",
-        SourceType::Mongo => "table: pm_check_equals_run_t",
+    if e == SourceType::Mongo {
+        "table: pm_check_equals_run_t"
+    } else if e == SourceType::Oracle {
+        "query: \"SELECT 1 AS id FROM dual\""
+    } else {
+        "query: \"SELECT 1 AS id\""
     }
 }
 
@@ -955,10 +958,7 @@ fn assert_ledger(rows: &[String], whole: bool) {
 fn stand_free(engine: SourceType, shape: Shape) -> bool {
     match shape {
         Shape::SecretMalformed => true,
-        Shape::GrantGap => !matches!(
-            engine,
-            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo
-        ),
+        Shape::GrantGap => engine == SourceType::Postgres,
         Shape::Clean
         | Shape::OverrideRefused
         | Shape::CursorMissing
@@ -1012,12 +1012,7 @@ fn run_raw_cells(
                 );
                 continue;
             }
-            if s == Shape::GrantGap
-                && matches!(
-                    e,
-                    SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo
-                )
-            {
+            if s == Shape::GrantGap && e != SourceType::Postgres {
                 continue;
             }
             let h = raw_cell(e, s, &url_of(e));
@@ -1064,7 +1059,7 @@ fn the_axes_come_from_the_code() {
     );
     assert_eq!(engines().len(), 5, "{:?}", engines());
     assert_eq!(modes().len(), 5, "{:?}", modes());
-    assert_eq!(targets().len(), 4, "{:?}", targets());
+    assert_eq!(targets().len(), 5, "{:?}", targets());
     assert_eq!(shapes().len(), 10);
     assert!(
         registry().contains("RIVET_SOURCE_CONNECT_FAILED"),
@@ -1099,7 +1094,7 @@ fn the_axes_come_from_the_code() {
     }
     assert_eq!(
         enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind").len(),
-        3
+        4
     );
     let leaves = config_leaves("/nonexistent.yaml");
     assert!(
@@ -1390,13 +1385,13 @@ fn mode_lines(engine: SourceType, mode: ExportMode, cursor: Option<&str>) -> Vec
         ExportMode::Full | ExportMode::Cdc => vec![],
         ExportMode::Incremental => vec![format!(
             "cursor_column: {}",
-            cursor.map(str::to_string).unwrap_or_else(|| match engine {
-                SourceType::Mongo => "_id".into(),
-                SourceType::Postgres
-                | SourceType::Mysql
-                | SourceType::Mssql
-                | SourceType::Oracle => col("server_time"),
-            })
+            cursor
+                .map(str::to_string)
+                .unwrap_or_else(|| if engine == SourceType::Mongo {
+                    "_id".into()
+                } else {
+                    col("server_time")
+                })
         )],
         ExportMode::Chunked => vec![
             format!("chunk_column: {}", col("id")),
@@ -1411,20 +1406,21 @@ fn mode_lines(engine: SourceType, mode: ExportMode, cursor: Option<&str>) -> Vec
 
 /// A fixture column as the engine's catalog holds it (Oracle: upper case).
 fn spell(engine: SourceType, name: &str) -> String {
-    match engine {
-        SourceType::Oracle => name.to_uppercase(),
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
-            name.to_string()
-        }
+    if engine == SourceType::Oracle {
+        name.to_uppercase()
+    } else {
+        name.to_string()
     }
 }
 
 /// A fixture column and the type its wire value cannot be declared as, per engine.
 fn refused_override(engine: SourceType) -> (&'static str, &'static str) {
-    match engine {
-        SourceType::Postgres | SourceType::Mssql | SourceType::Mongo => ("time_spent", "string"),
-        SourceType::Mysql => ("label", "uuid"),
-        SourceType::Oracle => ("server_time", "date"),
+    if engine == SourceType::Mysql {
+        ("label", "uuid")
+    } else if engine == SourceType::Oracle {
+        ("server_time", "date")
+    } else {
+        ("time_spent", "string")
     }
 }
 
@@ -1437,16 +1433,11 @@ fn cell_rig(
     out: &Path,
     slot: &str,
 ) -> Rig {
-    let missing = match engine {
-        SourceType::Oracle => "PM_CHECK_EQUALS_RUN_MISSING",
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
-            "pm_check_equals_run_missing"
-        }
-    };
+    let missing = spell(engine, "pm_check_equals_run_missing");
     let table = match (&fx, shape) {
-        (_, Shape::UnknownTable) => missing.to_string(),
+        (_, Shape::UnknownTable) => missing.clone(),
         (Some(f), _) => f.table.clone(),
-        (None, _) => missing.to_string(),
+        (None, _) => missing.clone(),
     };
     let mongo = fx.and_then(|f| f.mongo_url.as_deref());
     let mut rig = match mode {
@@ -1704,16 +1695,13 @@ fn slot_of(rig: &Rig) -> String {
 
 /// Remove the stream position a prior run stored: the PostgreSQL slot, or the checkpoint file elsewhere.
 fn lose_checkpoint(e: SourceType, rig: &Rig) {
-    match e {
-        SourceType::Postgres => {
-            let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-                .expect("connect postgres-cdc");
-            c.execute("SELECT pg_drop_replication_slot($1)", &[&slot_of(rig)])
-                .expect("drop the slot");
-        }
-        SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
-            std::fs::remove_file(rig.checkpoint()).expect("remove the checkpoint");
-        }
+    if e == SourceType::Postgres {
+        let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+            .expect("connect postgres-cdc");
+        c.execute("SELECT pg_drop_replication_slot($1)", &[&slot_of(rig)])
+            .expect("drop the slot");
+    } else {
+        std::fs::remove_file(rig.checkpoint()).expect("remove the checkpoint");
     }
 }
 
@@ -2007,11 +1995,10 @@ fn override_spellings() -> Vec<String> {
 
 /// The fixture columns an override is declared on, per engine.
 fn override_probes(e: SourceType) -> &'static [&'static str] {
-    match e {
-        SourceType::Mongo => &["_id"],
-        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
-            &["time_spent", "server_time", "label"]
-        }
+    if e == SourceType::Mongo {
+        &["_id"]
+    } else {
+        &["time_spent", "server_time", "label"]
     }
 }
 

@@ -33,9 +33,9 @@ repair still holds those rows; without a primary-key dedup it keeps them.
 
 ---
 
-## The built-in path: `rivet load` (BigQuery, Snowflake, ClickHouse)
+## The built-in path: `rivet load` (BigQuery, Snowflake, ClickHouse, Iceberg)
 
-For BigQuery, Snowflake and ClickHouse you do not build any of this — `rivet load` is
+For BigQuery, Snowflake, ClickHouse and an Iceberg table you do not build any of this — `rivet load` is
 idempotent by construction:
 
 - **Count gate before cleanup.** The load refuses to finish — and refuses to
@@ -55,7 +55,8 @@ idempotent by construction:
   (latest-per-PK, deletes flagged) — the built-in equivalent of the manual
   `MERGE` below, no staging table or upsert SQL to write. On ClickHouse the log
   is a `ReplacingMergeTree` read through a `FINAL` view
-  ([ClickHouse load](clickhouse-load.md)).
+  ([ClickHouse load](clickhouse-load.md)). An Iceberg table has no log and no view: the
+  load merges into the table itself ([Iceberg table](iceberg-table.md)).
 
 ```yaml
 load:
@@ -267,8 +268,8 @@ silent data corruption that is invisible until a downstream join breaks.
 
 ## What Rivet does *not* do downstream
 
-- **Load targets BigQuery, Snowflake and ClickHouse only.**  `rivet load` covers those three
-  (see [the built-in path](#the-built-in-path-rivet-load-bigquery-snowflake-clickhouse)
+- **Load targets BigQuery, Snowflake, ClickHouse and Iceberg only.**  `rivet load` covers those four
+  (see [the built-in path](#the-built-in-path-rivet-load-bigquery-snowflake-clickhouse-iceberg)
   above); for Redshift / Trino / Databricks / dbt the operator wires up the load
   with the manual pattern here.
 - **No transactional coordination.**  Rivet does not coordinate with a

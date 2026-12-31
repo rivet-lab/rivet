@@ -1,6 +1,5 @@
 use crate::config::dial::postgres::POSTGRES;
-use crate::error::codes;
-use anyhow::OrCode as _;
+use lite::Lite as _;
 use rusqlite::Connection;
 
 use crate::error::Result;
@@ -12,6 +11,7 @@ mod cursor;
 mod file_log;
 mod journal_store;
 mod keyset_range;
+mod lite;
 mod load_journal_store;
 mod load_lease;
 pub use cdc_snapshot_store::joins_capture;
@@ -27,6 +27,8 @@ use migrations::{migrate, migrate_pg};
 pub(crate) mod for_tests {
     pub use crate::state::migrations::{TABLE_ROLES, TableRole};
 }
+mod copied;
+mod pg_session;
 mod progression;
 mod row;
 mod run_aggregate;
@@ -96,6 +98,11 @@ pub(super) fn connect_pg(url: &str) -> Result<postgres::Client> {
         .map_err(|e| state_connect_failed(url, &e))
 }
 
+/// [`connect_pg`] for a session that keeps its URL to dial again.
+fn connect_pg_again(url: &crate::secret::Secret) -> Result<postgres::Client> {
+    connect_pg(url.expose())
+}
+
 /// The state backend's refusal of a failed connect, over the verdict the connect seam gave its cause.
 fn state_connect_failed(url: &str, cause: &anyhow::Error) -> anyhow::Error {
     let message = format!(
@@ -157,8 +164,7 @@ fn state_url_tls(url: &str) -> Result<Option<crate::config::TlsConfig>> {
 /// Internal storage for the active database connection.
 pub(super) enum StateConn {
     Sqlite(rusqlite::Connection),
-    /// postgres::Client requires `&mut self` for queries.
-    Postgres(Box<std::cell::RefCell<postgres::Client>>),
+    Postgres(Box<pg_session::PgSession>),
 }
 
 crate::engine::enum_with_variant_names! {
@@ -192,6 +198,7 @@ pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
 
 pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
+    copied::refuse_a_copied_state(db_path)?;
     let conn = Connection::open(db_path).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::STATE_NOT_WRITABLE,
@@ -278,6 +285,7 @@ fn state_file_rows(path: &std::path::Path) -> Result<i64> {
                 ),
             ))
         }
+        Err(e) if lite::held(&e) => Err(lite::failed(e)),
         Err(_) => Ok(0),
     }
 }
@@ -340,6 +348,21 @@ pub(crate) fn state_url_var() -> Option<crate::secret::Secret> {
     crate::host_env::EnvVar::StateUrl.var().ok().map(Into::into)
 }
 
+/// The PostgreSQL state `RIVET_STATE_URL` names, if it names one.
+fn named_state_server(url: &crate::secret::Secret) -> Result<Option<&str>> {
+    let named = postgres_state_url(url.expose());
+    seeded!(
+        "state-url-typo-falls-back-to-sqlite",
+        Ok(named.ok().flatten()),
+        named
+    )
+}
+
+/// The SQLite file `RIVET_STATE_URL` names for the config at `config_path`, if it names one.
+fn named_state_file(url: &crate::secret::Secret, config_path: &str) -> Option<std::path::PathBuf> {
+    sqlite_state_path(url.expose(), config_path)
+}
+
 /// The PostgreSQL URL a `RIVET_STATE_URL` value names, `None` for an empty one (SQLite).
 fn postgres_state_url(url: &str) -> Result<Option<&str>> {
     if url.is_empty() || url.starts_with("sqlite:") {
@@ -390,16 +413,11 @@ impl StateStore {
     /// Open the appropriate backend.
     pub fn open(config_path: &str) -> Result<Self> {
         if let Some(url) = state_url_var() {
-            let url = url.expose();
-            if let Some(path) = sqlite_state_path(url, config_path) {
+            if let Some(path) = named_state_file(&url, config_path) {
                 refuse_a_state_left_behind(&config_dir_of(config_path).join(STATE_DB_NAME), &path)?;
                 return Self::open_at_path(&path);
             }
-            if let Some(url) = seeded!(
-                "state-url-typo-falls-back-to-sqlite",
-                postgres_state_url(url).ok().flatten(),
-                postgres_state_url(url)?
-            ) {
+            if let Some(url) = named_state_server(&url)? {
                 return Self::open_postgres(url);
             }
         }
@@ -442,23 +460,20 @@ impl StateStore {
     /// Which state `config_path` uses and that it answers, without creating or migrating it.
     pub fn probe(config_path: &str) -> Result<String> {
         if let Some(url) = state_url_var()
-            && let text = url.expose()
-            && let Some(url) = seeded!(
-                "state-url-typo-falls-back-to-sqlite",
-                postgres_state_url(text).ok().flatten(),
-                postgres_state_url(text)?
-            )
+            && let Some(url) = named_state_server(&url)?
         {
-            let mut client = connect_pg(url)?;
-            client.simple_query("SELECT 1").map_err(|e| {
-                pg_failed(
-                    &format!(
-                        "state(pg): '{}' took the connection and not `SELECT 1`",
-                        crate::redact::redact_secrets(url)
-                    ),
-                    &e,
-                )
-            })?;
+            let session = pg_session::PgSession::open(url)?;
+            session
+                .ask(true, |c| c.simple_query("SELECT 1").map(drop))?
+                .map_err(|e| {
+                    pg_failed(
+                        &format!(
+                            "state(pg): '{}' took the connection and not `SELECT 1`",
+                            crate::redact::redact_secrets(url)
+                        ),
+                        &e,
+                    )
+                })?;
             return Ok(format!(
                 "postgres {}",
                 seeded!(
@@ -470,6 +485,7 @@ impl StateStore {
         }
         let path = Self::state_db_path(config_path);
         refuse_a_state_left_behind(&config_dir_of(config_path).join(STATE_DB_NAME), &path)?;
+        copied::refuse_a_copied_state(&path)?;
         if path.exists() {
             let conn =
                 Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -551,11 +567,11 @@ impl StateStore {
             );
             });
         }
-        let mut client = connect_pg(url)?;
-        migrate_pg(&mut client)?;
+        let session = pg_session::PgSession::open(url)?;
+        session.ask(false, migrate_pg)??;
         Ok(Self {
             db: Db {
-                conn: StateConn::Postgres(Box::new(std::cell::RefCell::new(client))),
+                conn: StateConn::Postgres(Box::new(session)),
                 state_ref: StateRef::Postgres(url.into()),
                 in_tx: Default::default(),
             },
@@ -565,7 +581,7 @@ impl StateStore {
     /// Path to `.rivet_state.db` for SQLite deployments.
     pub fn state_db_path(config_path: &str) -> std::path::PathBuf {
         state_url_var()
-            .and_then(|url| sqlite_state_path(url.expose(), config_path))
+            .and_then(|url| named_state_file(&url, config_path))
             .unwrap_or_else(|| config_dir_of(config_path).join(STATE_DB_NAME))
     }
 
@@ -576,7 +592,7 @@ impl StateStore {
 
     /// In-memory SQLite store for unit tests.
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
+        let conn = Connection::open_in_memory().lite()?;
         migrate(&conn)?;
         Ok(Self {
             db: Db {
@@ -673,13 +689,12 @@ impl StateStore {
                 [],
                 |r| r.get(0),
             )
-            .or_code(&codes::STATE_BACKEND_FAILED)
+            .lite()
         };
         let before = size()?;
-        c.execute_batch("VACUUM;")
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        c.execute_batch("VACUUM;").lite()?;
         c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
+            .lite()?;
         Ok(Some((before, size()?)))
     }
 
@@ -1297,6 +1312,24 @@ mod sqlite_state_url_tests {
             Some("RIVET_STATE_FILE_CORRUPT")
         );
         assert_eq!(state_file_rows(&dir.path().join("none.db")).unwrap(), 0);
+    }
+
+    /// A state file another program holds is a failure to retry, never a file without rows.
+    #[test]
+    fn a_state_file_another_program_holds_is_not_read_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("held.db");
+        let holder = Connection::open(&db).unwrap();
+        holder
+            .execute_batch(
+                "CREATE TABLE export_state (n); CREATE TABLE run_status (n); \
+                 INSERT INTO export_state VALUES (1); BEGIN EXCLUSIVE;",
+            )
+            .unwrap();
+        let err = state_file_rows(&db).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_STATE_BACKEND_FAILED", 2);
+        holder.execute_batch("COMMIT;").unwrap();
+        assert_eq!(state_file_rows(&db).unwrap(), 1);
     }
 
     /// Each condition that lets a `sqlite:` target open, alone.

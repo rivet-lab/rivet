@@ -143,13 +143,6 @@ MYSQL_CONTAINER = "rivet-mysql-cdc-1"
 MSSQL_CONTAINER = "rivet-mssql-cdc-1"
 MONGO_CONTAINER = "rivet-mongo-rs-1"
 
-COMPOSE_HINT = {
-    "postgres": "docker compose --profile cdc up -d postgres-cdc",
-    "mysql": "docker compose --profile cdc up -d mysql-cdc",
-    "mssql": "docker compose --profile cdc up -d mssql-cdc",
-    "mongo": "docker compose --profile cdc up -d mongo-rs",
-}
-
 ROLLOVER = 50000  # deliberately small: stresses the part machinery
 
 
@@ -362,12 +355,9 @@ def mongo_db(container: str = MONGO_CONTAINER, dbname: str = "soakdb") -> Db:
     return Db("mongo", container, ("mongosh", "--quiet", "--port", "27017", dbname, "--eval"))
 
 
-_PROBE = {
-    "postgres": "SELECT 1",
-    "mysql": "SELECT 1",
-    "mssql": "SELECT 1",
-    "mongo": "print(db.runCommand({ping:1}).ok)",
-}
+def db_of(name: str) -> Db:
+    """The CDC stand's client of the engine the command line calls `name`: this module's `<name>_db`."""
+    return globals()[f"{name}_db"]()
 
 
 def require_db(db: Db) -> None:
@@ -378,11 +368,12 @@ def require_db(db: Db) -> None:
     `COUNT(123!=)` hours later. This is the same shape as the `case` with no
     default arm that once reported a store UP without contacting it.
     """
-    hint = COMPOSE_HINT[db.name]
+    hint = f"docker compose --profile cdc up -d {registry.cdc_services()[db.name]}"
+    probe = "print(db.runCommand({ping:1}).ok)" if db.name == "mongo" else "SELECT 1"
     p = shell.docker("inspect", "-f", "{{.State.Running}}", db.container, timeout=60)
     if not p.ok or p.stdout.strip() != "true":
         raise shell.Fail(f"container {db.container} is not running", hint=hint)
-    if db.first_int(_PROBE[db.name]) is None:
+    if db.first_int(probe) is None:
         raise shell.Fail(
             f"{db.name} in {db.container} did not answer a probe query", hint=hint
         )
@@ -1299,6 +1290,10 @@ def pin_run(rivet: Path, cfg: Path, label: str) -> None:
 
 
 # ── baseline_mem.sh ────────────────────────────────────────────────────────────
+#: The one-backlog drains by the engine name the command line takes; each drain enters itself below its body.
+BASELINES: dict[str, Callable[..., None]] = {}
+
+
 def baseline_pg(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
     """PostgreSQL: hypothesis under test is that the slot peek is O(total backlog)."""
     db = pg_db()
@@ -1363,6 +1358,9 @@ exports:
         )
 
 
+BASELINES["pg"] = baseline_pg
+
+
 def baseline_mysql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
     """MySQL: hypothesis is that streaming the binlog gives O(largest txn) — flat RSS."""
     db = mysql_db()
@@ -1417,6 +1415,9 @@ exports:
             "retained_wal=n/a",
             flush=True,
         )
+
+
+BASELINES["mysql"] = baseline_mysql
 
 
 def baseline_mssql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
@@ -1524,13 +1525,7 @@ exports:
         )
 
 
-BASELINE_TARGETS = {
-    "pg": (baseline_pg,),
-    "mysql": (baseline_mysql,),
-    "mssql": (baseline_mssql,),
-    # Same order as the bash's `all)` arm.
-    "all": (baseline_mysql, baseline_pg, baseline_mssql),
-}
+BASELINES["mssql"] = baseline_mssql
 
 
 def baseline_mem(
@@ -1543,7 +1538,7 @@ def baseline_mem(
 ) -> int:
     """`dev/cdc_interval/baseline_mem.sh` — one big backlog, one drain, per engine."""
     only = target or "all"
-    if only not in BASELINE_TARGETS:
+    if only not in ("all", *BASELINES):
         # The bash printed exactly this and exited 1 (its `case` DID have a
         # default arm — soak_all.sh's did not).
         print(f"unknown target: {only}")
@@ -1560,15 +1555,15 @@ def baseline_mem(
         f"=== CDC memory baseline: N={n_rows}, batch={batch_rows}, "
         f"bin={rivet_path}, only={only} ==="
     )
-    for fn in BASELINE_TARGETS[only]:
+    for fn in BASELINES.values() if only == "all" else [BASELINES[only]]:
         fn(n=n_rows, batch=batch_rows, work=work_dir, rivet=rivet_path, tt=tt, log=log)
     log.say("=== baseline complete ===")
     return 0
 
 
 # ── soak_all.sh ────────────────────────────────────────────────────────────────
-SOAK_ENGINES = ("pg", "mysql", "mssql", "mongo")
-SOAK_USAGE = "usage: soak-all <pg|mysql|mssql|mongo>"
+SOAK_ENGINES = tuple(map(registry.short, registry.cdc_services()))
+SOAK_USAGE = f"usage: soak-all <{'|'.join(SOAK_ENGINES)}>"
 # The last (largest-backlog) drain must not exceed 1.5x the first. Integer
 # arithmetic, exactly as the bash's `$(( FIRST_RSS * 3 / 2 ))`: a leak or an
 # O(backlog) regression blows well past 1.5x over a 12x backlog growth
@@ -1620,12 +1615,7 @@ class Soak:
         self.log = Log(work / "soak.log", prefix=f"[{engine}] ")
         self.stop = Stop(work / "churn.stop")
         self.pause = Flag(work / "churn.pause")
-        self.db = {
-            "pg": pg_db,
-            "mysql": mysql_db,
-            "mssql": mssql_db,
-            "mongo": mongo_db,
-        }[engine]()
+        self.db = db_of(engine)
         self._workers: list[threading.Thread] = []
 
     # ── per-engine SQL ─────────────────────────────────────────────────────────

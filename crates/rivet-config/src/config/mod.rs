@@ -319,7 +319,9 @@ impl Config {
                     } => {
                         *ca_file = anchor.file("load: ca_file", ca_file)?;
                     }
-                    load::LoadTarget::Bigquery { .. } | load::LoadTarget::Clickhouse { .. } => {}
+                    load::LoadTarget::Bigquery { .. }
+                    | load::LoadTarget::Clickhouse { .. }
+                    | load::LoadTarget::Iceberg => {}
                 }
             }
         }
@@ -387,6 +389,9 @@ impl Config {
         self.validate_cdc_resource_conflicts()?;
         self.validate_csv_exports_are_not_loaded()?;
         self.validate_load_overrides()?;
+        if let Some(load) = &self.load {
+            load.leaves_the_exported_files_be(&self.exports)?;
+        }
         self.validate_layout_has_a_compacting_warehouse()?;
         seeded!(
             "snowflake-cdc-base-without-baseline-accepted",

@@ -4217,6 +4217,27 @@ struct NamedSource {
     rig: fn(&str) -> Rig,
 }
 
+/// The databases of `engine` the five configs read, each with a key column of its own; an engine whose tables `seed_named` does not make has none.
+fn named_sources(engine: SourceType) -> Vec<NamedSource> {
+    let named = |url, key, rig: fn(&str) -> Rig| NamedSource { url, key, rig };
+    match engine {
+        SourceType::Postgres => vec![
+            named(POSTGRES_URL, "id", Rig::pg_batch),
+            named(postgres_cdc_url(), "ref_no", |t| {
+                Rig::pg_batch(t).source_url(postgres_cdc_url())
+            }),
+        ],
+        SourceType::Mysql => vec![
+            named(MYSQL_URL, "order_id", Rig::mysql_batch),
+            named(mysql_cdc_url(), "num", |t| {
+                Rig::mysql_batch(t).source_url(mysql_cdc_url())
+            }),
+        ],
+        SourceType::Mssql => vec![named(MSSQL_URL, "code", Rig::mssql_batch)],
+        SourceType::Mongo | SourceType::Oracle => Vec::new(),
+    }
+}
+
 /// Create `tbl (key BIGINT PRIMARY KEY, v BIGINT)` with three rows on `src`, dropping it first.
 fn seed_named(src: &NamedSource, tbl: &str) {
     let ddl = format!(
@@ -4264,42 +4285,19 @@ fn drop_named(src: &NamedSource, tbl: &str) {
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + postgres + postgres-cdc + mysql + mysql-cdc + mssql + RIVET_TEST_STATE_URL"]
 fn five_configs_with_one_table_name_on_one_state_each_load_by_their_own_key() {
-    needs::<(
-        (ClickHouse, FakeGcs, PostgresState),
-        (Postgres, PostgresCdc),
-        ((Mysql, MysqlCdc), Mssql),
-    )>();
+    let two_servers = [SourceType::Postgres, SourceType::Mysql];
+    let mut stands = vec![source_entry(SourceType::Mssql)];
+    stands.extend(two_servers.map(source_entry));
+    stands.extend(two_servers.map(stream_entry));
+    needs_beside::<(ClickHouse, FakeGcs, PostgresState)>(&stands);
     ensure_gcs_bucket(BUCKET);
     // A database of its own on the state server: this cell migrates it to this tree's schema.
     let scratch_state = ScratchStateDb::new("rivet_spec_state");
     let state = scratch_state.url();
-    let sources = [
-        NamedSource {
-            url: POSTGRES_URL,
-            key: "id",
-            rig: Rig::pg_batch,
-        },
-        NamedSource {
-            url: postgres_cdc_url(),
-            key: "ref_no",
-            rig: |t| Rig::pg_batch(t).source_url(postgres_cdc_url()),
-        },
-        NamedSource {
-            url: MYSQL_URL,
-            key: "order_id",
-            rig: Rig::mysql_batch,
-        },
-        NamedSource {
-            url: mysql_cdc_url(),
-            key: "num",
-            rig: |t| Rig::mysql_batch(t).source_url(mysql_cdc_url()),
-        },
-        NamedSource {
-            url: MSSQL_URL,
-            key: "code",
-            rig: Rig::mssql_batch,
-        },
-    ];
+    let sources: Vec<_> = SourceType::ALL
+        .into_iter()
+        .flat_map(named_sources)
+        .collect();
     let tbl = unique_name("rivet_spec_name");
     struct Dropped<'a>(&'a [NamedSource], &'a str);
     impl Drop for Dropped<'_> {

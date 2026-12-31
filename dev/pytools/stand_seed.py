@@ -136,7 +136,7 @@ def unquote(part: str) -> str:
 
 def default_schema(engine: str, url: str = "") -> str:
     """The schema an unqualified table lands in: Postgres `public`, SQL Server `dbo`, Oracle the URL user's own schema, "" on MySQL and Mongo where the database is the qualifier."""
-    return {"postgres": "public", "mssql": "dbo", "oracle": (urlsplit(url).username or "").lower(), "mysql": "", "mongo": ""}[engine]
+    return registry.dialect(engine)["default_schema"].replace("@user@", (urlsplit(url).username or "").lower())
 
 
 def table_name(spelled: str, default: str = "") -> tuple[str, str]:

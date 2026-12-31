@@ -414,9 +414,8 @@ fn a_batch_without_the_policy_reads_every_field_as_before_mongo() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo() {
+/// No value the login may not read is in a delivered change, a baseline file or the log of a run.
+pub(crate) fn a_stream_hides_what_the_login_may_not_read() {
     let account = ViewAccount::new(&unique_name("cgc"), "people");
     seed_people(&account);
     account.create_view("people_public", vec![project(&["name", "tags"])]);

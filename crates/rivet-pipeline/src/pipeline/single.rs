@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use crate::error::Result;
+use crate::error::codes::STATE_BACKEND_FAILED;
+use crate::error::{Result, registered_code};
 use crate::journal::RunEvent;
 use crate::pipeline::BatchRunner;
 use crate::pipeline::RunSummary;
@@ -198,6 +199,13 @@ fn decide_export_retry(
         return ExportRetry::BailOriginal;
     }
     if files_committed > 0 {
+        if seeded!(
+            "state-failure-refused-as-duplicate",
+            false,
+            registered_code(err) == Some(STATE_BACKEND_FAILED)
+        ) {
+            return ExportRetry::BailOriginal;
+        }
         return ExportRetry::BailDuplicateGuard(crate::error::coded(
             crate::error::codes::RUN_RETRY_WOULD_DUPLICATE,
             format!(
@@ -669,6 +677,18 @@ mod tests {
                 panic!("expected BailDuplicateGuard, got {other:?}")
             }
         }
+    }
+
+    /// A state database that failed after a file is told by its own code, whose exit asks for the next run.
+    #[test]
+    fn a_state_failure_after_files_is_not_a_duplicate_to_look_into() {
+        let full = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        let err = anyhow::Error::met(&STATE_BACKEND_FAILED, &crate::error::NO_DRIVER, full);
+        assert!(crate::error::retry::classify_error(&err).is_transient());
+        let d = decide_export_retry(0, 3, 2, "orders", &err);
+        assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
+        let d = decide_export_retry(0, 3, 0, "orders", &err);
+        assert!(matches!(d, ExportRetry::Retry), "got: {d:?}");
     }
 
     #[test]

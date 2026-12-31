@@ -1,10 +1,11 @@
 //! `rivet state copy`: a config's SQLite state into an empty PostgreSQL state, every table, in one transaction, each table's row count checked before the commit.
 
 use crate::config::dial::postgres::POSTGRES;
-use crate::error::codes;
+use crate::state::copied::{Marked, refuse_beside_a_live_run};
+use crate::state::lite::{self, Lite as _};
 use crate::state::migrations;
+use crate::state::pg_session::PgSession;
 use crate::state::row::StateText;
-use anyhow::OrCode as _;
 use std::path::Path;
 
 use rusqlite::types::ValueRef;
@@ -21,6 +22,8 @@ const BATCH: usize = 200;
 #[derive(Debug, Default)]
 pub struct CopyReport {
     pub tables: Vec<(String, u64)>,
+    /// The mark left beside the SQLite file, when one could be written.
+    pub mark: Option<std::path::PathBuf>,
 }
 
 /// The SQLite file `config` keeps its state in and the PostgreSQL state to copy it into.
@@ -75,16 +78,22 @@ pub fn done_note(
         crate::redact::redact_url_passwords(target.expose()),
         crate::redact::redact_secrets(target.expose())
     );
-    let mut note = format!(
+    let mut note =
+        format!(
         "copied {} table(s), {rows} row(s), from `{}` to the PostgreSQL state {}.\n\
          Run every command of this config with RIVET_STATE_URL={} from now on. The SQLite file \
-         is unchanged: it is the way back, and it no longer follows the runs.",
+         is unchanged: it is the way back, and it no longer follows the runs.{}",
         report.tables.len(),
         std::fs::canonicalize(source)
             .unwrap_or_else(|_| source.to_path_buf())
             .display(),
         shown,
         shown,
+        report.mark.as_ref().map_or_else(String::new, |mark| format!(
+            " While `{}` stands beside it, a command that would use the file is refused; to go \
+             back to the file, unset RIVET_STATE_URL and delete that mark.",
+            mark.display()
+        )),
     );
     if !checkpoints.is_empty() {
         note.push_str(
@@ -108,18 +117,42 @@ pub fn copy_sqlite_to_postgres(source: &Path, target_url: &str) -> Result<CopyRe
             source.display()
         );
     }
+    refuse_beside_a_live_run(source)?;
+    let named = crate::redact::redact_secrets(target_url);
+    let marked = match Marked::write(source, &named) {
+        Ok(marked) => Some(marked),
+        Err(e) => {
+            log::warn!(target: "rivet::state",
+                "state copy: no mark can be left beside the file ({e:#}): a command without \
+                 RIVET_STATE_URL would go on from it"
+            );
+            None
+        }
+    };
+    refuse_beside_a_live_run(source)?;
     let from = in_memory_copy(source)?;
     migrations::migrate(&from)?;
     drop(crate::state::StateStore::open_at_ref(
         &crate::state::StateRef::Postgres(target_url.into()),
     )?);
-    let mut client = crate::state::connect_pg(target_url)?;
+    let session = PgSession::open(target_url)?;
+    let mut report = session.ask(true, move |client| copy_into(client, &from, &named))??;
+    report.mark = marked.map(Marked::keep);
+    Ok(report)
+}
+
+/// Copy every table of `from` in one transaction of `client`, the state `named`.
+fn copy_into(
+    client: &mut postgres::Client,
+    from: &rusqlite::Connection,
+    named: &str,
+) -> Result<CopyReport> {
     let mut tx = client.transaction().map_err(|e| pg_failed("begin", &e))?;
-    let tables = sqlite_tables(&from)?;
-    refuse_a_target_with_rows(&mut tx, target_url)?;
+    let tables = sqlite_tables(from)?;
+    refuse_a_target_with_rows(&mut tx, named)?;
     let mut report = CopyReport::default();
     for table in &tables {
-        let rows = copy_table(&from, &mut tx, table)?;
+        let rows = copy_table(from, &mut tx, table)?;
         report.tables.push((table.clone(), rows));
     }
     tx.commit().map_err(|e| pg_failed("commit", &e))?;
@@ -129,9 +162,9 @@ pub fn copy_sqlite_to_postgres(source: &Path, target_url: &str) -> Result<CopyRe
 /// The SQLite state at `source`, its `-wal` included, copied into memory; the file is opened read-only.
 fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
     let read_failed = |e: rusqlite::Error| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state copy: reading `{}`: {e}", source.display()),
+        anyhow::Error::context(
+            lite::failed(e),
+            format!("state copy: reading `{}`", source.display()),
         )
     };
     let mem = rusqlite::Connection::open_in_memory_with_flags(
@@ -139,9 +172,10 @@ fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
             | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
-    .or_code(&codes::STATE_BACKEND_FAILED)?;
+    .lite()?;
     mem.execute("ATTACH DATABASE ?1 AS src", [read_only_uri(source)])
         .map_err(read_failed)?;
+    mem.execute_batch("BEGIN").map_err(read_failed)?;
     let objects: Vec<(String, String, String)> = {
         let mut stmt = mem
             .prepare(
@@ -163,7 +197,7 @@ fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
             .map_err(read_failed)?;
         }
     }
-    mem.execute_batch("DETACH DATABASE src")
+    mem.execute_batch("COMMIT; DETACH DATABASE src")
         .map_err(read_failed)?;
     if seeded!(
         "state-copy-reads-the-path-as-a-uri",
@@ -202,12 +236,12 @@ fn sqlite_tables(conn: &rusqlite::Connection) -> Result<Vec<String>> {
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
          ORDER BY name",
         )
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     let names = stmt
         .query_map([], |r| r.get::<_, String>(0))
-        .or_code(&codes::STATE_BACKEND_FAILED)?
+        .lite()?
         .collect::<std::result::Result<Vec<_>, _>>()
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     Ok(names
         .into_iter()
         .filter(|n| !NOT_COPIED.contains(&n.as_str()))
@@ -215,7 +249,7 @@ fn sqlite_tables(conn: &rusqlite::Connection) -> Result<Vec<String>> {
 }
 
 /// Refuse a target that holds any state row: a copy into it would mix two states.
-fn refuse_a_target_with_rows(tx: &mut postgres::Transaction<'_>, url: &str) -> Result<()> {
+fn refuse_a_target_with_rows(tx: &mut postgres::Transaction<'_>, named: &str) -> Result<()> {
     let tables: Vec<String> = tx
         .query(
             "SELECT table_name::text FROM information_schema.tables \
@@ -246,7 +280,7 @@ fn refuse_a_target_with_rows(tx: &mut postgres::Transaction<'_>, url: &str) -> R
         "the PostgreSQL state {} already holds state rows (in {}): a copy into it would mix two \
          states, and the runs of one would continue from the other's progress. Nothing was \
          copied. Copy into a database (or schema) of its own",
-        crate::redact::redact_secrets(url),
+        named,
         held.join(", ")
     )
 }
@@ -267,7 +301,7 @@ fn copy_table(
         .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
             r.get(0)
         })
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     let target = target_columns(tx, table)?;
     let source = sqlite_columns(from, table)?;
     if target.is_empty() {
@@ -287,7 +321,7 @@ fn copy_table(
                         [],
                         |r| r.get(0),
                     )
-                    .or_code(&codes::STATE_BACKEND_FAILED)?;
+                    .lite()?;
                 if filled > 0 {
                     return Err(no_place(table, &format!("column `{name}`")));
                 }
@@ -301,18 +335,13 @@ fn copy_table(
         .join(", ");
     let mut stmt = from
         .prepare(&format!("SELECT {list} FROM \"{table}\""))
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
-    let mut rows = stmt.query([]).or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
+    let mut rows = stmt.query([]).lite()?;
     let mut batch: Vec<Option<StateText>> = Vec::new();
     let mut copied = 0u64;
-    while let Some(row) = rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
+    while let Some(row) = rows.next().lite()? {
         for (i, c) in columns.iter().enumerate() {
-            let text = text_of(
-                row.get_ref(i).or_code(&codes::STATE_BACKEND_FAILED)?,
-                &c.cast,
-                table,
-                &c.name,
-            )?;
+            let text = text_of(row.get_ref(i).lite()?, &c.cast, table, &c.name)?;
             batch.push(text.map(StateText));
         }
         if batch.len() == BATCH * columns.len() {
@@ -371,12 +400,12 @@ fn target_columns(tx: &mut postgres::Transaction<'_>, table: &str) -> Result<Vec
 fn sqlite_columns(conn: &rusqlite::Connection, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn
         .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     let names = stmt
         .query_map([], |r| r.get::<_, String>(0))
-        .or_code(&codes::STATE_BACKEND_FAILED)?
+        .lite()?
         .collect::<std::result::Result<Vec<_>, _>>()
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     Ok(names)
 }
 
