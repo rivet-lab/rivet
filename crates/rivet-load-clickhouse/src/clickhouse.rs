@@ -664,6 +664,10 @@ impl TargetLoader for ClickhouseLoader {
         None
     }
 
+    fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
+        None
+    }
+
     fn renames(&self) -> Option<&dyn RenameControl> {
         Some(self)
     }

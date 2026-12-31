@@ -112,6 +112,14 @@ scenarios:
     oracle: { test: a_missing_success_marker_is_a_delivery_oracle }
     mongo: { test: a_missing_success_marker_is_a_delivery_mongo }
 
+  - id: failed_run_is_told_failed
+    what: "a run that a failed `--validate`, a resume point the state keeps, or a refused `--resume` ends non-zero sends one failure webhook with its code and counts failed in `--summary-output`; a refused `--resume` is recorded and refused again"
+    postgres: { test: a_run_that_exits_failed_is_told_failed_postgres }
+    mysql: { test: a_run_that_exits_failed_is_told_failed_mysql }
+    mssql: { test: a_run_that_exits_failed_is_told_failed_mssql }
+    oracle: { test: a_run_that_exits_failed_is_told_failed_oracle }
+    mongo: { test: a_run_that_exits_failed_is_told_failed_mongo }
+
   - id: cdc_missing_success_marker_is_a_delivery
     what: "a CDC baseline, then a stream, whose `_SUCCESS` cannot be written exits by RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN: the next run writes the marker and takes neither the table nor the change again"
     code: [RIVET_DEST_SUCCESS_MARKER_NOT_WRITTEN]

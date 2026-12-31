@@ -895,37 +895,47 @@ def ns_text(ns: int) -> str:
 
 def read_files(parts: list[str], fmt: str, key: str = "id"):
     """As `read_parts`, for an explicit list of part files."""
-    import duckdb
-
     if not parts:
         return None
+    if fmt == "parquet":
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        return (*read_arrow(pa.concat_tables([pq.read_table(p) for p in parts], promote_options="permissive"), key), len(parts))
+    src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, quote='\"', escape='\"', allow_quoted_nulls=false, max_line_size=33554432)"
+    return (*read_relation(src, {}, key), len(parts))
+
+
+def read_arrow(tbl, key: str):
+    """(types by column, rows by `key`) of an Arrow table, a type DuckDB would narrow read as its text."""
+    import pyarrow as pa
+
+    wide = {f.name.lower(): f"DECIMAL({f.type.precision},{f.type.scale})" for f in tbl.schema if pa.types.is_decimal256(f.type)}
+    wide.update({f.name.lower(): "TIMESTAMP WITH TIME ZONE" for f in tbl.schema if pa.types.is_timestamp(f.type) and f.type.unit == "ns" and f.type.tz})
+    for f in tbl.schema:
+        if f.name.lower() in wide:
+            tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, tbl.column(f.name).cast(pa.string()))
+        elif pa.types.is_timestamp(f.type) and f.type.unit == "ns":
+            texts = pa.array([None if v is None else ns_text(v) for v in tbl.column(f.name).cast(pa.int64()).to_pylist()], pa.string())
+            tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, texts)
+            wide[f.name.lower()] = "TIMESTAMP_NS"
+    return read_relation("nsn_parts", wide, key, nsn_parts=tbl)
+
+
+def read_relation(src: str, wide: dict[str, str], key: str, **views):
+    """(types by column, rows by `key`) of what DuckDB reads from `src` over the registered `views`; `wide` names the types already read as text."""
+    import duckdb
+
     with duckdb.connect() as con:
         con.execute("SET TimeZone = 'UTC'")
-        wide: dict[str, str] = {}
-        if fmt == "parquet":
-            import pyarrow as pa
-            import pyarrow.parquet as pq
-
-            tbl = pa.concat_tables([pq.read_table(p) for p in parts], promote_options="permissive")
-            wide = {f.name.lower(): f"DECIMAL({f.type.precision},{f.type.scale})" for f in tbl.schema if pa.types.is_decimal256(f.type)}
-            wide.update({f.name.lower(): "TIMESTAMP WITH TIME ZONE" for f in tbl.schema if pa.types.is_timestamp(f.type) and f.type.unit == "ns" and f.type.tz})
-            for f in tbl.schema:
-                if f.name.lower() in wide:
-                    tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, tbl.column(f.name).cast(pa.string()))
-                elif pa.types.is_timestamp(f.type) and f.type.unit == "ns":
-                    texts = pa.array([None if v is None else ns_text(v) for v in tbl.column(f.name).cast(pa.int64()).to_pylist()], pa.string())
-                    tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, texts)
-                    wide[f.name.lower()] = "TIMESTAMP_NS"
-            con.register("nsn_parts", tbl)
-            src = "nsn_parts"
-        else:
-            src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, quote='\"', escape='\"', allow_quoted_nulls=false, max_line_size=33554432)"
+        for name, tbl in views.items():
+            con.register(name, tbl)
         desc = {r[0].lower(): wide.get(r[0].lower(), r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall()}
         sel = ", ".join(f'CAST("{k}" AS VARCHAR{"[]" if t.endswith("[]") else ""}) AS "{k}"' if "TIME ZONE" in t or t in TEXT_READ else f'"{k}"' for k, t in desc.items())
         cur = con.execute(f"SELECT {sel} FROM {src}")
         names = [d[0].lower() for d in cur.description]
         rows = [dict(zip(names, r)) for r in cur.fetchall()]
-        return desc, ({int(r[key]): r for r in rows} if key else rows), len(parts)
+        return desc, ({int(r[key]): r for r in rows} if key else rows)
 
 
 DUCK_TYPE = {

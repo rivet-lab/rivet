@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod ledger;
+pub(crate) mod merge;
 pub(crate) mod missing_tables;
 pub(crate) mod move_target;
 pub(crate) mod orchestrate;
@@ -88,6 +89,8 @@ pub struct CdcLoadReport {
 pub enum ChangelogTarget {
     View,
     Base,
+    /// The table itself: the changes are merged into it as they load.
+    Table,
 }
 
 /// What a name currently is in the warehouse.
@@ -202,6 +205,9 @@ pub trait TargetLoader {
 
     /// The warehouse's way to rename a column, when it has one.
     fn renames(&self) -> Option<&dyn renamed::RenameControl>;
+
+    /// The target's own merge of changes into `<table>`, when it keeps no change log.
+    fn merges(&self) -> Option<&dyn merge::MergeControl>;
 }
 
 /// Build the current-state view `<table>` over `<table>__changes` on `loader`.
@@ -693,6 +699,14 @@ fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -
     }
 }
 
+/// `ownership`, or `Own` where the table itself says rivet made it, whatever the ledger knows.
+fn vouched(loader: &dyn TargetLoader, ownership: Ownership) -> Result<Ownership> {
+    match loader.merges() {
+        Some(table) if ownership != Ownership::Own && table.is_rivets()? => Ok(Ownership::Own),
+        Some(_) | None => Ok(ownership),
+    }
+}
+
 /// The question every load asks before its first write.
 pub fn ensure_target_own(
     loader: &dyn TargetLoader,
@@ -700,6 +714,7 @@ pub fn ensure_target_own(
     appends: bool,
     ownership: Ownership,
 ) -> Result<()> {
+    let ownership = vouched(loader, ownership)?;
     if matches!(ownership, Ownership::Own | Ownership::Unknown) {
         return Ok(());
     }
@@ -724,6 +739,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
     match loader.object_kind(table)? {
         ObjectKind::Absent => Ok(()),
         ObjectKind::Table => {
+            let ownership = vouched(loader, ownership)?;
             ensure_own(&fqtn, &ownership, "overwrite", ObjectKind::Table)?;
             let Some(shape) = loader.shape() else {
                 eprintln!("{}", loader.warehouse().shape_unverified_note(&fqtn));
@@ -815,10 +831,18 @@ pub fn validate_specs(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
             );
         }
     }
-    let failed: Vec<&str> = specs
+    admit_column_types(table, specs)
+}
+
+/// Refuses columns the warehouse has no type for, each with the reason and the way out.
+pub(crate) fn admit_column_types(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
+    let failed: Vec<String> = specs
         .iter()
         .filter(|s| s.status == TargetStatus::Fail)
-        .map(|s| s.column_name.as_str())
+        .map(|s| match &s.note {
+            Some(why) => format!("{} ({why})", s.column_name),
+            None => s.column_name.clone(),
+        })
         .collect();
     if !failed.is_empty() {
         crate::rivet_bail!(
@@ -1006,7 +1030,7 @@ fn append_and_view(
     }
 
     build_view(loader)?;
-    crate::test_hook::maybe_panic_at("load_after_append");
+    after_append();
 
     Ok(CdcLoadReport {
         rows_appended,
@@ -1016,6 +1040,11 @@ fn append_and_view(
         source_cleaned: false,
         baseline: None,
     })
+}
+
+/// The point where the target holds the rows and the ledger does not say so yet.
+pub(crate) fn after_append() {
+    crate::test_hook::maybe_panic_at("load_after_append");
 }
 
 /// Everything an append checks before it writes.
@@ -1272,14 +1301,14 @@ fn cursor_preflight(table: &str, specs: &[TargetColumnSpec], cursor_column: &str
 
 /// Split a `gs://bucket/path` URI into `(bucket, bucket-relative path)`.
 pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
-    let (bucket, key) = ["gs://", "s3://", "az://"]
+    let (bucket, key) = ["gs://", "s3://", "az://", "file://"]
         .iter()
         .find_map(|s| uri.strip_prefix(s))
         .and_then(|rest| rest.split_once('/'))
         .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"),
+                format!("not a `gs://`, `s3://`, `az://` or `file://` bucket/path URI: {uri}"),
             )
         })?;
     if key.trim_matches('/').is_empty() {
@@ -1294,14 +1323,13 @@ pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
     Ok((bucket, key))
 }
 
-/// The URI scheme the load layer writes for a destination's parts: `gs`, `s3` or `az`.
+/// The URI scheme the load layer writes for a destination's parts: `gs`, `s3`, `az` or `file`.
 pub(crate) fn uri_scheme(t: crate::config::DestinationType) -> &'static str {
     match t {
         crate::config::DestinationType::S3 => "s3",
         crate::config::DestinationType::Azure => "az",
-        crate::config::DestinationType::Local
-        | crate::config::DestinationType::Gcs
-        | crate::config::DestinationType::Stdout => "gs",
+        crate::config::DestinationType::Local => "file",
+        crate::config::DestinationType::Gcs | crate::config::DestinationType::Stdout => "gs",
     }
 }
 
