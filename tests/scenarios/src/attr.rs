@@ -2185,8 +2185,9 @@ define_scenarios! {
         what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports. GOOD data (dense contiguous key): crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
         codes: &[],
         needs: &[Capability::RangeSplit],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_split_over_a_grown_source_resumes_whole",
             stem: "stand_pool_split_resume_grows",
         }),
     };
@@ -2196,8 +2197,9 @@ define_scenarios! {
         what: "JUNK data (a gappy key: two dense blocks separated by a hole the interior split boundaries fall into, below the sparse floor so the split is not refused). --pool --split, crash, grow, resume: the split survives a gappy key with no gap or dup. It also grows, so it too bites the reconstruct mutant.",
         codes: &[],
         needs: &[Capability::RangeSplit],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_split_over_a_gappy_key_resumes_whole",
             stem: "stand_pool_split_gappy_key",
         }),
     };
@@ -2207,8 +2209,9 @@ define_scenarios! {
         what: "chunk_by_key (keyset) IS splittable; the split window is applied at the shared build_plan seam (wrap_key_range), so it composes with the keyset runner. --pool --split, crash a unit (after_keyset_page PANIC: the keyset runner has no chunk_export hook), grow, resume: every original id declared. Proves keyset pool-split works END-TO-END across a crash. Does NOT isolate the reconstruct mutant (only panic hooks, so no completed unit survives to misalign a re-sample); that guarantee is the reconstruct_* rows'.",
         codes: &[],
         needs: &[Capability::RangeSplit],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_keyset_split_recovers_from_a_crash",
             stem: "stand_pool_split_keyset_recovers_a_crash",
         }),
     };
@@ -2499,8 +2502,9 @@ define_scenarios! {
         what: "`chunk_by_key: [a, b]` on a composite primary key pages the table by the key tuple, more than one page, every row once (DuckDB).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_keyset_composite.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_composite.rs",
+            body: "composite_key_pages_every_row_once",
             stem: "composite_key_pages_every_row_once",
         }),
     };
@@ -2510,8 +2514,9 @@ define_scenarios! {
         what: "`chunk_by_key: [a, b]` with `chunk_checkpoint`: a run killed after a page resumes to every row once.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_keyset_composite.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_composite.rs",
+            body: "composite_key_resume_after_a_crash_is_exact",
             stem: "composite_key_resume_after_a_crash_is_exact",
         }),
     };
@@ -2521,8 +2526,9 @@ define_scenarios! {
         what: "`chunk_by_key: [a, b]` with `parallel:` runs more than one range worker and reads every row once.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_keyset_composite.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_composite.rs",
+            body: "composite_key_parallel_reads_every_row_once",
             stem: "composite_key_parallel_reads_every_row_once",
         }),
     };
@@ -2532,8 +2538,9 @@ define_scenarios! {
         what: "`chunk_by_key: [a, b]` with `parallel:` and `chunk_checkpoint`: a run killed after its first range commits resumes to every row once.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_keyset_composite.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_composite.rs",
+            body: "composite_key_parallel_resume_after_a_crash_is_exact",
             stem: "composite_key_parallel_resume_after_a_crash_is_exact",
         }),
     };
@@ -2709,8 +2716,9 @@ define_scenarios! {
         what: "Under `chunk_by_key`, every key type in the engine's list of types the cursor reads (integer, text, date and timestamp up to microseconds among them) delivers the seeded ids exactly once over several pages; the neighbour of the keyset_key_type_admission rows that must not change.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_keyset_key_type.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_key_type.rs",
+            body: "every_cursor_key_type_delivers",
             stem: "keyset_key_types_the_cursor_reads_deliver_the_seeded_ids",
         }),
     };
@@ -2730,8 +2738,9 @@ define_scenarios! {
         what: "The same `chunk_by_key` key types deliver the seeded ids exactly once under `parallel:`, so each split point is read as a value its own engine reads back; PostgreSQL's list has timestamptz(6), SQL Server's datetimeoffset(6).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_keyset_key_type.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_keyset_key_type.rs",
+            body: "every_sampler_key_type_delivers",
             stem: "keyset_key_types_the_sampler_reads_deliver_the_seeded_ids_in_parallel",
         }),
     };
@@ -3102,8 +3111,9 @@ define_scenarios! {
         what: "`chunk_count: N` over a dense key writes exactly N parts and every row once (DuckDB).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "run_chunk_count",
             stem: "stand_chunk_count",
         }),
     };
@@ -3114,8 +3124,9 @@ define_scenarios! {
         what: "`chunk_by_days: 7` on a DATE column over a 35-day span writes 5 parts and every row once (DuckDB).",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "run_chunk_by_days",
             stem: "stand_chunk_by_days",
         }),
     };
@@ -3135,8 +3146,9 @@ define_scenarios! {
         what: "`chunk_by_days` over an empty table exits 0 and leaves the same files, `_SUCCESS`, manifest rows and journal as the empty table range-chunked on its id.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "run_empty_table_under_chunk_by_days",
             stem: "stand_empty_table_under_chunk_by_days",
         }),
     };
@@ -3192,8 +3204,9 @@ define_scenarios! {
         what: "A range plan over a sparse key, which would run thousands of near-empty windows: PostgreSQL, SQL Server and Oracle prove it from a scan-free estimate and refuse; MySQL, with no trustworthy estimate, warns and runs.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "run_sparse_guard",
             stem: "stand_sparse_guard",
         }),
     };
@@ -3204,8 +3217,9 @@ define_scenarios! {
         what: "A range export over a chunk column that holds NULLs is refused: BETWEEN would drop those rows.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "run_null_keyed_bail",
             stem: "stand_null_keyed_bail",
         }),
     };
@@ -3290,8 +3304,9 @@ define_scenarios! {
         what: "`query:` renames another column to the chunk column's name: the windows come from the query's own output and its rows are delivered.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_planner_zero_rows.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_planner_zero_rows.rs",
+            body: "a_query_that_aliases_the_chunk_column_delivers_its_rows",
             stem: "a_query_that_aliases_the_chunk_column_delivers_its_rows",
         }),
     };
@@ -3301,8 +3316,9 @@ define_scenarios! {
         what: "A chunked `query:` holding non-ASCII text before its outer FROM delivers the rows and the literal of the same query spelled in ASCII.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_non_ascii_query.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_non_ascii_query.rs",
+            body: "a_chunked_query_holding_non_ascii_text_delivers_its_rows",
             stem: "a_chunked_query_holding_non_ascii_text_delivers_its_rows",
         }),
     };
@@ -3320,8 +3336,9 @@ define_scenarios! {
         what: "Parallel `keyset_incremental` on a narrow integer key (SMALLINT; NUMBER(5) on Oracle): run 1 delivers every row, run 2 only the keys added since, each once.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/live_planner_zero_rows.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_planner_zero_rows.rs",
+            body: "a_narrow_int_key_delivers_the_source_rows",
             stem: "parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows",
         }),
     };
@@ -4503,8 +4520,9 @@ define_scenarios! {
         what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text key, the #103 silent fractional-row-drop shape) is refused loudly, never range-chunked.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "run_non_integer_chunk_column_bail",
             stem: "stand_non_integer_chunk_column_bail",
         }),
     };
@@ -4586,8 +4604,9 @@ define_scenarios! {
         what: "GARBAGE (dogfood): `chunk_by_key` on a key type the keyset cursor cannot read (`decimal`/`numeric`) is refused at plan time naming the type, with no row written.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
-        body: Body::ExternalPerSource(ExternalPerSource {
-            files: &["tests/live/chunking_stand.rs"],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "run_keyset_decimal_key_bails",
             stem: "stand_keyset_decimal_key_bails",
         }),
     };

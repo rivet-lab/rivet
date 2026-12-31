@@ -44,3 +44,22 @@ pub fn calls(text: &str, marker: &str) -> bool {
     text.match_indices(marker)
         .any(|(at, _)| !named || !text[..at].chars().next_back().is_some_and(ident))
 }
+
+/// Whether a test file runs a CDC capture: it calls a `<engine>_cdc` constructor of the rig or writes a CDC mode.
+pub fn cdc_shaped(text: &str) -> bool {
+    let rig = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/common/rig/mod.rs");
+    let rig = std::fs::read_to_string(rig).expect("derive CDC constructors: read the rig");
+    let constructors: Vec<&str> = rig
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("pub fn ")?.split('(').next())
+        .filter(|name| name.ends_with("_cdc"))
+        .collect();
+    assert!(
+        constructors.len() >= 5,
+        "the rig declares only {constructors:?} as CDC constructors, so a CDC file would be missed"
+    );
+    ["mode: cdc", "mode(\"cdc\")"]
+        .iter()
+        .any(|m| text.contains(m))
+        || constructors.iter().any(|c| text.contains(&format!("{c}(")))
+}

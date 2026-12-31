@@ -370,12 +370,17 @@ impl Rig {
 
     /// Run `argv` after a sabotage: exit 0 (graded by the default oracle) or the same coded refusal twice; anything else panics.
     pub fn delivers_or_refuses(&self, argv: &[&str], envs: &[(&str, &str)]) -> Survived {
-        let first = said(&self.cli_env(argv, envs));
-        let second = (first.exit != Some(0)).then(|| said(&self.cli_env(argv, envs)));
+        let what = format!("after the sabotage `rivet {}`", argv.join(" "));
+        Self::ends_well(&what, || self.cli_env(argv, envs))
+    }
+
+    /// `run` ends with exit 0 (graded by the default oracle at the seam) or, run twice, with one coded refusal; anything else panics.
+    pub fn ends_well(what: &str, run: impl Fn() -> std::process::Output) -> Survived {
+        let first = said(&run());
+        let second = (first.exit != Some(0)).then(|| said(&run()));
         survived(&first, second.as_ref()).unwrap_or_else(|why| {
             panic!(
-                "after the sabotage `rivet {}` {why}\n--- first:\n{}\n--- second:\n{}",
-                argv.join(" "),
+                "{what} {why}\n--- first:\n{}\n--- second:\n{}",
                 first.text,
                 second.map(|s| s.text).unwrap_or_default()
             )
