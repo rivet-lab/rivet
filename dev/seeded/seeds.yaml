@@ -13224,6 +13224,41 @@ seeds:
       lib:
         cells: ["lib:a_baseline_is_of_its_source_and_destination"]
 
+  - name: finish-run-closes-a-live-run
+    class: "`rivet state finish-run` stamps a run whose process is alive, because it does not ask for the run lease of the export"
+    history: "2026-12-31 - #1094 on pre-0.36.0 4647f0712: exit 0 and `interrupted` for a run still reading its source"
+    scope: state
+    switch: finish-run-closes-a-live-run
+    engines:
+      sqlite-state:
+        cells:
+          - pg_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it
+          - "lib:every_reset_is_refused_while_the_exports_run_lease_is_held"
+      postgres-state:
+        cells: [pg_state_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it]
+
+  - name: unplaced-baseline-answers-for-every-folder
+    class: "a CDC baseline recorded before destinations were answers for every destination, so a stream moved to another folder takes no baseline there and its older rows are missing"
+    history: "2026-12-31 - #1094 on pre-0.36.0 4647f0712 with a state from before v29: the second folder held only the rows written after the move, exit 0"
+    scope: state
+    switch: unplaced-baseline-answers-for-every-folder
+    engines:
+      sqlite-state:
+        cells: ["lib:a_baseline_of_no_folder_is_taken_by_the_first_folder_only"]
+      postgres-state:
+        na: "the switch is in the pipeline, above the backend; the statements run on both in lib:an_unplaced_baseline_goes_to_the_folder_that_claims_it"
+
+  - name: unscoped-spec-is-lent
+    class: "a load key `rivet init` recorded before sources were is lent to an export of the same name on another source, whose rows are then merged by a key they do not have"
+    history: "2026-12-31 - #1094, by the store's own test on pre-0.36.0 4647f0712"
+    scope: state
+    switch: unscoped-spec-is-lent
+    engines:
+      sqlite-state:
+        cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
+      postgres-state:
+        cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
+
   - name: state-copy-shared-by-the-database
     class: "the copy a PostgreSQL state migration leaves is named by the old version alone, so of two states in two schemas of one database only the first upgraded has a way back"
     history: "2026-12-31 - #1094 on main fb4a00531 and 0.34.0: the second state's migration kept the first one's copy as its own"

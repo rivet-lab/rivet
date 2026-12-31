@@ -900,6 +900,8 @@ Terminal-stamp a run-status row you **know** is dead (a hard crash with no succe
 rivet state finish-run --config <PATH> --run-id <RUN_ID>
 ```
 
+While the process of the run is alive, it holds the run lease of its export: the command waits for it (`--lock-wait`), then stops with `RIVET_STATE_RUN_IN_PROGRESS` or `RIVET_STATE_LOCK_TIMEOUT` (exit 2) and changes nothing.
+
 ### `rivet state copy`
 
 Copy this config's SQLite state into an empty PostgreSQL state: every table, in one transaction, each table's row count checked; the SQLite file is only read. See [State backend](#state-backend) and [state.md](state.md).

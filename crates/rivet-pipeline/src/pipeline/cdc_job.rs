@@ -1204,6 +1204,27 @@ mod tests {
         assert_eq!(std::fs::read(snap.join("_SUCCESS")).unwrap(), b"held");
     }
 
+    /// A baseline recorded before destinations were is the one of the folder the stream writes to next, and of no other folder after that.
+    #[test]
+    fn a_baseline_of_no_folder_is_taken_by_the_first_folder_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, export) = anchored(dir.path(), "mysql", "./out");
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let folder = |name: &str| {
+            let mut dcfg = export.destination.clone();
+            dcfg.path = Some(dir.path().join(name).display().to_string());
+            dcfg
+        };
+        let baselines = state.baselines();
+        baselines
+            .mark_snapshot_done(&export.name, "orders", "", "r1")
+            .unwrap();
+        let (one, two) = (folder("one"), folder("two"));
+        assert!(taken(&state, &export, &one));
+        assert!(taken(&state, &export, &one));
+        assert!(!taken(&state, &export, &two));
+    }
+
     /// A `mode: cdc` config in `dir` with checkpoint `./cdc/o.ckpt`; its path, config and export.
     fn anchored(
         dir: &std::path::Path,
