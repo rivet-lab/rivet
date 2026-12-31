@@ -124,7 +124,11 @@ fn claim_export_run<'s>(
     seeded!(
         "published-run-is-continued",
         (),
-        close_a_delivered_run(state, plan, tail.family, &progress)?
+        seeded!(
+            "finished-run-continued",
+            (),
+            close_a_delivered_run(state, plan, tail.family, &progress)?
+        )
     );
     seeded!(
         "cursor-past-manifest-continued",
