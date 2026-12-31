@@ -51,6 +51,8 @@ pub enum ConfigRule {
     LoadTablesNamesCapturedTables,
     /// `layout: base_buffer` on a warehouse that does not compact.
     LayoutBaseBufferNeedsACompactingWarehouse,
+    /// A `load:` setting that deletes, lays out or copies the files an Iceberg table is made of.
+    TableOfTheExportedFilesTakesNoSuchSetting,
     /// A Snowflake CDC stream whose default base has no baseline.
     SnowflakeCdcBaseNeedsABaseline,
     /// A Snowflake `load.connection` naming a `snow` CLI login.
@@ -137,6 +139,11 @@ macro_rules! snowflake {
 macro_rules! clickhouse {
     () => {
         "target: clickhouse, url: 'http://localhost:8123', database: d, user: u, password_env: CH_PW"
+    };
+}
+macro_rules! iceberg {
+    () => {
+        "target: iceberg"
     };
 }
 macro_rules! settle {
@@ -313,6 +320,9 @@ impl ConfigRule {
             Self::LayoutBaseBufferNeedsACompactingWarehouse => {
                 "layout_base_buffer_needs_a_compacting_warehouse"
             }
+            Self::TableOfTheExportedFilesTakesNoSuchSetting => {
+                "table_of_the_exported_files_takes_no_such_setting"
+            }
             Self::SnowflakeCdcBaseNeedsABaseline => "snowflake_cdc_base_needs_a_baseline",
             Self::SnowflakeConnectionNamesACliLogin => "snowflake_connection_names_a_cli_login",
             Self::ChunkSizePastI64 => "chunk_size_past_i64",
@@ -349,6 +359,7 @@ impl ConfigRule {
             }
             Self::LoadTablesNamesCapturedTables
             | Self::LayoutBaseBufferNeedsACompactingWarehouse
+            | Self::TableOfTheExportedFilesTakesNoSuchSetting
             | Self::SnowflakeCdcBaseNeedsABaseline
             | Self::SnowflakeConnectionNamesACliLogin => codes::CONFIG_LOAD_BLOCK_INVALID,
             Self::CdcRolloverZero => codes::CONFIG_CDC_ROLLOVER_INVALID,
@@ -398,6 +409,9 @@ impl ConfigRule {
             Self::LoadTablesNamesCapturedTables => LOAD_TABLES_NAMES_CAPTURED_TABLES,
             Self::LayoutBaseBufferNeedsACompactingWarehouse => {
                 LAYOUT_BASE_BUFFER_NEEDS_A_COMPACTING_WAREHOUSE
+            }
+            Self::TableOfTheExportedFilesTakesNoSuchSetting => {
+                TABLE_OF_THE_EXPORTED_FILES_TAKES_NO_SUCH_SETTING
             }
             Self::SnowflakeCdcBaseNeedsABaseline => SNOWFLAKE_CDC_BASE_NEEDS_A_BASELINE,
             Self::SnowflakeConnectionNamesACliLogin => SNOWFLAKE_CONNECTION_NAMES_A_CLI_LOGIN,
@@ -745,6 +759,22 @@ const LAYOUT_BASE_BUFFER_NEEDS_A_COMPACTING_WAREHOUSE: RuleForms = RuleForms {
     ],
 };
 
+const TABLE_OF_THE_EXPORTED_FILES_TAKES_NO_SUCH_SETTING: RuleForms = RuleForms {
+    wrong: &[
+        layout!(iceberg, ", cleanup_source: true", ""),
+        layout!(iceberg, ", gc_orphans: true", ""),
+        layout!(iceberg, ", partition: { column: updated_at }", ""),
+        layout!(iceberg, ", cluster_by: [id]", ""),
+        layout!(iceberg, ", layout: log_view", ""),
+        layout!(iceberg, ", deleted_flag: true", ""),
+        layout!(iceberg, "", ", load: { cleanup_source: true }"),
+    ],
+    legit: &[
+        layout!(iceberg, "", ""),
+        layout!(iceberg, ", pk: [id], cluster_by: auto", ""),
+        layout!(clickhouse, ", cleanup_source: true", ""),
+    ],
+};
 const SNOWFLAKE_CDC_BASE_NEEDS_A_BASELINE: RuleForms = RuleForms {
     wrong: &[
         baseline!(snowflake, "{ slot: s }", ""),

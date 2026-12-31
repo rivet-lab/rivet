@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod ledger;
+pub(crate) mod merge;
 pub(crate) mod missing_tables;
 pub(crate) mod move_target;
 pub(crate) mod orchestrate;
@@ -88,6 +89,8 @@ pub struct CdcLoadReport {
 pub enum ChangelogTarget {
     View,
     Base,
+    /// The table itself: the changes are merged into it as they load.
+    Table,
 }
 
 /// What a name currently is in the warehouse.
@@ -202,6 +205,9 @@ pub trait TargetLoader {
 
     /// The warehouse's way to rename a column, when it has one.
     fn renames(&self) -> Option<&dyn renamed::RenameControl>;
+
+    /// The target's own merge of changes into `<table>`, when it keeps no change log.
+    fn merges(&self) -> Option<&dyn merge::MergeControl>;
 }
 
 /// Build the current-state view `<table>` over `<table>__changes` on `loader`.
@@ -1272,14 +1278,14 @@ fn cursor_preflight(table: &str, specs: &[TargetColumnSpec], cursor_column: &str
 
 /// Split a `gs://bucket/path` URI into `(bucket, bucket-relative path)`.
 pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
-    let (bucket, key) = ["gs://", "s3://", "az://"]
+    let (bucket, key) = ["gs://", "s3://", "az://", "file://"]
         .iter()
         .find_map(|s| uri.strip_prefix(s))
         .and_then(|rest| rest.split_once('/'))
         .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_LOAD_INVARIANT,
-                format!("not a `gs://`, `s3://` or `az://` bucket/path URI: {uri}"),
+                format!("not a `gs://`, `s3://`, `az://` or `file://` bucket/path URI: {uri}"),
             )
         })?;
     if key.trim_matches('/').is_empty() {
@@ -1294,14 +1300,13 @@ pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
     Ok((bucket, key))
 }
 
-/// The URI scheme the load layer writes for a destination's parts: `gs`, `s3` or `az`.
+/// The URI scheme the load layer writes for a destination's parts: `gs`, `s3`, `az` or `file`.
 pub(crate) fn uri_scheme(t: crate::config::DestinationType) -> &'static str {
     match t {
         crate::config::DestinationType::S3 => "s3",
         crate::config::DestinationType::Azure => "az",
-        crate::config::DestinationType::Local
-        | crate::config::DestinationType::Gcs
-        | crate::config::DestinationType::Stdout => "gs",
+        crate::config::DestinationType::Local => "file",
+        crate::config::DestinationType::Gcs | crate::config::DestinationType::Stdout => "gs",
     }
 }
 

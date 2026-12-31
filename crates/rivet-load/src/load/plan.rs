@@ -375,7 +375,7 @@ pub fn resolve_load_prefix(
     export_name: &str,
     bucket: &str,
 ) -> Result<String> {
-    let raw_prefix = dest.prefix.as_deref().unwrap_or("");
+    let (_, raw_prefix) = dest.bucket_and_prefix();
     let raw_base = raw_prefix.split("{partition}").next().unwrap_or(raw_prefix);
     if raw_base.contains("{date}") {
         crate::rivet_bail!(
@@ -391,7 +391,7 @@ pub fn resolve_load_prefix(
     }
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(export_name);
     let expanded = crate::destination::placeholder::expand_destination(dest.clone(), &ctx);
-    let prefix = expanded.prefix.as_deref().unwrap_or("");
+    let (_, prefix) = expanded.bucket_and_prefix();
     let base = prefix.split("{partition}").next().unwrap_or(prefix);
     if base.contains('{') {
         crate::rivet_bail!(
@@ -627,7 +627,7 @@ fn recorded_export<'c>(
 
 /// The bucket the load reads the files of export `name` from.
 fn bucket_of<'d>(dest: &'d crate::config::DestinationConfig, name: &str) -> Result<&'d str> {
-    dest.bucket.as_deref().ok_or_else(|| {
+    dest.bucket_and_prefix().0.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
             format!(
@@ -648,12 +648,11 @@ fn refuse_unreadable_destination(
         crate::rivet_bail!(
             crate::error::codes::LOAD_DESTINATION_TYPE_UNSUPPORTED,
             "export `{}` has `load:` but its destination is `type: {}` — a {} load \
-             reads GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
-             ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
-             or drop the load block.",
+             reads {}",
             export.name,
             dest.destination_type.label(),
-            load.target.name()
+            load.target.name(),
+            load.target.readable_destinations()
         );
     }
     Ok(())

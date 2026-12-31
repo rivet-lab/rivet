@@ -319,7 +319,9 @@ impl Config {
                     } => {
                         *ca_file = anchor.file("load: ca_file", ca_file)?;
                     }
-                    load::LoadTarget::Bigquery { .. } | load::LoadTarget::Clickhouse { .. } => {}
+                    load::LoadTarget::Bigquery { .. }
+                    | load::LoadTarget::Clickhouse { .. }
+                    | load::LoadTarget::Iceberg => {}
                 }
             }
         }
@@ -387,6 +389,7 @@ impl Config {
         self.validate_cdc_resource_conflicts()?;
         self.validate_csv_exports_are_not_loaded()?;
         self.validate_load_overrides()?;
+        self.validate_a_table_of_the_exported_files()?;
         self.validate_layout_has_a_compacting_warehouse()?;
         seeded!(
             "snowflake-cdc-base-without-baseline-accepted",
@@ -468,6 +471,35 @@ impl Config {
                  `rivet compact` does not run on ClickHouse, so the base would never take its \
                  buffer. Drop the key to keep the changelog and its dedup view"
             );
+        }
+        Ok(())
+    }
+
+    /// A table made of the exported files takes no setting that deletes them or shapes a table elsewhere.
+    fn validate_a_table_of_the_exported_files(&self) -> crate::error::Result<()> {
+        let Some(load) = &self.load else {
+            return Ok(());
+        };
+        if !load.target.keeps_the_exported_files() {
+            return Ok(());
+        }
+        for e in &self.exports {
+            let units: Vec<Option<&str>> = match e.multiplex_tables() {
+                Some(tables) => tables.iter().map(|t| Some(t.as_str())).collect(),
+                None => vec![None],
+            };
+            for unit in units {
+                if let Some(setting) = load.overlay(e, unit).shapes_or_deletes() {
+                    rule::rule_bail!(
+                        ConfigRule::TableOfTheExportedFilesTakesNoSuchSetting,
+                        "export '{}': `load.{setting}` does not fit `target: {}`: the table is \
+                         made of the exported files as they are, so the load deletes none of \
+                         them, lays none of them out again and keeps no change log. Drop the key",
+                        e.name,
+                        load.target.name()
+                    );
+                }
+            }
         }
         Ok(())
     }

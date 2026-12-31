@@ -8,18 +8,18 @@ use crate::error::codes;
 
 /// A column of the table, by the id readers match it on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Column {
-    pub id: i32,
-    pub name: String,
-    pub required: bool,
+pub(crate) struct Column {
+    pub(crate) id: i32,
+    pub(crate) name: String,
+    pub(crate) required: bool,
     #[serde(rename = "type")]
-    pub ty: Type,
+    pub(crate) ty: Type,
 }
 
 /// An Iceberg type as the metadata spells it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum Type {
+pub(crate) enum Type {
     Primitive(String),
     List(ListType),
 }
@@ -27,35 +27,35 @@ pub enum Type {
 /// A list and the id of its element.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct ListType {
+pub(crate) struct ListType {
     #[serde(rename = "type")]
-    pub kind: ListKind,
-    pub element_id: i32,
-    pub element_required: bool,
-    pub element: String,
+    pub(crate) kind: ListKind,
+    pub(crate) element_id: i32,
+    pub(crate) element_required: bool,
+    pub(crate) element: String,
 }
 
 /// The one spelling of a list's `type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ListKind {
+pub(crate) enum ListKind {
     List,
 }
 
 /// One schema of the table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct Schema {
+pub(crate) struct Schema {
     #[serde(rename = "type")]
-    pub kind: StructKind,
-    pub schema_id: i32,
-    pub fields: Vec<Column>,
+    pub(crate) kind: StructKind,
+    pub(crate) schema_id: i32,
+    pub(crate) fields: Vec<Column>,
 }
 
 /// The one spelling of a schema's `type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum StructKind {
+pub(crate) enum StructKind {
     Struct,
 }
 

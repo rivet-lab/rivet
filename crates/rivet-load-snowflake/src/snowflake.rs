@@ -493,6 +493,10 @@ impl TargetLoader for SnowflakeLoader {
         None
     }
 
+    fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
+        None
+    }
+
     fn renames(&self) -> Option<&dyn crate::load::renamed::RenameControl> {
         None
     }
@@ -1022,6 +1026,7 @@ impl crate::load::target::Warehouse for Snowflake {
             TargetType::BigQuery(_)
             | TargetType::ClickHouse(_)
             | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
             | TargetType::Unmapped => None,
         }
     }

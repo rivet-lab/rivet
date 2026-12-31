@@ -47,6 +47,7 @@ fn connection(target: LoadTargetKind) -> &'static str {
         LoadTargetKind::Clickhouse => {
             "url: \"http://localhost:8123\", database: d, user: u, password_env: CH_PASSWORD"
         }
+        LoadTargetKind::Iceberg => "",
     }
 }
 

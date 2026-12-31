@@ -19,7 +19,10 @@ const MANIFEST: &str = r#"{"type":"record","name":"manifest_entry","fields":[
 {"name":"partition","field-id":102,"type":{"type":"record","name":"r102","fields":[]}},
 {"name":"record_count","type":"long","field-id":103},
 {"name":"file_size_in_bytes","type":"long","field-id":104},
-{"name":"first_row_id","type":["null","long"],"default":null,"field-id":142}]}}]}"#;
+{"name":"first_row_id","type":["null","long"],"default":null,"field-id":142},
+{"name":"referenced_data_file","type":["null","string"],"default":null,"field-id":143},
+{"name":"content_offset","type":["null","long"],"default":null,"field-id":144},
+{"name":"content_size_in_bytes","type":["null","long"],"default":null,"field-id":145}]}}]}"#;
 
 /// The manifest list's Avro schema.
 const MANIFEST_LIST: &str = r#"{"type":"record","name":"manifest_file","fields":[
@@ -38,7 +41,32 @@ const MANIFEST_LIST: &str = r#"{"type":"record","name":"manifest_file","fields":
 {"name":"deleted_rows_count","type":"long","field-id":514},
 {"name":"first_row_id","type":["null","long"],"default":null,"field-id":520}]}"#;
 
-/// One data file a snapshot adds; its sequence numbers are inherited from the manifest list.
+/// What a manifest lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Content {
+    Data,
+    Deletes,
+}
+
+impl Content {
+    /// Its number in the manifest list.
+    pub(crate) fn number(self) -> i32 {
+        match self {
+            Content::Data => 0,
+            Content::Deletes => 1,
+        }
+    }
+
+    /// Its name in the manifest's header.
+    fn name(self) -> &'static str {
+        match self {
+            Content::Data => "data",
+            Content::Deletes => "deletes",
+        }
+    }
+}
+
+/// One file of a snapshot, a data file or a deletion vector; the sequence numbers of an added one are inherited from the manifest list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename = "manifest_entry")]
 pub(crate) struct Entry {
@@ -60,7 +88,15 @@ pub(crate) struct EntryFile {
     pub(crate) record_count: i64,
     pub(crate) file_size_in_bytes: i64,
     /// The id of the file's first row; NULL until a reader derives it from the manifest's.
+    #[serde(default)]
     pub(crate) first_row_id: Option<i64>,
+    /// The data file whose rows a deletion vector names.
+    #[serde(default)]
+    pub(crate) referenced_data_file: Option<String>,
+    #[serde(default)]
+    pub(crate) content_offset: Option<i64>,
+    #[serde(default)]
+    pub(crate) content_size_in_bytes: Option<i64>,
 }
 
 /// The partition value of an unpartitioned table.
@@ -86,6 +122,7 @@ pub(crate) struct ManifestFile {
     pub(crate) existing_rows_count: i64,
     pub(crate) deleted_rows_count: i64,
     /// The id of the first row the manifest adds.
+    #[serde(default)]
     pub(crate) first_row_id: Option<i64>,
 }
 
@@ -114,7 +151,12 @@ fn records_of<T: DeserializeOwned>(bytes: &[u8]) -> Result<Vec<T>> {
 }
 
 /// The manifest file of `entries`, under the table schema `schema`.
-pub(crate) fn manifest(entries: &[Entry], schema: &str, schema_id: i32) -> Result<Vec<u8>> {
+pub(crate) fn manifest(
+    content: Content,
+    entries: &[Entry],
+    schema: &str,
+    schema_id: i32,
+) -> Result<Vec<u8>> {
     let id = schema_id.to_string();
     let notes = [
         ("schema", schema),
@@ -122,7 +164,7 @@ pub(crate) fn manifest(entries: &[Entry], schema: &str, schema_id: i32) -> Resul
         ("partition-spec", "[]"),
         ("partition-spec-id", "0"),
         ("format-version", "3"),
-        ("content", "data"),
+        ("content", content.name()),
     ];
     file_of(MANIFEST, &notes, entries)
 }
@@ -151,7 +193,6 @@ pub(crate) fn read_manifest_list(bytes: &[u8]) -> Result<Vec<ManifestFile>> {
 }
 
 /// The entries of a manifest.
-#[cfg(test)]
 pub(crate) fn read_manifest(bytes: &[u8]) -> Result<Vec<Entry>> {
     records_of(bytes)
 }

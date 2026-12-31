@@ -49,7 +49,8 @@ impl JsonSchema for LoadSection {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawLoadSection {
-    /// The warehouse: `bigquery`, `snowflake` or `clickhouse`.
+    /// The warehouse: `bigquery`, `snowflake` or `clickhouse`; or `iceberg`, an Iceberg v3 table
+    /// whose data files are the exported parts, its metadata written beside them.
     pub target: LoadTargetKind,
     /// BigQuery: the project the dataset lives in.
     #[serde(default)]
@@ -146,6 +147,7 @@ crate::engine::enum_with_all! {
         Bigquery,
         Snowflake,
         Clickhouse,
+        Iceberg,
     }
 }
 
@@ -156,13 +158,14 @@ impl LoadTargetKind {
             LoadTargetKind::Bigquery => "bigquery",
             LoadTargetKind::Snowflake => "snowflake",
             LoadTargetKind::Clickhouse => "clickhouse",
+            LoadTargetKind::Iceberg => "iceberg",
         }
     }
 
     /// The one spelling of the server `address` names, without its scheme, login and path; empty where a table's full name says which server holds it, and for an address no client could dial.
     pub fn server_key(self, address: &str) -> String {
         match self {
-            LoadTargetKind::Bigquery => String::new(),
+            LoadTargetKind::Bigquery | LoadTargetKind::Iceberg => String::new(),
             LoadTargetKind::Snowflake => crate::config::snowflake_account::Account::parse(address)
                 .map(|a| a.name().to_string())
                 .unwrap_or_default(),
@@ -173,7 +176,7 @@ impl LoadTargetKind {
     /// Whether `rivet load` can show a value in rows loaded before their column was added.
     pub fn fills_an_added_column(self) -> bool {
         match self {
-            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Iceberg => false,
             LoadTargetKind::Clickhouse => true,
         }
     }
@@ -181,7 +184,7 @@ impl LoadTargetKind {
     /// Whether `rivet load` gives a column of the loaded tables the name the source renamed it to.
     pub fn renames_a_column(self) -> bool {
         match self {
-            LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Snowflake | LoadTargetKind::Iceberg => false,
             LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => true,
         }
     }
@@ -190,7 +193,7 @@ impl LoadTargetKind {
     pub fn stops_at_a_retype(self, was: &str, now: &str) -> bool {
         let stamp = |label: &str| label.starts_with("Timestamp");
         match self {
-            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake => false,
+            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Iceberg => false,
             LoadTargetKind::Clickhouse => was != now && !(stamp(was) && stamp(now)),
         }
     }
@@ -348,6 +351,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
                     allow_plaintext: r.allow_plaintext.unwrap_or(false),
                 }
             }
+            LoadTargetKind::Iceberg => LoadTarget::Iceberg,
         };
         Ok(LoadSection {
             target,
@@ -389,6 +393,23 @@ impl LoadSection {
             eff = eff.with_override(per_table);
         }
         eff
+    }
+
+    /// The written setting, if any, that deletes the exported files after a load or shapes a table made from copies of them.
+    pub(crate) fn shapes_or_deletes(&self) -> Option<&'static str> {
+        [
+            ("cleanup_source", self.cleanup_source),
+            ("gc_orphans", self.gc_orphans),
+            ("partition", self.partition.is_some()),
+            (
+                "cluster_by",
+                matches!(self.cluster_by, KeyColumns::Columns(_)),
+            ),
+            ("layout", self.layout.is_some()),
+            ("deleted_flag", self.deleted_flag == Some(true)),
+        ]
+        .into_iter()
+        .find_map(|(name, written)| written.then_some(name))
     }
 
     /// This section with one export's [`LoadOverride`] applied: each `Some` replaces, each `None` inherits.
@@ -448,6 +469,8 @@ pub enum LoadTarget {
         ca_file: Option<String>,
         allow_plaintext: bool,
     },
+    /// A table made of the exported files themselves, its metadata beside them.
+    Iceberg,
 }
 
 /// How far a warehouse takes the base-and-buffer layout.
@@ -473,6 +496,7 @@ impl LoadTarget {
             LoadTarget::Bigquery { .. } => LoadTargetKind::Bigquery,
             LoadTarget::Snowflake { .. } => LoadTargetKind::Snowflake,
             LoadTarget::Clickhouse { .. } => LoadTargetKind::Clickhouse,
+            LoadTarget::Iceberg => LoadTargetKind::Iceberg,
         }
     }
 
@@ -486,6 +510,7 @@ impl LoadTarget {
                 database, schema, ..
             } => format!("Snowflake schema `{database}.{schema}`"),
             LoadTarget::Clickhouse { database, .. } => format!("ClickHouse database `{database}`"),
+            LoadTarget::Iceberg => "Iceberg tables over the exported files".to_string(),
         }
     }
 
@@ -494,7 +519,7 @@ impl LoadTarget {
         match self {
             LoadTarget::Bigquery { .. } => BaseSupport::Derived,
             LoadTarget::Snowflake { .. } => BaseSupport::Default,
-            LoadTarget::Clickhouse { .. } => BaseSupport::Never,
+            LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg => BaseSupport::Never,
         }
     }
 
@@ -522,6 +547,36 @@ impl LoadTarget {
             LoadTarget::Bigquery { .. } | LoadTarget::Snowflake { .. } => {
                 dest == DestinationType::Gcs
             }
+            LoadTarget::Iceberg => matches!(
+                dest,
+                DestinationType::Local | DestinationType::Gcs | DestinationType::S3
+            ),
+        }
+    }
+
+    /// Where a load into this warehouse reads the exported files, as a refusal lists it.
+    pub fn readable_destinations(&self) -> &'static str {
+        match self {
+            LoadTarget::Bigquery { .. }
+            | LoadTarget::Snowflake { .. }
+            | LoadTarget::Clickhouse { .. } => {
+                "GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
+                 ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
+                 or drop the load block."
+            }
+            LoadTarget::Iceberg => {
+                "a local directory, S3 or GCS. Export to one of them, or drop the load block."
+            }
+        }
+    }
+
+    /// Whether the loaded table is made of the exported files, so nothing may delete them after a load.
+    pub fn keeps_the_exported_files(&self) -> bool {
+        match self {
+            LoadTarget::Bigquery { .. }
+            | LoadTarget::Snowflake { .. }
+            | LoadTarget::Clickhouse { .. } => false,
+            LoadTarget::Iceberg => true,
         }
     }
 

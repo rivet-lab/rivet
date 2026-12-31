@@ -30,7 +30,17 @@ pub mod facade;
 
 mod avro;
 mod commit;
+mod loader;
+mod merge;
 mod metadata;
 mod schema;
+mod table;
+mod vector;
+mod warehouse;
 
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_core::facade::change_order;
 pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::scalar;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_load::facade::load;

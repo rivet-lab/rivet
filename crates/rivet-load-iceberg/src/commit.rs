@@ -1,21 +1,28 @@
 //! One commit to an Iceberg table: the files a new snapshot consists of, the metadata file last.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{OrCode as _, Result};
 use arrow::datatypes::Schema as ArrowSchema;
 use serde_json::{Map, json};
 
-use crate::avro::{Entry, EntryFile, ManifestFile, NoPartition, manifest, manifest_list};
+use crate::avro::{Content, Entry, EntryFile, ManifestFile, NoPartition, manifest, manifest_list};
 use crate::error::codes;
 use crate::metadata::{Snapshot, TableMetadata};
 use crate::schema::{Column, Ids, Schema, StructKind, columns_of, name_mapping};
+use crate::vector::{Mask, Place, puffin};
 
 /// The table property that gives files without field ids the ids of their columns.
 const NAME_MAPPING: &str = "schema.name-mapping.default";
 
+/// The entry status of a file an earlier snapshot added.
+const KEPT: i32 = 0;
+
 /// The entry status of a file its snapshot added.
 const ADDED: i32 = 1;
+
+/// The entry status of a file its snapshot took out.
+pub(crate) const REMOVED: i32 = 2;
 
 /// The table format version rivet writes.
 const FORMAT: i32 = 3;
@@ -25,7 +32,7 @@ const NO_PARTITION_FIELD: i32 = 999;
 
 /// What happens to the rows the table holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum How {
+pub(crate) enum How {
     /// The new files join them.
     Append,
     /// The new files take their place.
@@ -34,36 +41,49 @@ pub enum How {
 
 /// A Parquet file as the table's metadata names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataFile {
-    pub path: String,
-    pub rows: i64,
-    pub bytes: i64,
+pub(crate) struct DataFile {
+    pub(crate) path: String,
+    pub(crate) rows: i64,
+    pub(crate) bytes: i64,
 }
 
 /// The table before the commit: its version number, its metadata and the manifest list of its current snapshot.
 #[derive(Debug, Clone, Copy)]
-pub struct Previous<'a> {
-    pub version: u64,
-    pub metadata: &'a TableMetadata,
-    pub manifest_list: Option<&'a [u8]>,
+pub(crate) struct Previous<'a> {
+    pub(crate) version: u64,
+    pub(crate) metadata: &'a TableMetadata,
+    pub(crate) manifest_list: Option<&'a [u8]>,
 }
 
 /// What a commit takes from the clock and from chance; `snapshot_id` is positive and `uuid` is a random UUID's text.
 #[derive(Debug, Clone, Copy)]
-pub struct Stamp<'a> {
-    pub now_ms: i64,
-    pub snapshot_id: i64,
-    pub uuid: &'a str,
+pub(crate) struct Stamp<'a> {
+    pub(crate) now_ms: i64,
+    pub(crate) snapshot_id: i64,
+    pub(crate) uuid: &'a str,
+}
+
+/// What a commit does to the table.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Change<'a> {
+    pub(crate) how: How,
+    /// The Parquet schemas of the new files, the latest first.
+    pub(crate) schemas: &'a [ArrowSchema],
+    pub(crate) files: &'a [DataFile],
+    /// The data files whose hidden rows change, each with every row readers skip from now on.
+    pub(crate) masks: &'a [Mask],
+    /// The deletion vectors the table holds, with their sequence numbers.
+    pub(crate) vectors: &'a [Entry],
 }
 
 /// The files of a commit under the table's location; the table changes when `metadata` is written, after `before`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Commit {
-    pub before: Vec<(String, Vec<u8>)>,
-    pub metadata: (String, Vec<u8>),
+pub(crate) struct Commit {
+    pub(crate) before: Vec<(String, Vec<u8>)>,
+    pub(crate) metadata: (String, Vec<u8>),
     /// The version `metadata` is.
-    pub version: u64,
-    pub table: TableMetadata,
+    pub(crate) version: u64,
+    pub(crate) table: TableMetadata,
 }
 
 /// `n`, or the refusal of a count of `what` that does not fit its number.
@@ -124,15 +144,19 @@ fn refuse_foreign_shape(table: &TableMetadata) -> Result<()> {
 }
 
 /// Make the columns of the new files the table's current schema, a new one when they differ from it.
-fn adopt_schema(table: &mut TableMetadata, files: &ArrowSchema, how: How) -> Result<Schema> {
-    let held: Vec<Column> = table
+fn adopt_schema(table: &mut TableMetadata, change: &Change<'_>) -> Result<Schema> {
+    let mut fields: Vec<Column> = table
         .current_schema()
         .map(|s| s.fields.clone())
         .unwrap_or_default();
     let mut ids = Ids {
         last: table.last_column_id,
     };
-    let fields = columns_of(files, &held, how == How::Append, &mut ids)?;
+    let mut keep_rows = change.how == How::Append;
+    for files in change.schemas.iter().rev() {
+        fields = columns_of(files, &fields, keep_rows, &mut ids)?;
+        keep_rows = true;
+    }
     table.last_column_id = ids.last;
     let mapping = name_mapping(&fields).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     table.properties.insert(NAME_MAPPING.to_string(), mapping);
@@ -162,9 +186,9 @@ fn total(counts: impl IntoIterator<Item = i64>, what: &str) -> Result<i64> {
     fits(sum, what)
 }
 
-/// The manifest entries of the files the snapshot adds.
-fn entries_of(files: &[DataFile], snapshot_id: i64) -> Vec<Entry> {
-    let entry = |f: &DataFile| Entry {
+/// The manifest entry of a data file the snapshot adds.
+fn data_entry(f: &DataFile, snapshot_id: i64) -> Entry {
+    Entry {
         status: ADDED,
         snapshot_id: Some(snapshot_id),
         sequence_number: None,
@@ -177,9 +201,122 @@ fn entries_of(files: &[DataFile], snapshot_id: i64) -> Vec<Entry> {
             record_count: f.rows,
             file_size_in_bytes: f.bytes,
             first_row_id: None,
+            referenced_data_file: None,
+            content_offset: None,
+            content_size_in_bytes: None,
         },
-    };
-    files.iter().map(entry).collect()
+    }
+}
+
+/// The manifest entry of `mask`, which is at `place` in the Puffin file `file`.
+fn vector_entry(mask: &Mask, place: Place, file: &DataFile, snapshot_id: i64) -> Result<Entry> {
+    let mut entry = data_entry(file, snapshot_id);
+    entry.data_file.content = 1;
+    entry.data_file.file_format = "PUFFIN".to_string();
+    entry.data_file.record_count = fits(i64::try_from(mask.rows.len()).ok(), "row count")?;
+    entry.data_file.referenced_data_file = Some(mask.data_file.clone());
+    entry.data_file.content_offset = Some(place.offset);
+    entry.data_file.content_size_in_bytes = Some(place.len);
+    Ok(entry)
+}
+
+/// The vectors the table lists once those of `new` are in: the ones it held, taken out where a new one names the same data file, then the new ones.
+fn all_vectors(held: &[Entry], new: Vec<Entry>, snapshot_id: i64) -> Vec<Entry> {
+    let named = |e: &Entry| e.data_file.referenced_data_file.clone();
+    let replaced: HashSet<_> = new.iter().map(named).collect();
+    let kept = held.iter().map(|e| {
+        let mut e = e.clone();
+        (e.status, e.snapshot_id) = match replaced.contains(&named(&e)) {
+            true => (REMOVED, Some(snapshot_id)),
+            false => (KEPT, e.snapshot_id),
+        };
+        e
+    });
+    kept.chain(new).collect()
+}
+
+/// How many entries of `status`, and how many rows they hold.
+fn counted(entries: &[Entry], status: i32) -> Result<(i32, i64)> {
+    let of = || entries.iter().filter(|e| e.status == status);
+    let files = i32::try_from(of().count()).or_code(&codes::LOAD_FILE_LIMIT_EXCEEDED)?;
+    Ok((
+        files,
+        total(of().map(|e| e.data_file.record_count), "row count")?,
+    ))
+}
+
+/// The manifests a commit writes, and the files they are in.
+struct Written<'a> {
+    location: &'a str,
+    schema: &'a Schema,
+    stamp: &'a Stamp<'a>,
+    sequence: i64,
+    files: Vec<(String, Vec<u8>)>,
+    manifests: Vec<ManifestFile>,
+}
+
+impl Written<'_> {
+    /// Write the manifest of `entries`, whose first new row gets the id `first_row_id`.
+    fn add(
+        &mut self,
+        content: Content,
+        entries: &[Entry],
+        first_row_id: Option<i64>,
+    ) -> Result<()> {
+        let text = serde_json::to_string(self.schema).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+        let body = manifest(content, entries, &text, self.schema.schema_id)?;
+        let key = format!("metadata/{}-m{}.avro", self.stamp.uuid, content.number());
+        let ((added, added_rows), (kept, kept_rows), (removed, removed_rows)) = (
+            counted(entries, ADDED)?,
+            counted(entries, KEPT)?,
+            counted(entries, REMOVED)?,
+        );
+        let oldest = entries
+            .iter()
+            .filter(|e| e.status == KEPT)
+            .filter_map(|e| e.sequence_number)
+            .min();
+        self.manifests.push(ManifestFile {
+            manifest_path: format!("{}/{key}", self.location),
+            manifest_length: fits(i64::try_from(body.len()).ok(), "manifest length")?,
+            partition_spec_id: 0,
+            content: content.number(),
+            sequence_number: self.sequence,
+            min_sequence_number: oldest.unwrap_or(self.sequence),
+            added_snapshot_id: self.stamp.snapshot_id,
+            added_files_count: added,
+            existing_files_count: kept,
+            deleted_files_count: removed,
+            added_rows_count: added_rows,
+            existing_rows_count: kept_rows,
+            deleted_rows_count: removed_rows,
+            first_row_id,
+        });
+        self.files.push((key, body));
+        Ok(())
+    }
+
+    /// Write the vectors of `change` and the manifest of every vector the table has then.
+    fn add_vectors(&mut self, change: &Change<'_>) -> Result<()> {
+        let (body, places) = puffin(change.masks)?;
+        let key = format!("metadata/{}-dv.puffin", self.stamp.uuid);
+        let file = DataFile {
+            path: format!("{}/{key}", self.location),
+            rows: 0,
+            bytes: fits(i64::try_from(body.len()).ok(), "vector file length")?,
+        };
+        self.files.push((key, body));
+        let id = self.stamp.snapshot_id;
+        let new = change.masks.iter().zip(places);
+        let new: Vec<Entry> = new
+            .map(|(mask, place)| vector_entry(mask, place, &file, id))
+            .collect::<Result<_>>()?;
+        let held = match change.how {
+            How::Append => change.vectors,
+            How::Replace => &[],
+        };
+        self.add(Content::Deletes, &all_vectors(held, new, id), None)
+    }
 }
 
 /// The manifests that stay in the table under the new one.
@@ -199,13 +336,11 @@ fn kept_manifests(previous: Option<Previous<'_>>, how: How) -> Result<Vec<Manife
     }
 }
 
-/// The commit that puts `files`, whose Parquet schema is `schema`, into the table at `location`.
-pub fn commit(
+/// The commit that does `change` to the table at `location`.
+pub(crate) fn commit(
     location: &str,
     previous: Option<Previous<'_>>,
-    how: How,
-    schema: &ArrowSchema,
-    files: &[DataFile],
+    change: &Change<'_>,
     stamp: &Stamp<'_>,
 ) -> Result<Commit> {
     let location = location.trim_end_matches('/');
@@ -214,67 +349,99 @@ pub fn commit(
         None => empty_table(location, stamp),
     };
     refuse_foreign_shape(&table)?;
-    let parent = table.current_snapshot_id;
     let sequence = fits(table.last_sequence_number.checked_add(1), "sequence number")?;
-    let now_ms = stamp.now_ms.max(table.last_updated_ms);
     let version = fits(
         previous.map_or(0, |p| p.version).checked_add(1),
         "metadata version",
     )?;
-    let current = adopt_schema(&mut table, schema, how)?;
-    let rows = total(files.iter().map(|f| f.rows), "row count")?;
-    let bytes = total(files.iter().map(|f| f.bytes), "byte count")?;
-
-    let mut manifests = kept_manifests(previous, how)?;
-    let mut before = Vec::new();
-    if !files.is_empty() {
-        let text = serde_json::to_string(&current).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        let entries = entries_of(files, stamp.snapshot_id);
-        let body = manifest(&entries, &text, current.schema_id)?;
-        let key = format!("metadata/{}-m0.avro", stamp.uuid);
-        manifests.insert(
-            0,
-            ManifestFile {
-                manifest_path: format!("{location}/{key}"),
-                manifest_length: fits(i64::try_from(body.len()).ok(), "manifest length")?,
-                partition_spec_id: 0,
-                content: 0,
-                sequence_number: sequence,
-                min_sequence_number: sequence,
-                added_snapshot_id: stamp.snapshot_id,
-                added_files_count: i32::try_from(files.len())
-                    .or_code(&codes::LOAD_FILE_LIMIT_EXCEEDED)?,
-                existing_files_count: 0,
-                deleted_files_count: 0,
-                added_rows_count: rows,
-                existing_rows_count: 0,
-                deleted_rows_count: 0,
-                first_row_id: Some(table.next_row_id),
-            },
-        );
-        before.push((key, body));
-    }
-    let list_key = format!("metadata/snap-{}-{}.avro", stamp.snapshot_id, stamp.uuid);
-    let list = manifest_list(&manifests, stamp.snapshot_id, parent, sequence)?;
-    before.push((list_key.clone(), list));
-
-    let operation = match (how, parent) {
-        (How::Replace, Some(_)) => "overwrite",
-        (How::Replace, None) | (How::Append, _) => "append",
+    let schema = adopt_schema(&mut table, change)?;
+    let mut written = Written {
+        location,
+        schema: &schema,
+        stamp,
+        sequence,
+        files: Vec::new(),
+        manifests: Vec::new(),
     };
+    if !change.files.is_empty() {
+        let entries = change.files.iter();
+        let entries: Vec<Entry> = entries.map(|f| data_entry(f, stamp.snapshot_id)).collect();
+        written.add(Content::Data, &entries, Some(table.next_row_id))?;
+    }
+    if !change.masks.is_empty() {
+        written.add_vectors(change)?;
+    }
+    let kept = kept_manifests(previous, change.how)?;
+    let rewritten = |m: &ManifestFile| !change.masks.is_empty() && m.content != 0;
+    written
+        .manifests
+        .extend(kept.into_iter().filter(|m| !rewritten(m)));
+    let list_key = format!("metadata/snap-{}-{}.avro", stamp.snapshot_id, stamp.uuid);
+    let parent = table.current_snapshot_id;
+    let list = manifest_list(&written.manifests, stamp.snapshot_id, parent, sequence)?;
+    let mut before = written.files;
+    before.push((list_key.clone(), list));
+    add_snapshot(
+        &mut table,
+        change,
+        stamp,
+        (sequence, format!("{location}/{list_key}"), schema.schema_id),
+    )?;
+    let body = serde_json::to_vec(&table).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    Ok(Commit {
+        before,
+        metadata: (metadata_key(version), body),
+        version,
+        table,
+    })
+}
+
+/// The name of the metadata file of `version`, under the table's location.
+pub(crate) fn metadata_key(version: u64) -> String {
+    format!("metadata/v{version}.metadata.json")
+}
+
+/// What the snapshot of `change` says of itself.
+fn summary_of(
+    change: &Change<'_>,
+    rows: i64,
+    parent: Option<i64>,
+) -> Result<BTreeMap<String, String>> {
+    let bytes = total(change.files.iter().map(|f| f.bytes), "byte count")?;
+    let operation = match (change.how, parent, change.masks) {
+        (How::Replace, Some(_), _) | (How::Append, _, [_, ..]) => "overwrite",
+        (How::Replace, None, _) | (How::Append, _, []) => "append",
+    };
+    Ok(BTreeMap::from([
+        ("operation".to_string(), operation.to_string()),
+        (
+            "added-data-files".to_string(),
+            change.files.len().to_string(),
+        ),
+        ("added-records".to_string(), rows.to_string()),
+        ("added-files-size".to_string(), bytes.to_string()),
+        ("added-dvs".to_string(), change.masks.len().to_string()),
+    ]))
+}
+
+/// Make the snapshot of `change`, with its sequence number, manifest list and schema id, the table's current one.
+fn add_snapshot(
+    table: &mut TableMetadata,
+    change: &Change<'_>,
+    stamp: &Stamp<'_>,
+    (sequence, manifest_list, schema_id): (i64, String, i32),
+) -> Result<()> {
+    let now_ms = stamp.now_ms.max(table.last_updated_ms);
+    let rows = total(change.files.iter().map(|f| f.rows), "row count")?;
+    let parent = table.current_snapshot_id;
     table.snapshots.push(Snapshot {
         snapshot_id: stamp.snapshot_id,
         parent_snapshot_id: parent,
         sequence_number: sequence,
         timestamp_ms: now_ms,
-        manifest_list: format!("{location}/{list_key}"),
-        summary: BTreeMap::from([
-            ("operation".to_string(), operation.to_string()),
-            ("added-data-files".to_string(), files.len().to_string()),
-            ("added-records".to_string(), rows.to_string()),
-            ("added-files-size".to_string(), bytes.to_string()),
-        ]),
-        schema_id: Some(current.schema_id),
+        manifest_list,
+        summary: summary_of(change, rows, parent)?,
+        schema_id: Some(schema_id),
         first_row_id: table.next_row_id,
         added_rows: rows,
         rest: Map::new(),
@@ -290,13 +457,7 @@ pub fn commit(
         .push(json!({"snapshot-id": stamp.snapshot_id, "timestamp-ms": now_ms}));
     table.last_sequence_number = sequence;
     table.last_updated_ms = now_ms;
-    let body = serde_json::to_vec(&table).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-    Ok(Commit {
-        before,
-        metadata: (format!("metadata/v{version}.metadata.json"), body),
-        version,
-        table,
-    })
+    Ok(())
 }
 
 #[cfg(test)]

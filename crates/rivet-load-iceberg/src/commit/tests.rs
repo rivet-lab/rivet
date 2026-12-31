@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 
-use super::{Commit, DataFile, How, Previous, Stamp, commit};
+use super::{Change, Commit, DataFile, How, Previous, Stamp, commit};
 use crate::avro::{read_manifest, read_manifest_list};
 use crate::error::{Result, codes, registered_code};
 use crate::metadata::TableMetadata;
@@ -48,7 +48,14 @@ fn put(
         metadata: &c.table,
         manifest_list: c.before.last().map(|(_, body)| body.as_slice()),
     });
-    commit(AT, previous, how, schema, files, &stamp)
+    let change = Change {
+        how,
+        schemas: std::slice::from_ref(schema),
+        files,
+        masks: &[],
+        vectors: &[],
+    };
+    commit(AT, previous, &change, &stamp)
 }
 
 /// The added row counts of the manifests the current snapshot lists.

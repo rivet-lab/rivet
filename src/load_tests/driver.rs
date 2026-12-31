@@ -324,6 +324,10 @@ impl TargetLoader for FakeLoader {
         if self.log.shapeless { None } else { Some(self) }
     }
 
+    fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
+        None
+    }
+
     fn renames(&self) -> Option<&dyn renamed::RenameControl> {
         if self.columns.is_empty() {
             None
@@ -1214,6 +1218,10 @@ fn a_rename_that_loses_rows_is_reported() {
         }
 
         fn shape(&self) -> Option<&dyn ShapeControl> {
+            None
+        }
+
+        fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
             None
         }
 
