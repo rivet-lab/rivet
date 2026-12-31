@@ -9243,6 +9243,13 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres" }),
     };
+    SabotageStateTextWithANul => {
+        matrix: Sabotage,
+        id: "hostile_key_with_a_nul_in_the_state",
+        what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_nul_text.rs", body: "a_key_with_a_nul_is_kept_in_the_state", stem: "a_key_with_a_nul_is_kept_in_the_state" }),
+    };
     SabotageTakeawaySelectRevoked => {
         matrix: Sabotage,
         id: "takeaway_select_revoked",

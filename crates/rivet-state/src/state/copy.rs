@@ -3,6 +3,7 @@
 use crate::config::dial::postgres::POSTGRES;
 use crate::error::codes;
 use crate::state::migrations;
+use crate::state::row::StateText;
 use anyhow::OrCode as _;
 use std::path::Path;
 
@@ -302,16 +303,17 @@ fn copy_table(
         .prepare(&format!("SELECT {list} FROM \"{table}\""))
         .or_code(&codes::STATE_BACKEND_FAILED)?;
     let mut rows = stmt.query([]).or_code(&codes::STATE_BACKEND_FAILED)?;
-    let mut batch: Vec<Option<String>> = Vec::new();
+    let mut batch: Vec<Option<StateText>> = Vec::new();
     let mut copied = 0u64;
     while let Some(row) = rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
         for (i, c) in columns.iter().enumerate() {
-            batch.push(text_of(
+            let text = text_of(
                 row.get_ref(i).or_code(&codes::STATE_BACKEND_FAILED)?,
                 &c.cast,
                 table,
                 &c.name,
-            )?);
+            )?;
+            batch.push(text.map(StateText));
         }
         if batch.len() == BATCH * columns.len() {
             copied += insert(tx, table, &list, &columns, &batch)?;
@@ -407,7 +409,7 @@ fn insert(
     table: &str,
     list: &str,
     columns: &[&Column],
-    values: &[Option<String>],
+    values: &[Option<StateText>],
 ) -> Result<u64> {
     let width = columns.len();
     let rows = values.len() / width;

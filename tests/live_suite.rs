@@ -471,6 +471,8 @@ mod live_session_state;
 mod live_state_backend;
 #[path = "live/live_state_clock.rs"]
 mod live_state_clock;
+#[path = "live/live_state_nul_text.rs"]
+mod live_state_nul_text;
 #[path = "live/live_state_pooler.rs"]
 mod live_state_pooler;
 #[path = "live/live_state_reset_live_run.rs"]

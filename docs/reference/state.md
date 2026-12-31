@@ -58,6 +58,13 @@ state each load by their own spec and their own `rivet init` key. A row written 
 source and stays the spec of any source of that name until the source records its own; the v38
 migration rebuilds the table, and the copy it leaves behind restores the v37 shape.
 
+## A NUL character in the PostgreSQL state
+
+PostgreSQL text cannot hold the character U+0000. A cursor or key that holds one is stored in the
+PostgreSQL state as `rivet:escaped:` and the text with `\0` for the character and `\\` for a
+backslash. Every `rivet` command shows the text itself; only a query of your own against the state
+tables sees the escape. Every other text is stored as it is.
+
 ## The shape a run was opened with (v39)
 
 A run that checkpoints its progress (range chunks, keyset, parallel keyset) records the byte-shaping
