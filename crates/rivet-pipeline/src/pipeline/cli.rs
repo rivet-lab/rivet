@@ -221,7 +221,9 @@ pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<
     let state = open_for_export(&config, config_path, export_name)?;
     let entries = select_progression(
         &config,
-        state.progression().list_progression()?,
+        state
+            .progression()
+            .list_progression(&config.source.state_key())?,
         export_name,
     );
     let has_any = entries
@@ -840,7 +842,9 @@ pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()
     let n = state
         .chunk_runs()
         .reset_chunk_checkpoint(export_name, &source)?;
-    state.progression().delete_progression(export_name)?;
+    state
+        .progression()
+        .delete_progression(export_name, &source)?;
     println!(
         "Removed {} chunk run record(s) for export '{}'.",
         n, export_name
@@ -1778,7 +1782,7 @@ exports:
             state.cursors().update_legacy(name, "7").unwrap();
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
         (dir, config_path, state)
@@ -1839,7 +1843,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a").unwrap();
         assert_eq!(held_names(&state), ["a__x", "ab__2026-01-01", "p"]);
-        let progression = state.progression().list_progression().unwrap();
+        let progression = state.progression().list_progression("").unwrap();
         let names: Vec<&str> = progression.iter().map(|p| p.export_name.as_str()).collect();
         assert_eq!(names, ["a__x", "ab__2026-01-01", "p"]);
     }
@@ -1850,7 +1854,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a__2026-01-02").unwrap();
         assert_eq!(held_names(&state), ["a__2026-01-01", "ab__2026-01-01"]);
-        assert_eq!(state.progression().list_progression().unwrap().len(), 2);
+        assert_eq!(state.progression().list_progression("").unwrap().len(), 2);
     }
 
     #[test]
@@ -1943,7 +1947,7 @@ exports:
             state.cursors().update_legacy(name, "7").unwrap();
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
         let held = || {
@@ -2050,7 +2054,7 @@ exports:
         if boundary {
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
     }
@@ -2100,7 +2104,7 @@ exports:
         );
         let kept: Vec<String> = state
             .progression()
-            .list_progression()
+            .list_progression("")
             .unwrap()
             .into_iter()
             .map(|p| p.export_name)
@@ -2147,7 +2151,7 @@ exports:
         let shown = |export: Option<&str>| -> Vec<String> {
             select_progression(
                 &config,
-                state.progression().list_progression().unwrap(),
+                state.progression().list_progression("").unwrap(),
                 export,
             )
             .into_iter()
@@ -2214,7 +2218,7 @@ exports:
         let other = "postgres://other.host:5432/db";
         state
             .progression()
-            .record_committed_chunked("a", 1, "r")
+            .record_committed_chunked("a", "", 1, "r")
             .unwrap();
         for (name, from) in [("a__2026-01-01", source.as_str()), ("a__2026-01-02", other)] {
             state
@@ -2230,13 +2234,13 @@ exports:
             state.cursors().reset(name, from).unwrap();
             state
                 .progression()
-                .record_committed_chunked(name, 3, "r")
+                .record_committed_chunked(name, "", 3, "r")
                 .unwrap();
         }
         reset_state(&config_path, "a").unwrap();
         let kept: Vec<String> = state
             .progression()
-            .list_progression()
+            .list_progression("")
             .unwrap()
             .into_iter()
             .map(|p| p.export_name)
@@ -3004,7 +3008,7 @@ exports:
         let state = open_state(&dir);
         state
             .progression()
-            .record_committed_incremental("orders", "2025-06-01", "run_001")
+            .record_committed_incremental("orders", "", "2025-06-01", "run_001")
             .unwrap();
         drop(state);
         assert!(show_progression(&config_path, Some("orders")).is_ok());

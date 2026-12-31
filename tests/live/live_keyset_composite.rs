@@ -2,6 +2,7 @@
 
 use crate::common::need::DuckDb;
 use crate::common::*;
+use rivet::config::SourceType;
 
 const PAGE: usize = 20;
 const IDS: usize = 30;
@@ -176,102 +177,122 @@ fn composite_key_parallel_resume_after_a_crash_is_exact(e: SqlEngine) {
     );
 }
 
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_pages_every_row_once_postgres() {
-    composite_key_pages_every_row_once(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    composite_key_pages_every_row_once(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_pages_every_row_once_mysql() {
-    composite_key_pages_every_row_once(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    composite_key_pages_every_row_once(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_pages_every_row_once_mssql() {
-    composite_key_pages_every_row_once(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    composite_key_pages_every_row_once(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_pages_every_row_once_oracle() {
-    composite_key_pages_every_row_once(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    composite_key_pages_every_row_once(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_resume_after_a_crash_is_exact_postgres() {
-    composite_key_resume_after_a_crash_is_exact(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    composite_key_resume_after_a_crash_is_exact(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_resume_after_a_crash_is_exact_mysql() {
-    composite_key_resume_after_a_crash_is_exact(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    composite_key_resume_after_a_crash_is_exact(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_resume_after_a_crash_is_exact_mssql() {
-    composite_key_resume_after_a_crash_is_exact(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    composite_key_resume_after_a_crash_is_exact(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_resume_after_a_crash_is_exact_oracle() {
-    composite_key_resume_after_a_crash_is_exact(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    composite_key_resume_after_a_crash_is_exact(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_reads_every_row_once_postgres() {
-    composite_key_parallel_reads_every_row_once(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    composite_key_parallel_reads_every_row_once(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_reads_every_row_once_mysql() {
-    composite_key_parallel_reads_every_row_once(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    composite_key_parallel_reads_every_row_once(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_reads_every_row_once_mssql() {
-    composite_key_parallel_reads_every_row_once(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    composite_key_parallel_reads_every_row_once(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_reads_every_row_once_oracle() {
-    composite_key_parallel_reads_every_row_once(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    composite_key_parallel_reads_every_row_once(sql(SourceType::Oracle))
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_resume_after_a_crash_is_exact_postgres() {
-    composite_key_parallel_resume_after_a_crash_is_exact(SqlEngine::Pg);
+    let _driven = Driven::stack(SourceType::Postgres);
+    composite_key_parallel_resume_after_a_crash_is_exact(sql(SourceType::Postgres))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_resume_after_a_crash_is_exact_mysql() {
-    composite_key_parallel_resume_after_a_crash_is_exact(SqlEngine::Mysql);
+    let _driven = Driven::stack(SourceType::Mysql);
+    composite_key_parallel_resume_after_a_crash_is_exact(sql(SourceType::Mysql))
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_resume_after_a_crash_is_exact_mssql() {
-    composite_key_parallel_resume_after_a_crash_is_exact(SqlEngine::Mssql);
+    let _driven = Driven::stack(SourceType::Mssql);
+    composite_key_parallel_resume_after_a_crash_is_exact(sql(SourceType::Mssql))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle"]
+#[ignore = "live: requires docker compose stand"]
 fn composite_key_parallel_resume_after_a_crash_is_exact_oracle() {
-    composite_key_parallel_resume_after_a_crash_is_exact(SqlEngine::Oracle);
+    let _driven = Driven::stack(SourceType::Oracle);
+    composite_key_parallel_resume_after_a_crash_is_exact(sql(SourceType::Oracle))
 }
+
+// @generated end

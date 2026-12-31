@@ -192,9 +192,9 @@ fn key_columns(export: &ExportConfig) -> Vec<&str> {
         .chunk_column
         .iter()
         .chain(chunk_key)
-        .chain(&export.cursor_column)
-        .chain(&export.cursor_fallback_column)
         .map(String::as_str)
+        .chain(export.read_cursor())
+        .chain(export.cursor_fallback_column.as_deref())
         .collect()
 }
 
@@ -369,6 +369,8 @@ mod tests {
         e.chunk_by_key = Some("K".into());
         e.cursor_column = Some("U".into());
         e.cursor_fallback_column = Some("F".into());
+        assert_eq!(key_columns(&e), vec!["C", "K", "F"]);
+        e.mode = crate::config::ExportMode::Incremental;
         assert_eq!(key_columns(&e), vec!["C", "K", "U", "F"]);
     }
 

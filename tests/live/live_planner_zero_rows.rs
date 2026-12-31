@@ -5,6 +5,7 @@
 
 use crate::common::*;
 use mysql::prelude::Queryable as _;
+use rivet::config::SourceType;
 use std::collections::BTreeSet;
 
 /// Combined stdout+stderr of a finished run.
@@ -150,31 +151,6 @@ fn a_query_that_aliases_the_chunk_column_delivers_its_rows(engine: SqlEngine) {
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn a_query_that_aliases_the_chunk_column_delivers_its_rows_postgres() {
-    a_query_that_aliases_the_chunk_column_delivers_its_rows(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
-fn a_query_that_aliases_the_chunk_column_delivers_its_rows_mysql() {
-    a_query_that_aliases_the_chunk_column_delivers_its_rows(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
-fn a_query_that_aliases_the_chunk_column_delivers_its_rows_mssql() {
-    a_query_that_aliases_the_chunk_column_delivers_its_rows(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose up -d oracle"]
-fn a_query_that_aliases_the_chunk_column_delivers_its_rows_oracle() {
-    a_query_that_aliases_the_chunk_column_delivers_its_rows(SqlEngine::Oracle);
-}
-
 /// Projections that leave the chunk column the base table's own deliver the same rows as before.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
@@ -253,12 +229,14 @@ fn parallel_keyset_incremental_delivers_the_source_rows(
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose up -d postgres"]
-fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_postgres() {
-    parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Pg, "SMALLINT", |g| {
-        g.to_string()
-    });
+/// The narrowest integer key of `engine` drives a parallel `keyset_incremental` export.
+fn a_narrow_int_key_delivers_the_source_rows(engine: SqlEngine) {
+    let key_type = match engine {
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => "NUMBER(5)",
+        _ => "SMALLINT",
+    };
+    parallel_keyset_incremental_delivers_the_source_rows(engine, key_type, |g| g.to_string());
 }
 
 #[test]
@@ -291,14 +269,6 @@ fn parallel_keyset_incremental_on_the_other_key_types_delivers_the_source_rows_p
 
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
-fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mysql() {
-    parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Mysql, "SMALLINT", |g| {
-        g.to_string()
-    });
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql"]
 fn parallel_keyset_incremental_on_a_float_key_delivers_the_source_rows_mysql() {
     parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Mysql, "FLOAT", |g| {
         g.to_string()
@@ -307,25 +277,8 @@ fn parallel_keyset_incremental_on_a_float_key_delivers_the_source_rows_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mssql"]
-fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mssql() {
-    parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Mssql, "SMALLINT", |g| {
-        g.to_string()
-    });
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mssql"]
 fn parallel_keyset_incremental_on_a_real_key_delivers_the_source_rows_mssql() {
     parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Mssql, "REAL", |g| {
-        g.to_string()
-    });
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose up -d oracle"]
-fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_oracle() {
-    parallel_keyset_incremental_delivers_the_source_rows(SqlEngine::Oracle, "NUMBER(5)", |g| {
         g.to_string()
     });
 }
@@ -459,3 +412,65 @@ fn a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres() {
         );
     }
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_that_aliases_the_chunk_column_delivers_its_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_query_that_aliases_the_chunk_column_delivers_its_rows(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_that_aliases_the_chunk_column_delivers_its_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_query_that_aliases_the_chunk_column_delivers_its_rows(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_that_aliases_the_chunk_column_delivers_its_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_query_that_aliases_the_chunk_column_delivers_its_rows(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_query_that_aliases_the_chunk_column_delivers_its_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_query_that_aliases_the_chunk_column_delivers_its_rows(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_narrow_int_key_delivers_the_source_rows(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_narrow_int_key_delivers_the_source_rows(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_narrow_int_key_delivers_the_source_rows(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn parallel_keyset_incremental_on_a_narrow_int_key_delivers_the_source_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_narrow_int_key_delivers_the_source_rows(sql(SourceType::Oracle))
+}
+
+// @generated end
