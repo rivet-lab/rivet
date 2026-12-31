@@ -9,23 +9,19 @@ pub(super) struct FlowItem<'a> {
     tail: &'a str,
 }
 
+/// `text` without the blanks and the quotes around it.
+fn bare(text: &str) -> &str {
+    let text = text.trim();
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(text)
+}
+
 /// The key and the bare value of the entry `text`.
 fn key_and_value(text: &str) -> (&str, &str) {
-    let bare = |s: &'_ str| -> (usize, usize) {
-        let inner = s.trim();
-        let start = s.len() - s.trim_start().len();
-        let quoted = inner.len() > 1
-            && inner.starts_with(['"', '\''])
-            && inner.chars().next() == inner.chars().last();
-        let cut = usize::from(quoted);
-        (start + cut, start + inner.len() - cut)
-    };
     let (key, value) = text.split_once(':').unwrap_or((text, ""));
-    let (k, v) = (bare(key), bare(value));
-    (
-        key.get(k.0..k.1).unwrap_or(key),
-        value.get(v.0..v.1).unwrap_or(value),
-    )
+    (bare(key), bare(value))
 }
 
 /// Byte offsets, in the text after a `{`, of the commas between its entries and of the `}` that closes it; `None` when it does not close there.
@@ -138,6 +134,8 @@ mod tests {
             "  -   { 'name': \"orders\", \"wave\": 9, table: t, }",
             "  - { name: orders, query: \"SELECT a, '}' FROM t -- \\\" , wave: 1\", mode: full }",
             "  - { name: orders, query: 'it''s, } { a', tags: [a, {b: c, wave: 5}], mode: full }",
+            "  - { destination: { type: local }, name: orders, wave: 9 }",
+            "  - { table: a#b, name: orders, tags: [x], wave: 9 }",
             "  - { name: orders, note: it's, destination: { type: local, path: './o' } }",
         ] {
             let (name, out) = annotated(line).expect(line);

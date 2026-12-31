@@ -1720,7 +1720,7 @@ mod tests {
     /// An export on one line takes the fields inside its braces; a list inside an export or another section is left alone.
     #[test]
     fn wave_annotations_go_into_an_export_on_one_line() {
-        let yaml = "other:\n  - { name: orders }\nexports:\n  # all\n  - { name: orders, mode: full }\n  \
+        let yaml = "other:\n  - { name: orders }\nexports:\n\n# at the margin\n  # all\n  - { name: orders, mode: full }\n  \
                     - name: events\n    wave: 9\n    list:\n      - { name: orders }\n  \
                     - {name: last, wave: 9}\nmore:\n  - { name: orders }";
         let fields = wave_fields(&[("orders", 2), ("events", 1), ("last", 3)]);
@@ -1728,9 +1728,14 @@ mod tests {
         assert_eq!(written.len(), 3);
         assert_eq!(
             out,
-            "other:\n  - { name: orders }\nexports:\n  # all\n  - { name: orders, wave: 2, mode: full }\n  \
+            "other:\n  - { name: orders }\nexports:\n\n# at the margin\n  # all\n  - { name: orders, wave: 2, mode: full }\n  \
              - name: events\n    wave: 1\n    list:\n      - { name: orders }\n  \
              - { name: last, wave: 3 }\nmore:\n  - { name: orders }"
+        );
+        let margin = "exports:\n- { name: orders }\n- { name: last }\n";
+        assert_eq!(
+            apply_field_annotations(margin, &fields).0,
+            "exports:\n- { name: orders, wave: 2 }\n- { name: last, wave: 3 }\n"
         );
         assert_eq!(
             apply_field_annotations(&out, &fields).0,
