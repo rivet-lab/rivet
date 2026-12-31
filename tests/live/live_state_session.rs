@@ -28,7 +28,7 @@ fn run_statuses(db: &ScratchStateDb) -> Vec<String> {
         .collect()
 }
 
-/// The first run of the export, its state sessions ended once by the server while it holds a part, delivers the source, records its end, and the next run goes on from it. Fix cell of #2114.
+/// The first run of the export, its state sessions ended once by the server while it holds a part, delivers the source, records its end, and the next run goes on from it. Fix cell of #2119.
 fn a_run_whose_state_sessions_are_ended_records_its_end(kind: SourceType) {
     needs_source::<PostgresState>(kind);
     let src = Src::of(kind);
@@ -67,7 +67,7 @@ fn a_run_whose_state_sessions_are_ended_records_its_end(kind: SourceType) {
     }
 }
 
-/// A run whose state server keeps its connections and answers nothing stops as retryable, publishes nothing, and delivers once the server answers again. Fix cell of #2114.
+/// A run whose state server keeps its connections and answers nothing stops as retryable, publishes nothing, and delivers once the server answers again. Fix cell of #2119.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_whose_state_server_falls_silent_stops_and_runs_again() {
