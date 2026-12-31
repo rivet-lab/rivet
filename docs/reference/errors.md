@@ -258,6 +258,8 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_ACCEPT_PARTITIONED` | usage | 1 | `rivet state reset -c <config> --export <export>` starts every partition of the export over with a full pass; `state accept` keeps the progress of an export that is not partitioned, and of a partitioned one only moves what another spelling of the source holds |
 | `RIVET_STATE_COPY_TARGET_MISSING` | usage | 1 | pass `--to postgresql://…`, or set RIVET_STATE_URL to the PostgreSQL state |
 | `RIVET_STATE_COPY_TARGET_NOT_EMPTY` | refusal | 5 | copy into a PostgreSQL database (or schema) that holds no rivet state |
+| `RIVET_STATE_COPY_BESIDE_LIVE_RUN` | busy | 2 | wait for the run or load the message names, or stop it, then copy again; nothing was copied |
+| `RIVET_STATE_COPIED_AWAY` | refusal | 5 | set RIVET_STATE_URL to the PostgreSQL state the message names; to go back to the file, delete the mark the message names |
 | `RIVET_STATE_COPY_COUNT_MISMATCH` | integrity | 3 | nothing was committed; keep using the SQLite state and report the table the message names |
 | `RIVET_STATE_MIGRATION_LOCKED` | environment | 2 | wait for the other rivet process migrating this state database, or the program that keeps it open, to finish, then run again |
 | `RIVET_INTERNAL_DEST_INVARIANT` | internal | 6 | a destination invariant did not hold — a bug; report it with the message |

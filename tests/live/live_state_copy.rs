@@ -49,16 +49,19 @@ fn a_run_on_a_copied_state_is_refused_and_walked_out(kind: SourceType) {
     }
     let rig = &mut seeded.rig;
     rig.run_ok();
-    let nowhere = "postgresql://rivet:rivet@127.0.0.1:1/rivet";
-    let failed = rig.cli(&["state", "copy", "--to", nowhere]);
-    assert!(!failed.status.success(), "no server listens there");
+    let target = ScratchStateDb::new("copied_away");
+    let url = target.url();
+    let session = target.client();
+    target.cut_off();
+    let failed = rig.cli(&["state", "copy", "--to", &url]);
+    assert_refused(&failed, Refused::by_code("RIVET_STATE_BACKEND_FAILED", 1));
+    drop(session);
+    target.let_in();
     rig.run_ok();
 
-    let target = ScratchStateSchema::new("copied_away");
-    let url = target.url();
     let copied = rig.cli(&["state", "copy", "--to", &url]);
     let said = String::from_utf8_lossy(&copied.stderr).into_owned();
-    assert!(copied.status.success(), "state copy:\n{said}");
+    assert_eq!(copied.status.code(), Some(0), "state copy:\n{said}");
     let file = rig.config_path().with_file_name(".rivet_state.db");
     let by_url = format!("sqlite:{}", file.display());
     rig.refused_by_every_command(&[], COPIED);
@@ -92,4 +95,77 @@ fn a_run_on_a_copied_state_is_refused_and_walked_out(kind: SourceType) {
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_copy_beside_a_live_run_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_state_copy_beside_a_live_run_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_copy_beside_a_live_run_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_state_copy_beside_a_live_run_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_copy_beside_a_live_run_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_state_copy_beside_a_live_run_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_copy_beside_a_live_run_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_state_copy_beside_a_live_run_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_copy_beside_a_live_run_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_state_copy_beside_a_live_run_is_refused_and_walked_out(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_on_a_copied_state_is_refused_and_walked_out_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_on_a_copied_state_is_refused_and_walked_out(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_on_a_copied_state_is_refused_and_walked_out_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_on_a_copied_state_is_refused_and_walked_out(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_on_a_copied_state_is_refused_and_walked_out_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_on_a_copied_state_is_refused_and_walked_out(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_on_a_copied_state_is_refused_and_walked_out_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_on_a_copied_state_is_refused_and_walked_out(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_on_a_copied_state_is_refused_and_walked_out_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_on_a_copied_state_is_refused_and_walked_out(SourceType::Mongo)
+}
+
 // @generated end

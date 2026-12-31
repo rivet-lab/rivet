@@ -749,8 +749,7 @@ impl<'a> Leases<'a> {
                     _legacy: legacy,
                     kept: None,
                 };
-                crate::state::copied::refuse_a_copied_state(db)?;
-                Ok(Some(lease))
+                crate::state::copied::refuse_a_copied_state(db).map(|()| Some(lease))
             }
         }
     }
