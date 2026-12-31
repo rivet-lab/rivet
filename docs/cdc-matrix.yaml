@@ -146,6 +146,21 @@ scenarios:
     oracle: { test: a_neighbour_of_a_retyped_column_reads_on_oracle }
     mongo: { test: a_neighbour_of_a_retyped_column_reads_on_mongo }
 
+  - id: cdc_change_older_than_the_baseline_postgres
+    what: "PostgreSQL: a change made before the baseline on a slot older than it (either plugin) is not written over the baseline's row, so a column added in between keeps its default; the stream goes on after the baseline."
+    varies: none
+    cell: { test: a_change_older_than_the_baseline_is_not_written_over_it_postgres }
+
+  - id: cdc_rebaseline_after_an_unlogged_column_postgres
+    what: "PostgreSQL: the re-baseline prescribed after RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED delivers the value of the column in every row, also in a row changed before the ALTER."
+    varies: none
+    cell: { test: the_rebaseline_after_an_unlogged_column_delivers_its_values_postgres }
+
+  - id: cdc_broken_off_baseline_keeps_the_slot_postgres
+    what: "PostgreSQL: a baseline broken off after its first chunk, with and without a chunk checkpoint, leaves the slot where it stood, so a delete made since of a row it had read is delivered."
+    varies: none
+    cell: { test: a_broken_off_baseline_keeps_the_changes_made_since_postgres }
+
   - id: cdc_column_added_while_a_run_is_open_mssql
     what: "SQL Server: a capture instance never carries a column added after it was created, so a run open over one stops with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) instead of rolling; the printed remedy delivers every value of the column."
     varies: none

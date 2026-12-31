@@ -370,6 +370,7 @@ mod without_oracle_tests {
             checkpoint: None,
             position: None,
             prior: crate::source::cdc::PriorRun::default(),
+            anew: false,
             export_args: None,
         };
         let lost = OracleFeatureMissing.refuse_a_lost_cdc_position(&at);
@@ -813,6 +814,7 @@ mod pipeline_answer_tests {
                     checkpoint: None,
                     position: None,
                     prior: Default::default(),
+                    anew: false,
                     export_args: None,
                 };
                 assert!(kept.exists(url, "s", None).is_err());
@@ -867,6 +869,7 @@ mod pipeline_answer_tests {
                 checkpoint: None,
                 position: None,
                 prior: Default::default(),
+                anew: false,
                 export_args: None,
             };
             let table = crate::sql::TableName::written("orders");
@@ -915,6 +918,7 @@ mod pipeline_answer_tests {
                 checkpoint: Some(&checkpoint),
                 position: None,
                 prior: Default::default(),
+                anew: false,
                 export_args: None,
             });
             assert!(anchored.is_err(), "{engine:?}");

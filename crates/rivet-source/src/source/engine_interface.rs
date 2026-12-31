@@ -289,6 +289,8 @@ pub struct CdcAnchor<'a> {
     /// What rivet confirmed on the slot before; `None` when no state is kept.
     pub position: Option<&'a dyn SlotPosition>,
     pub prior: PriorRun,
+    /// The stream starts over and reads every table whole after this anchor, so what a kept slot still holds is older than those rows.
+    pub anew: bool,
     /// See [`crate::source::cdc::CdcOpts::export_args`].
     pub export_args: Option<&'a str>,
 }

@@ -690,6 +690,7 @@ pub(super) fn at_the_anchor(
             checkpoint: checkpoint.as_deref(),
             position,
             prior,
+            anew: false,
             export_args: Some(&export_args(config_path, &export.name)),
         },
     )

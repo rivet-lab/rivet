@@ -157,6 +157,44 @@ fn log_end(client: &mut Client) -> Result<Option<u64>> {
     Ok(parse_lsn(&lsn))
 }
 
+/// How long to wait before asking again whether the older transactions have ended.
+const OLDER_TX_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The end of the log now, returned once every transaction open at that moment has ended, as the creation of a slot waits.
+pub(super) fn visible_log_end(client: &mut Client) -> Result<String> {
+    let end: String = client
+        .query_typed_one(
+            "SELECT (CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() \
+             ELSE pg_current_wal_lsn() END)::pg_catalog.text",
+            &[],
+        )
+        .pg()?
+        .get(0);
+    let next: i64 = client
+        .query_typed_one("SELECT txid_snapshot_xmax(txid_current_snapshot())", &[])
+        .pg()?
+        .get(0);
+    let mut told = false;
+    loop {
+        let ended: bool = client
+            .query_typed_one(
+                "SELECT txid_snapshot_xmin(txid_current_snapshot()) >= $1",
+                &[(&next, Type::INT8)],
+            )
+            .pg()?
+            .get(0);
+        if ended {
+            return Ok(end);
+        }
+        if !told {
+            told = true;
+            log::warn!(target: "rivet::source::postgres::cdc",
+                "pg cdc: the baseline waits for the transactions that were open when the run began");
+        }
+        std::thread::sleep(OLDER_TX_WAIT);
+    }
+}
+
 /// Where a stream opened now stops: a bounded one at the log's end and its marker, another nowhere.
 pub(super) fn opening_window(client: &mut Client, slot: &str, mode: DrainMode) -> Result<Window> {
     let (bound, barrier) = match mode.is_bounded() {

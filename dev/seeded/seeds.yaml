@@ -3405,6 +3405,43 @@ seeds:
       oracle:
         na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
 
+  - name: pg-changes-before-the-baseline-replayed
+    class: "the changes a PostgreSQL slot held from before a new baseline are replayed after it and put older values back"
+    history: "2026-12-31 - gate of cb1062f66, slice 5; 0.34.0 too: the changes a PostgreSQL slot held from before the baseline were replayed over it, exit 0"
+    scope: source
+    switch: pg-changes-before-the-baseline-replayed
+    engines:
+      postgres:
+        cells:
+          - a_change_older_than_the_baseline_is_not_written_over_it_postgres
+          - the_rebaseline_after_an_unlogged_column_delivers_its_values_postgres
+      mysql:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+      mssql:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+      mongo:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+      oracle:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+
+  - name: pg-anchor-moved-under-a-half-taken-baseline
+    class: "a PostgreSQL slot is moved to the present over the parts of a baseline that broke off, so a delete made since of a row they hold is lost"
+    history: "2026-12-31 - gate of cb1062f66, slice 5; 0.34.0 too: the changes a PostgreSQL slot held from before the baseline were replayed over it, exit 0"
+    scope: source
+    switch: pg-anchor-moved-under-a-half-taken-baseline
+    engines:
+      postgres:
+        cells:
+          - a_broken_off_baseline_keeps_the_changes_made_since_postgres
+      mysql:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+      mssql:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+      mongo:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+      oracle:
+        na: "the position is a file; a stream that starts over has none and anchors at the present"
+
   - name: accepted-edit-not-recorded
     class: "`rivet state accept` reports an edited query as accepted and leaves the stored progress bound to the query it was written reading, so the next run is refused as before"
     history: "2026-10-08, owner decision on #493 - a refused edit that is meant had no way out that kept the cursor (`state accept` did not exist on the PR's head 3dd6ade4); seeded so the command cannot answer `Accepted` without re-binding the row"

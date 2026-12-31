@@ -194,8 +194,11 @@ impl<'a> AdmittedStream<'a> {
         let mut anchored_at = None;
         if !captures_changes_only(export) {
             self.baselines.mark_the_unmarked(state, export)?;
-            self.at_its_anchor(Some(state), |engine, at| engine.ensure_cdc_anchor(at))
-                .map_err(|e| self.first_refusal(Some(state), e))?;
+            let anew = self.starts_over(state)?;
+            self.at_its_anchor(Some(state), |engine, at| {
+                engine.ensure_cdc_anchor(&CdcAnchor { anew, ..*at })
+            })
+            .map_err(|e| self.first_refusal(Some(state), e))?;
             let (tables, _) = cdc_tables(export)?;
             let capture = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
             state
@@ -268,6 +271,45 @@ impl<'a> AdmittedStream<'a> {
         });
         let position = position.as_ref().map(|p| -> &dyn SlotPosition { p });
         at_the_anchor(self.stream, self.prior, position, what)
+    }
+
+    /// Whether no row this stream read before is left anywhere: no checkpoint, no baseline taken or to be resumed, no file at the destination.
+    fn starts_over(&self, state: &StateStore) -> Result<bool> {
+        let Stream {
+            engines,
+            config,
+            export,
+            ..
+        } = self.stream;
+        let keeps_a_slot = (engines.of)(config.source.source_type)
+            .cdc_slots()
+            .is_some();
+        if !keeps_a_slot || self.prior.checkpoint || !self.takes_every_baseline() {
+            return Ok(false);
+        }
+        let source = config.source.state_key();
+        for leg in self.legs(None)? {
+            let scope = crate::state::RunScope::new(&leg.name, &source);
+            if state.chunk_runs().has_resumable_checkpoint(scope)? {
+                return Ok(false);
+            }
+        }
+        let (tables, multi) = cdc_tables(export)?;
+        for table in &tables {
+            let to = match multi {
+                true => crate::destination::dest_for_table(&export.destination, table),
+                false => export.destination.clone(),
+            };
+            let held = crate::destination::create_destination(&to)?.list_prefix("")?;
+            if seeded!(
+                "pg-anchor-moved-under-a-half-taken-baseline",
+                false,
+                !held.is_empty()
+            ) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether this run reads every captured table from the start, so no change before it can be missed.
@@ -453,6 +495,56 @@ mod tests {
     use crate::source::cdc::PriorRun;
     use crate::source::engine_interface::SlotPosition;
     use crate::state::StateStore;
+
+    /// Whether a PostgreSQL stream with the lines `cdc` starts over, its last run leaving `prior` behind and the file `left` at the destination.
+    fn starts_over(cdc: &str, prior: PriorRun, left: Option<&str>) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let config = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: \"postgres://u:p@localhost/app\"\nexports:\n  - name: o\n    \
+             table: public.orders\n    mode: cdc\n    format: parquet\n    cdc: {{ slot: s_o{cdc} }}\n    \
+             destination: {{ type: local, path: \"{}\" }}\n",
+            out.display()
+        ))
+        .unwrap();
+        if let Some(file) = left {
+            let file = out.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "rows").unwrap();
+        }
+        let path = dir.path().join("rivet.yaml").display().to_string();
+        let admitted = AdmittedStream {
+            stream: Stream::alone(ENGINES, &config, &config.exports[0], &path),
+            baselines: Baselines::default(),
+            pending: Vec::new(),
+            prior,
+            grants: None,
+            captured: None,
+            opens_at_once: false,
+        };
+        let state = StateStore::open_in_memory().unwrap();
+        admitted.starts_over(&state).unwrap()
+    }
+
+    /// A stream starts over only when it takes every baseline and nothing of an earlier run is left: no checkpoint, no baseline, no file.
+    #[test]
+    fn a_stream_starts_over_only_where_nothing_of_an_earlier_run_is_left() {
+        let prior = |checkpoint, snapshot| PriorRun {
+            checkpoint,
+            snapshot,
+        };
+        let baselined = ", initial: snapshot";
+        assert!(starts_over(baselined, prior(false, false), None));
+        assert!(!starts_over("", prior(false, false), None));
+        assert!(!starts_over(baselined, prior(true, false), None));
+        assert!(!starts_over(baselined, prior(false, true), None));
+        for left in ["part-1.parquet", "snapshot/part-1.parquet"] {
+            assert!(
+                !starts_over(baselined, prior(false, false), Some(left)),
+                "{left}"
+            );
+        }
+    }
 
     /// The recorded position the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
     fn position_handed_over(cdc: &str, taken: bool) -> Option<String> {

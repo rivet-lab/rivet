@@ -20,7 +20,7 @@ use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
-use crate::source::engine_interface::KeptSlotPosition;
+use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
 use crate::source::postgres::cdc::checkpoint::{
     Confirmed, confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
     settle_the_position,
@@ -883,6 +883,15 @@ impl PgChangeStream {
             Some(ck) => confirmed_first(&Position::new(json!({ "lsn": lsn }))).save(ck),
             None => Ok(()),
         }
+    }
+
+    /// Move the slot past every change committed so far, once a new snapshot sees them all.
+    pub(crate) fn skip_to_now(&mut self, position: Option<&dyn SlotPosition>) -> Result<()> {
+        let now = window::visible_log_end(&mut self.client)?;
+        if let Some(position) = position {
+            position.record(&now)?;
+        }
+        self.advance_slot(&now)
     }
 
     /// Advance the slot's `confirmed_flush_lsn` to `lsn`, validated to the pg_lsn charset before interpolation.
