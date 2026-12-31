@@ -1,6 +1,5 @@
 use crate::config::dial::postgres::POSTGRES;
-use crate::error::codes;
-use anyhow::OrCode as _;
+use lite::Lite as _;
 use rusqlite::Connection;
 
 use crate::error::Result;
@@ -12,6 +11,7 @@ mod cursor;
 mod file_log;
 mod journal_store;
 mod keyset_range;
+mod lite;
 mod load_journal_store;
 mod load_lease;
 pub use cdc_snapshot_store::joins_capture;
@@ -285,6 +285,7 @@ fn state_file_rows(path: &std::path::Path) -> Result<i64> {
                 ),
             ))
         }
+        Err(e) if lite::held(&e) => Err(lite::failed(e)),
         Err(_) => Ok(0),
     }
 }
@@ -591,7 +592,7 @@ impl StateStore {
 
     /// In-memory SQLite store for unit tests.
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().or_code(&codes::STATE_BACKEND_FAILED)?;
+        let conn = Connection::open_in_memory().lite()?;
         migrate(&conn)?;
         Ok(Self {
             db: Db {
@@ -688,13 +689,12 @@ impl StateStore {
                 [],
                 |r| r.get(0),
             )
-            .or_code(&codes::STATE_BACKEND_FAILED)
+            .lite()
         };
         let before = size()?;
-        c.execute_batch("VACUUM;")
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
+        c.execute_batch("VACUUM;").lite()?;
         c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
+            .lite()?;
         Ok(Some((before, size()?)))
     }
 
@@ -1312,6 +1312,24 @@ mod sqlite_state_url_tests {
             Some("RIVET_STATE_FILE_CORRUPT")
         );
         assert_eq!(state_file_rows(&dir.path().join("none.db")).unwrap(), 0);
+    }
+
+    /// A state file another program holds is a failure to retry, never a file without rows.
+    #[test]
+    fn a_state_file_another_program_holds_is_not_read_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("held.db");
+        let holder = Connection::open(&db).unwrap();
+        holder
+            .execute_batch(
+                "CREATE TABLE export_state (n); CREATE TABLE run_status (n); \
+                 INSERT INTO export_state VALUES (1); BEGIN EXCLUSIVE;",
+            )
+            .unwrap();
+        let err = state_file_rows(&db).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_STATE_BACKEND_FAILED", 2);
+        holder.execute_batch("COMMIT;").unwrap();
+        assert_eq!(state_file_rows(&db).unwrap(), 1);
     }
 
     /// Each condition that lets a `sqlite:` target open, alone.

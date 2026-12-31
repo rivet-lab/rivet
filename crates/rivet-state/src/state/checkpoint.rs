@@ -1,6 +1,5 @@
-use crate::error::codes;
 use crate::scalar::{count_usize, to_i64};
-use anyhow::OrCode as _;
+use crate::state::lite::Lite as _;
 use rusqlite::TransactionBehavior;
 
 use crate::error::Result;
@@ -459,16 +458,10 @@ impl ChunkTasks<'_> {
              )
              RETURNING chunk_index, start_key, end_key",
             )
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
-        let mut rows = stmt
-            .query(rusqlite::params![now, run_id])
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
-        let out = match rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
-            Some(row) => Some((
-                row.get(0).or_code(&codes::STATE_BACKEND_FAILED)?,
-                row.get(1).or_code(&codes::STATE_BACKEND_FAILED)?,
-                row.get(2).or_code(&codes::STATE_BACKEND_FAILED)?,
-            )),
+            .lite()?;
+        let mut rows = stmt.query(rusqlite::params![now, run_id]).lite()?;
+        let out = match rows.next().lite()? {
+            Some(row) => Some((row.get(0).lite()?, row.get(1).lite()?, row.get(2).lite()?)),
             None => None,
         };
         Ok(out)
@@ -485,9 +478,9 @@ impl ChunkTasks<'_> {
                     Some(self.store.db.write_turn())
                 );
                 let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
-                    .or_code(&codes::STATE_BACKEND_FAILED)?;
+                    .lite()?;
                 let res = Self::claim_next_chunk_in_sqlite_tx(&tx, &now, run_id)?;
-                tx.commit().or_code(&codes::STATE_BACKEND_FAILED)?;
+                tx.commit().lite()?;
                 Ok(res)
             }
             StateConn::Postgres(session) => {

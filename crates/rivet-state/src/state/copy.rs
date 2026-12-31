@@ -1,11 +1,10 @@
 //! `rivet state copy`: a config's SQLite state into an empty PostgreSQL state, every table, in one transaction, each table's row count checked before the commit.
 
 use crate::config::dial::postgres::POSTGRES;
-use crate::error::codes;
 use crate::state::copied::{Marked, refuse_beside_a_live_run};
+use crate::state::lite::{self, Lite as _};
 use crate::state::migrations;
 use crate::state::pg_session::PgSession;
-use anyhow::OrCode as _;
 use std::path::Path;
 
 use rusqlite::types::ValueRef;
@@ -162,9 +161,9 @@ fn copy_into(
 /// The SQLite state at `source`, its `-wal` included, copied into memory; the file is opened read-only.
 fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
     let read_failed = |e: rusqlite::Error| {
-        crate::error::coded(
-            crate::error::codes::STATE_BACKEND_FAILED,
-            format!("state copy: reading `{}`: {e}", source.display()),
+        anyhow::Error::context(
+            lite::failed(e),
+            format!("state copy: reading `{}`", source.display()),
         )
     };
     let mem = rusqlite::Connection::open_in_memory_with_flags(
@@ -172,7 +171,7 @@ fn in_memory_copy(source: &Path) -> Result<rusqlite::Connection> {
             | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
-    .or_code(&codes::STATE_BACKEND_FAILED)?;
+    .lite()?;
     mem.execute("ATTACH DATABASE ?1 AS src", [read_only_uri(source)])
         .map_err(read_failed)?;
     mem.execute_batch("BEGIN").map_err(read_failed)?;
@@ -236,12 +235,12 @@ fn sqlite_tables(conn: &rusqlite::Connection) -> Result<Vec<String>> {
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
          ORDER BY name",
         )
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     let names = stmt
         .query_map([], |r| r.get::<_, String>(0))
-        .or_code(&codes::STATE_BACKEND_FAILED)?
+        .lite()?
         .collect::<std::result::Result<Vec<_>, _>>()
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     Ok(names
         .into_iter()
         .filter(|n| !NOT_COPIED.contains(&n.as_str()))
@@ -301,7 +300,7 @@ fn copy_table(
         .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
             r.get(0)
         })
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     let target = target_columns(tx, table)?;
     let source = sqlite_columns(from, table)?;
     if target.is_empty() {
@@ -321,7 +320,7 @@ fn copy_table(
                         [],
                         |r| r.get(0),
                     )
-                    .or_code(&codes::STATE_BACKEND_FAILED)?;
+                    .lite()?;
                 if filled > 0 {
                     return Err(no_place(table, &format!("column `{name}`")));
                 }
@@ -335,18 +334,13 @@ fn copy_table(
         .join(", ");
     let mut stmt = from
         .prepare(&format!("SELECT {list} FROM \"{table}\""))
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
-    let mut rows = stmt.query([]).or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
+    let mut rows = stmt.query([]).lite()?;
     let mut batch: Vec<Option<String>> = Vec::new();
     let mut copied = 0u64;
-    while let Some(row) = rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
+    while let Some(row) = rows.next().lite()? {
         for (i, c) in columns.iter().enumerate() {
-            batch.push(text_of(
-                row.get_ref(i).or_code(&codes::STATE_BACKEND_FAILED)?,
-                &c.cast,
-                table,
-                &c.name,
-            )?);
+            batch.push(text_of(row.get_ref(i).lite()?, &c.cast, table, &c.name)?);
         }
         if batch.len() == BATCH * columns.len() {
             copied += insert(tx, table, &list, &columns, &batch)?;
@@ -404,12 +398,12 @@ fn target_columns(tx: &mut postgres::Transaction<'_>, table: &str) -> Result<Vec
 fn sqlite_columns(conn: &rusqlite::Connection, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn
         .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     let names = stmt
         .query_map([], |r| r.get::<_, String>(0))
-        .or_code(&codes::STATE_BACKEND_FAILED)?
+        .lite()?
         .collect::<std::result::Result<Vec<_>, _>>()
-        .or_code(&codes::STATE_BACKEND_FAILED)?;
+        .lite()?;
     Ok(names)
 }
 

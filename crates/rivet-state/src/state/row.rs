@@ -4,8 +4,8 @@ use crate::config::dial::postgres::Pg as _;
 use crate::error::Result;
 use crate::error::codes;
 use crate::scalar::to_usize;
+use crate::state::lite::Lite as _;
 use crate::state::write_turn;
-use anyhow::OrCode as _;
 
 use crate::state::{Db, StateConn, pg_sql};
 
@@ -151,7 +151,7 @@ impl<'a> StateRow<'a> {
         self.keep(
             i,
             match self.row {
-                BackendRow::Sqlite(r) => r.get(i).or_code(&codes::STATE_BACKEND_FAILED),
+                BackendRow::Sqlite(r) => r.get(i).lite(),
                 BackendRow::Postgres(r) => r.try_get(i).pg_as(&codes::STATE_BACKEND_FAILED),
             },
         )
@@ -231,12 +231,12 @@ impl Db {
     ) -> Result<Vec<T>> {
         match &self.conn {
             StateConn::Sqlite(c) => {
-                let mut stmt = c.prepare(sql).or_code(&codes::STATE_BACKEND_FAILED)?;
+                let mut stmt = c.prepare(sql).lite()?;
                 let mut rows = stmt
                     .query(rusqlite::params_from_iter(params.iter()))
-                    .or_code(&codes::STATE_BACKEND_FAILED)?;
+                    .lite()?;
                 let mut out = Vec::new();
-                while let Some(row) = rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
+                while let Some(row) = rows.next().lite()? {
                     out.push(StateRow::mapped(BackendRow::Sqlite(row), &map)?);
                 }
                 Ok(out)
@@ -269,7 +269,7 @@ impl Db {
             StateConn::Sqlite(c) => {
                 let _turn = self.write_turn();
                 c.execute(sql, rusqlite::params_from_iter(params.iter()))
-                    .or_code(&codes::STATE_BACKEND_FAILED)
+                    .lite()
             }
             StateConn::Postgres(session) => {
                 let (sql, params) = (pg_sql(sql), params.to_vec());
@@ -338,7 +338,7 @@ impl Db {
     /// Run a parameterless statement on the active backend.
     pub(super) fn batch(&self, sql: &str) -> Result<()> {
         match &self.conn {
-            StateConn::Sqlite(c) => c.execute_batch(sql).or_code(&codes::STATE_BACKEND_FAILED),
+            StateConn::Sqlite(c) => c.execute_batch(sql).lite(),
             StateConn::Postgres(session) => {
                 let sql = sql.to_string();
                 self.ask(session, move |c| c.batch_execute(&sql))?

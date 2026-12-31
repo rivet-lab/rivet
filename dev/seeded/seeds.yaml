@@ -5107,6 +5107,22 @@ seeds:
         cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mongo, "lib:only_a_finished_copy_leaves_its_mark"]
       oracle:
         cells: [a_run_on_a_copied_state_is_refused_and_walked_out_oracle, "lib:only_a_finished_copy_leaves_its_mark"]
+  - name: locked-state-file-not-retryable
+    class: "a SQLite state file another program holds past the wait stops the run with exit 1, so a scheduler that retries only exit 2 gives up on a lock that ends by itself"
+    history: "2026-12-31 - operator walk J13-locked, and the state walk for 0.36: exit 1 on all five sources on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: locked-state-file-not-retryable
+    engines:
+      postgres:
+        cells: [a_held_state_file_stops_the_run_as_retryable_postgres, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mysql:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mysql, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mssql:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mssql, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mongo:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mongo, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      oracle:
+        cells: [a_held_state_file_stops_the_run_as_retryable_oracle, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
   - name: closed-state-session-stays-closed
     class: "a session the PostgreSQL state server closed (a restart, a failover, an idle timeout) is never opened again: the run delivers and exits 5, records no end, and every later first run of an incremental export does the same"
     history: "2026-12-31 - state walk for 0.36: the state sessions of a live first run ended with pg_terminate_backend on main b0496e4fe and on 0.34.0"

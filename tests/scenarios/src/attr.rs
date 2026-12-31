@@ -9288,6 +9288,13 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_state_session.rs", body: "a_run_whose_state_sessions_are_ended_records_its_end", stem: "a_run_whose_state_sessions_are_ended_records_its_end" }),
     };
+    SabotageStateFileHeldByAnotherProgram => {
+        matrix: Sabotage,
+        id: "takeaway_state_file_held_by_another_program",
+        what: "another program holds the write lock of the SQLite state for longer than rivet waits: `rivet run` and `rivet state reset` stop with exit 2 and name the cause, and once the file is free the same commands pass and the source is delivered",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_locked.rs", body: "a_held_state_file_stops_the_run_as_retryable", stem: "a_held_state_file_stops_the_run_as_retryable" }),
+    };
     SabotageStateServerSilent => {
         matrix: Sabotage,
         id: "takeaway_postgres_state_silent",
