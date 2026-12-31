@@ -23,7 +23,9 @@ pub fn shared_text(engine: SqlEngine, query: &str) -> Cow<'_, str> {
     let mut in_word = false;
     while let Some(c) = rest.chars().next() {
         let (len, instead) = lexis.token(rest, c, in_word);
-        let (token, tail) = rest.split_at_checked(len).unwrap_or((rest, ""));
+        let (token, tail) = rest
+            .split_at_checked(len.max(c.len_utf8()))
+            .unwrap_or((rest, ""));
         out.push_str(instead.unwrap_or(token));
         in_word = instead.is_none() && token.len() == c.len_utf8() && word_char(c);
         rest = tail;
