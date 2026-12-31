@@ -1,7 +1,7 @@
 //! Type roundtrip proof suite (roadmap v0.7.8 — Phase 1).
 //!
 //! * **Offline** (`contract_*`): mapping contracts from `fixtures/expected_contracts.yaml`.
-//! * **Live** (`*_parquet_roundtrip`, `*_csv_roundtrip`): require `docker compose up -d`.
+//! * **Live** (`parquet_roundtrip`, `csv_roundtrip`): require `docker compose up -d`.
 //!
 //! Run only this crate:
 //!   `cargo test --test type_roundtrip`
@@ -25,36 +25,30 @@ mod compression_matrix;
 mod contract;
 #[path = "type_roundtrip/csv_load.rs"]
 mod csv_load;
+#[path = "type_roundtrip/csv_roundtrip.rs"]
+mod csv_roundtrip;
 #[path = "type_roundtrip/duckdb_load.rs"]
 mod duckdb_load;
 #[path = "type_roundtrip/edge_bodies.rs"]
 mod edge_bodies;
+#[path = "type_roundtrip/edge_cases.rs"]
+mod edge_cases;
 #[path = "type_roundtrip/helpers.rs"]
 mod helpers;
 #[path = "type_roundtrip/kind_load.rs"]
 mod kind_load;
-#[path = "type_roundtrip/mysql_csv_roundtrip.rs"]
-mod mysql_csv_roundtrip;
 #[path = "type_roundtrip/mysql_decimal_auto_resolve.rs"]
 mod mysql_decimal_auto_resolve;
-#[path = "type_roundtrip/mysql_edge_cases.rs"]
-mod mysql_edge_cases;
-#[path = "type_roundtrip/mysql_parquet_roundtrip.rs"]
-mod mysql_parquet_roundtrip;
 #[path = "type_roundtrip/mysql_uint64_decimal_override.rs"]
 mod mysql_uint64_decimal_override;
 #[path = "type_roundtrip/parquet_metadata.rs"]
 mod parquet_metadata;
+#[path = "type_roundtrip/parquet_roundtrip.rs"]
+mod parquet_roundtrip;
 #[path = "type_roundtrip/parquet_schema.rs"]
 mod parquet_schema;
-#[path = "type_roundtrip/pg_edge_cases.rs"]
-mod pg_edge_cases;
 #[path = "type_roundtrip/pg_uuid_string_override.rs"]
 mod pg_uuid_string_override;
-#[path = "type_roundtrip/postgres_csv_roundtrip.rs"]
-mod postgres_csv_roundtrip;
-#[path = "type_roundtrip/postgres_parquet_roundtrip.rs"]
-mod postgres_parquet_roundtrip;
 #[path = "type_roundtrip/property.rs"]
 mod property;
 #[path = "type_roundtrip/pyarrow_load.rs"]

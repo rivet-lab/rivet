@@ -30,13 +30,10 @@ pub struct PgCleanup {
 impl Drop for PgCleanup {
     fn drop(&mut self) {
         if let Ok(mut c) = postgres::Client::connect(POSTGRES_URL, NoTls) {
-            let _ = c.execute(
-                &format!(
-                    "DROP TABLE IF EXISTS {} CASCADE; DROP TYPE IF EXISTS {} CASCADE",
-                    self.table, self.enum_type
-                ),
-                &[],
-            );
+            let _ = c.batch_execute(&format!(
+                "DROP TABLE IF EXISTS {} CASCADE; DROP TYPE IF EXISTS {} CASCADE",
+                self.table, self.enum_type
+            ));
         }
     }
 }

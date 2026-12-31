@@ -4397,19 +4397,19 @@ seeds:
     engines:
       postgres:
         cells:
-        - incremental_second_run_on_unchanged_source_exports_zero_new_rows
+        - incremental_cursor_postgres
         - a_incremental_run_killed_at_each_point_recovers_postgres
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
       mysql:
         cells:
-        - mysql_incremental_second_run_on_unchanged_source_exports_zero_new_rows
+        - incremental_cursor_mysql
         - a_incremental_run_killed_at_each_point_recovers_mysql
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit
       mssql:
         cells:
-        - mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows
+        - incremental_cursor_mssql
         - a_incremental_run_killed_at_each_point_recovers_mssql
         - scenario: resilience_batch_crash
           boundary: after_cursor_commit

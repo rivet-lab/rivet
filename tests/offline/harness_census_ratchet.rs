@@ -25,7 +25,8 @@ const ENGINE_LIST_CEILING: u64 = 92; // ratchet-pin: harness-engine-lists (revie
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 // 14 -> 13 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
-const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families (review 2027-02-01)
+// 13 -> 5 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const SIBLING_FAMILY_CEILING: u64 = 5; // ratchet-pin: harness-sibling-families (review 2027-02-01)
 
 // 0 -> 3528 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); each family folded into one parametrised body lowers it.
 // 3528 -> 5352 (2026-12-14): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -40,7 +41,8 @@ const SIBLING_FAMILY_CEILING: u64 = 13; // ratchet-pin: harness-sibling-families
 // 3050 -> 2968 (2026-12-23): docs/cross-config-matrix.yaml is generated from the scenario registry and docs/behaviour-matrix.yaml is gone; the codec, CSV, store, reconcile, meta-column and partition tests are one body each.
 // 2863 -> 2769 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
 // 2769 -> 2757 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
-const COPIED_LINE_CEILING: u64 = 2757; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 2757 -> 1720 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const COPIED_LINE_CEILING: u64 = 1720; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -48,7 +50,8 @@ const COPIED_LINE_CEILING: u64 = 2757; // ratchet-pin: harness-copied-lines (rev
 // 1597 -> 1340 (2026-12-21): the per-engine hand tests of nine chunking rows call one body through generated cells.
 // 1340 -> 733 (2026-12-23): docs/resilience-matrix.yaml is generated from the scenario registry and the product's phases and runners; the six chunked crash twins became two shared bodies.
 // 733 -> 655 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
-const COPIED_CRASH_LINE_CEILING: u64 = 655; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
+// 655 -> 177 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
+const COPIED_CRASH_LINE_CEILING: u64 = 177; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 // 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
 // 707 -> 687 (2026-12-17): docs/cycle-matrix.yaml is generated from the product's axes; its 20 time-window na cells are cells of the one body (ADR-0043 H11 PR 2).
 // 687 -> 683 (2026-12-21): docs/destination-matrix.yaml is generated from the scenario registry; its 4 prose na cells are deleted.
