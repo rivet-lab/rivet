@@ -245,6 +245,15 @@ impl TcpForward {
         self.answers.pass.store(usize::MAX, SeqCst);
     }
 
+    /// Refuse every later connection; those taken so far stay as they are.
+    pub fn refuse_new_connections(&self) {
+        self.stop.store(true, SeqCst);
+        drop(TcpStream::connect(self.addr));
+        while TcpStream::connect(self.addr).is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// The times `needle` was sent upstream in clear text, as ASCII or UTF-16LE.
     pub fn sent_count(&self, needle: &str) -> usize {
         let sent = self.sent.lock().expect("sent bytes");

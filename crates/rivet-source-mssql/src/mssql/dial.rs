@@ -4,13 +4,30 @@ use crate::config::SourceType;
 use crate::error::{ConnectCause, NO_DRIVER, Result, Said, retry};
 use crate::mssql::errors::MSSQL;
 use crate::mssql::{MssqlClient, wire};
+use crate::source::silence::{Server, Watched};
 use crate::unreachable::{cause_by_wire, cause_of_socket};
+use std::sync::Arc;
 use tiberius::{Client, Config};
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt;
 
-/// Open TCP to `config`'s address and log in; a failure names the server by `url`.
+/// Open TCP to `config`'s address and log in; a failure names the server by `url`, and the connection ends when the server stops answering.
 pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
+    let again = config.clone();
+    let server = Server::at(url, move |at| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let asked = login(again.clone(), at, None);
+        crate::source::driver_runtime("mssql", runtime)?
+            .block_on(asked)
+            .map(drop)
+    });
+    login(config, url, Some(server)).await
+}
+
+/// [`dial`], watched when `server` is given.
+async fn login(config: Config, url: &str, server: Option<Arc<Server>>) -> Result<MssqlClient> {
     let failed = |cause, words: String, retry| {
         let said = Said {
             words: format!("mssql: {words}"),
@@ -27,7 +44,7 @@ pub(crate) async fn dial(config: Config, url: &str) -> Result<MssqlClient> {
         )
     })?;
     crate::error::best_effort("mssql: setting TCP_NODELAY", tcp.set_nodelay(true));
-    let (wire, lost) = wire::Wire::watch(tcp);
+    let (wire, lost) = wire::Wire::watch(Watched::tcp(tcp, server));
     Client::connect(config, wire.compat_write())
         .await
         .map_err(|e| {

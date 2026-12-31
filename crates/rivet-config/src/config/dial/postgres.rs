@@ -1,8 +1,12 @@
 //! The PostgreSQL client dial, shared by the source engines and the state store.
 
+mod watched;
+
 use crate::config::dial;
 use crate::config::dial::pg_errors::{POSTGRES, Pg as _};
-use postgres::{Client, NoTls};
+use crate::config::dial::silence::Server;
+use postgres::Client;
+use std::sync::Arc;
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::dial::tls::native_tls_builder;
@@ -26,12 +30,12 @@ fn pg_config_ssl_forced(url: &str) -> Result<postgres::Config> {
 
 /// Dial the source at `url` honoring the TLS policy; no statement is sent, so a pooled server connection is left as it was found.
 pub fn connect_client(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
-    connect_with(url, tls, source_surface(url), |_| {})
+    connect_with(url, tls, source_surface(url), true, |_| {})
 }
 
 /// [`connect_client`] for the state store at `url`.
 pub fn connect_state(url: &str, tls: Option<&TlsConfig>) -> Result<Client> {
-    connect_with(url, tls, Surface::State, |_| {})
+    connect_with(url, tls, Surface::State, false, |_| {})
 }
 
 /// [`connect_client`] with `on_notice` called for every notice the server sends.
@@ -40,7 +44,7 @@ pub fn connect_client_noticing(
     tls: Option<&TlsConfig>,
     on_notice: impl Fn(postgres::error::DbError) + Send + Sync + 'static,
 ) -> Result<Client> {
-    connect_with(url, tls, source_surface(url), |config| {
+    connect_with(url, tls, source_surface(url), true, |config| {
         config.notice_callback(on_notice);
     })
 }
@@ -106,11 +110,51 @@ fn bounded(config: &mut postgres::Config) -> std::time::Duration {
         .unwrap_or(std::time::Duration::MAX)
 }
 
-/// Dial `url` under the TLS policy as `from`, with `set` applied to the driver's configuration.
+/// How a configured connection is opened, watched when a server is given.
+trait Dial:
+    Fn(postgres::Config, Option<Arc<Server>>) -> std::result::Result<Client, postgres::Error>
+    + Clone
+    + Send
+    + Sync
+    + 'static
+{
+}
+
+impl<D> Dial for D where
+    D: Fn(postgres::Config, Option<Arc<Server>>) -> std::result::Result<Client, postgres::Error>
+        + Clone
+        + Send
+        + Sync
+        + 'static
+{
+}
+
+/// Log in to `url` by `dial`, within the wait `config` allows.
+fn login(
+    url: &str,
+    from: Surface,
+    mut config: postgres::Config,
+    server: Option<Arc<Server>>,
+    dial: impl Dial,
+) -> Result<Client> {
+    let longest = bounded(&mut config);
+    dial::answered(from, url, longest, move || dial(config, server))?
+        .map_err(|e| connect_failed(from, url, cause_of(url, &e), Said::by(&POSTGRES, &e)))
+}
+
+/// The source server at `url`, asked by a login with `config`.
+fn server_at(url: &str, from: Surface, config: postgres::Config, dial: impl Dial) -> Arc<Server> {
+    Server::at(url, move |at| {
+        login(at, from, config.clone(), None, dial.clone()).map(drop)
+    })
+}
+
+/// Dial `url` under the TLS policy as `from`, with `set` applied to the driver's configuration; a `watched` connection ends when the server stops answering.
 fn connect_with(
     url: &str,
     tls: Option<&TlsConfig>,
     from: Surface,
+    watched: bool,
     set: impl FnOnce(&mut postgres::Config),
 ) -> Result<Client> {
     let failed =
@@ -130,15 +174,17 @@ fn connect_with(
             })?;
             let make_tls = postgres_native_tls::MakeTlsConnector::new(connector);
             let mut config = pg_config_ssl_forced(url)?;
+            let dial = move |config, server| watched::connect(config, make_tls.clone(), server);
+            let server = watched.then(|| server_at(url, from, config.clone(), dial.clone()));
             set(&mut config);
-            let longest = bounded(&mut config);
-            dial::answered(from, url, longest, move || config.connect(make_tls))?.map_err(failed)
+            login(url, from, config, server, dial)
         }
         _ => {
             let mut config = url.parse::<postgres::Config>().map_err(failed)?;
+            let dial = watched::connect_plain;
+            let server = watched.then(|| server_at(url, from, config.clone(), dial));
             set(&mut config);
-            let longest = bounded(&mut config);
-            dial::answered(from, url, longest, move || config.connect(NoTls))?.map_err(failed)
+            login(url, from, config, server, dial)
         }
     }?;
     if seeded!("session-set-on-a-pooled-connection", true, false) {

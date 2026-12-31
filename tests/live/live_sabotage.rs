@@ -1355,41 +1355,89 @@ enum Store {
     Azure,
 }
 
+impl Store {
+    /// The address of the stand's store.
+    fn endpoint(self) -> String {
+        match self {
+            Store::S3 => needs::<(Postgres, Minio)>().1.url(),
+            Store::Gcs => needs::<(Postgres, FakeGcs)>().1.url(),
+            Store::Azure => {
+                needs::<(Postgres, Azurite)>();
+                AZURITE_ENDPOINT.to_string()
+            }
+        }
+    }
+
+    /// `rig` writing to a new `bucket` of the store reached at `endpoint`, with the environment that signs it in.
+    fn takes(
+        self,
+        rig: Rig,
+        bucket: &str,
+        endpoint: &str,
+    ) -> (Rig, Vec<(&'static str, &'static str)>) {
+        match self {
+            Store::S3 => {
+                ensure_minio_bucket(bucket);
+                let envs = vec![
+                    ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+                    ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+                    ("AWS_EC2_METADATA_DISABLED", "true"),
+                ];
+                (rig.dest_s3(bucket, "p", endpoint), envs)
+            }
+            Store::Gcs => {
+                ensure_gcs_bucket(bucket);
+                (rig.dest_gcs(bucket, "p", endpoint), Vec::new())
+            }
+            Store::Azure => {
+                ensure_azure_container(bucket);
+                let envs = vec![("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)];
+                (rig.dest_azure_at(bucket, "p", endpoint), envs)
+            }
+        }
+    }
+}
+
+/// A live run whose store keeps back its answers for longer than rivet waits before it asks goes on when they come; once the store answers nothing at all, the wait ends within three minutes and is tried again, and with the store back the run delivers the source. Fix cell of #1096.
+fn store_falls_silent(store: Store) {
+    /// More than the answers to one request, less than those to the requests of a run.
+    const HELD_AFTER: usize = 1500;
+    const GIVEN_UP: &str = "the store gave no answer";
+    let (_table, rig, _guard) = live(SqlEngine::Pg, "sab_silent", Shape::RangeCheckpoint);
+    let bucket = unique_name("sab-silent").replace('_', "-");
+    let (store_front, through) = respelled_source(&store.endpoint());
+    let (rig, envs) = store.takes(rig, &bucket, &through);
+    store_front.hold_answers_after(HELD_AFTER);
+    let run = rig.spawn_mid_run(&envs, |_| store_front.holds_an_answer());
+    std::thread::sleep(std::time::Duration::from_secs(40));
+    let said = run.stderr_so_far();
+    assert!(
+        !said.contains(GIVEN_UP),
+        "a slow store is waited for: {said}"
+    );
+    store_front.let_answers_through();
+    store_front.hold_answers_after(0);
+    let silent = std::time::Instant::now();
+    while !run.stderr_so_far().contains(GIVEN_UP) {
+        let said = run.stderr_so_far();
+        assert!(silent.elapsed().as_secs() < 180, "still waiting: {said}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    store_front.let_answers_through();
+    let run = run.wait_with_output().expect("reap the run");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "the retry delivers: {said}");
+    recovers(&rig, &envs);
+}
+
 /// The bucket of a live range-checkpoint export removed once it holds an object, then created again empty.
 fn bucket_removed(store: Store) {
-    let endpoint = match store {
-        Store::S3 => needs::<(Postgres, Minio)>().1.url(),
-        Store::Gcs => needs::<(Postgres, FakeGcs)>().1.url(),
-        Store::Azure => needs::<(Postgres, Azurite)>().1.url(),
-    };
+    let endpoint = store.endpoint();
     let engine = SqlEngine::Pg;
     let (_table, rig, _guard) = live(engine, "sab_bucket", Shape::RangeCheckpoint);
     let bucket = unique_name("sab-bucket").replace('_', "-");
     let b = bucket.as_str();
-    let (rig, envs): (Rig, Vec<(&str, &str)>) = match store {
-        Store::S3 => {
-            ensure_minio_bucket(b);
-            (
-                rig.dest_s3(b, "p", &endpoint),
-                vec![
-                    ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
-                    ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
-                    ("AWS_EC2_METADATA_DISABLED", "true"),
-                ],
-            )
-        }
-        Store::Gcs => {
-            ensure_gcs_bucket(b);
-            (rig.dest_gcs(b, "p", &endpoint), Vec::new())
-        }
-        Store::Azure => {
-            ensure_azure_container(b);
-            (
-                rig.dest_azure(b, "p"),
-                vec![("RIVET_TEST_AZURITE_KEY", AZURITE_KEY)],
-            )
-        }
-    };
+    let (rig, envs) = store.takes(rig, b, &endpoint);
     let holds_an_object = |_: &Rig| match store {
         Store::S3 => !minio_object_names(b, "p").is_empty(),
         Store::Gcs => !fake_gcs_names(b, "p").is_empty(),
@@ -4357,6 +4405,27 @@ fn a_run_whose_gcs_bucket_is_removed_delivers_or_fails_loudly_postgres() {
 fn a_run_whose_azure_bucket_is_removed_delivers_or_fails_loudly_postgres() {
     let (_pg, _azurite) = needs::<(Postgres, Azurite)>();
     bucket_removed(Store::Azure);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_s3_store_falls_silent_waits_or_ends() {
+    let (_pg, _store) = needs::<(Postgres, Minio)>();
+    store_falls_silent(Store::S3);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_gcs_store_falls_silent_waits_or_ends() {
+    let (_pg, _store) = needs::<(Postgres, FakeGcs)>();
+    store_falls_silent(Store::Gcs);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_whose_azure_store_falls_silent_waits_or_ends() {
+    let (_pg, _store) = needs::<(Postgres, Azurite)>();
+    store_falls_silent(Store::Azure);
 }
 
 /// The sabotage row `takeaway_state_read_only_incremental` on the source `kind`.
