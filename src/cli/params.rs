@@ -23,8 +23,18 @@ pub(super) fn parse_params(raw: &[String]) -> Result<BTreeMap<String, String>> {
     Ok(map)
 }
 
-/// Resolve the DB URL for `rivet init` from exactly one of `--source`, `--source-env`, or `--source-file`.
+/// Resolve the DB URL for `rivet init` from exactly one of `--source`, `--source-env`, or `--source-file`, with its scheme as the drivers read it.
 pub(super) fn resolve_init_source(
+    source: Option<crate::secret::Secret>,
+    source_env: Option<String>,
+    source_file: Option<String>,
+) -> Result<(crate::secret::Secret, crate::init::SourceProvenance)> {
+    let (url, provenance) = written_source(source, source_env, source_file)?;
+    Ok((url.with_lower_scheme(), provenance))
+}
+
+/// The DB URL as the one given option holds it, and which option that is.
+fn written_source(
     source: Option<crate::secret::Secret>,
     source_env: Option<String>,
     source_file: Option<String>,
@@ -63,6 +73,14 @@ pub(super) fn resolve_init_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scheme of `--source` is passed on as the drivers read it.
+    #[test]
+    fn a_source_in_upper_case_is_passed_on_in_lower_case() {
+        let (url, _) =
+            resolve_init_source(Some("MONGODB+SRV://U@H/Db".into()), None, None).unwrap();
+        assert_eq!(url.expose(), "mongodb+srv://U@H/Db");
+    }
 
     #[test]
     fn parse_params_basic() {

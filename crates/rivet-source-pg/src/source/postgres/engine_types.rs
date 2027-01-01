@@ -235,18 +235,7 @@ mod tests {
             RivetType::Binary,
         ];
         for native in [
-            "jsonpath",
-            "numrange",
-            "tsrange",
-            "tstzrange",
-            "int4multirange",
-            "xid",
-            "xid8",
-            "bit",
-            "char",
-            "regtype",
-            "unknown",
-            "numeric",
+            "xid", "xid8", "cid", "char", "citext", "unknown", "numeric", "vector",
         ] {
             let src = unmapped(native);
             for t in &pairs {

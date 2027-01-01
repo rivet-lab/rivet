@@ -29,8 +29,8 @@ pub mod error {
         PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
         absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
         coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code, findings,
-        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
-        values_unread_note, worst_typed_failure_idx,
+        is_config_fault, named_code, recoded, registered_code, representative_failure_idx, rule_of,
+        states_code, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};
@@ -112,8 +112,9 @@ pub mod error {
             STATE_ACCEPT_PARTITIONED, STATE_BACKEND_FAILED, STATE_BACKUP_FAILED,
             STATE_CDC_TABLE_REJOINED, STATE_CHUNK_CHECKPOINT_GONE, STATE_CHUNK_PLAN_CHANGED,
             STATE_CHUNK_RUN_MISSING, STATE_CHUNK_RUN_OWNER_UNKNOWN, STATE_CHUNK_RUN_SUPERSEDED,
-            STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN, STATE_COPY_COUNT_MISMATCH,
-            STATE_COPY_SOURCE_EMPTY, STATE_COPY_TARGET_MISSING, STATE_COPY_TARGET_NOT_EMPTY,
+            STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN, STATE_COPIED_AWAY,
+            STATE_COPY_BESIDE_LIVE_RUN, STATE_COPY_COUNT_MISMATCH, STATE_COPY_SOURCE_EMPTY,
+            STATE_COPY_TARGET_MISSING, STATE_COPY_TARGET_NOT_EMPTY,
             STATE_CURSOR_DESTINATION_MISMATCH, STATE_CURSOR_INCOMPARABLE, STATE_CURSOR_NOT_STORED,
             STATE_CURSOR_OWNER_MISMATCH, STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_PAST_SOURCE,
             STATE_CURSOR_SOURCE_RESPELLED, STATE_CURSOR_STREAM_MISMATCH, STATE_EXPORT_RENAMED,
@@ -189,7 +190,7 @@ pub mod sql {
         bind_marker, bounded_count_sql, count_expr, derived, first_relation, first_rows,
         null_key_probe_sql, oracle_catalog_name, oracle_catalog_preds, outer_from_relation,
         page_limit, quote_ident, relations_read, row_at, row_estimate_sql, row_set, select_over,
-        single_relation, strip_select_star_from, strip_simple_projection_from,
+        shared_text, single_relation, strip_select_star_from, strip_simple_projection_from,
         table_from_simple_query,
     };
     pub mod dialect {

@@ -586,15 +586,24 @@ fn a_silent_read_ends_only_with_its_server(kind: SourceType) {
 
     let (rig, lost) = rig.behind_a_forward();
     lost.hold_answers_after(HELD_AFTER);
-    let run = rig.spawn_mid_run(&[], |_| lost.holds_an_answer());
+    let mut run = rig.spawn_mid_run(&[], |_| lost.holds_an_answer());
     lost.refuse_new_connections();
     lost.hold_answers_after(0);
     let gone = std::time::Instant::now();
-    let run = run.wait_with_output().expect("reap the run");
+    while std::process::Child::try_wait(&mut run)
+        .expect("try_wait")
+        .is_none()
+    {
+        if gone.elapsed().as_secs() >= 120 {
+            run.kill().expect("end the run");
+            panic!("still waits for a lost server after 120 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let waited = gone.elapsed().as_secs();
+    let run = run.wait_with_output().expect("reap the run");
     let said = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(2), "waited {waited} s\n{said}");
-    assert!(waited < 120, "waited {waited} s\n{said}");
 
     rig.source_url_through(&slow).run_ok();
 }

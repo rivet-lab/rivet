@@ -453,12 +453,22 @@ mod live_session_state;
 mod live_state_backend;
 #[path = "live/live_state_clock.rs"]
 mod live_state_clock;
+#[path = "live/live_state_copy.rs"]
+mod live_state_copy;
+#[path = "live/live_state_full.rs"]
+mod live_state_full;
+#[path = "live/live_state_locked.rs"]
+mod live_state_locked;
+#[path = "live/live_state_nul_text.rs"]
+mod live_state_nul_text;
 #[path = "live/live_state_pooler.rs"]
 mod live_state_pooler;
 #[path = "live/live_state_reset_live_run.rs"]
 mod live_state_reset_live_run;
 #[path = "live/live_state_reset_partition.rs"]
 mod live_state_reset_partition;
+#[path = "live/live_state_session.rs"]
+mod live_state_session;
 #[path = "live/live_stated_guarantees.rs"]
 mod live_stated_guarantees;
 #[path = "live/live_stop_class.rs"]

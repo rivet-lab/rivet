@@ -21,12 +21,12 @@
 
 use crate::config::IncrementalCursorMode;
 use crate::error::Result;
-use crate::pipeline::chunked;
+use crate::pipeline::chunked::{self, attempt};
 use crate::pipeline::commit;
 use crate::pipeline::fan_in;
 use crate::pipeline::frame;
 use crate::pipeline::summary;
-use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
+use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, read_page, seal_page};
 use crate::pipeline::{RunSummary, key_space::Axis};
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::scalar::{count_usize, to_f64, to_i64, whole_i128};
@@ -1057,7 +1057,16 @@ fn range_source(
             return Ok(open);
         }
     }
-    let mut fresh = idle.engines.create_source(&plan.source)?;
+    fresh_range_source(idle.engines, plan, incarnation)
+}
+
+/// A new connection to read a range on, which reads the relation under `incarnation`.
+fn fresh_range_source(
+    engines: crate::source::engine_interface::Engines,
+    plan: &ResolvedRunPlan,
+    incarnation: Option<&str>,
+) -> Result<Box<dyn Source>> {
+    let mut fresh = engines.create_source(&plan.source)?;
     if let Some(incarnation) = seeded!("mongo-parallel-worker-pins-its-own-uuid", None, incarnation)
     {
         fresh.pin_incarnation(sampled_relation(plan)?, incarnation);
@@ -1342,6 +1351,7 @@ struct RangeWorker<'a> {
     first_key: &'a std::sync::Mutex<Option<String>>,
     max_keys: &'a std::sync::Mutex<Vec<Option<String>>>,
     idle: &'a chunked::IdleSources,
+    tally: &'a attempt::RetryTally,
     /// What the run reads its relation as, for every connection a worker opens.
     incarnation: Option<&'a str>,
     permits: &'a crate::resource::Semaphore,
@@ -1356,7 +1366,7 @@ impl RangeWorker<'_> {
             plan, key, size, ..
         } = self.pages;
         let _slot = crate::pipeline::governor::TaskPermit::acquire(self.slots);
-        let mut src = range_source(self.idle, plan, self.incarnation)?;
+        let mut held: Option<Box<dyn Source>> = None;
         let mut cursor = lo;
         let mut pages = 0usize;
         let mut max_key: Option<String> = None;
@@ -1369,7 +1379,7 @@ impl RangeWorker<'_> {
                 crate::test_hook::maybe_error_at_index("keyset_parallel_worker_midrange", nth)?;
             }
             let bounds = (cursor.as_deref(), hi.as_deref());
-            let page = self.page(&mut *src, (ridx, nth, pages), bounds, &mut range_parts)?;
+            let page = self.page(&mut held, (ridx, nth, pages), bounds, &mut range_parts)?;
             let Some(page) = page else { break };
             self.fan.observe(page.observed);
             max_key = page.next_cursor.clone().or(max_key);
@@ -1395,7 +1405,7 @@ impl RangeWorker<'_> {
                 None => break,
             }
         }
-        if seeded!("keyset-connection-per-range", false, true) {
+        if let Some(src) = held.filter(|_| seeded!("keyset-connection-per-range", false, true)) {
             self.idle.give(src);
         }
         if let Some((state_ref, run_id)) = self.checkpoint {
@@ -1410,10 +1420,20 @@ impl RangeWorker<'_> {
         Ok(())
     }
 
-    /// Read one page of the range and hand its parts on, also those of a page that failed.
+    /// A connection for `attempt` at a page: one in use or idle on the first, a fresh one on a retry.
+    fn open(&self, attempt: u32) -> Result<Box<dyn Source>> {
+        let plan = self.pages.plan;
+        if attempt::reuses_idle_connection(attempt) {
+            range_source(self.idle, plan, self.incarnation)
+        } else {
+            fresh_range_source(self.idle.engines, plan, self.incarnation)
+        }
+    }
+
+    /// Read one page of the range with its retries, over the connection `held` keeps between pages, and hand its parts on, also those of a page whose write failed.
     fn page(
         &self,
-        src: &mut dyn Source,
+        held: &mut Option<Box<dyn Source>>,
         (ridx, nth, page): (usize, i64, usize),
         (cursor, upper): (Option<&str>, Option<&str>),
         range_parts: &mut Vec<crate::state::KeysetRangePart>,
@@ -1429,7 +1449,16 @@ impl RangeWorker<'_> {
             cursor,
             upper,
         };
-        let (parts, read) = drive_page(src, p.plan, spec, p.dest, &base);
+        let mut in_use = held.take();
+        let read = attempt::run_with_retries(
+            p.plan,
+            &format!("range {ridx}, page {page}"),
+            self.tally,
+            |a| in_use.take().map_or_else(|| self.open(a), Ok),
+            |src| read_page(&mut **src, p.plan, spec),
+            |src| *held = Some(src),
+        );
+        let (parts, read) = seal_page(read, p.plan, p.dest, &base);
         for part in parts {
             range_parts.push(part.range_part());
             self.fan.part(commit::UnitId::Range(nth), part);
@@ -1564,6 +1593,7 @@ fn read_ranges(
     let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
     let idle = chunked::IdleSources::new(engines);
+    let tally = attempt::RetryTally::default();
     std::thread::scope(|scope| {
         governor.spawn_into(
             scope,
@@ -1589,6 +1619,7 @@ fn read_ranges(
                 first_key: &range_first,
                 max_keys: &range_max,
                 idle: &idle,
+                tally: &tally,
                 incarnation,
                 permits: &semaphore,
                 slots: &slots,
@@ -1598,6 +1629,7 @@ fn read_ranges(
         }
     });
 
+    tally.fold_into(summary);
     let file_log_state = if kp.checkpoint { None } else { state };
     fan.finish(
         plan,
@@ -1726,7 +1758,9 @@ fn committed_pages_gone(export: &str, names: &[&str]) -> anyhow::Error {
         crate::error::codes::DEST_COMMITTED_PART_GONE,
         format!(
             "keyset resume: {} committed page part(s) are GONE from the destination \
-             ({}) — a gc/cleanup pass deleted them between attempts. Refusing to \
+             ({}): a cleanup of the bucket deleted them, or a `rivet load` with \
+             `cleanup_source: true` that this state does not record because it was put back \
+             from an older copy. Refusing to \
              finalize a Success manifest naming deleted files (their rows would be \
              silently absent). Reset this export's keyset state (`rivet state \
              reset -c <config> --export {export}`) so the whole range is re-read, \
@@ -2050,7 +2084,7 @@ fn first_seek(
 
 /// Read a table one key page after another.
 pub(crate) fn run_keyset(
-    src: &mut dyn Source,
+    mut reader: crate::pipeline::single::Reader<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     state: Option<&StateStore>,
@@ -2084,18 +2118,16 @@ pub(crate) fn run_keyset(
             seek_tag(last.as_deref()),
             ext
         );
-        let (parts, page) = drive_page(
-            src,
-            plan,
-            PageSpec {
-                key_plan: &key_plan,
-                size: kp.chunk_size,
-                cursor: last.as_deref(),
-                upper: None,
-            },
-            dest.as_ref(),
-            &base,
-        );
+        let spec = PageSpec {
+            key_plan: &key_plan,
+            size: kp.chunk_size,
+            cursor: last.as_deref(),
+            upper: None,
+        };
+        let read = reader.read_unit(plan, &format!("page {pages}"), summary, |src| {
+            read_page(src, plan, spec)
+        });
+        let (parts, page) = seal_page(read, plan, dest.as_ref(), &base);
         let index = to_i64(pages);
         let page = match page {
             Ok(page) => page,

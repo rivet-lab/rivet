@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{OrCode as _, Result};
 use arrow::datatypes::Schema as ArrowSchema;
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
 use crate::error::codes;
 use crate::iceberg::avro::{
@@ -18,13 +18,16 @@ use crate::iceberg::vector::{Mask, Place, puffin};
 const NAME_MAPPING: &str = "schema.name-mapping.default";
 
 /// The entry status of a file an earlier snapshot added.
-const KEPT: i32 = 0;
+pub(crate) const KEPT: i32 = 0;
 
 /// The entry status of a file its snapshot added.
 const ADDED: i32 = 1;
 
 /// The entry status of a file its snapshot took out.
 pub(crate) const REMOVED: i32 = 2;
+
+/// The branch readers read.
+pub(crate) const MAIN: &str = "main";
 
 /// The table format version rivet writes.
 const FORMAT: i32 = 3;
@@ -75,6 +78,18 @@ pub(crate) struct Change<'a> {
     /// The data files whose hidden rows change, each with every row readers skip from now on.
     pub(crate) masks: &'a [Mask],
     /// The deletion vectors the table holds, with their sequence numbers.
+    pub(crate) vectors: &'a [Entry],
+}
+
+/// Files put in the place of others without a change to the rows readers see.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Rewrite<'a> {
+    pub(crate) files: &'a [DataFile],
+    /// The data files that stay.
+    pub(crate) kept: &'a [Entry],
+    /// The data files the new ones stand for.
+    pub(crate) gone: &'a [Entry],
+    /// The deletion vectors of the table; those of `gone` are taken out.
     pub(crate) vectors: &'a [Entry],
 }
 
@@ -335,7 +350,12 @@ fn kept_manifests(previous: Option<Previous<'_>>, how: How) -> Result<Vec<Manife
         return Ok(Vec::new());
     };
     match (previous.metadata.current_snapshot(), previous.manifest_list) {
-        (Some(_), Some(bytes)) => crate::iceberg::avro::read_manifest_list(bytes),
+        (Some(_), Some(bytes)) => {
+            let mut listed = crate::iceberg::avro::read_manifest_list(bytes)?;
+            listed
+                .retain(|m| (m.counts.added_files_count, m.counts.existing_files_count) != (0, 0));
+            Ok(listed)
+        }
         (None, _) if previous.metadata.history.current_snapshot_id.is_none() => Ok(Vec::new()),
         (Some(_), None) | (None, _) => rivet_bail!(
             codes::LOAD_MANIFEST_INCONSISTENT,
@@ -363,11 +383,9 @@ pub(crate) fn commit(
         table.history.last_sequence_number.checked_add(1),
         "sequence number",
     )?;
-    let version = fits(
-        previous.map_or(0, |p| p.version).checked_add(1),
-        "metadata version",
-    )?;
+    let version = version_after(previous.map(|p| p.version))?;
     let schema = adopt_schema(&mut table, change)?;
+    let kept = kept_manifests(previous, change.how)?;
     let mut written = Written {
         location,
         schema: &schema,
@@ -384,22 +402,46 @@ pub(crate) fn commit(
     if !change.masks.is_empty() {
         written.add_vectors(change)?;
     }
-    let kept = kept_manifests(previous, change.how)?;
     let rewritten = |m: &ManifestFile| !change.masks.is_empty() && m.content != 0;
     written
         .manifests
         .extend(kept.into_iter().filter(|m| !rewritten(m)));
+    let rows = total(change.files.iter().map(|f| f.rows), "row count")?;
+    let summary = summary_of(change, rows, table.history.current_snapshot_id)?;
+    finished(written, table, version, (summary, rows))
+}
+
+/// The commit that ends `written` with a snapshot that says `summary` of itself and gives out `rows` row ids.
+fn finished(
+    written: Written<'_>,
+    mut table: TableMetadata,
+    version: u64,
+    (summary, rows): (BTreeMap<String, String>, i64),
+) -> Result<Commit> {
+    let (stamp, sequence, location) = (written.stamp, written.sequence, written.location);
     let list_key = format!("metadata/snap-{}-{}.avro", stamp.snapshot_id, stamp.uuid);
     let parent = table.history.current_snapshot_id;
     let list = manifest_list(&written.manifests, stamp.snapshot_id, parent, sequence)?;
     let mut before = written.files;
     before.push((list_key.clone(), list));
-    add_snapshot(
-        &mut table,
-        change,
-        stamp,
-        (sequence, format!("{location}/{list_key}"), schema.schema_id),
-    )?;
+    let snapshot = Snapshot {
+        snapshot_id: stamp.snapshot_id,
+        parent_snapshot_id: parent,
+        sequence_number: sequence,
+        timestamp_ms: stamp.now_ms.max(table.history.last_updated_ms),
+        manifest_list: format!("{location}/{list_key}"),
+        summary,
+        schema_id: Some(written.schema.schema_id),
+        first_row_id: table.history.next_row_id,
+        added_rows: rows,
+        rest: Map::new(),
+    };
+    add_snapshot(&mut table, snapshot)?;
+    sealed(before, table, version)
+}
+
+/// The commit of `table` as `version`, once the files `before` are there.
+fn sealed(before: Vec<(String, Vec<u8>)>, table: TableMetadata, version: u64) -> Result<Commit> {
     let body = serde_json::to_vec(&table).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     Ok(Commit {
         before,
@@ -407,6 +449,99 @@ pub(crate) fn commit(
         version,
         table,
     })
+}
+
+/// The version after `previous`.
+fn version_after(previous: Option<u64>) -> Result<u64> {
+    fits(previous.unwrap_or(0).checked_add(1), "metadata version")
+}
+
+/// The commit that puts the files of `change` in the place of others.
+pub(crate) fn rewrite(
+    previous: Previous<'_>,
+    change: &Rewrite<'_>,
+    stamp: &Stamp<'_>,
+) -> Result<Commit> {
+    let table = previous.metadata.clone();
+    refuse_foreign_shape(&table)?;
+    let Some(schema) = table.current_schema().cloned() else {
+        rivet_bail!(
+            codes::LOAD_MANIFEST_INCONSISTENT,
+            "the Iceberg table at `{}` names a current schema it does not have",
+            table.location
+        );
+    };
+    let sequence = table.history.last_sequence_number.checked_add(1);
+    let location = table.location.trim_end_matches('/').to_string();
+    let mut written = Written {
+        location: &location,
+        schema: &schema,
+        stamp,
+        sequence: fits(sequence, "sequence number")?,
+        files: Vec::new(),
+        manifests: Vec::new(),
+    };
+    let rows = total(change.files.iter().map(|f| f.rows), "row count")?;
+    let id = stamp.snapshot_id;
+    let removed = |entries: &[Entry]| -> Vec<Entry> {
+        let gone = entries.iter().cloned().map(|mut e| {
+            (e.status, e.snapshot_id) = (REMOVED, Some(id));
+            e
+        });
+        gone.collect()
+    };
+    let kept = |mut entries: Vec<Entry>| -> Vec<Entry> {
+        for e in &mut entries {
+            e.status = KEPT;
+        }
+        entries
+    };
+    let rewritten: HashSet<&str> = change
+        .gone
+        .iter()
+        .map(|e| e.data_file.file_path.as_str())
+        .collect();
+    let (dropped, staying): (Vec<Entry>, Vec<Entry>) =
+        change.vectors.iter().cloned().partition(|e| {
+            let of = e.data_file.referenced_data_file.as_deref();
+            of.is_some_and(|path| rewritten.contains(path))
+        });
+    let mut entries = kept(change.kept.to_vec());
+    entries.extend(change.files.iter().map(|f| data_entry(f, id)));
+    entries.extend(removed(change.gone));
+    written.add(Content::Data, &entries, Some(table.history.next_row_id))?;
+    if !change.vectors.is_empty() {
+        let vectors = [kept(staying), removed(&dropped)].concat();
+        written.add(Content::Deletes, &vectors, None)?;
+    }
+    let count = |n: usize| n.to_string();
+    let summary = [
+        ("operation", "replace".to_string()),
+        ("added-data-files", count(change.files.len())),
+        ("deleted-data-files", count(change.gone.len())),
+        ("removed-dvs", count(dropped.len())),
+        ("added-records", rows.to_string()),
+    ];
+    let summary = summary.map(|(name, value)| (name.to_string(), value));
+    let version = version_after(Some(previous.version))?;
+    finished(written, table, version, (BTreeMap::from(summary), rows))
+}
+
+/// The commit that takes every snapshot but those of `keep` out of the table's history.
+pub(crate) fn forget(
+    previous: Previous<'_>,
+    keep: &HashSet<i64>,
+    stamp: &Stamp<'_>,
+) -> Result<Commit> {
+    let mut table = previous.metadata.clone();
+    let history = &mut table.history;
+    history.snapshots.retain(|s| keep.contains(&s.snapshot_id));
+    history.snapshot_log.retain(|entry| {
+        let id = entry.get("snapshot-id").and_then(Value::as_i64);
+        id.is_some_and(|id| keep.contains(&id))
+    });
+    history.last_updated_ms = stamp.now_ms.max(history.last_updated_ms);
+    sealed(Vec::new(), table, version_after(Some(previous.version))?)
 }
 
 /// The name of the metadata file of `version`, under the table's location.
@@ -437,40 +572,20 @@ fn summary_of(
     ]))
 }
 
-/// Make the snapshot of `change`, with its sequence number, manifest list and schema id, the table's current one.
-fn add_snapshot(
-    table: &mut TableMetadata,
-    change: &Change<'_>,
-    stamp: &Stamp<'_>,
-    (sequence, manifest_list, schema_id): (i64, String, i32),
-) -> Result<()> {
-    let now_ms = stamp.now_ms.max(table.history.last_updated_ms);
-    let rows = total(change.files.iter().map(|f| f.rows), "row count")?;
-    let parent = table.history.current_snapshot_id;
-    table.history.snapshots.push(Snapshot {
-        snapshot_id: stamp.snapshot_id,
-        parent_snapshot_id: parent,
-        sequence_number: sequence,
-        timestamp_ms: now_ms,
-        manifest_list,
-        summary: summary_of(change, rows, parent)?,
-        schema_id: Some(schema_id),
-        first_row_id: table.history.next_row_id,
-        added_rows: rows,
-        rest: Map::new(),
-    });
-    table.history.next_row_id = fits(table.history.next_row_id.checked_add(rows), "row id")?;
-    table.history.current_snapshot_id = Some(stamp.snapshot_id);
-    table.history.refs.insert(
-        "main".to_string(),
-        json!({"snapshot-id": stamp.snapshot_id, "type": "branch"}),
-    );
-    table
-        .history
-        .snapshot_log
-        .push(json!({"snapshot-id": stamp.snapshot_id, "timestamp-ms": now_ms}));
-    table.history.last_sequence_number = sequence;
-    table.history.last_updated_ms = now_ms;
+/// Make `snapshot` the table's current one.
+fn add_snapshot(table: &mut TableMetadata, snapshot: Snapshot) -> Result<()> {
+    let (id, now_ms) = (snapshot.snapshot_id, snapshot.timestamp_ms);
+    let next = table.history.next_row_id.checked_add(snapshot.added_rows);
+    let history = &mut table.history;
+    history.next_row_id = fits(next, "row id")?;
+    history.current_snapshot_id = Some(id);
+    let main = json!({"snapshot-id": id, "type": "branch"});
+    history.refs.insert(MAIN.to_string(), main);
+    let entry = json!({"snapshot-id": id, "timestamp-ms": now_ms});
+    history.snapshot_log.push(entry);
+    history.last_sequence_number = snapshot.sequence_number;
+    history.last_updated_ms = now_ms;
+    history.snapshots.push(snapshot);
     Ok(())
 }
 

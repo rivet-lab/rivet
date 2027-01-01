@@ -48,7 +48,7 @@ pub(crate) struct PartCheck {
 pub(crate) struct Reconciliation {
     /// Per committed part, in manifest order.
     pub per_part: Vec<PartCheck>,
-    /// Surplus objects under the prefix that no committed part claims and that are not Rivet-internal sidecars (manifest / `_SUCCESS` / doctor probe / quarantine).
+    /// Surplus objects under the prefix that no committed part claims and that are not Rivet-internal sidecars (manifest / `_SUCCESS` / doctor probe / quarantine); none where an Iceberg table is, since it is made of earlier runs' parts.
     pub untracked: Vec<ObjectMeta>,
 }
 
@@ -108,6 +108,12 @@ pub(crate) fn reconcile_manifest_against_listing(
 
     let manifest_key = join_key(manifest_dir, MANIFEST_FILENAME);
     let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
+    if listed
+        .keys()
+        .any(|key| is_table_metadata(key, manifest_dir))
+    {
+        return out;
+    }
     for (key, meta) in &listed {
         if claimed.iter().any(|c| c == key) {
             continue;
@@ -116,10 +122,7 @@ pub(crate) fn reconcile_manifest_against_listing(
             continue;
         }
         let base = key.rsplit('/').next().unwrap_or("");
-        if base == DOCTOR_PROBE_FILENAME
-            || is_run_unique_manifest_name(base)
-            || is_table_metadata(key, manifest_dir)
-        {
+        if base == DOCTOR_PROBE_FILENAME || is_run_unique_manifest_name(base) {
             continue;
         }
         out.untracked.push((*meta).clone());
@@ -241,14 +244,28 @@ mod tests {
             obj("_quarantine/r/old.parquet", 100),
             obj("manifest-run_001.json", 50),
             obj("manifest-run_000.json", 50),
-            obj("metadata/v1.metadata.json", 7),
-            obj("metadata/snap-1.avro", 7),
-            obj("metadata/version-hint.text", 1),
+            obj("metadata/note.txt", 7),
             obj("stray.parquet", 7),
         ];
         let rec = reconcile_manifest_against_listing(&m, &listing, "");
-        assert_eq!(rec.untracked.len(), 1);
-        assert_eq!(rec.untracked[0].key, "stray.parquet");
+        let found: Vec<&str> = rec.untracked.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(found, ["metadata/note.txt", "stray.parquet"]);
+    }
+
+    /// The table is made of parts whose manifests a cleanup has deleted, so nothing beside it is called surplus.
+    #[test]
+    fn nothing_is_untracked_where_a_table_is() {
+        let m = manifest(vec![part(0, 100)]);
+        let mut listing = vec![
+            obj("p/earlier.parquet", 100),
+            obj("p/data/compact-1-x-0.parquet", 9),
+        ];
+        let rec = reconcile_manifest_against_listing(&m, &listing, "p");
+        assert_eq!(rec.untracked.len(), 2);
+        listing.push(obj("p/metadata/v1.metadata.json", 7));
+        let rec = reconcile_manifest_against_listing(&m, &listing, "p");
+        assert!(rec.untracked.is_empty());
+        assert_eq!(rec.per_part[0].presence, PartPresence::Missing);
     }
 
     #[test]

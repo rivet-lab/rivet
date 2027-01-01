@@ -1,7 +1,10 @@
 //! The Iceberg schema of a table whose files rivet wrote: column types, ids that never change, and the name mapping.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
+use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use serde::{Deserialize, Serialize};
 
 use crate::error::codes;
@@ -153,6 +156,65 @@ fn primitive(name: &str, field: &Field) -> Result<String> {
         | DataType::Map(..)
         | DataType::RunEndEncoded(..) => return unsupported(name, dt),
     })
+}
+
+/// The Arrow type a column of the Iceberg primitive `ty` is written as.
+fn arrow_of(ty: &str) -> Option<DataType> {
+    let utc = || Some("UTC".into());
+    let whole = |n: u32| u8::try_from(n).ok();
+    if let Some((p, s)) = decimal_of(ty) {
+        return Some(DataType::Decimal128(whole(p)?, i8::try_from(s).ok()?));
+    }
+    if let Some(n) = ty.strip_prefix("fixed[") {
+        return Some(DataType::FixedSizeBinary(
+            n.strip_suffix(']')?.parse().ok()?,
+        ));
+    }
+    Some(match ty {
+        "boolean" => DataType::Boolean,
+        "int" => DataType::Int32,
+        "long" => DataType::Int64,
+        "float" => DataType::Float32,
+        "double" => DataType::Float64,
+        "date" => DataType::Date32,
+        "time" => DataType::Time64(TimeUnit::Microsecond),
+        "timestamp" => DataType::Timestamp(TimeUnit::Microsecond, None),
+        "timestamptz" => DataType::Timestamp(TimeUnit::Microsecond, utc()),
+        "timestamp_ns" => DataType::Timestamp(TimeUnit::Nanosecond, None),
+        "timestamptz_ns" => DataType::Timestamp(TimeUnit::Nanosecond, utc()),
+        "string" => DataType::Utf8,
+        "binary" => DataType::Binary,
+        "uuid" => DataType::FixedSizeBinary(16),
+        _ => return None,
+    })
+}
+
+/// A field `name` of the Iceberg primitive `ty` whose Parquet column carries the id `id`.
+pub(crate) fn field_with_id(name: &str, ty: &str, id: i32) -> Result<Field> {
+    let Some(arrow) = arrow_of(ty) else {
+        rivet_bail!(
+            codes::LOAD_COLUMN_TYPE_UNSUPPORTED,
+            "column '{name}' of the Iceberg table is {ty}, which rivet cannot write"
+        );
+    };
+    let mut notes = HashMap::from([(PARQUET_FIELD_ID_META_KEY.to_string(), id.to_string())]);
+    if ty == "uuid" {
+        notes.insert("ARROW:extension:name".to_string(), "arrow.uuid".to_string());
+    }
+    Ok(Field::new(name, arrow, true).with_metadata(notes))
+}
+
+/// The Arrow field a column of the table is written as.
+pub(crate) fn field_of(column: &Column) -> Result<Field> {
+    match &column.ty {
+        Type::Primitive(ty) => field_with_id(&column.name, ty, column.id),
+        Type::List(list) => {
+            let item = field_with_id("element", &list.element, list.element_id)?;
+            let id = (PARQUET_FIELD_ID_META_KEY.to_string(), column.id.to_string());
+            let field = Field::new(&column.name, DataType::List(item.into()), true);
+            Ok(field.with_metadata(HashMap::from([id])))
+        }
+    }
 }
 
 /// The type of `field`, its list element under the id `held` had or a new one.

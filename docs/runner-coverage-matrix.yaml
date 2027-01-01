@@ -102,6 +102,18 @@ scenarios:
     keyset_sequential: { test: a_part_write_failing_mid_page_counts_the_earlier_parts_sequential_keyset }
     keyset_parallel: { test: parallel_keyset_worker_error_still_counts_the_durable_parts_postgres }
 
+  - id: a_lost_connection_is_made_good
+    what: "the retry policy of each runner after the source drops its connection. A run that reads the whole query at once is read again from the start while it has delivered nothing. A runner that reads in units (chunks, keyset pages, pages of a key range) reads the lost unit again, up to `max_retries` times. The change stream has no retry inside a run: it stops with exit 2 and the next run goes on from the stored position"
+    reach: every
+    single: { test: postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
+    chunked_sequential: { test: a_range_run_whose_source_session_is_killed_delivers_postgres }
+    chunked_parallel: { test: a_range_parallel_run_whose_source_sessions_are_killed_delivers_postgres }
+    chunked_sequential_checkpoint: { test: a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres }
+    chunked_parallel_checkpoint: { test: a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres }
+    keyset_sequential: { test: a_keyset_run_whose_source_session_is_killed_delivers_postgres }
+    keyset_parallel: { test: a_keyset_parallel_run_whose_connections_are_cut_delivers_postgres }
+    cdc: { test: a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
+
   - id: worker_failure_keeps_its_class
     what: "a coded stop met by one parallel worker exits with that stop's RIVET_* code and exit class, as the same export does with one worker, not as the aggregate RIVET_RUN_UNITS_FAILED"
     reach: units

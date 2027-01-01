@@ -1090,6 +1090,8 @@ enum Shape {
     KeysetCheckpoint,
     RangeCheckpointParallel,
     KeysetCheckpointParallel,
+    RangeParallel,
+    KeysetParallel,
 }
 
 impl Shape {
@@ -1134,6 +1136,14 @@ impl Shape {
                     "parallel: 2",
                 ],
             ),
+            Shape::RangeParallel => (
+                "chunked",
+                &["chunk_column: id", "chunk_size: 20", "parallel: 2"],
+            ),
+            Shape::KeysetParallel => (
+                "chunked",
+                &["chunk_by_key: id", "chunk_size: 2", "parallel: 2"],
+            ),
         };
         engine.staged(rig, mode, lines)
     }
@@ -1163,7 +1173,10 @@ fn shaped(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn s
     engine.alive();
     let (table, guard) = engine.range_table(tag);
     engine.insert(&table, 1..=LIVE_ROWS, 180, Some(10));
-    if matches!(shape, Shape::KeysetCheckpointParallel) {
+    if matches!(
+        shape,
+        Shape::KeysetCheckpointParallel | Shape::KeysetParallel
+    ) {
         engine.refresh_row_estimate(&table);
     }
     let rig = shape.staged(engine, engine.rig(&table));
@@ -1181,7 +1194,9 @@ fn live(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn std
         | Shape::RangeCheckpoint
         | Shape::Keyset
         | Shape::RangeCheckpointParallel
-        | Shape::KeysetCheckpointParallel => &[],
+        | Shape::KeysetCheckpointParallel
+        | Shape::RangeParallel
+        | Shape::KeysetParallel => &[],
     };
     (table, stopped_mid_run(rig, anchor).slowed(150), guard)
 }
@@ -1245,6 +1260,43 @@ fn source_session_killed(engine: SqlEngine, shape: Shape) {
     recovers(&rig, &[]);
 }
 
+/// The run `out`, whose readers lost their connections in the middle of `unit`, read it again and delivered the source.
+fn read_again(rig: &Rig, unit: &str, out: std::process::Output) {
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    ok(out);
+    assert!(
+        said.lines()
+            .any(|l| l.contains(&format!("': {unit} ")) && l.contains(" retry 1/")),
+        "sabotage: no {unit} was read again\n{said}"
+    );
+    ok(rig.cli(&["validate"]));
+}
+
+/// Every session of the login a run reads as (a login the cell creates) is killed on the server once it has delivered a part.
+fn killed_sessions_read_again(engine: SqlEngine, shape: Shape, unit: &str) {
+    let (table, rig, _guard) = live(engine, "sab_again", shape);
+    let reader = engine.reader(&table);
+    let rig = rig.source_url(reader.url());
+    let met = rig.beside_a_live_run(&[], |r| shape.mid_run(r), |_| reader.kill_sessions());
+    read_again(&rig, unit, met.run);
+}
+
+/// Every connection of `rig` is cut once it has delivered a part, and none is let through until the first `unit` is read again.
+fn cut_connections_read_again(rig: Rig, unit: &str) {
+    let (rig, front) = rig.behind_a_forward();
+    let mut run = rig.spawn_mid_run(&[], Rig::has_a_part);
+    front.cut_replies_after(0);
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < std::time::Duration::from_secs(120)
+        && !run.stderr_so_far().contains(" retry 1/")
+        && run.try_wait().expect("poll the run").is_none()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    front.heal();
+    read_again(&rig, unit, run.wait_with_output().expect("reap the run"));
+}
+
 /// The cursor of a live MongoDB export killed on the server.
 fn source_session_killed_mongo() {
     let (rig, m, _guard) = mongo_live("sab_kill");
@@ -1281,7 +1333,7 @@ fn destination_read_only_mongo() {
 }
 
 /// Whether this pass grades the shared Postgres state, where a cell on the SQLite state's own files (`what`) records a skip.
-fn not_sqlite_state(what: &str) -> bool {
+pub(crate) fn not_sqlite_state(what: &str) -> bool {
     let shared = state_url_under_test().is_some();
     if shared {
         skip_live(&format!(
@@ -1560,6 +1612,14 @@ fn run_in_progress(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::Any>))
     }
 }
 
+/// A live checkpointed export of `kind`: its export name, rig and drop guard.
+pub(crate) fn live_export(kind: SourceType, tag: &str) -> (String, Rig, Box<dyn std::any::Any>) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => live(engine, tag, Shape::RangeCheckpoint),
+        LiveSource::Mongo => mongo_live_export(tag),
+    }
+}
+
 /// A live resumable MongoDB export as [`live`] hands one back: its export name, rig and drop guard.
 fn mongo_live_export(tag: &str) -> (String, Rig, Box<dyn std::any::Any>) {
     let (rig, _m, guard) = mongo_live(tag);
@@ -1574,28 +1634,7 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
     let timed_out = Refused::by_code("RIVET_STATE_LOCK_TIMEOUT", 2);
     let (export, mut rig, _guard) = live_rig();
     rig.run_ok();
-    let key = rig.lease_key();
-    let cfg = rig.config_path().display().to_string();
-    let state_url = rig.state_url(&[]);
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let (held, is_held) = std::sync::mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        let state = match state_url {
-            Some(url) => {
-                rivet::state::StateStore::open_at_ref(&rivet::state::StateRef::Postgres(url.into()))
-            }
-            None => rivet::state::StateStore::open(&cfg),
-        }
-        .expect("the rig's state");
-        let _lease = state
-            .leases()
-            .try_load_lease(&key)
-            .expect("take the lease")
-            .expect("the cell holds the export's run lease");
-        held.send(()).unwrap();
-        let _ = released.recv();
-    });
-    is_held.recv().expect("the holder took the lease");
+    let held = rig.hold_the_lease(rig.lease_key(), rig.state_url(&[]));
     let reset = [
         "--lock-wait",
         "2",
@@ -1628,7 +1667,7 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
                 move |_| {
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_secs(2));
-                        let _ = release.send(());
+                        drop(held);
                     });
                 },
             )
@@ -1640,7 +1679,6 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
         said.contains("waiting up to 2 s"),
         "the wait is said: {said}"
     );
-    holder.join().expect("the holder let go");
     recovers(&rig, &[]);
 }
 
@@ -4339,9 +4377,9 @@ fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly(kin
 }
 
 /// The sabotage row `takeaway_source_session_range` on the source `kind`.
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(kind: SourceType) {
+fn a_range_run_whose_source_session_is_killed_delivers(kind: SourceType) {
     let engine = sql(kind);
-    source_session_killed(engine, Shape::Range);
+    killed_sessions_read_again(engine, Shape::Range, "chunk");
 }
 
 /// The sabotage row `takeaway_source_session_range_checkpoint` on the source `kind`.
@@ -4353,9 +4391,9 @@ fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudl
 }
 
 /// The sabotage row `takeaway_source_session_keyset` on the source `kind`.
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(kind: SourceType) {
+fn a_keyset_run_whose_source_session_is_killed_delivers(kind: SourceType) {
     let engine = sql(kind);
-    source_session_killed(engine, Shape::Keyset);
+    killed_sessions_read_again(engine, Shape::Keyset, "page");
 }
 
 /// The sabotage row `takeaway_source_session_keyset_checkpoint` on the source `kind`.
@@ -4364,6 +4402,27 @@ fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loud
 ) {
     let engine = sql(kind);
     source_session_killed(engine, Shape::KeysetCheckpoint);
+}
+
+/// The sabotage row `takeaway_source_session_range_parallel` on the source `kind`.
+fn a_range_parallel_run_whose_source_sessions_are_killed_delivers(kind: SourceType) {
+    killed_sessions_read_again(sql(kind), Shape::RangeParallel, "chunk");
+}
+
+/// The sabotage row `takeaway_source_session_keyset_parallel` on the source `kind`.
+fn a_keyset_parallel_run_whose_connections_are_cut_delivers(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            let (_table, rig, _guard) = live(engine, "sab_cut", Shape::KeysetParallel);
+            cut_connections_read_again(rig, "range");
+        }
+        LiveSource::Mongo => {
+            for (parallel, unit) in [("parallel: 2", "range"), ("parallel: 1", "page")] {
+                let (rig, _m, _guard) = mongo_live("sab_cut");
+                cut_connections_read_again(rig.export_line(parallel), unit);
+            }
+        }
+    }
 }
 
 /// The sabotage row `takeaway_destination_read_only_range` on the source `kind`.
@@ -6915,31 +6974,31 @@ fn a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_ora
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+fn a_range_run_whose_source_session_is_killed_delivers_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Postgres)
+    a_range_run_whose_source_session_is_killed_delivers(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+fn a_range_run_whose_source_session_is_killed_delivers_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mysql)
+    a_range_run_whose_source_session_is_killed_delivers(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+fn a_range_run_whose_source_session_is_killed_delivers_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mssql)
+    a_range_run_whose_source_session_is_killed_delivers(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+fn a_range_run_whose_source_session_is_killed_delivers_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Oracle)
+    a_range_run_whose_source_session_is_killed_delivers(SourceType::Oracle)
 }
 
 #[test]
@@ -6981,31 +7040,31 @@ fn a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudl
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres() {
+fn a_keyset_run_whose_source_session_is_killed_delivers_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Postgres)
+    a_keyset_run_whose_source_session_is_killed_delivers(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql() {
+fn a_keyset_run_whose_source_session_is_killed_delivers_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mysql)
+    a_keyset_run_whose_source_session_is_killed_delivers(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql() {
+fn a_keyset_run_whose_source_session_is_killed_delivers_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Mssql)
+    a_keyset_run_whose_source_session_is_killed_delivers(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle() {
+fn a_keyset_run_whose_source_session_is_killed_delivers_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly(SourceType::Oracle)
+    a_keyset_run_whose_source_session_is_killed_delivers(SourceType::Oracle)
 }
 
 #[test]
@@ -7043,6 +7102,71 @@ fn a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loud
     a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly(
         SourceType::Oracle,
     )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_parallel_run_whose_source_sessions_are_killed_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_range_parallel_run_whose_source_sessions_are_killed_delivers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_parallel_run_whose_source_sessions_are_killed_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_range_parallel_run_whose_source_sessions_are_killed_delivers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_parallel_run_whose_source_sessions_are_killed_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_range_parallel_run_whose_source_sessions_are_killed_delivers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_range_parallel_run_whose_source_sessions_are_killed_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_range_parallel_run_whose_source_sessions_are_killed_delivers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_parallel_run_whose_connections_are_cut_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_keyset_parallel_run_whose_connections_are_cut_delivers(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_parallel_run_whose_connections_are_cut_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_keyset_parallel_run_whose_connections_are_cut_delivers(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_parallel_run_whose_connections_are_cut_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_keyset_parallel_run_whose_connections_are_cut_delivers(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_parallel_run_whose_connections_are_cut_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_keyset_parallel_run_whose_connections_are_cut_delivers(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyset_parallel_run_whose_connections_are_cut_delivers_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_keyset_parallel_run_whose_connections_are_cut_delivers(SourceType::Mongo)
 }
 
 #[test]

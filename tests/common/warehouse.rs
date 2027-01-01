@@ -189,9 +189,9 @@ impl Warehouse {
     fn shape_layout(&self, rig: Rig, pk: &str, layout: &str) -> Rig {
         match self.kind {
             WarehouseKind::DuckDb => rig,
-            WarehouseKind::Iceberg => {
-                rig.top_line(&format!("load: {{ target: iceberg, pk: [{pk}] }}"))
-            }
+            WarehouseKind::Iceberg => rig.top_line(&format!(
+                "load: {{ target: iceberg, pk: [{pk}], cleanup_source: true }}"
+            )),
             WarehouseKind::ClickHouse => rig
                 .dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT)
                 .top_line(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk)),
@@ -258,6 +258,27 @@ impl Warehouse {
             WarehouseKind::Snowflake => {
                 let sf = self.sf.as_ref().expect("Snowflake");
                 sf.exec(&format!("TRUNCATE TABLE {}", sf.fq(&changes)));
+            }
+        }
+    }
+
+    /// Drop `table`, through the second client.
+    pub fn drop_table(&self, table: &str) {
+        let drop = |fq: &str| format!("DROP TABLE {fq}");
+        match self.kind {
+            WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+                panic!("{:?} holds files, not a table to drop", self.kind)
+            }
+            WarehouseKind::ClickHouse => {
+                clickhouse_run_sql_json(&drop(&format!("{}.{table}", self.database())));
+            }
+            WarehouseKind::BigQuery => {
+                let bq = self.bq.as_ref().expect("BigQuery");
+                bq.exec(&drop(&format!("`{}.{}.{table}`", bq.project, bq.dataset)));
+            }
+            WarehouseKind::Snowflake => {
+                let sf = self.sf.as_ref().expect("Snowflake");
+                sf.exec(&drop(&sf.fq(table)));
             }
         }
     }
@@ -368,16 +389,12 @@ impl Warehouse {
         let changes = format!("{table}__changes");
         match self.kind {
             WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
-                let extension = match self.kind == WarehouseKind::Iceberg {
-                    true => "json",
-                    false => "parquet",
+                let listed = match self.kind == WarehouseKind::Iceberg {
+                    true => files_under(&rig.out_dir().join("metadata")),
+                    false => files_with_extension(&rig.out_dir(), "parquet"),
                 };
-                let mut parts: Vec<String> = files_with_extension(&rig.out_dir(), extension)
+                let mut parts: Vec<String> = listed
                     .iter()
-                    .filter(|p| {
-                        extension == "parquet"
-                            || p.parent().is_some_and(|d| d.ends_with("metadata"))
-                    })
                     .map(|p| {
                         let len = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                         format!(
@@ -540,6 +557,38 @@ impl Warehouse {
         };
         rows.sort_unstable();
         rows
+    }
+
+    /// Set every time the Iceberg table at `dir` and the copies of the run manifests beside it name to `days` earlier.
+    pub fn age(dir: &std::path::Path, days: i64) {
+        let by = days * 86_400_000;
+        let mut files = files_under(dir);
+        files.retain(|f| f.extension().is_some_and(|e| e == "json"));
+        files.retain(|f| f.file_name().is_none_or(|n| n != "manifest.json"));
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let mut left = vec![&mut doc];
+            while let Some(at) = left.pop() {
+                if let serde_json::Value::Array(items) = at {
+                    left.extend(items);
+                } else if let serde_json::Value::Object(fields) = at {
+                    for (name, value) in fields {
+                        if ["last-updated-ms", "timestamp-ms"].contains(&name.as_str()) {
+                            *value = (to_i64(value) - by).into();
+                        } else if ["started_at", "finished_at"].contains(&name.as_str()) {
+                            let at = value.as_str().unwrap();
+                            let at = chrono::DateTime::parse_from_rfc3339(at).unwrap();
+                            let at = at - chrono::TimeDelta::days(days);
+                            *value = at.to_rfc3339().into();
+                        } else {
+                            left.push(value);
+                        }
+                    }
+                }
+            }
+            std::fs::write(&path, doc.to_string()).unwrap();
+        }
     }
 
     /// `(rows, distinct keys)` of the change log `<table>__changes`, or of `table` itself where no log exists (a whole-table layout); `whole` as in [`Warehouse::pairs`].

@@ -59,6 +59,7 @@ max-threads = 1
 [[profile.default.overrides]]
 filter = '''
 test(=batch_memory_policy::mssql_cdc_a_poll_holds_no_row_it_converted) or
+test(=check_override_wire_cdc::a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off) or
 test(=check_override_wire_cdc::a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql) or
 test(=check_override_wire_cdc::a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doctor_mssql) or
 test(=check_override_wire_cdc::a_done_baseline_is_not_admitted_again_mssql) or
@@ -258,6 +259,7 @@ test(=live_operator_contract::a_cdc_column_replaced_after_the_write_never_takes_
 test(=live_operator_contract::a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mssql) or
 test(=live_operator_contract::a_cdc_run_without_its_success_marker_is_a_delivery_mssql) or
 test(=live_operator_contract::a_cdc_truncate_is_refused_by_code_mssql) or
+test(=live_operator_contract::a_change_stream_of_no_capture_instance_is_refused_by_check_doctor_and_run) or
 test(=live_operator_contract::a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql) or
 test(=live_operator_contract::a_checkpoint_of_another_server_is_refused_or_names_no_server_mssql) or
 test(=live_operator_contract::a_corrupt_cdc_checkpoint_is_refused_by_code_mssql) or

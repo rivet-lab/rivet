@@ -13,6 +13,7 @@ use crate::pipeline::job::error_class::connect_class;
 use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
 use crate::pipeline::job::ledger::ledger_begin_run;
 use crate::pipeline::job::metrics::peak_rss_mb;
+use crate::pipeline::job::metrics::settled_and_recorded;
 use crate::pipeline::job::status::report_a_stopped_delivery_failed;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::run;
@@ -246,19 +247,19 @@ pub(super) fn run_cdc_export(
     }
 
     journal_the_files(&mut summary, &manifests);
-    publish_run(config_path, config, export, state, &mut summary, &outcome);
+    let outcome = publish_run(config_path, config, export, state, &mut summary, outcome);
     (outcome, summary)
 }
 
-/// Write the end of the run `summary` tells: its status, journal, metric row, report and notification.
+/// Write the end of the run `summary` tells: its status, journal, metric row, report and notification; `outcome`, or why the state did not store it.
 fn publish_run(
     config_path: &str,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     summary: &mut RunSummary,
-    outcome: &Result<()>,
-) {
+    outcome: Result<()>,
+) -> Result<()> {
     if let Err(e) = state.runs().finish_run(
         &summary.run_id,
         &summary.status,
@@ -281,11 +282,13 @@ fn publish_run(
         );
     }
 
-    record_metric(state, config, export, summary);
-    report_a_stopped_delivery_failed(summary, outcome);
+    let recorded = record_metric(state, config, export, summary);
+    let outcome = settled_and_recorded(outcome, recorded, summary, "cdc");
+    report_a_stopped_delivery_failed(summary, &outcome);
     finalize_run_report(config_path, summary, "cdc");
     crate::notify::maybe_send(config.notifications.as_ref(), summary);
     summary.told = true;
+    outcome
 }
 
 /// The failed run of a stream refused with `stopped` before it began, recorded as any other failed run is.
@@ -314,7 +317,9 @@ pub(super) fn refused_run(
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
     summary.connect_class = connect_class(stopped);
-    publish_run(config_path, config, export, state, &mut summary, &Ok(()));
+    if let Err(e) = publish_run(config_path, config, export, state, &mut summary, Ok(())) {
+        log::warn!("{e:#}");
+    }
     summary
 }
 
@@ -1050,7 +1055,7 @@ fn cdc_summary(
     }
 }
 
-/// Write the `export_metrics` row.
+/// The `export_metrics` row of a CDC run.
 fn cdc_metric_row(
     summary: &RunSummary,
     source_type: Option<String>,
@@ -1081,17 +1086,17 @@ fn cdc_metric_row(
     }
 }
 
-fn record_metric(state: &StateStore, config: &Config, export: &ExportConfig, summary: &RunSummary) {
+/// Store the `export_metrics` row of the run.
+fn record_metric(
+    state: &StateStore,
+    config: &Config,
+    export: &ExportConfig,
+    summary: &RunSummary,
+) -> Result<()> {
     let source_type = Some(config.source.source_type.ledger_label());
     let dest_type = Some(export.destination.destination_type.label().to_string());
     let row = cdc_metric_row(summary, source_type, dest_type);
-    if let Err(e) = state.metrics().record_metric_full(&row) {
-        log::warn!(
-            "cdc: failed to record metric for export '{}': {:#}",
-            export.name,
-            e
-        );
-    }
+    state.metrics().record_metric_full(&row)
 }
 
 #[cfg(test)]
@@ -1190,6 +1195,27 @@ mod tests {
         std::fs::write(snap.join("_SUCCESS"), "held").unwrap();
         assert!(taken(&state, &export, &dcfg));
         assert_eq!(std::fs::read(snap.join("_SUCCESS")).unwrap(), b"held");
+    }
+
+    /// A baseline recorded before destinations were is the one of the folder the stream writes to next, and of no other folder after that.
+    #[test]
+    fn a_baseline_of_no_folder_is_taken_by_the_first_folder_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, export) = anchored(dir.path(), "mysql", "./out");
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let folder = |name: &str| {
+            let mut dcfg = export.destination.clone();
+            dcfg.path = Some(dir.path().join(name).display().to_string());
+            dcfg
+        };
+        let baselines = state.baselines();
+        baselines
+            .mark_snapshot_done(&export.name, "orders", "", "r1")
+            .unwrap();
+        let (one, two) = (folder("one"), folder("two"));
+        assert!(taken(&state, &export, &one));
+        assert!(taken(&state, &export, &one));
+        assert!(!taken(&state, &export, &two));
     }
 
     /// A `mode: cdc` config in `dir` with checkpoint `./cdc/o.ckpt`; its path, config and export.
@@ -1549,7 +1575,7 @@ mod tests {
         .unwrap();
         let export = crate::config::sample_export("cdc_t");
         let summary = cdc_job::cdc_summary("r_m1", &export, "success", 7, 1, 100, 10, 50, None);
-        cdc_job::record_metric(&store, &config, &export, &summary);
+        cdc_job::record_metric(&store, &config, &export, &summary).unwrap();
         let got = store
             .metrics()
             .get_metrics(Some(crate::state::RunScope::new("cdc_t", "pg://a/db")), 10)
@@ -1557,6 +1583,40 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].run_id.as_deref(), Some("r_m1"));
         assert_eq!(got[0].total_rows, 7);
+    }
+
+    /// A change stream whose end the state refuses is told failed after its delivery, and its own failure is never replaced.
+    #[test]
+    fn a_cdc_run_whose_end_is_not_stored_fails() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg_path = d.path().join("rivet.yaml");
+        let cfg = cfg_path.to_str().unwrap();
+        let store = crate::state::StateStore::open(cfg).unwrap();
+        let yaml = "source: {type: postgres, url: \"postgresql://localhost/t\"}\nexports:\n  \
+                    - {name: a, table: t, format: parquet, destination: {type: local, path: ./out}}\n";
+        let config = crate::config::Config::from_yaml(yaml).unwrap();
+        let export = crate::config::sample_export("cdc_t");
+        let end = |outcome| {
+            let mut summary = cdc_job::cdc_summary("r", &export, "success", 7, 1, 9, 9, 5, None);
+            let told = cdc_job::publish_run(cfg, &config, &export, &store, &mut summary, outcome);
+            (told, summary.status)
+        };
+        let (told, status) = end(Ok(()));
+        assert!(told.is_ok() && status == "success");
+        rusqlite::Connection::open(d.path().join(".rivet_state.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_end BEFORE INSERT ON export_metrics \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        let (told, status) = end(Ok(()));
+        let e = told.unwrap_err();
+        crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", 1);
+        assert!(format!("{e:#}").contains("delivered its rows (7)"), "{e:#}");
+        assert_eq!(status, "failed");
+        let (told, _) = end(Err(test_anyhow!("its own failure")));
+        assert_eq!(told.unwrap_err().to_string(), "its own failure");
     }
 
     #[test]

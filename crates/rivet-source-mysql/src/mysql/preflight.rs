@@ -133,7 +133,8 @@ fn facts_mysql(
         None => resolve_preflight_base_query(export),
     };
     let base_query = base_query.as_str();
-    let base_table_owned = preflight_base_table(export, base_query);
+    let base_table_owned =
+        preflight_base_table(crate::sql::dialect::SqlEngine::Mysql, export, base_query);
     let base_table = base_table_owned.as_deref();
     let auto_pk: Option<String> = auto_pk_probe_target(export, base_table)
         .and_then(|t| single_int_pk_mysql(conn, crate::sql::TableName::written(t)));

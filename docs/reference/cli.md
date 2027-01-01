@@ -75,6 +75,12 @@ rivet run -c my_export.yaml -e orders_daily
 # Resume interrupted chunked export
 rivet run -c my_export.yaml -e big_table --resume
 
+# Export again into a prefix that holds a complete export, beside its parts
+rivet run -c my_export.yaml -e big_table --resume --force
+
+# Wait at most 60 seconds for another run of the same export
+rivet --lock-wait 60 run -c my_export.yaml
+
 # Parameterized query
 rivet run -c my_export.yaml -p region=us-east -p year=2026
 
@@ -154,7 +160,7 @@ Generate a sealed execution plan artifact — no data is exported.
 
 `rivet plan` also stops with the stored-progress refusals `rivet run` meets (`RIVET_STATE_CURSOR_OWNER_MISMATCH`, `RIVET_STATE_CURSOR_DESTINATION_MISMATCH`, exit 5) and writes no plan file for any export.
 
-`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection). An export whose table does not exist ends with `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1) and writes no plan file, as `rivet run`, `reconcile` and `state accept` do.
+`rivet plan` writes a plan only for a source it could read. When the preflight fails (no connection, a login the source rejects), the command ends with `RIVET_PLAN_SOURCE_UNREADABLE` and writes no plan file for any export: exit 1, or exit 2 when the cause is transient (a dropped or refused connection). A fault of the config itself, such as a URL that names no database or a secret that cannot be read, ends `plan` and `doctor` with the `RIVET_CONFIG_...` code `rivet run` ends with. An export whose table does not exist ends with `RIVET_SOURCE_TABLE_NOT_FOUND` (exit 1) and writes no plan file, as `rivet run`, `reconcile` and `state accept` do.
 
 ```bash
 rivet plan --config <PATH> [OPTIONS]
@@ -515,7 +521,7 @@ Preflight analysis: diagnose source health, estimate row counts, check indexes, 
 
 The `Strategy:` and `Mode:` lines (and `strategy` / `mode` under `--json`) describe the plan `rivet run` builds for the export, from the same planner: the chunk column it resolved from the primary key, and `full-scan` for a `mode: chunked` export whose table fits one chunk, which runs as one unchunked pass. A catalog row estimate below `chunk_size` is confirmed by a read of at most `chunk_size + 1` rows before that pass is chosen, so a stale estimate does not turn a larger table into one pass. On MongoDB, `check` fails on a collection that does not exist (`RIVET_SOURCE_COLLECTION_NOT_FOUND`, exit 1), as `run` does.
 
-For an export that declares `columns:`, `check` reads the first row of the export through the same converter `rivet run` uses and ends with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) when the run would refuse a declared type the reader cannot read, or `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) when that first row holds a value the declared type cannot hold; a later row is read by `run` alone, and for an export whose `columns:` map is not empty check prints a `note[values-unread]` line on stderr naming the codes only a value raises; this costs one extra one-row query per such export, and an empty source passes as it passes the run, except for an override the reader has no builder for (a nanosecond timestamp on MySQL, a decimal past precision 38 on SQL Server or Oracle), which is decided from the column list and refused even over no rows.
+For an export that declares `columns:`, `check` reads the first row of the export (of a `table:` with a primary key, the first by that key; of anything else, the row the source returns first) through the same converter `rivet run` uses and ends with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) when the run would refuse a declared type the reader cannot read, or `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) when that first row holds a value the declared type cannot hold; a later row, a later `partition_by` partition included, is read by `run` alone, and for an export whose `columns:` map is not empty check prints a `note[values-unread]` line on stderr naming the codes only a value raises; this costs one extra one-row query per such export, and an empty source passes as it passes the run, except for an override the reader has no builder for (a nanosecond timestamp on MySQL, a decimal past precision 38 on SQL Server or Oracle), which is decided from the column list and refused even over no rows.
 
 For a `mode: cdc` export whose baseline is still pending (`initial: snapshot` or `backfill:` and no `snapshot/_SUCCESS` marker at the destination), `check` and `doctor` admit the baseline leg the first `run` executes, with the column, format and `columns:` refusals of a batch export, before any row is read. Once the marker exists the leg is done and is not admitted again; the pending baseline leg is admitted with the state beside the config passed to it, so `check` and `doctor` read that state for it. `rivet plan` does not plan a `mode: cdc` export and is unchanged.
 
@@ -733,7 +739,7 @@ rivet load -c my_export.yaml --pool 4
 
 ## `rivet compact`
 
-Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer. It is the billed step of the cycle `rivet run` → `rivet load` → `rivet compact`; the table's lease is shared with `rivet load`, so one that `rivet load` holds is refused. See [cloud-destinations.md](../cloud-destinations.md).
+Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer. It is the billed step of the cycle `rivet run` → `rivet load` → `rivet compact`; the table's lease is shared with `rivet load`, so one that `rivet load` holds is refused. For `target: iceberg` it writes a file again without its hidden rows when they are more than 10% of it, and joins small files, in every mode; with `cleanup_source: true` it also deletes the table versions replaced over 5 days ago and the files only they need ([recipe](../recipes/iceberg-table.md)). See [cloud-destinations.md](../cloud-destinations.md).
 
 ```bash
 rivet compact --config <PATH> [OPTIONS]
@@ -899,6 +905,8 @@ Terminal-stamp a run-status row you **know** is dead (a hard crash with no succe
 ```bash
 rivet state finish-run --config <PATH> --run-id <RUN_ID>
 ```
+
+While the process of the run is alive, it holds the run lease of its export: the command waits for it (`--lock-wait`), then stops with `RIVET_STATE_RUN_IN_PROGRESS` or `RIVET_STATE_LOCK_TIMEOUT` (exit 2) and changes nothing.
 
 ### `rivet state copy`
 

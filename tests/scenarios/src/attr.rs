@@ -985,7 +985,7 @@ define_scenarios! {
     JsonOverrideOverTextThatIsNotJsonIsRefused => {
         matrix: FailLoud,
         id: "json_override_over_text_that_is_not_json_is_refused",
-        what: "a `columns: {c: json}` override over a text or character value (and a PostgreSQL jsonpath or range) that is not one JSON document → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) naming the column, never the value, with the `c: text` remedy that delivers the server's text; a full or incremental run stops before any write, a chunked run keeps the earlier chunks of that run without _SUCCESS; after the remedy an incremental run continues from the same state and a chunked --resume gives RIVET_STATE_RUN_SHAPE_CHANGED (exit 5); a MySQL blob or geometry is refused by type with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); JSON of any depth and number range delivers as before, and a native json column without an override is not re-read; a declared native PostgreSQL json holding a lone high surrogate escape (u+d800) is refused with exit 5, undeclared it is delivered (batch converter and CDC flush share one check)",
+        what: "a `columns: {c: json}` override over a text or character value that is not one JSON document → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) naming the column, never the value, with the `c: text` remedy that delivers the server's text; a full or incremental run stops before any write, a chunked run keeps the earlier chunks of that run without _SUCCESS; after the remedy an incremental run continues from the same state and a chunked --resume gives RIVET_STATE_RUN_SHAPE_CHANGED (exit 5); a MySQL blob or geometry is refused by type with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); JSON of any depth and number range delivers as before, and a native json column without an override is not re-read; a declared native PostgreSQL json holding a lone high surrogate escape (u+d800) is refused with exit 5, undeclared it is delivered (batch converter and CDC flush share one check)",
         codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External {
             file: "tests/live/live_json_override_text.rs",
@@ -1035,7 +1035,7 @@ define_scenarios! {
     JsonOverrideOverNeverJsonTextRefused => {
         matrix: FailLoud,
         id: "json_override_over_never_json_text_refused",
-        what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; a PostgreSQL type with no Arrow mapping whose text is never JSON (inet, cidr, macaddr, macaddr8, timetz, geometric types, int4range, int8range, daterange, tsvector, tsquery, pg_lsn, tid, money, aclitem, pg_node_tree, gtsvector, pg_mcv_list, pg_brin_*_summary, hstore, cube, isbn, isbn13, issn, ismn, ean13, geometry, geography, box2d, box3d, raster, sparsevec, any composite type, record, txid_snapshot, pg_snapshot); on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary; MySQL bit, binary, varbinary and the blob family; Oracle RAW, LONG RAW and BLOB) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_json_text_is_delivered_on_the_stream_{postgres,mssql,oracle}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), and an Oracle LONG RAW and BLOB likewise (batch only), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before, and a json override over an integer, boolean, float or numeric column is delivered on the CDC stream as before and is not routed to the batch table, a PostgreSQL array stays refused at run (an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres); a type that can hold JSON is read value by value by json_override_over_text_that_is_not_json_is_refused",
+        what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; a PostgreSQL array; every PostgreSQL type with no Arrow mapping, composites, ranges and bit strings included, except the ones whose text is the value's own JSON (numeric, xid, xid8, cid, char, citext, refcursor, unknown, pg_ndistinct, pg_dependencies, pgvector vector and halfvec); on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary; MySQL bit, binary, varbinary and the blob family; Oracle RAW, LONG RAW and BLOB) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_json_text_is_delivered_on_the_stream_{postgres,mssql,oracle}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), and an Oracle LONG RAW and BLOB likewise (batch only), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before, and a json override over an integer, boolean, float or numeric column is delivered on the CDC stream as before and is not routed to the batch table, a PostgreSQL array is refused at check and at run on the stream too (an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres); a type that can hold JSON is read value by value by json_override_over_text_that_is_not_json_is_refused",
         codes: &[codes::SOURCE_OVERRIDE_WIRE_MISMATCH],
         body: Body::External(External {
             file: "tests/live/live_json_override_never_json.rs",
@@ -8328,6 +8328,22 @@ define_scenarios! {
         ],
         body: Body::External(External { file: "tests/live/live_init_delta.rs", test: "a_state_copy_into_a_state_with_rows_is_refused_and_walked_out" }),
     };
+    SabotageRefusalStateCopyBesideLiveRun => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copy_beside_live_run",
+        what: "RIVET_STATE_COPY_BESIDE_LIVE_RUN: `rivet state copy` beside a live checkpointed run on the SQLite state it reads is refused as busy, into another target too, and leaves no mark; once the run has ended the copy passes, the file is refused and the copy takes the next run",
+        codes: &[codes::STATE_COPY_BESIDE_LIVE_RUN],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_state_copy_beside_a_live_run_is_refused_and_walked_out", stem: "a_state_copy_beside_a_live_run_is_refused_and_walked_out" }),
+    };
+    SabotageRefusalStateCopiedAway => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_state_copied_away",
+        what: "RIVET_STATE_COPIED_AWAY: after `rivet state copy` a command without RIVET_STATE_URL, or with one that names the old file, is refused; the PostgreSQL state delivers, and so does the file once its mark is deleted; a copy that failed leaves the file in use",
+        codes: &[codes::STATE_COPIED_AWAY],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_copy.rs", body: "a_run_on_a_copied_state_is_refused_and_walked_out", stem: "a_run_on_a_copied_state_is_refused_and_walked_out" }),
+    };
     SabotageRefusalSourceSessionTimeZoneNotApplied => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -8764,6 +8780,32 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_a_dropped_table", stem: "an_incremental_load_over_a_dropped_table" }),
     };
+    SabotageStateOlderCopyIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "state_put_back_from_an_older_copy__incremental",
+        what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_after_an_older_state", stem: "an_incremental_load_after_an_older_state" }),
+    };
+    SabotageStateOlderCopyKeysetIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "state_put_back_from_an_older_copy__keyset_incremental",
+        what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_keyset_incremental_load_after_an_older_state", stem: "a_keyset_incremental_load_after_an_older_state" }),
+    };
+    SabotageStateOlderCopyResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "state_put_back_from_an_older_copy__resume",
+        what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_after_an_older_state" }),
+    };
     SabotageWarehouseTableDroppedKeysetIncremental => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -9142,10 +9184,10 @@ define_scenarios! {
     SabotageTakeawaySourceSessionRange => {
         matrix: Sabotage,
         id: "takeaway_source_session_range",
-        what: "every session of the login a live run (range-chunked, no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        what: "the session of the login a live run (range-chunked, no checkpoint) reads as is killed on the server once a part is delivered (a login the cell creates: pg_terminate_backend, KILL; Oracle: ALTER SYSTEM KILL SESSION): the chunk or page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
         codes: &[],
         needs: CHUNKED,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_whose_source_session_is_killed_delivers", stem: "a_range_run_whose_source_session_is_killed_delivers" }),
     };
     SabotageTakeawaySourceSessionRangeCheckpoint => {
         matrix: Sabotage,
@@ -9158,10 +9200,10 @@ define_scenarios! {
     SabotageTakeawaySourceSessionKeyset => {
         matrix: Sabotage,
         id: "takeaway_source_session_keyset",
-        what: "every session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        what: "the session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as is killed on the server once a part is delivered (a login the cell creates: pg_terminate_backend, KILL; Oracle: ALTER SYSTEM KILL SESSION): the chunk or page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
         codes: &[],
         needs: STRATEGIES,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_whose_source_session_is_killed_delivers", stem: "a_keyset_run_whose_source_session_is_killed_delivers" }),
     };
     SabotageTakeawaySourceSessionKeysetCheckpoint => {
         matrix: Sabotage,
@@ -9170,6 +9212,21 @@ define_scenarios! {
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionRangeParallel => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_range_parallel",
+        what: "every session of the login a live run (range-chunked, `parallel: 2`, no checkpoint) reads as killed on the server in the middle of a read: what was being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_parallel_run_whose_source_sessions_are_killed_delivers", stem: "a_range_parallel_run_whose_source_sessions_are_killed_delivers" }),
+    };
+    SabotageTakeawaySourceSessionKeysetParallel => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_keyset_parallel",
+        what: "every connection of a live run (key ranges, `parallel: 2`; MongoDB at `parallel: 2` and 1) cut once a part is delivered, and no new one let through until the run tries again: the page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_parallel_run_whose_connections_are_cut_delivers", stem: "a_keyset_parallel_run_whose_connections_are_cut_delivers" }),
     };
     SabotageTakeawaySourceSessionCdc => {
         matrix: Sabotage,
@@ -9264,6 +9321,48 @@ define_scenarios! {
         what: "the Postgres state database of a live range-checkpoint run (a scratch database on the state server) closed to connections and its sessions ended, then opened again: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_sabotage.rs", test: "a_run_whose_postgres_state_is_cut_off_delivers_or_fails_loudly_postgres" }),
+    };
+    SabotageStateSessionsEnded => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_sessions_ended",
+        what: "the sessions of a live first run (full, and `mode: incremental` on the SQL engines) on a PostgreSQL state ended by the server, which takes new ones at once: the run delivers the source, records its end as `success`, and the next run goes on",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_session.rs", body: "a_run_whose_state_sessions_are_ended_records_its_end", stem: "a_run_whose_state_sessions_are_ended_records_its_end" }),
+    };
+    SabotageStateFileHeldByAnotherProgram => {
+        matrix: Sabotage,
+        id: "takeaway_state_file_held_by_another_program",
+        what: "another program holds the write lock of the SQLite state for longer than rivet waits: `rivet run` and `rivet state reset` stop with exit 2 and name the cause, and once the file is free the same commands pass and the source is delivered",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_locked.rs", body: "a_held_state_file_stops_the_run_as_retryable", stem: "a_held_state_file_stops_the_run_as_retryable" }),
+    };
+    SabotageStateDiskFull => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_disk_full",
+        what: "the disk of the PostgreSQL state fills once a live run has a part (full, `mode: incremental` and range-chunked on the SQL engines): each stops with exit 2, and with room again the next run delivers the source",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_full_state_disk_stops_the_run_as_retryable", stem: "a_full_state_disk_stops_the_run_as_retryable" }),
+    };
+    SabotageStateEndNotStored => {
+        matrix: Sabotage,
+        id: "takeaway_state_refuses_the_end_of_a_run",
+        what: "the state refuses the row a run ends with: the run delivers the source and does not exit 0, and the next run does",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_run_whose_end_is_not_stored_does_not_exit_zero", stem: "a_run_whose_end_is_not_stored_does_not_exit_zero" }),
+    };
+    SabotageStateServerSilent => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_silent",
+        what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
+    SabotageStateTextWithANul => {
+        matrix: Sabotage,
+        id: "hostile_key_with_a_nul_in_the_state",
+        what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_state_nul_text.rs", body: "a_key_with_a_nul_is_kept_in_the_state", stem: "a_key_with_a_nul_is_kept_in_the_state" }),
     };
     SabotageTakeawaySelectRevoked => {
         matrix: Sabotage,

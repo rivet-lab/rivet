@@ -527,6 +527,23 @@ seeds:
           - "lib:a_coded_refusal_in_one_worker_decides_the_runs_exit_and_code"
           - "lib:the_most_stop_worthy_coded_unit_failure_decides"
 
+  - name: failed-unit-not-read-again
+    class: "a chunk, page or key range whose connection breaks is not read again although `max_retries` is set: a dropped connection late in a long export fails the whole run"
+    history: "2026-12-30 - rows W08 and W09 of #1096: the parallel chunked runner and both keyset runners had no retry of their own, and a run on one worker stopped with exit 3 once a part was delivered"
+    scope: source
+    switch: failed-unit-not-read-again
+    engines:
+      postgres:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_postgres, a_keyset_run_whose_source_session_is_killed_delivers_postgres, a_range_parallel_run_whose_source_sessions_are_killed_delivers_postgres, a_keyset_parallel_run_whose_connections_are_cut_delivers_postgres]
+      mysql:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_mysql, a_keyset_run_whose_source_session_is_killed_delivers_mysql, a_range_parallel_run_whose_source_sessions_are_killed_delivers_mysql, a_keyset_parallel_run_whose_connections_are_cut_delivers_mysql]
+      mssql:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_mssql, a_keyset_run_whose_source_session_is_killed_delivers_mssql, a_range_parallel_run_whose_source_sessions_are_killed_delivers_mssql, a_keyset_parallel_run_whose_connections_are_cut_delivers_mssql]
+      oracle:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_oracle, a_keyset_run_whose_source_session_is_killed_delivers_oracle, a_range_parallel_run_whose_source_sessions_are_killed_delivers_oracle, a_keyset_parallel_run_whose_connections_are_cut_delivers_oracle]
+      mongo:
+        cells: [a_keyset_parallel_run_whose_connections_are_cut_delivers_mongo]
+
   - name: keyset-connection-per-range
     class: "a parallel `chunk_by_key` run opens a new source connection for every key range (16 ranges per worker) instead of one per worker, so `parallel: 4` costs the server 66 connections"
     history: "2026-12-25 #1531: 66 connections at `parallel: 4` on PostgreSQL, MySQL, SQL Server and Oracle, on 0.34.0 and on main; the chunked runner already kept its connections"
@@ -954,7 +971,18 @@ seeds:
         switch: sqlite-chunk-claim-takes-no-turn
         cells: ["lib:a_chunk_claim_beside_a_writer_that_never_lets_go_gets_its_turn"]
       postgres-state:
-        na: "the chunk claim on PostgreSQL is `FOR UPDATE SKIP LOCKED`: the server skips a locked row and never queues the claim"
+        na: "the chunk claim on PostgreSQL is `FOR UPDATE OF ct SKIP LOCKED`: the server skips a locked row and never queues the claim"
+
+  - name: pg-chunk-claim-locks-the-run
+    class: "the chunk claim on a PostgreSQL state locks the `chunk_run` row together with the chunk (`FOR UPDATE SKIP LOCKED` over the join), so a worker that claims while another claim is open sees no chunk at all and leaves: a `parallel: N` run goes on with fewer workers, in silence"
+    history: "0.36 state walk, 2026-12-31: found by the live suite run on a PostgreSQL state (a parallel run whose second worker never staged a part); the rows are right, the run is slower; since the PostgreSQL state exists"
+    scope: state
+    engines:
+      sqlite-state:
+        na: "a claim on SQLite is one IMMEDIATE transaction that queues, it skips nothing"
+      postgres-state:
+        switch: pg-chunk-claim-locks-the-run
+        cells: ["pg_a_chunk_claim_beside_an_open_claim_takes_the_next_chunk"]
 
   - name: load-block-missing-uncoded
     class: "`rivet load` / `rivet compact` on a config without a `load:` block exit 1 with no RIVET_* code, so a scheduler cannot tell the config mistake from another failure"
@@ -4638,6 +4666,118 @@ seeds:
         cells: [a_check_opens_no_connection_for_each_export_mongo]
       oracle:
         cells: [a_check_opens_no_connection_for_each_export_oracle]
+  - name: mongo-read-takes-no-pause
+    class: "`tuning.throttle_ms` is accepted on MongoDB and an unpaged read takes no pause"
+    history: "2026-12-31 - 12 batches with throttle_ms 500 took 0.2 s on 4647f0712 and 6.2 s after the fix"
+    scope: source
+    switch: mongo-read-takes-no-pause
+    engines:
+      postgres:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+      mysql:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+      mssql:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+      mongo:
+        cells: ["lib:a_batch_of_documents_is_followed_by_its_pause"]
+      oracle:
+        na: "the SQL engines pause in their own batch loop, held by their own cells"
+  - name: mongo-check-passes-an-unopened-query
+    class: "`check` and `plan` pass a MongoDB `query:` export whose source could not be opened: a URL without a database, or a server that is down"
+    history: "2026-12-31 - check and plan exited 0 on 4647f0712 for both, doctor and run refused"
+    scope: source
+    switch: mongo-check-passes-an-unopened-query
+    engines:
+      postgres:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+      mysql:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+      mssql:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+      mongo:
+        cells: [a_query_over_a_mongo_collection_is_refused_by_every_command, "lib:only_a_batch_export_requires_its_collection"]
+      oracle:
+        na: "a SQL engine's probe connects at its construction, so no question is asked of a source that did not open"
+  - name: mysql-client-packet-of-64-mib
+    class: "a row over 64 MiB is refused by a client packet limit the operator cannot raise"
+    history: "2026-12-31 - a 70 MB row failed with RIVET_SOURCE_QUERY_FAILED on 4647f0712, with and without max_allowed_packet in the URL"
+    scope: source
+    switch: mysql-client-packet-of-64-mib
+    engines:
+      postgres:
+        na: "the client packet limit is a setting of the MySQL driver only"
+      mysql:
+        cells: [a_row_over_sixty_four_megabytes_is_delivered, "lib:the_session_options_ask_the_server_for_no_variable"]
+      mssql:
+        na: "the client packet limit is a setting of the MySQL driver only"
+      mongo:
+        na: "the client packet limit is a setting of the MySQL driver only"
+      oracle:
+        na: "the client packet limit is a setting of the MySQL driver only"
+  - name: mssql-check-passes-no-capture-instance
+    class: "`check` passes a change stream that names no capture instance, which doctor and the run refuse"
+    history: "2026-12-31 - check exited 0 on 4647f0712, doctor and run refused with RIVET_CONFIG_MODE_SETTING_INVALID"
+    scope: source
+    switch: mssql-check-passes-no-capture-instance
+    engines:
+      postgres:
+        na: "capture instances exist only in SQL Server"
+      mysql:
+        na: "capture instances exist only in SQL Server"
+      mssql:
+        cells: [a_change_stream_of_no_capture_instance_is_refused_by_check_doctor_and_run]
+      mongo:
+        na: "capture instances exist only in SQL Server"
+      oracle:
+        na: "capture instances exist only in SQL Server"
+  - name: mssql-doctor-reads-an-unscanned-log-as-cdc-off
+    class: "before the first scan of the capture job doctor says CDC is not enabled, and the baseline is refused with the advice to enable it"
+    history: "2026-12-31 - #1598: a database with is_cdc_enabled 1 and no max LSN, doctor exit 1 and run exit 1 on 4647f0712"
+    scope: source
+    switch: mssql-doctor-reads-an-unscanned-log-as-cdc-off
+    engines:
+      postgres:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+      mysql:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+      mssql:
+        cells: [a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off]
+      mongo:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+      oracle:
+        na: "the max LSN written by a capture job exists only in SQL Server"
+  - name: mssql-doctor-refuses-the-anchor-before-an-instance
+    class: "doctor calls the baseline anchor of a new capture instance, the position just before its start, lost to retention, and the run reads on from it"
+    history: "2026-12-31 - found by the #1598 lab: doctor exit 1, the run after it exit 0 with every change"
+    scope: source
+    switch: mssql-doctor-refuses-the-anchor-before-an-instance
+    engines:
+      postgres:
+        na: "capture instances exist only in SQL Server"
+      mysql:
+        na: "capture instances exist only in SQL Server"
+      mssql:
+        cells: [a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off, "lib:a_resume_is_below_the_floor_only_when_the_next_position_is"]
+      mongo:
+        na: "capture instances exist only in SQL Server"
+      oracle:
+        na: "capture instances exist only in SQL Server"
+  - name: pre-run-command-hides-a-config-fault
+    class: "`doctor` and `plan` end with their own general code for a config fault met while the source is opened, where the run names the fault"
+    history: "2026-12-31 - a MongoDB URL without a database: doctor RIVET_CLI_PREFLIGHT_FAILED and plan RIVET_PLAN_SOURCE_UNREADABLE on 4647f0712, run RIVET_CONFIG_SOURCE_URL_INVALID"
+    scope: source
+    switch: pre-run-command-hides-a-config-fault
+    engines:
+      postgres:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      mysql:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      mssql:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      mongo:
+        cells: [a_query_over_a_mongo_collection_is_refused_by_every_command, "lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
+      oracle:
+        cells: ["lib:a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class"]
   - name: mongo-check-session-per-export
     class: "`rivet check` of a MongoDB config opens a session for every export it asks about, so a check of many collections opens three connections for each"
     history: "2026-12-30 - #1476: a check of one collection opened 12 connections and of three 30, a session for each question; this seed opens one for each export"
@@ -5075,6 +5215,182 @@ seeds:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_mongo", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
       oracle:
         cells: ["a_finished_run_recorded_running_keeps_its_parts_oracle", "lib:a_part_the_canonical_manifest_names_stays_though_its_run_is_recorded_running", "lib:a_run_whose_own_manifest_was_published_keeps_every_part_when_the_canonical_manifest_is_another_runs", "lib:a_manifest_that_does_not_parse_keeps_every_part"]
+  - name: state-copy-beside-a-live-run
+    class: "`rivet state copy` reads the SQLite state beside a live run or load, exit 0: what that run records afterwards stays in the file, and the runs on the copy do not know it"
+    history: "2026-12-31 - state walk for 0.36: a copy taken beside a run held mid-export passed on main b0496e4fe"
+    scope: source
+    switch: state-copy-beside-a-live-run
+    engines:
+      postgres:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_postgres, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mysql:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mysql, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mssql:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mssql, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      mongo:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_mongo, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+      oracle:
+        cells: [a_state_copy_beside_a_live_run_is_refused_and_walked_out_oracle, "lib:a_marked_state_opens_for_nobody_and_gives_no_lease"]
+  - name: copied-state-goes-on
+    class: "after `rivet state copy` a job that lacks RIVET_STATE_URL goes on from the old SQLite file at exit 0, so two states of one config part"
+    history: "2026-12-31 - state walk for 0.36: a scheduled job left without the variable continued the old cursor on main b0496e4fe"
+    scope: source
+    switch: copied-state-goes-on
+    engines:
+      postgres:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_postgres, "lib:only_a_finished_copy_leaves_its_mark"]
+      mysql:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mysql, "lib:only_a_finished_copy_leaves_its_mark"]
+      mssql:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mssql, "lib:only_a_finished_copy_leaves_its_mark"]
+      mongo:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_mongo, "lib:only_a_finished_copy_leaves_its_mark"]
+      oracle:
+        cells: [a_run_on_a_copied_state_is_refused_and_walked_out_oracle, "lib:only_a_finished_copy_leaves_its_mark"]
+  - name: locked-state-file-not-retryable
+    class: "a SQLite state file another program holds past the wait stops the run with exit 1, so a scheduler that retries only exit 2 gives up on a lock that ends by itself"
+    history: "2026-12-31 - operator walk J13-locked, and the state walk for 0.36: exit 1 on all five sources on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: locked-state-file-not-retryable
+    engines:
+      postgres:
+        cells: [a_held_state_file_stops_the_run_as_retryable_postgres, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mysql:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mysql, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mssql:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mssql, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mongo:
+        cells: [a_held_state_file_stops_the_run_as_retryable_mongo, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      oracle:
+        cells: [a_held_state_file_stops_the_run_as_retryable_oracle, "lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+  - name: unrecorded-end-exits-zero
+    class: "a run that delivered but whose end the state database did not store exits 0, so nobody learns that rivet metrics and the next plan do not know it"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: unrecorded-end-exits-zero
+    engines:
+      postgres:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_postgres]
+      mysql:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mysql]
+      mssql:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mssql]
+      mongo:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_mongo]
+      oracle:
+        cells: [a_run_whose_end_is_not_stored_does_not_exit_zero_oracle]
+  - name: full-state-disk-not-retryable
+    class: "a full disk under a SQLite state stops the run with exit 1 where a PostgreSQL state gives the retryable 2"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: full-state-disk-not-retryable
+    engines:
+      postgres:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mysql:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mssql:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      mongo:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+      oracle:
+        cells: ["lib:a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not"]
+  - name: state-failure-refused-as-duplicate
+    class: "a chunked run whose state fails after a part exits 3 and sends the operator to rivet reconcile, though the next run goes on by itself"
+    history: "2026-12-31 - state walk for 0.36, finding 7: a full disk under each state on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: state-failure-refused-as-duplicate
+    engines:
+      postgres:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mysql:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mssql:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      mongo:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+      oracle:
+        cells: ["lib:a_state_failure_after_files_is_not_a_duplicate_to_look_into"]
+  - name: known-run-taken-for-lost-state
+    class: "a first incremental run whose state took its start and nothing after it leaves every later run at exit 5, as if the state database were lost"
+    history: "2026-12-31 - state walk for 0.36, findings 2 and 7: the state fails during the first run on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: known-run-taken-for-lost-state
+    engines:
+      postgres:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_postgres, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mysql:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_mysql, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mssql:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_mssql, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      mongo:
+        cells: ["lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+      oracle:
+        cells: [a_full_state_disk_stops_the_run_as_retryable_oracle, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+  - name: closed-state-session-stays-closed
+    class: "a session the PostgreSQL state server closed (a restart, a failover, an idle timeout) is never opened again: the run delivers and exits 5, records no end, and every later first run of an incremental export does the same"
+    history: "2026-12-31 - state walk for 0.36: the state sessions of a live first run ended with pg_terminate_backend on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: closed-state-session-stays-closed
+    engines:
+      postgres:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_postgres, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mysql:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mysql, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mssql:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mssql, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      mongo:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_mongo, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+      oracle:
+        cells: [a_run_whose_state_sessions_are_ended_records_its_end_oracle, "lib:a_closed_session_is_opened_again_between_units_of_work_only"]
+  - name: silent-state-server-waited-for
+    class: "a run waits without a limit for a PostgreSQL state server that keeps its connections and answers nothing"
+    history: "2026-12-31 - state walk for 0.36: a frozen state server held `rivet run` for longer than 900 s on main b0496e4fe and on 0.34.0"
+    scope: source
+    switch: silent-state-server-waited-for
+    engines:
+      postgres:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mysql:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mssql:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      mongo:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+      oracle:
+        cells: ["lib:a_silent_server_is_given_up_once_and_taken_back_when_it_answers"]
+  - name: nul-text-refused-by-the-pg-state
+    class: "a cursor, a resume key or a range bound that holds U+0000 cannot be stored in a PostgreSQL state: the run delivers and exits 5, and every later run does the same"
+    history: "2026-12-31 - state walk for 0.36: a text key with a NUL on MySQL, SQL Server and Oracle, state in PostgreSQL, main b0496e4fe and 0.34.0; the SQLite state keeps it"
+    scope: source
+    switch: nul-text-refused-by-the-pg-state
+    engines:
+      mysql:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_mysql, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      mssql:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_mssql, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      oracle:
+        cells: [a_key_with_a_nul_is_kept_in_the_state_oracle, "lib:a_text_with_a_nul_survives_its_pg_form"]
+      postgres:
+        na: "PostgreSQL text holds no U+0000, so no source value carries one into the state"
+      mongo:
+        na: "a MongoDB resume key is stored as extended JSON, which spells U+0000 as an escape"
+  - name: first-load-of-a-tail-alone
+    class: "the first load on record of an incremental export creates its table from runs that hold only what changed since an earlier run, whose rows were loaded by a state now lost or whose files were deleted: exit 0 over a table without them"
+    history: "2026-12-31 - state walk for 0.36: the state put back from a copy older than a load with `cleanup_source: true`, the table dropped as the refusal asks: 1 of 101 rows served, exit 0, on pre-0.36.0"
+    scope: source
+    switch: first-load-of-a-tail-alone
+    engines:
+      postgres:
+        cells: [an_incremental_load_after_an_older_state_postgres, a_keyset_incremental_load_after_an_older_state_postgres]
+      mysql:
+        cells: [an_incremental_load_after_an_older_state_mysql, a_keyset_incremental_load_after_an_older_state_mysql]
+      mssql:
+        cells: [an_incremental_load_after_an_older_state_mssql, a_keyset_incremental_load_after_an_older_state_mssql]
+      oracle:
+        cells: [an_incremental_load_after_an_older_state_oracle, a_keyset_incremental_load_after_an_older_state_oracle]
+      mongo:
+        cells: [a_resume_load_after_an_older_state]
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"
@@ -11335,8 +11651,8 @@ seeds:
       oracle:
         cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle]
   - name: unmapped-never-json-read-as-json
-    class: "the override table lists `json` as a readable target of a PostgreSQL type with no Arrow mapping whose server text is never JSON (inet, cidr, macaddr, geometric types, int4range, int8range, daterange, tsvector, composites, record, snapshots), so `check` and `run` accept a `columns: {c: json}` override over it and write non-JSON text under a JSON column"
-    history: "2026-11-30: since #1144 delivers the 39 server-text types as text and the table read them as `string,json`, a json override over inet wrote `10.0.0.1` under an arrow.json column with check ok and exit 0 (v0.33.0 refused the type); the table now refuses the pair by code"
+    class: "the override table lists `json` as a readable target of a PostgreSQL type with no Arrow mapping whose server text is not the value's JSON (inet, geometric types, every range and multirange, bit strings, jsonpath, tsvector, composites, record, snapshots), so `check` and `run` accept a `columns: {c: json}` override over it and write non-JSON text under a JSON column"
+    history: "2026-11-30: since #1144 delivers the 39 server-text types as text and the table read them as `string,json`, a json override over inet wrote `10.0.0.1` under an arrow.json column with check ok and exit 0 (v0.33.0 refused the type); the table now refuses the pair by code; 2026-12-31 (#1485): a numrange `[1,5]` was still delivered as a JSON array and a bit(3) `101` as a number, the names being a deny list; the list now names the types that stay"
     scope: source
     switch: unmapped-never-json-read-as-json
     engines:
@@ -11421,7 +11737,7 @@ seeds:
     switch: json-override-over-xml-read
     engines:
       postgres:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+        na: "PostgreSQL xml has no Arrow mapping, so the rule of unmapped types (seed unmapped-never-json-read-as-json) refuses it too and the seeded rule changes nothing there"
       mysql:
         na: "MySQL has no xml type, so there is no xml read for the seeded rule to open"
       mssql:
@@ -11446,6 +11762,23 @@ seeds:
         na: "a MongoDB change row is two text cells; no `columns:` override retypes a field on the stream"
       oracle:
         cells: [a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle, "lib:the_cdc_routing_names_bytes_on_every_engine_and_a_bit_on_mysql_only"]
+  - name: check-probes-an-unordered-row
+    class: "`check` reads the first row the source happens to return, so its verdict on a `columns:` override changes with the order of the rows on disk"
+    history: "#1272, a row of #918: on Oracle check ended with exit 5 or 0 over the same rows"
+    scope: source
+    switch: check-probes-an-unordered-row
+    engines:
+      postgres:
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_postgres, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+      mysql:
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mysql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+      mssql:
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mssql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+      oracle:
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_oracle, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+      mongo:
+        na: "a MongoDB export has no converter override, so check reads no document for one"
+
   - name: check-values-unread-unsaid
     class: "`rivet check` exits 0 over a column a run then refuses by a value (RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE) without saying that it read no values, so check and run disagree with nothing to tell the operator why"
     history: "CHECK_RUN_SPLIT known-red class over every engine and leg (2026-11-10..19); owner decision 2026-11-20: check names the codes only a value decides (`VALUE_CODES` in the registry) instead of reading values, the note is the operator's statement; owner decision 2026-11-22: a value refusal belongs to run (ADR-0038 CP11, ADR-0040 I3) and the gate grades no split by it, whatever check reports for the column"
@@ -13360,12 +13693,12 @@ seeds:
 
   - name: mssql-columns-judged-inside-the-runtime
     class: "a source tells its columns while its own runtime waits, so a listener that waits on a runtime of its own panics"
-    history: "2026-12-28 - on a PostgreSQL state every plain export of SQL Server ended with exit 101; Recall of the PR caught it, no stand run on an SQLite state could"
+    history: "2026-12-28 - on a PostgreSQL state every plain export of SQL Server ended with exit 101; Recall of the PR caught it, no stand run on an SQLite state could; 2026-12-31 - state statements got a thread of their own (#2119), so only a run whose closed state session connects again while the columns are told still ends with 101, and the cell hears the columns on a runtime of its own"
     scope: source
     switch: mssql-columns-judged-inside-the-runtime
     engines:
       mssql:
-        cells: [a_plain_export_judges_its_columns_on_a_postgres_state_mssql]
+        cells: [source_export_mssql]
       postgres:
         na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-postgres)"
       mysql:
@@ -13427,6 +13760,41 @@ seeds:
         na: "a collection is always the two columns `_id` and `document`, so another config's columns are its own too"
       lib:
         cells: ["lib:a_baseline_is_of_its_source_and_destination"]
+
+  - name: finish-run-closes-a-live-run
+    class: "`rivet state finish-run` stamps a run whose process is alive, because it does not ask for the run lease of the export"
+    history: "2026-12-31 - #1094 on pre-0.36.0 4647f0712: exit 0 and `interrupted` for a run still reading its source"
+    scope: state
+    switch: finish-run-closes-a-live-run
+    engines:
+      sqlite-state:
+        cells:
+          - pg_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it
+          - "lib:every_reset_is_refused_while_the_exports_run_lease_is_held"
+      postgres-state:
+        cells: [pg_state_a_reset_is_refused_while_a_range_run_is_alive_and_works_after_it]
+
+  - name: unplaced-baseline-answers-for-every-folder
+    class: "a CDC baseline recorded before destinations were answers for every destination, so a stream moved to another folder takes no baseline there and its older rows are missing"
+    history: "2026-12-31 - #1094 on pre-0.36.0 4647f0712 with a state from before v29: the second folder held only the rows written after the move, exit 0"
+    scope: state
+    switch: unplaced-baseline-answers-for-every-folder
+    engines:
+      sqlite-state:
+        cells: ["lib:a_baseline_of_no_folder_is_taken_by_the_first_folder_only"]
+      postgres-state:
+        na: "the switch is in the pipeline, above the backend; the statements run on both in lib:an_unplaced_baseline_goes_to_the_folder_that_claims_it"
+
+  - name: unscoped-spec-is-lent
+    class: "a load key `rivet init` recorded before sources were is lent to an export of the same name on another source, whose rows are then merged by a key they do not have"
+    history: "2026-12-31 - #1094, by the store's own test on pre-0.36.0 4647f0712"
+    scope: state
+    switch: unscoped-spec-is-lent
+    engines:
+      sqlite-state:
+        cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
+      postgres-state:
+        cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
 
   - name: state-copy-shared-by-the-database
     class: "the copy a PostgreSQL state migration leaves is named by the old version alone, so of two states in two schemas of one database only the first upgraded has a way back"

@@ -12,11 +12,13 @@
 //! every identifier that is not a literal written by the developer.
 
 pub(crate) mod dialect;
+mod lexis;
 
 use dialect::SqlEngine;
 pub use dialect::{
     alias, bind_marker, derived, first_rows, page_limit, quote_ident, row_at, row_estimate_sql,
 };
+pub use lexis::shared_text;
 
 /// `COUNT` of the rows (`None`) or of the rows holding a value in `col`, for every column type the server stores.
 pub fn count_expr(engine: SqlEngine, col: Option<&str>) -> String {

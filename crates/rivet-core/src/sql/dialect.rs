@@ -1,6 +1,7 @@
 //! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings, value literals and the source clock, the cursor bind marker, the count and row-estimate shapes, the uuid order and the era suffix, and the floors of the memory cap.
 
 use crate::engine::SourceType;
+use crate::sql::lexis::Lexis;
 
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub const PROBE_BATCH_SIZE: usize = 500;
@@ -110,6 +111,33 @@ impl SqlEngine {
             Self::Postgres => escape_pg_literal(value),
             Self::Mssql => mssql_cursor_literal(value, base_query, key_expr),
             Self::Oracle => escape_oracle_literal(value),
+        }
+    }
+
+    /// The comments and strings only this engine reads.
+    pub(crate) fn lexis(self) -> Lexis {
+        let shared = Lexis {
+            mysql_text: false,
+            postgres_strings: false,
+            oracle_q_strings: false,
+            flat_comments: false,
+        };
+        match self {
+            Self::Postgres => Lexis {
+                postgres_strings: true,
+                ..shared
+            },
+            Self::Mysql => Lexis {
+                mysql_text: true,
+                flat_comments: true,
+                ..shared
+            },
+            Self::Oracle => Lexis {
+                oracle_q_strings: true,
+                flat_comments: true,
+                ..shared
+            },
+            Self::Mssql => shared,
         }
     }
 }

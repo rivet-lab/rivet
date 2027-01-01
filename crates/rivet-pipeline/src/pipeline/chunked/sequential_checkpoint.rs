@@ -100,7 +100,7 @@ impl SequentialReads {
         crate::test_hook::maybe_error_at_index("chunk_export", spec.index)?;
         let landed = attempt::run_with_retries(
             plan,
-            spec.index,
+            &format!("chunk {}", spec.index),
             &self.tally,
             |a| attempt::open_for_attempt(&self.idle, &plan.source, a),
             |src| {
@@ -161,7 +161,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
 
     drop(crate::pipeline::frame::RunnerFrame::open(plan)?);
 
-    let chunks = chunks_of(src, state, plan, summary, chunk_source)?;
+    let chunks = chunks_of(&mut **src, state, plan, summary, chunk_source)?;
     let run_id =
         ensure_chunk_checkpoint_plan(state, plan, cp, summary, &chunks, config_path, progress)?;
 

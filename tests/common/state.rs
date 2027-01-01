@@ -360,6 +360,16 @@ impl StateDb {
         self.allow_writes("kept_resume_point", "export_state");
     }
 
+    /// Make the state refuse the row every run ends with.
+    pub fn refuse_the_end_of_runs(&self) {
+        self.fail_writes("lost_end", "insert", "export_metrics", "1 = 1");
+    }
+
+    /// Undo [`StateDb::refuse_the_end_of_runs`].
+    pub fn take_the_end_of_runs(&self) {
+        self.allow_writes("lost_end", "export_metrics");
+    }
+
     /// Install the trigger `name`, which fails every `write` (`insert`, `update`) of a row of the state table `table` that `when` holds for.
     fn fail_writes(&self, name: &str, write: &str, table: &str, when: &str) {
         match self.backend() {
@@ -631,6 +641,33 @@ impl ScratchStateDb {
     pub fn client(&self) -> postgres::Client {
         postgres::Client::connect(&self.url(), postgres::NoTls).expect("scratch state DB")
     }
+    /// Fail every write as the server fails it on a full disk (SQLSTATE 53100).
+    pub fn fill_up(&self) {
+        self.answer_writes(
+            "RAISE EXCEPTION 'could not extend file: No space left on device' \
+             USING ERRCODE = '53100'",
+        );
+    }
+
+    /// Undo [`ScratchStateDb::fill_up`].
+    pub fn free_up(&self) {
+        self.answer_writes("RETURN NULL");
+    }
+
+    /// Run the PL/pgSQL statement `answer` before every write of any state table.
+    fn answer_writes(&self, answer: &str) {
+        self.client()
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION state_disk() RETURNS trigger LANGUAGE plpgsql AS $$ \
+                 BEGIN {answer}; END $$; \
+                 DO $$ DECLARE t text; BEGIN \
+                 FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP \
+                 EXECUTE format('CREATE OR REPLACE TRIGGER state_disk BEFORE INSERT OR UPDATE \
+                 ON %I FOR EACH STATEMENT EXECUTE FUNCTION state_disk()', t); END LOOP; END $$"
+            ))
+            .expect("change what the state's disk answers");
+    }
+
     /// Close it to new connections and end the sessions it has.
     pub fn cut_off(&self) {
         let mut c = postgres::Client::connect(STATE_ADMIN, postgres::NoTls).expect("state server");

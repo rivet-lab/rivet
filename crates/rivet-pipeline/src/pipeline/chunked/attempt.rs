@@ -1,4 +1,4 @@
-//! One chunk's retry policy, shared by the two checkpoint runners.
+//! The retry policy of one unit of a run (a chunk, a page of a key range), shared by the runners that read several.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -11,28 +11,28 @@ use crate::pipeline::retry::{
 };
 use crate::plan::ResolvedRunPlan;
 
-/// Retries and reconnects spent on chunks, shared across workers until folded into the summary.
+/// Retries and reconnects spent on units, shared across workers until folded into the summary.
 #[derive(Default)]
-pub(super) struct RetryTally {
+pub(in crate::pipeline) struct RetryTally {
     retries: AtomicU32,
     reconnects: AtomicU32,
 }
 
 impl RetryTally {
     /// Add the counts to the summary and zero them.
-    pub(super) fn fold_into(&self, summary: &mut RunSummary) {
+    pub(in crate::pipeline) fn fold_into(&self, summary: &mut RunSummary) {
         summary.retries += self.retries.swap(0, Ordering::Relaxed);
         summary.reconnects += self.reconnects.swap(0, Ordering::Relaxed);
     }
 }
 
 /// Whether an attempt may reuse an idle connection: only the first; a retry reconnects.
-pub(super) fn reuses_idle_connection(attempt: u32) -> bool {
+pub(in crate::pipeline) fn reuses_idle_connection(attempt: u32) -> bool {
     attempt == 0
 }
 
 /// A source for `attempt`: an idle connection on the first, a fresh one on a retry.
-pub(super) fn open_for_attempt(
+pub(in crate::pipeline) fn open_for_attempt(
     idle: &chunked::IdleSources,
     cfg: &crate::config::SourceConfig,
     attempt: u32,
@@ -44,10 +44,10 @@ pub(super) fn open_for_attempt(
     }
 }
 
-/// Run one chunk with up to `max_retries` retries.
-pub(super) fn run_with_retries<S, T>(
+/// Run one unit, named `unit` in the log, with up to `max_retries` retries.
+pub(in crate::pipeline) fn run_with_retries<S, T>(
     plan: &ResolvedRunPlan,
-    chunk_index: i64,
+    unit: &str,
     tally: &RetryTally,
     mut open: impl FnMut(u32) -> Result<S>,
     mut export: impl FnMut(&mut S) -> Result<T>,
@@ -67,9 +67,9 @@ pub(super) fn run_with_retries<S, T>(
             }
             let backoff = retry_backoff_ms(RETRY_BACKOFF_MS, attempt, class.extra_delay_ms());
             log::warn!(
-                "export '{}': chunk {} retry {}/{} in {}ms",
+                "export '{}': {} retry {}/{} in {}ms",
                 plan.export_name,
-                chunk_index,
+                unit,
                 attempt,
                 max_retries,
                 backoff
@@ -77,11 +77,12 @@ pub(super) fn run_with_retries<S, T>(
             std::thread::sleep(Duration::from_millis(backoff));
         }
         let retry = |error: &anyhow::Error| {
-            should_retry(Attempt {
-                attempt,
-                max_retries,
-                error,
-            })
+            seeded!("failed-unit-not-read-again", false, true)
+                && should_retry(Attempt {
+                    attempt,
+                    max_retries,
+                    error,
+                })
         };
         let mut src = match open(attempt) {
             Ok(s) => s,
@@ -105,7 +106,7 @@ pub(super) fn run_with_retries<S, T>(
     Err(last_err.unwrap_or_else(|| {
         crate::error::coded(
             crate::error::codes::INTERNAL_RUN_INVARIANT,
-            "chunk export failed after retries",
+            "a unit failed after its retries",
         )
     }))
 }
@@ -141,7 +142,7 @@ mod tests {
         let kept = Cell::new(None);
         let r = run_with_retries(
             &plan(max_retries),
-            7,
+            "chunk 7",
             &tally,
             |a| {
                 opened.borrow_mut().push(a);
@@ -211,7 +212,7 @@ mod tests {
         let opens = Cell::new(0u32);
         let r: Result<u32> = run_with_retries(
             &plan(1),
-            0,
+            "chunk 0",
             &tally,
             |_| {
                 opens.set(opens.get() + 1);
@@ -233,7 +234,7 @@ mod tests {
         let opens = Cell::new(0u32);
         let r: Result<u32> = run_with_retries(
             &plan(3),
-            0,
+            "chunk 0",
             &tally,
             |_| {
                 opens.set(opens.get() + 1);
