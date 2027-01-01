@@ -1,11 +1,10 @@
 # ADR-0043: The Harness by Derived Axes, Centred on the Stand Registry
 
-- **Status:** Accepted, partly implemented. State of the steps on 2026-12-31:
-  - Done: H0, H1, H2, H3, H4, H6, H7, H8, H12.
-  - H5: the file locks and queues are in; the two gate scripts take their locks after the 0.35.0 gate has run.
+- **Status:** Accepted, partly implemented. State of the steps on 2027-01-01:
+  - Done: H0, H1, H2, H3, H4, H5, H6, H7, H8, H12.
   - H9: `tests/offline/harness_census_ratchet.rs` holds the counts and they only shrink; no hand list of engines is left (the count of 1 is `load_is_typed_from_its_own_run` of `docs/load-mode-matrix.yaml`, one BigQuery cell over two servers by design), and 5 sibling families are left; those five are no copies (the engine drivers of `tests/common`, the harm drivers of `dev/cdc/harm`, and the live files of what one engine alone has). No matrix row names a hand cell, and the registry has no variant that could.
   - H10: PR 1 is in; the typed nightly class entry and the offline check of a stale `skip_allow` are open.
-  - H11: 28 of 34 matrices are generated; attestation, cdc-evidence, guarantee, perf, release-gate and type-capability are written by hand.
+  - H11: 29 of 34 matrices are generated; attestation, guarantee, perf, release-gate and type-capability are written by hand.
   - H13: not started.
   - H14: steps 1, 2 and 3 are done; step 4 is done for the live cells and the GIF fixtures, `dev/pytools/statement_truth_mysql.py` is left; step 5 is not started.
   - H15: the registry, its offline checks and the live walks are in, and `dev/release_oracle/operator_walk.py` is a gate stage; of decision 4 the breakages of a step (repeated, skipped, swapped, killed) are generated, every refusal a page describes (`Refuse`) is walked, and what stands around a walk is stopped, taken away, damaged and moved, and a table of the same name appears elsewhere (`Reshape`); the old hand chains that repeated a walk are gone, the others stay (owner, 2027-01-01).
@@ -604,7 +603,7 @@ H15 damage around a walk as built (`Stop`, `Takeaway`, `Corrupt`, `Reshape`). Wh
 - **Wall time.** A full live run on the devbox (3,664 cells, one run each side): 4,422 s before (30d4f0f), 4,535 s after (fa0d736), 2.6% more; 3,655 cells passed in both. The longest waits came from one place: the 745 s MySQL cell of `property_no_debris_after_stop` held its server shared, an exclusive cell waited 655 s behind it and seven readers behind that. `between_steps` was added for it; the same cells then wait at most 3.0 s beside the long one (cloud stand). The full run was not timed again after it.
 - **Family locks.** `mysql_globals_guard` and `mysql_reset` are gone, `quiet_window_guard` 21 calls to 12. `toxiproxy_guard` and `pgbouncer_alone` come before the declaration in every cell, the others after it.
 - **Python.** `dev/pytools/stand_lock.py` takes the same files for `governor_ab.py` and `render_gifs.py`; `a_cell_waits_for_the_python_tool_that_changes_its_server` holds the two to one file. `field_replay.py` already took the `.lock` file of the MySQL entry, without waiting.
-- **Left.** Two release-oracle scripts change server globals without the lock, `upgrade_cdc_load.py` and `property_no_silent_null_cdc.py`: the gate is not changed before it has run on the new release.
+- **The gate.** `upgrade_cdc_load.py` and `property_no_silent_null_cdc.py` take the lock too, since #2048 and #2151.
 
 ### H5 as implemented (PR 2: the queues and the nextest groups)
 
