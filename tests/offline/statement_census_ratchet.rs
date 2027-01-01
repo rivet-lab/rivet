@@ -74,7 +74,9 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 945 -> 942 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 938 -> 934 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
 // 934 -> 931 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
-const CREATE_TABLE_PIN: usize = 931; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 931 -> 926 (2027-01-01): ADR-0043 H14 step 5, the batch performance harnesses read the seeded `rivet_perf`.
+// 926 -> 925 (2027-01-01): the CDC cells of the same step make their tables from its spec.
+const CREATE_TABLE_PIN: usize = 925; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -97,7 +99,9 @@ const CREATE_TABLE_PIN: usize = 931; // ratchet-pin: statement-create-table (rev
 // 1375 -> 1372 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 1354 -> 1352 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
 // 1352 -> 1351 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
-const INSERT_PIN: usize = 1351; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1351 -> 1346 (2027-01-01): ADR-0043 H14 step 5, the batch performance harnesses read the seeded `rivet_perf`.
+// 1346 -> 1345 (2027-01-01): the CDC cells of the same step make their tables from its spec.
+const INSERT_PIN: usize = 1345; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -120,7 +124,8 @@ const INSERT_PIN: usize = 1351; // ratchet-pin: statement-insert (review 2027-02
 // 751 -> 745 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 735 -> 731 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
 // 731 -> 728 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
-const DROP_PIN: usize = 728; // ratchet-pin: statement-drop (review 2027-02-01)
+// 728 -> 716 (2027-01-01): ADR-0043 H14 step 5, the batch, CDC and load cells make their tables from its one spec.
+const DROP_PIN: usize = 716; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.
@@ -139,7 +144,8 @@ const CREATE_DATABASE_PIN: usize = 58; // ratchet-pin: statement-create-database
 // 92 -> 89 (2026-12-27): the cell of `_id`s of three types seeds them in one insert.
 // 89 -> 87 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 87 -> 86 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
-const MONGO_WRITE_PIN: usize = 86; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
+// 86 -> 85 (2027-01-01): ADR-0043 H14 step 5, the batch performance harnesses read the seeded `rivet_perf`.
+const MONGO_WRITE_PIN: usize = 85; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
 
 /// The pins, in the order of `KINDS`.
 const PINS: [usize; 6] = [
