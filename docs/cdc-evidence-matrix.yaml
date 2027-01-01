@@ -1506,6 +1506,38 @@ defects:
     oracle: { na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds" }
     mongo: { caught_by: ["a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo"] }
 
+  - id: mongo-cdc-goes-on-before-its-cursor-closed
+    what: "a MongoDB CDC run goes on while the driver still closes the cursor of a dropped change stream, so the next command finds no free connection and every run opens one more than it needs"
+    postgres: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mysql: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mssql: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    oracle: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mongo: { caught_by: ["mongo_cdc_steady_state_run_opens_no_extra_source_connection"] }
+
+  - id: mongo-cdc-whole-events-of-every-collection
+    what: "a MongoDB change stream asks the server for whole events of every collection of the database: an update that sets a 9 MB field, or a 9 MB document replaced with pre-images on, makes an event over the 16 MB limit, also in a collection no export names, and every later run stops at that event"
+    postgres: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    mysql: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    mssql: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    oracle: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    mongo: { caught_by: ["mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream"] }
+
+  - id: mongo-cdc-resume-event-filtered-out
+    what: "a MongoDB change stream filters out the event its resume token stands on, so after a collection leaves the config, or after an upgrade from a version that read every collection, the server finds no such token (error 280) and every later run stops"
+    postgres: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    mysql: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    mssql: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    oracle: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    mongo: { caught_by: ["mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured"] }
+
+  - id: mongo-cdc-reads-on-past-a-change-it-left
+    what: "a bounded MongoDB CDC run takes a change made after its open off the stream, leaves it, and reads on to an empty batch whose token becomes the checkpoint, so the change is never delivered and every run exits 0"
+    postgres: { na: "the slot is acknowledged at the last commit handed out; no position past it is saved" }
+    mysql: { na: "the end at a commit past the bound is kept (past_bound), and the checkpoint is the bound itself" }
+    mssql: { na: "the window is closed at the LSN read at open and that LSN is the checkpoint, so no change past it is read" }
+    oracle: { na: "the window ends at the SCN read at open, so no change past it is read" }
+    mongo: { caught_by: ["mongo_cdc_until_current_open_bound_two_runs_lose_nothing", "lib:a_change_past_the_open_is_left_before_the_checkpoint"] }
+
   - id: mongo-cdc-hidden-only-update-delivered
     what: "under `columns_from: grants` a MongoDB update that touches only hidden fields is delivered as a change row instead of a checkpoint-only boundary marker, so the delivered table shows a change nothing readable explains"
     postgres: { na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds" }
@@ -1713,6 +1745,22 @@ defects:
     mysql: { caught_by: ["a_stream_value_is_the_batch_value_mysql", "lib:a_text_cell_that_is_not_utf8_is_refused_by_value"] }
     mssql: { na: "the batch export refuses `text` over a binary column by its type" }
     oracle: { na: "a RAW under `text` is the server's own hex text on both exports" }
+    mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
+
+  - id: mysql-cdc-json-opaque-leaf-refused
+    what: "a MySQL JSON document that holds a DECIMAL, a date, a time or bytes stops the change stream, where the batch export delivers MySQL's own text of the document"
+    postgres: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mysql: { caught_by: ["a_stream_value_is_the_batch_value_mysql", "a_json_document_of_every_leaf_is_delivered_as_the_server_prints_it", "lib:a_json_value_of_each_kind_prints_as_mysql_prints_it"] }
+    mssql: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    oracle: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
+
+  - id: mysql-cdc-partial-json-not-applied
+    what: "an UPDATE logged as a partial JSON change (binlog_row_value_options = PARTIAL_JSON) is delivered with the document as it was before the change, exit 0"
+    postgres: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mysql: { caught_by: ["mysql_cdc_delivers_a_partial_json_update_as_the_whole_document", "lib:a_partial_update_changes_the_document_as_mysql_does"] }
+    mssql: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    oracle: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
     mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
 
   - id: mysql-cdc-json-double-respelled

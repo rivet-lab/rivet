@@ -187,6 +187,15 @@ impl PartLog<'_> {
         Ok(rows.into_iter().next())
     }
 
+    /// The high-water key of every keyset page `run_id` committed.
+    pub fn committed_cursor_highs(&self, run_id: &str) -> Result<Vec<String>> {
+        self.store.db.query(
+            "SELECT cursor_high FROM file_log WHERE run_id = ?1 AND cursor_high IS NOT NULL",
+            &[run_id.into()],
+            |r| r.text(0),
+        )
+    }
+
     /// Whether `value` is the high-water key of a keyset page `run_id` committed.
     pub(super) fn is_committed_cursor_high(&self, run_id: &str, value: &str) -> Result<bool> {
         let rows = self.store.db.query(

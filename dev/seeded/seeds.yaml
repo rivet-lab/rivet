@@ -5882,6 +5882,26 @@ seeds:
       oracle:
         cells:
         - apply_forms_partition_like_run_oracle
+  - name: split-unit-records-its-own-name
+    class: a unit of `apply --pool --split` records its columns under `<export>#N`, so `rivet load` types the table from an older run and leaves out a new column, or refuses
+    history: 2027-01-01 - found by the 0.36 bug hunt on ddeda4eb0 and on 0.35.0, four SQL engines
+    scope: source
+    switch: split-unit-records-its-own-name
+    engines:
+      postgres:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_postgres
+      mysql:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_mysql
+      mssql:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_mssql
+      mongo:
+        na: "no range split: the capability seam refuses `Capability::RangeSplit` on MongoDB, which has no chunked mode"
+      oracle:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_oracle
   - name: load-spec-not-recorded-from-the-run
     class: a run records no load spec from the columns it resolved, so `rivet load` plans from nothing
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -9316,6 +9336,40 @@ seeds:
       oracle:
         cells: ["lib:a_percent_encoded_query_key_that_names_a_password_is_masked"]
 
+  - name: mssql-datetime-seek-off-its-tick
+    class: "the seek literal of an instant is a DATETIME2(7) whatever the key's type, and a SQL Server DATETIME keeps ticks of 1/300 s no decimal text holds: a cursor on a tick ending in 3 delivers its own row again on every run, one ending in 7 is refused as past the source (RIVET_STATE_CURSOR_PAST_SOURCE), a keyset page or range delivers its last row twice, and a composite key page that ends between rows of one DATETIME loses the rest of them, exit 0"
+    history: "found 2027-01-01 beside other 0.36 work; RED on 0.35.0 and main 3557196: 200,000 rows keyed by a DATETIME are delivered as 200,014 (sequential) and 200,013 (parallel), 20,000 rows keyed by (DATETIME, id) as 19,973, and the idle rerun of an incremental export is refused or repeats a row"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-datetime-seek-off-its-tick
+        cells: [order_equals_seek_mssql, "lib:a_mssql_datetime_tick_is_sought_through_the_keys_own_type"]
+      postgres:
+        na: "a PostgreSQL timestamp holds whole microseconds, the unit of the cursor; order_equals_seek_postgres grades it"
+      mysql:
+        na: "a MySQL DATETIME or TIMESTAMP holds whole microseconds, the unit of the cursor; order_equals_seek_mysql grades it"
+      oracle:
+        na: "an Oracle TIMESTAMP(0..6) holds whole microseconds and a finer one is refused as a cursor; order_equals_seek_oracle grades it"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: resume-trusts-pages-of-an-older-seek
+    class: "an interrupted keyset run that a rivet before the key-typed seek read over a SQL Server DATETIME is continued from its last page: the rows its pages skipped or repeated stay missing or doubled under a Success manifest, exit 0"
+    history: "found 2027-01-01 in the review of the DATETIME fix: 6,000 rows keyed by (DATETIME, id), stopped under 0.35.0 after page 5 and resumed with the fixed seek, are delivered as 5,995"
+    scope: source
+    engines:
+      mssql:
+        switch: resume-trusts-pages-of-an-older-seek
+        cells: [a_datetime_run_the_previous_release_left_unfinished_is_finished_by_this_build, "lib:only_an_older_run_over_a_sql_server_instant_starts_again"]
+      postgres:
+        na: "a PostgreSQL seek always compared whole microseconds"
+      mysql:
+        na: "a MySQL seek always compared whole microseconds"
+      oracle:
+        na: "an Oracle seek always compared whole microseconds"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
   - name: seek-literal-typed-by-value
     class: "a boundary literal of a keyset, range, split or incremental seek is typed from the VALUE (a non-ASCII value is a Unicode literal) instead of from the key column, so on a SQL Server varchar key the page is ordered by the column collation and sought by Unicode rules: rows lost or repeated at a page boundary, exit 0"
     history: "found 2026-11-11 (the escape_mssql_literal ponytail note); RED on main 2026-11-11: a varchar key of a, e-acute+quote+z, e-acute-a, e-acute-z, e-acute-a, e-acute-b, z read 4 of 7 rows under parallel, incremental and keyset_incremental (rig oracle: source-only e-acute-a, e-acute-a, e-acute-b)"
@@ -10488,6 +10542,74 @@ seeds:
         na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds"
       mongo:
         cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo]
+
+  - name: mongo-cdc-goes-on-before-its-cursor-closed
+    class: "a MongoDB CDC run goes on while the driver still closes the cursor of a dropped change stream, so the next command finds no free connection and every run opens one more than it needs"
+    history: "the release gate of 2027-01-01 on pre-0.36.0: 4 connections beside 3 on 0.35.0; RED from this seed: 4 opened"
+    scope: source
+    switch: mongo-cdc-goes-on-before-its-cursor-closed
+    engines:
+      postgres:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      mysql:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      mssql:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      oracle:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      mongo:
+        cells: [mongo_cdc_steady_state_run_opens_no_extra_source_connection]
+
+  - name: mongo-cdc-whole-events-of-every-collection
+    class: "a MongoDB change stream asks the server for whole events of every collection of the database: an update that sets a 9 MB field, or a 9 MB document replaced with pre-images on, makes an event over the 16 MB limit, also in a collection no export names, and every later run stops at that event"
+    history: "the type comparison of 2027-01-01 on 0.35.0: ingestr and Debezium read past the same event; RED from this seed: the run stops with the oversized event error"
+    scope: source
+    switch: mongo-cdc-whole-events-of-every-collection
+    engines:
+      postgres:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      mysql:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      mssql:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      oracle:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      mongo:
+        cells: [mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream]
+
+  - name: mongo-cdc-resume-event-filtered-out
+    class: "a MongoDB change stream filters out the event its resume token stands on, so after a collection leaves the config, or after an upgrade from a version that read every collection, the server finds no such token (error 280) and every later run stops"
+    history: "the review of PR 2189 on 2027-01-01, before its merge: 6 of 6 upgrades from 0.35.0 stopped on MongoDB 7.0, as on 6.0 and 8.0; 4.4 and 5.0 resume; RED from this seed: the run stops with error 280"
+    scope: source
+    switch: mongo-cdc-resume-event-filtered-out
+    engines:
+      postgres:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mysql:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mssql:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      oracle:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mongo:
+        cells: [mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured]
+
+  - name: mongo-cdc-reads-on-past-a-change-it-left
+    class: "a bounded MongoDB CDC run takes a change made after its open off the stream, leaves it, and reads on to an empty batch whose token becomes the checkpoint, so the change is never delivered and every run exits 0"
+    history: "since #1777 (released in 0.35.0), found by the review of PR 2189 on 2027-01-01: 37 of 80 changes lost at exit 0; the sustained writer of the open-bound cells hid it, since its next change ended every later read; RED from this seed"
+    scope: source
+    switch: mongo-cdc-reads-on-past-a-change-it-left
+    engines:
+      postgres:
+        na: "the slot is acknowledged at the last commit handed out; no position past it is saved"
+      mysql:
+        na: "the end at a commit past the bound is kept (past_bound), and the checkpoint is the bound itself"
+      mssql:
+        na: "the window is closed at the LSN read at open and that LSN is the checkpoint, so no change past it is read"
+      oracle:
+        na: "the window ends at the SCN read at open, so no change past it is read"
+      mongo:
+        cells: [mongo_cdc_until_current_open_bound_two_runs_lose_nothing, "lib:a_change_past_the_open_is_left_before_the_checkpoint"]
 
   - name: mongo-cdc-hidden-only-update-delivered
     class: "under `columns_from: grants` a MongoDB update that touches only hidden fields is delivered as a change row instead of a checkpoint-only boundary marker, so the delivered table shows a change nothing readable explains"
@@ -12549,6 +12671,43 @@ seeds:
         na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
       oracle:
         na: "a RAW under `text` is the server's own hex text on both exports"
+  - name: mysql-cdc-json-opaque-leaf-refused
+    class: "a MySQL JSON document that holds a DECIMAL, a date, a time or bytes stops the change stream, where the batch export delivers MySQL's own text of the document"
+    history: "2027-01-01 type comparison of 0.35.0 with other tools: 4 of 59 MySQL cases stopped the stream with RIVET_SOURCE_CDC_CELL_UNSUPPORTED while the batch export delivered them"
+    scope: source
+    switch: mysql-cdc-json-opaque-leaf-refused
+    engines:
+      postgres:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - a_json_document_of_every_leaf_is_delivered_as_the_server_prints_it
+          - "lib:a_json_value_of_each_kind_prints_as_mysql_prints_it"
+      mssql:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+  - name: mysql-cdc-partial-json-not-applied
+    class: "an UPDATE logged as a partial JSON change (binlog_row_value_options = PARTIAL_JSON) is delivered with the document as it was before the change, exit 0"
+    history: "2027-01-01: through 0.35.0 such an UPDATE stopped the stream with RIVET_SOURCE_CDC_PREREQUISITE; the change is now applied to the document before it, so the defect to guard is a change that is lost"
+    scope: source
+    switch: mysql-cdc-partial-json-not-applied
+    engines:
+      postgres:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mysql:
+        cells:
+          - mysql_cdc_delivers_a_partial_json_update_as_the_whole_document
+          - "lib:a_partial_update_changes_the_document_as_mysql_does"
+      mssql:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
   - name: mysql-cdc-json-double-respelled
     class: "a double inside a MySQL JSON document is spelled by the serializer on the change stream (1e+19, 1e-7) where the batch export delivers MySQL's own text of the document (1e19, 0.0000001), so one document has two texts"
     history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: no override needed: 18446744073709551616 was batch 1.8446744073709552e19, stream 1.8446744073709552e+19"
@@ -13390,6 +13549,44 @@ seeds:
         na: "SQL Server refuses to drop the PRIMARY KEY of a table with a capture instance (Msg 22979); a_changed_source_key_stops_a_stream_load_mssql asserts it"
       mongo:
         na: "the key is always `_id`, which no update can change; a_changed_source_key_stops_a_stream_load_mongo asserts it"
+
+  - name: load-over-a-changed-type
+    class: "`rivet load` reads the files of every waiting run as the newest run typed the column, so values an older run wrote under another type are changed on the way into the warehouse or stand beside the new ones in another form, exit 0"
+    history: "2027-01-01 - the type comparison after 0.35.0: a date column made a timestamp between two runs loaded as 1970-01-01, a bigint made an int loaded 9999999999 as 1410065407, and bytes made text stood raw beside `\\x4142` even with a load between the runs"
+    scope: source
+    switch: load-over-a-changed-type
+    engines:
+      postgres:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_postgres
+          - a_changed_column_type_stops_a_stream_load_postgres
+          - columns_turned_text_stop_a_load_into_clickhouse_postgres
+          - columns_turned_text_stop_a_load_into_iceberg_postgres
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_postgres
+          - "lib:a_changed_column_type_stops_a_load_on_every_cycle"
+      mysql:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_mysql
+          - a_changed_column_type_stops_a_stream_load_mysql
+          - columns_turned_text_stop_a_load_into_clickhouse_mysql
+          - columns_turned_text_stop_a_load_into_iceberg_mysql
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_mysql
+      mssql:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_mssql
+          - a_changed_column_type_stops_a_stream_load_mssql
+          - columns_turned_text_stop_a_load_into_clickhouse_mssql
+          - columns_turned_text_stop_a_load_into_iceberg_mssql
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_mssql
+      oracle:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_oracle
+          - a_changed_column_type_stops_a_stream_load_oracle
+          - columns_turned_text_stop_a_load_into_clickhouse_oracle
+          - columns_turned_text_stop_a_load_into_iceberg_oracle
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
 
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"

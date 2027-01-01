@@ -347,6 +347,44 @@ impl SqlEngine {
         }
     }
 
+    /// A column type of bytes, and `AB` as its literal.
+    pub fn bytes(self) -> (&'static str, &'static str) {
+        match self {
+            SqlEngine::Pg => ("BYTEA", "'AB'"),
+            SqlEngine::Mysql => ("VARBINARY(9)", "'AB'"),
+            SqlEngine::Mssql => ("VARBINARY(9)", "0x4142"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => ("RAW(9)", "HEXTORAW('4142')"),
+        }
+    }
+
+    /// Column types whose values a warehouse holds otherwise than as the source's text: each with one value as a literal, and that value as the text an application would store.
+    pub fn told_as_text(self) -> Vec<(&'static str, &'static str, &'static str)> {
+        const ID: (&str, &str) = (
+            "'12345678-1234-1234-1234-123456789012'",
+            "12345678-1234-1234-1234-123456789012",
+        );
+        let (bytes, ab) = self.bytes();
+        let more = match self {
+            SqlEngine::Pg => vec![
+                ("UUID", ID.0, ID.1),
+                ("INTERVAL", "'1 day 02:00'", "1 day 02:00"),
+            ],
+            SqlEngine::Mysql => vec![("TIME(6)", "'13:14:15.5'", "13:14:15.5")],
+            SqlEngine::Mssql => vec![
+                ("TIME(6)", "'13:14:15.5'", "13:14:15.5"),
+                ("UNIQUEIDENTIFIER", ID.0, ID.1),
+            ],
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => vec![(
+                "INTERVAL DAY TO SECOND",
+                "INTERVAL '1 02:00:00' DAY TO SECOND",
+                "1 day 02:00",
+            )],
+        };
+        [vec![(bytes, ab, "AB")], more].concat()
+    }
+
     /// The 64-bit integer column type.
     pub fn int64(self) -> &'static str {
         match self {
