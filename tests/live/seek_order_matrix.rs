@@ -202,12 +202,9 @@ type Cell = fn(SqlEngine, &str, Mode);
 fn grade(engine: SqlEngine) {
     engine.alive();
     let mut red = Vec::new();
-    let text = key_types(engine)
-        .iter()
-        .map(|(n, t)| (*n, *t, cell as Cell));
-    let instants = instant_types(engine)
-        .iter()
-        .map(|t| (*t, *t, instant_cell as Cell));
+    let (text, instants): (Cell, Cell) = (cell, instant_cell);
+    let text = key_types(engine).iter().map(|(n, t)| (*n, *t, text));
+    let instants = instant_types(engine).iter().map(|t| (*t, *t, instants));
     for (name, column_type, body) in text.chain(instants) {
         for mode in MODES {
             let verdict = catch_unwind(AssertUnwindSafe(|| body(engine, column_type, mode)));

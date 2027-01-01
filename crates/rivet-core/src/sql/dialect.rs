@@ -415,17 +415,18 @@ fn instant_of(value: &str) -> Option<chrono::NaiveDateTime> {
     chrono::NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f").ok()
 }
 
-/// `at` in ISO `T` form, rounded to `step`, with nine fraction digits.
-fn iso_rounded(at: chrono::NaiveDateTime, step: chrono::TimeDelta) -> String {
-    use chrono::DurationRound;
-    let rounded = at.duration_round(step).unwrap_or(at);
-    rounded.format("%Y-%m-%dT%H:%M:%S%.9f").to_string()
+/// `at` in ISO `T` form, its fraction rounded to `digits` and written with that many.
+fn iso_rounded(at: chrono::NaiveDateTime, digits: u16) -> String {
+    use chrono::SubsecRound as _;
+    let rounded = at.round_subsecs(digits);
+    let mut text = rounded.format("%Y-%m-%dT%H:%M:%S%.9f").to_string();
+    text.truncate(text.len() - usize::from(9 - digits));
+    text
 }
 
 /// `at` as a `DATETIME2(7)` constant in ISO `T` form, its fraction rounded to 100 ns, so it parses the same under any `DATEFORMAT`.
 fn mssql_instant(at: chrono::NaiveDateTime) -> String {
-    let mut text = iso_rounded(at, chrono::TimeDelta::nanoseconds(100));
-    text.truncate(text.len() - 2);
+    let text = iso_rounded(at, 7);
     format!("CAST({} AS DATETIME2(7))", escape_mssql_literal(&text))
 }
 
@@ -451,8 +452,7 @@ fn mssql_cursor_literal(value: &str, base_query: &str, key_expr: &str) -> String
     }
     let millisecond = "CAST('2000-01-01T00:00:00.0010000' AS DATETIME2(7))";
     let kept = mssql_as_key(millisecond, base_query, key_expr);
-    let mut tick = iso_rounded(at, chrono::TimeDelta::milliseconds(1));
-    tick.truncate(tick.len() - 6);
+    let tick = iso_rounded(at, 3);
     let text = format!(
         "CASE WHEN TRY_CAST({kept} AS DATETIME2(7)) = {millisecond} THEN {} ELSE {} END",
         escape_mssql_literal(value),
@@ -741,6 +741,7 @@ mod tests {
             assert_eq!(floored, e == SqlEngine::Mssql, "{e:?}");
         }
         assert_eq!(SqlEngine::Mssql.seek_floor("abc"), None);
+        assert!(mssql("9999-12-31T23:59:59.996667").contains("ELSE '9999-12-31T23:59:59.997' END"));
     }
 
     #[test]
