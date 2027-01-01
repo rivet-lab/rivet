@@ -1812,7 +1812,7 @@ mod load_ledger_tests {
                 Snowflake,
                 TargetType::Snowflake(SfType::Date),
                 "TRY_CAST('6' AS DATE)",
-                "d.s.t WHERE id",
+                "d.s.\"T\" WHERE \"ID\"",
             ),
             (
                 Clickhouse,
