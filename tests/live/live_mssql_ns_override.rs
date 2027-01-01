@@ -830,6 +830,9 @@ fn a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column() {
             .downcast_ref::<arrow::array::BinaryArray>()
             .expect("bytes");
         assert_eq!(held.value(0), *bytes, "{ty}: the server's bytes");
+        assert!(said.contains("Correct the value at the source"), "{said}");
+        SqlEngine::Mssql.exec(&format!("UPDATE dbo.{table} SET v = 'x'"));
+        Rig::mssql_batch(&table).run_ok();
     }
 }
 
@@ -842,6 +845,12 @@ fn a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined(
         r.cdc_line("initial: snapshot")
     });
     let table = s.table.clone();
+    insert_captured(&mut s, 2, &["NCHAR(0xD83D) + N'x'"]);
+    s.settle();
+    let baseline = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    assert_refused(&s.rig.run(), baseline);
+    s.sql(&format!("DELETE FROM dbo.{table} WHERE id = 2"));
+    s.settle();
     s.rig.run_ok();
     insert_captured(&mut s, 2, &["NCHAR(0xD83D) + N'x'"]);
     s.sql(&format!("DELETE FROM dbo.{table} WHERE id = 2"));

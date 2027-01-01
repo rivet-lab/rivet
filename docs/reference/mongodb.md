@@ -451,6 +451,8 @@ exit 5 and names the `_id` of the document and the path of the field.
 
 - **Batch:** `RIVET_SOURCE_VALUE_UNREPRESENTABLE`. Correct the document, or export a view
   without the field: `db.createView("orders_readable", "orders", [{ $unset: "note" }])`.
+  The message offers the view only where it works: a broken `_id`, or a field name that is not
+  plain letters, digits and `_`, is corrected at the source.
 - **CDC:** `RIVET_SOURCE_CDC_CELL_UNSUPPORTED`. The oplog keeps the old document, so correct
   it, then [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.
 

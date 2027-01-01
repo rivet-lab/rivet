@@ -755,7 +755,7 @@ fn a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field() {
                 Remedy::wrong("runs again as it is", Then::Refuses(same), |_| {}),
                 Remedy::new(
                     &format!(
-                        "export a view without the field: `db.createView(\"bench_readable\", \"bench\", [{{ $unset: \"{unset}\" }}])`"
+                        "A batch export can read a view without the field instead: `db.createView(\"bench_readable\", \"bench\", [{{ $unset: \"{unset}\" }}])`"
                     ),
                     Then::DeliversTheSource,
                     |r| {
@@ -770,7 +770,10 @@ fn a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field() {
                 }),
             ],
         );
-        assert!(said.contains(&format!("document _id=7: {place}")), "{said}");
+        assert!(
+            said.contains(&format!("document _id=7 of collection `bench`: {place}")),
+            "{said}"
+        );
     }
 }
 
@@ -786,7 +789,14 @@ fn a_document_id_that_is_not_utf8_is_refused_by_name() {
         port: PORT,
         db: db.clone(),
     };
-    MongoTest::connect(PORT, &db).store_broken("bench", doc! { "_id": "ZZ" });
+    let mongo = MongoTest::connect(PORT, &db);
+    mongo.store_broken("bench", doc! { "_id": "ZZ" });
+    mongo.store_broken("parts", doc! { "_id": { "k": "ZZ", "n": 1_i64 } });
+    let out = batch(&db, "parts").run();
+    assert_refused(&out, same);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("field `_id.k` holds"), "{said}");
+    assert!(!said.contains("createView"), "{said}");
     for rig in [
         batch(&db, "bench"),
         batch(&db, "bench").mongo("page_size: 2"),
@@ -794,6 +804,9 @@ fn a_document_id_that_is_not_utf8_is_refused_by_name() {
         let out = rig.run();
         assert_refused(&out, same);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(said.contains("mongodb: field `_id` holds"), "{said}");
+        assert!(
+            said.contains("collection `bench`: field `_id` holds"),
+            "{said}"
+        );
     }
 }

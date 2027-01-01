@@ -76,7 +76,7 @@ pub(crate) fn rows_failed(what: &str, e: tiberius::error::Error) -> anyhow::Erro
 fn bytes_remedy(column: &str) -> String {
     let quoted = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, column);
     format!(
-        "Correct the value at the source, or deliver the column's bytes: \
+        "Correct the value at the source. A batch export can deliver the column's bytes instead: \
          `CAST({quoted} AS varbinary(max)) AS {quoted}` in the export's `query:` (a `text` or \
          `ntext` column cast to `varchar(max)` or `nvarchar(max)` first)."
     )

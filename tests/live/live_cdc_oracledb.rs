@@ -1340,6 +1340,7 @@ fn oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaseline
         ],
     );
     assert!(said.contains(".N holds a text with half"), "{said}");
+    run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
 }
 
 #[test]

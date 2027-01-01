@@ -1120,7 +1120,7 @@ fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined() {
-    let _mongo = needs::<MongoRs>();
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     use mongodb::bson::doc;
     let db = unique_name("cdc_badtext");
     let _guard = MongoDbGuard {
@@ -1133,6 +1133,7 @@ fn a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_
         .source_url(&MongoTest::url(mongo_rs_port(), &db))
         .cdc("initial: snapshot");
     rig.run_ok();
+    let ids = |rig: &Rig| walkdir_parquet_ids(&rig.out_dir(), "");
     mongo.store_broken("t", doc! { "_id": 7_i64, "v": "ZZ" });
     mongo.delete_one("t", 7);
     mongo.append_one("t", 7_i64, "x");
@@ -1154,7 +1155,11 @@ fn a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_
             ),
         ],
     );
-    assert!(said.contains("document _id=7: field `v` holds"), "{said}");
+    assert!(
+        said.contains("document _id=7 of collection `t`: field `v` holds"),
+        "{said}"
+    );
+    assert_eq!(ids(&rig), ["1", "7"].map(String::from).into());
     mongo.store_broken("t", doc! { "_id": "ZZ" });
     let deleted =
         doc! { "delete": "t", "deletes": [{ "q": { "_id": { "$type": "string" } }, "limit": 1 }] };
@@ -1162,5 +1167,5 @@ fn a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_
     let out = rig.run();
     assert_refused(&out, same);
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(said.contains("mongodb: field `_id` holds"), "{said}");
+    assert!(said.contains("collection `t`: field `_id` holds"), "{said}");
 }

@@ -1148,7 +1148,9 @@ fn to_change_event(
         cse.full_document.as_ref()
     };
     let doc_val = match doc_source {
-        Some(d) => RivetValue::Bytes(readable(d, Reader::Changes, text.render(d))?.into_bytes()),
+        Some(d) => RivetValue::Bytes(
+            readable(d, Reader::Changes(cse.collection()), text.render(d))?.into_bytes(),
+        ),
         None => RivetValue::Null,
     };
 

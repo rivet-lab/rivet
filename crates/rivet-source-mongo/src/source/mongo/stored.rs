@@ -34,10 +34,17 @@ pub(crate) struct StoredEvent {
 }
 
 impl StoredEvent {
+    /// The collection that changed.
+    pub(crate) fn collection(&self) -> &str {
+        let ns = self.ns.as_ref();
+        ns.and_then(|ns| ns.coll.as_deref()).unwrap_or_default()
+    }
+
     /// The key of the document that changed, refused when its text is not UTF-8.
     pub(crate) fn key(&self) -> crate::error::Result<Option<Document>> {
         let key = self.document_key.as_ref();
-        key.map(|raw| document(raw, Reader::Changes)).transpose()
+        key.map(|raw| document(raw, Reader::Changes(self.collection())))
+            .transpose()
     }
 }
 

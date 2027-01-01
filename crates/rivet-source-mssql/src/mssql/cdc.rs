@@ -374,10 +374,9 @@ fn types_in(sets: &[Vec<Row>]) -> Types {
 }
 
 /// How a stream leaves a captured text behind: the change table keeps the old value, so correcting the row is not enough.
-fn captured_text_remedy(column: &str) -> String {
+fn captured_text_remedy() -> String {
     format!(
-        "Correct the value at the source, or leave `{column}` out of the capture \
-         (@captured_column_list). The change table still holds the old value: {}",
+        "Correct the value at the source. The change table still holds the old one: {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -387,7 +386,12 @@ fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
     if is_retention_gap(e.code()) {
         return crate::error::CodedError::new(codes::SOURCE_CDC_LOG_GAP, e.to_string()).into();
     }
-    text_refused(codes::SOURCE_CDC_CELL_UNSUPPORTED, captured_text_remedy, e).unwrap_or_else(|e| {
+    text_refused(
+        codes::SOURCE_CDC_CELL_UNSUPPORTED,
+        |_| captured_text_remedy(),
+        e,
+    )
+    .unwrap_or_else(|e| {
         with_setup_hint(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e),
             MSSQL_CDC_HINT,
@@ -2346,7 +2350,6 @@ mod tests {
         let said = format!("{refused:#}");
         for part in [
             "column `note` holds a text",
-            "leave `note` out of the capture",
             crate::source::cdc::checkpoint_identity::RECOVER,
         ] {
             assert!(said.contains(part), "{said}");
