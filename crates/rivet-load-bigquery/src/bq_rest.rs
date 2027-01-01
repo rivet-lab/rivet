@@ -1258,6 +1258,11 @@ fn location_query(location: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+/// Whether BigQuery removes old partitions of the table `meta` describes by itself.
+pub(crate) fn expires(meta: &Value) -> bool {
+    meta.pointer("/timePartitioning/expirationMs").is_some()
+}
+
 /// When the table `meta` describes was last changed, in milliseconds since 1970.
 pub(crate) fn modified_at(meta: &Value) -> Option<i64> {
     let at = meta.get("lastModifiedTime").and_then(Value::as_str)?;

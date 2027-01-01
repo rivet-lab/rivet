@@ -5,5 +5,5 @@
   until the next load that writes rows. Asked are `incremental`, `keyset_incremental`, MongoDB `resume` and CDC exports
   with a change log, on ClickHouse, BigQuery and Snowflake; BigQuery is asked only when the table changed after the last
   load, because the question reads one column. **Not noticed:** a CDC table under `layout: base_buffer`, an Iceberg
-  table, a cursor of type uuid, float or binary, rows missing from the middle of a table, and a table last loaded by an
+  table, a table whose rows expire (`TTL`, partition expiration), a cursor of type uuid, float or binary, rows missing from the middle of a table, and a table last loaded by an
   earlier release. The state database moves to v45.

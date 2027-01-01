@@ -347,7 +347,9 @@ impl TargetLoader for BigQueryLoader {
         let api = self.api()?;
         let meta = api.table_metadata(&self.dataset, table)?;
         let modified = meta.as_ref().and_then(crate::bq_rest::modified_at);
-        if modified.is_some_and(|at| !is_later(at, loaded_at)) {
+        if modified.is_some_and(|at| !is_later(at, loaded_at))
+            || meta.as_ref().is_some_and(crate::bq_rest::expires)
+        {
             return Ok(None);
         }
         let text = ddl::sql_string(&row.value);

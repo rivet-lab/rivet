@@ -166,7 +166,7 @@ impl ColumnCells<'_> {
         let idx = self.idx;
         Ok(match kind {
             OraKind::Number => self.number(r)?,
-            OraKind::IntervalDs | OraKind::IntervalYm => interval_iso(r, idx, kind, self.name)?,
+            OraKind::IntervalDs | OraKind::IntervalYm => interval_iso(r, idx, kind)?,
             OraKind::Date | OraKind::Timestamp => {
                 timestamp_cell(r, idx, self.name, self.ltz)?.map(|t| timestamp_text(&t))
             }

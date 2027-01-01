@@ -577,6 +577,13 @@ impl TargetLoader for ClickhouseLoader {
         ty: &TargetType,
         _loaded_at: &str,
     ) -> Result<Option<u64>> {
+        let expires = self.server.number(&format!(
+            "SELECT count() FROM system.tables WHERE {} AND position(create_table_query, ' TTL ') > 0",
+            self.system_filter(table, "name")
+        ))?;
+        if expires > 0 {
+            return Ok(None);
+        }
         let (fqtn, text) = (TargetLoader::fqtn(self, table), literal(&row.value));
         rows_at_sql(self.warehouse(), &fqtn, &row.column, (&text, ty))
             .map(|sql| self.server.number(&sql))

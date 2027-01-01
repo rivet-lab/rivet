@@ -133,20 +133,27 @@ pub fn rows_at_sql(
     ))
 }
 
+/// How much of a long value the warning shows.
+const TOLD_CHARS: usize = 100;
+
 /// The warning's text: the finding, what is missing, and both ways on.
 fn older_copy_note(finding: Finding, fqtn: &str, row: &LastRow, plan: &LoadPlan) -> String {
-    let emptied = match plan.mode {
-        LoadMode::Full | LoadMode::Incremental => String::new(),
-        LoadMode::Cdc => format!(". Empty `{fqtn}` (TRUNCATE TABLE) right before that load"),
+    let again = remedy(plan.mode, &plan.export_name);
+    let again = match plan.mode {
+        LoadMode::Full | LoadMode::Incremental => again,
+        LoadMode::Cdc => format!(
+            "give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, \
+             then {again}. With that baseline exported, empty `{fqtn}` (TRUNCATE TABLE) right \
+             before that load"
+        ),
     };
+    let told: String = row.value.chars().take(TOLD_CHARS).collect();
+    let cut = if told == row.value { "" } else { "…" };
     format!(
-        "[{}] `{fqtn}` does not hold the newest row the last load wrote (`{}` = {}): it was put \
+        "[{}] `{fqtn}` does not hold the newest row the last load wrote (`{}` = {told}{cut}): it was put \
          back from an older copy, or its newest rows were deleted. The rows loaded since that copy \
-         are missing, and no load brings them again by itself. If that was not on purpose, {}{emptied}",
-        finding.id,
-        row.column,
-        row.value,
-        remedy(plan.mode, &plan.export_name)
+         are missing, and no load brings them again by itself. If that was not on purpose, {again}",
+        finding.id, row.column,
     )
 }
 

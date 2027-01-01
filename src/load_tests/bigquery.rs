@@ -72,11 +72,15 @@ fn a_rebaseline_buffers_a_tombstone_for_each_base_row_the_buffer_does_not_hold()
     assert!(inserted.load(std::sync::atomic::Ordering::SeqCst));
 }
 
-/// Only a table changed after the last load is searched, so a healthy load is billed nothing for the question.
+/// Only a table changed after the last load, and not one whose partitions expire, is searched, so a healthy load is billed nothing for the question.
 #[test]
 fn only_a_table_changed_since_the_last_load_is_searched() {
     use crate::types::target::{BqType, TargetType};
     let stand = Stand::start(|seen, _| match seen.path.contains("/datasets/d/tables/") {
+        true if seen.path.ends_with("/expiring") => json(
+            200,
+            r#"{"type":"TABLE","lastModifiedTime":"1704067200000","timePartitioning":{"type":"DAY","expirationMs":"86400000"}}"#,
+        ),
         true => json(
             200,
             r#"{"type":"TABLE","lastModifiedTime":"1704067200000"}"#,
@@ -101,7 +105,9 @@ fn only_a_table_changed_since_the_last_load_is_searched() {
         value: "a\"b".into(),
     };
     let ty = TargetType::BigQuery(BqType::String);
-    let rows = |at: &str| on(&stand).rows_at("t", &row, &ty, at).unwrap();
+    let rows_of = |table: &str, at: &str| on(&stand).rows_at(table, &row, &ty, at).unwrap();
+    let rows = |at: &str| rows_of("t", at);
+    assert_eq!(rows_of("expiring", "2023-12-31T23:59:59+00:00"), None);
     assert_eq!(rows("2024-01-01T00:00:00+00:00"), None, "loaded last");
     assert_eq!(rows("2024-01-01T05:00:01+05:00"), None, "loaded last");
     assert_eq!(statements(&stand), Vec::<String>::new(), "no query job");
