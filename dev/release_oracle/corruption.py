@@ -36,7 +36,9 @@ from pathlib import Path
 try:
     from .core import Ledger, SkipCause, have, rivet, run
     from .duck import Oracle
+    from .engines import SQL_SOURCES
     from .scenarios import NO_TIMEOUT, _declared_read, _failed, _passed, _skipped, Scope, cell_export, work_dir
+    from ..pytools import registry
     from ..pytools.duckcli import ARGV as DUCKDB
 except ImportError:  # pragma: no cover - depends on how the driver is invoked
     from core import Ledger, SkipCause, have, rivet, run  # type: ignore
@@ -48,12 +50,7 @@ __all__ = ["verify_corruption_is_detected"]
 
 #: Same seeded probe the row-hash cell uses — it carries duplicated values
 #: (`x` twice), which is exactly the shape the old XOR fold cancelled to zero.
-PROBE = {
-    "postgres": "public.row_hash_probe",
-    "mysql": "row_hash_probe",
-    "mssql": "dbo.row_hash_probe",
-    "oracle": "row_hash_probe",
-}
+PROBE = {e: registry.qualified(e, "row_hash_probe") for e in SQL_SOURCES}
 
 #: rivet's data-integrity exit code. A corrupted part must be classified as
 #: verified-WRONG, not as could-not-verify (exit 1) — an operator triaging exit 1

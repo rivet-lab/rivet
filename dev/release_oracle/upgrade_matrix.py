@@ -21,13 +21,14 @@ from pathlib import Path
 from typing import Callable
 
 from .core import ROOT, Ledger, Proc, SkipCause, rivet_bin, run, run_lanes, server_of
+from .engines import SOURCES
 from .engines import sql as _sql
 
 SCEN = "upgrade_continuity"
 TARGETS = ("clickhouse", "bigquery")
-ENGINES = ("postgres", "mysql", "mssql", "oracle", "mongo")
+ENGINES = SOURCES
 #: The primary key every seeded table declares, as the engine's catalog spells it.
-KEY = {"postgres": "id", "mysql": "id", "mssql": "id", "oracle": "ID", "mongo": "_id"}
+KEY = {**dict.fromkeys(ENGINES, "id"), "oracle": "ID", "mongo": "_id"}
 CH_URL, CH_USER, CH_PASSWORD = "http://127.0.0.1:8123", "rivet", "rivet"
 #: An arm's guard, by the identifier it calls, as the commented line `init` scaffolds for the
 #: operator to switch it on (`None`: init emits no such line, so the row is a named SKIP).

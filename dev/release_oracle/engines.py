@@ -86,6 +86,9 @@ class TextReads:
 
 TEXT_READS: dict[SourceEngine, TextRead | None] = {e: getattr(TextReads, e.value) for e in SourceEngine}
 
+SOURCES = tuple(e.value for e in SourceEngine)
+SQL_SOURCES = tuple(e.value for e, form in TEXT_READS.items() if form)
+
 
 def stored_text_read(engine: str, cells: list) -> str | None:
     """For each seeded text cell, a SELECT of the hex of the bytes the server holds in it and one of the hex of the seed text cast to the cell's declared type, both rendered by the server and tagged `TEXT_MARK:i:held|seed:`; None on an engine with no SQL text read."""

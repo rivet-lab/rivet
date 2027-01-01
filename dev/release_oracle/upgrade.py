@@ -78,6 +78,8 @@ from pathlib import Path
 
 from .core import (ROOT, Ledger, SkipCause, Proc, container_for_port, docker_exec, first_error, isolate_state_db, rivet_bin, run,
                    run_lanes, server_of, strategy_lines)
+from ..pytools import registry
+from .engines import SOURCES, SQL_SOURCES
 from .engines import sql as _sql
 from .fix_cells import prev_tag
 from .perf_matrix import CDC_URL_VARS
@@ -90,16 +92,16 @@ __all__ = ["verify_upgrade_continuity", "verify_upgrade_continuity_cloud"]
 SCEN = "upgrade_continuity"
 ROWS = 5000
 CRASH_ROWS = 250_000
-ENGINES = ("postgres", "mysql", "mssql", "oracle")
+ENGINES = SQL_SOURCES
 
 
 #: The `decimal` column of `_seed`, per engine: an exact numeric that rivet reads as Arrow Decimal128(18, 4).
-DECIMAL_TYPE = {"postgres": "NUMERIC(18,4)", "mysql": "DECIMAL(18,4)", "mssql": "DECIMAL(18,4)", "oracle": "NUMBER(18,4)"}
+DECIMAL_TYPE = registry.spelled("decimal18_4")
 
 
 def _seed(engine: str, url: str, table: str, rows: int, with_cursor: bool, int_key: bool = False, decimal: bool = False) -> bool:
     """(Re)create `table` holding ids 1..rows (a cursor column and a Decimal128 column `d` when asked); `int_key` keeps Oracle's id in the NUMBER(18) range chunking accepts."""
-    ts = {"postgres": "TIMESTAMPTZ", "mysql": "DATETIME(6)", "mssql": "DATETIME2", "oracle": "TIMESTAMP"}[engine]
+    ts = registry.dialect(engine)["stamp"]
     cols = f"id BIGINT PRIMARY KEY, v BIGINT NOT NULL{f', updated_at {ts} NOT NULL' if with_cursor else ''}{f', d {DECIMAL_TYPE[engine]} NOT NULL' if decimal else ''}"
     if engine == "oracle":
         cols = cols.replace("id BIGINT", "id NUMBER(18)" if int_key else "id BIGINT").replace("BIGINT", "NUMBER(19)")
@@ -563,7 +565,7 @@ def _crash_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, state
         _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
 
 
-CDC_ENGINES = ("postgres", "mysql", "mssql", "mongo", "oracle")
+CDC_ENGINES = SOURCES
 ORACLE_PROBE = "ORC_UPG_PROBE"
 
 
