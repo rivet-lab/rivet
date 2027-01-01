@@ -781,7 +781,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
                 f"SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE LOWER(SCHEMA_NAME) = {_lit((schema or db).lower())}"
             ) + ")"
         )
-        by_scanner = len(twins) == 1
+        by_scanner = len(twins) < 2
         if by_scanner and not text_decimal and not invisible and not partial and not zero and not only and not served:
             return f"my.{schema or db}.{leaf}", key, native
         cols = ", ".join(
