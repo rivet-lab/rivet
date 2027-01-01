@@ -563,6 +563,14 @@ pub fn clear_cdc_snapshot(cfg: &std::path::Path, export: &str, dest: &str) -> u6
     )
 }
 
+/// The recorded runs of `giant` took ten times the longest of `next`, so what a schedule predicts does not hang on the machine's speed.
+pub fn record_as_dominating(cfg: &std::path::Path, giant: &str, next: &str) {
+    const SQL: &str = "UPDATE export_metrics SET duration_ms = 10 * (SELECT MAX(duration_ms) + 1 \
+                       FROM export_metrics WHERE export_name = $2) WHERE export_name = $1";
+    let stamped = StateDb::next_to_config(cfg).execute(SQL, &[giant, next]);
+    assert!(stamped > 0, "the priming run recorded no row of '{giant}'");
+}
+
 /// Record every run of `export` as still `running`, in the backend the run used; returns how many rows changed.
 pub fn stamp_runs_running(cfg: &std::path::Path, export: &str) -> u64 {
     StateDb::next_to_config(cfg).execute(

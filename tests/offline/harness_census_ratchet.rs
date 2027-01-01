@@ -114,8 +114,9 @@ const HAND_CELL_CEILING: u64 = 0; // ratchet-pin: harness-hand-cells (review 202
 // 1269 -> 1268 (2026-12-27): the MySQL cell tests moved into the MySQL crate.
 // 1268 -> 1192 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
 // 1192 -> 1184 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
-// 1184 -> 1183 (2027-01-01): the cells of an undeclared fine timestamp carry no engine in their names.
-const ENGINE_NAMED_FN_CEILING: u64 = 1183; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1184 -> 1183 (2027-01-01): dev/cdc-oracle asks a class per engine.
+// 1183 -> 1182 (2027-01-01): the cells of an undeclared fine timestamp carry no engine in their names.
+const ENGINE_NAMED_FN_CEILING: u64 = 1182; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

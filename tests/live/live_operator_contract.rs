@@ -2881,7 +2881,7 @@ fn slot_of(rig: &Rig) -> String {
 /// Move the slot named in the rig's config to the server's current WAL position.
 fn advance_the_slot(rig: &mut Rig) {
     let slot = slot_of(rig);
-    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+    postgres::Client::connect(rig.cdc_source_url(), postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
             "SELECT pg_replication_slot_advance($1, pg_current_wal_lsn())",
@@ -5044,7 +5044,7 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             let said = truncate_is_refused_by_code(
-                CdcScenario::pg("oc_trunc", "id BIGINT PRIMARY KEY, v BIGINT"),
+                CdcScenario::pg_in_its_own_database("oc_trunc", "id BIGINT PRIMARY KEY, v BIGINT"),
                 advance_the_slot,
             );
             assert!(
