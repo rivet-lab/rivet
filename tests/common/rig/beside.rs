@@ -36,9 +36,8 @@ fn no_open_transaction(url: &str) -> bool {
         .is_ok_and(|row| row.get::<_, i64>(0) == 0)
 }
 
-/// Hold the run `pid` at a moment it is inside no write to its state: the SQLite file `db`, or the Postgres backend under test.
-fn held_between_state_writes(pid: u32, db: &Path) -> Held {
-    let url = crate::common::state::state_url_under_test();
+/// Hold the run `pid` at a moment it is inside no write to its state: the Postgres state `url`, or the SQLite file `db`.
+fn held_between_writes(pid: u32, db: &Path, url: Option<String>) -> Held {
     let t0 = std::time::Instant::now();
     loop {
         let held = Held::stop(pid);
@@ -57,6 +56,11 @@ fn held_between_state_writes(pid: u32, db: &Path) -> Held {
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// [`held_between_writes`] to the state backend under test.
+fn held_between_state_writes(pid: u32, db: &Path) -> Held {
+    held_between_writes(pid, db, crate::common::state::state_url_under_test())
 }
 
 /// How many parquet parts the directory `out` holds.
@@ -372,6 +376,34 @@ impl Rig {
     /// Whether this rig's local destination holds a parquet part yet.
     pub fn has_a_part(&self) -> bool {
         parts_under(&self.out_dir()) > 0
+    }
+
+    /// The run `pid` of this rig held still, inside no write to the Postgres state `state_url` (empty: the SQLite state beside the config), until the guard goes.
+    pub fn held_still(&self, pid: u32, state_url: &str) -> Held {
+        let db = self.config_path().with_file_name(".rivet_state.db");
+        let url = (!state_url.is_empty()).then(|| state_url.to_string());
+        held_between_writes(pid, &db, url)
+    }
+
+    /// Counts the parquet parts at this rig's fake-gcs destination that `before` does not name, for [`crate::common::forward::TcpForward::hold_reads_once`].
+    pub fn new_gcs_parts_counter(
+        &self,
+        before: &[String],
+    ) -> impl Fn() -> usize + Send + Sync + 'static {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        let (bucket, before) = (bucket.to_string(), before.to_vec());
+        move || {
+            let names = crate::common::fake_gcs_names(&bucket, &prefix).into_iter();
+            names
+                .filter(|n| n.ends_with(".parquet") && !before.contains(n))
+                .count()
+        }
+    }
+
+    /// Counts the parquet parts at this rig's local destination, for [`crate::common::forward::TcpForward::hold_reads_once`].
+    pub fn parts_counter(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let out = self.out_dir();
+        move || parts_under(&out)
     }
 
     /// Start `rivet run` and hand it back alive once `ready`; panics when it exits first.

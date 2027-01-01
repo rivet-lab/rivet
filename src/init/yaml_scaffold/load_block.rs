@@ -1,12 +1,13 @@
 //! The `load:` block of each warehouse.
 
 use crate::config::capability::EngineCapabilities;
-use crate::config::load::LoadTargetKind;
+use crate::config::load::{BaseSupport, LoadTargetKind};
 use crate::init::InitYamlDestination;
 use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
 use crate::init::yaml_scaffold::yaml_text::yaml_quote_if_needed;
+use crate::load::target::{DraftLine, LoadDraft};
 
-/// The `layout:` lines of a warehouse that compacts.
+/// The `layout:` lines of a warehouse that compacts when the config says so.
 fn base_buffer_lines(compactable: bool, d: &mut ScaffoldDecisions) -> Vec<String> {
     if compactable {
         d.compacts = true;
@@ -29,8 +30,8 @@ fn base_buffer_lines(compactable: bool, d: &mut ScaffoldDecisions) -> Vec<String
     }
 }
 
-/// The `layout:` lines on Snowflake, where `base_buffer` is the default and is not written.
-fn snowflake_layout_lines(compactable: bool, d: &mut ScaffoldDecisions) -> Vec<String> {
+/// The `layout:` lines of a warehouse where `base_buffer` is the default and is not written.
+fn default_base_lines(compactable: bool, d: &mut ScaffoldDecisions) -> Vec<String> {
     if compactable && d.cdc_without_baseline {
         return vec![
             "  # A CDC stream here names no baseline, so a base would start empty:".to_string(),
@@ -54,63 +55,20 @@ fn snowflake_layout_lines(compactable: bool, d: &mut ScaffoldDecisions) -> Vec<S
 /// The comment that stands in for a `load:` block the config loader would refuse.
 pub(super) const NO_LOAD_BLOCK: &str = "# No `load:` block: ";
 
-/// The `load:` block of a ClickHouse target.
-fn clickhouse_load_lines(url: &str, database: &str, user: Option<&str>) -> Vec<String> {
-    vec![
-        String::new(),
-        "# The warehouse half of the cycle: `rivet load` fills ClickHouse. A CDC table is".into(),
-        "# a change log the engine collapses by key, read through the `<table>` view.".into(),
-        "# Review every value below — they are guesses, not decisions.".into(),
-        "load:".into(),
-        "  target: clickhouse".into(),
-        format!("  url: {}", yaml_quote_if_needed(url)),
-        format!("  database: {}", yaml_quote_if_needed(database)),
-        format!(
-            "  user: {}",
-            yaml_quote_if_needed(user.unwrap_or("default"))
-        ),
-        "  password_env: CLICKHOUSE_PASSWORD".into(),
-        "  pk: auto  # the source primary key `rivet run` recorded".into(),
-        "  cluster_by: auto".into(),
-        "  cleanup_source: true".into(),
-    ]
-}
-
-/// The `load:` block of a Snowflake target.
-fn snowflake_load_lines(
-    sf: &crate::init::InitSnowflakeTarget,
-    compactable: bool,
-    d: &mut ScaffoldDecisions,
-) -> Vec<String> {
-    let mut lines = vec![
-        String::new(),
-        "# The warehouse half of the cycle: `rivet load` COPYs into Snowflake from a GCS".into(),
-        "# external stage, `rivet compact` merges.".into(),
-        "# Review every value below — they are guesses, not decisions.".into(),
-        "load:".into(),
-        "  target: snowflake".into(),
-        format!("  account: {}", yaml_quote_if_needed(&sf.account)),
-        format!("  user: {}", yaml_quote_if_needed(&sf.user)),
-        format!(
-            "  private_key_path: {}  # unencrypted PKCS#8; its public key is registered on the user",
-            yaml_quote_if_needed(&sf.private_key_path)
-        ),
-        match &sf.role {
-            Some(role) => format!("  role: {}", yaml_quote_if_needed(role)),
-            None => "  # role: MY_ROLE  # omitted: the user's default role".into(),
-        },
-        format!("  warehouse: {}", yaml_quote_if_needed(&sf.warehouse)),
-        format!("  database: {}", yaml_quote_if_needed(&sf.database)),
-        format!("  schema: {}", yaml_quote_if_needed(&sf.schema)),
-        format!(
-            "  storage_integration: {}  # pre-created; must grant Snowflake read on the bucket",
-            yaml_quote_if_needed(&sf.storage_integration)
-        ),
-        "  pk: auto  # the source primary key `rivet run` recorded".into(),
-        "  cluster_by: auto".into(),
-    ];
-    lines.extend(snowflake_layout_lines(compactable, d));
-    lines.push("  cleanup_source: true".into());
+/// The `load:` block of the warehouse that gave `draft`.
+fn drafted_lines(target: LoadTargetKind, draft: &LoadDraft) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    lines.extend(draft.intro.iter().map(|l| (*l).to_string()));
+    lines.push("load:".into());
+    lines.push(format!("  target: {}", target.label()));
+    lines.extend(draft.own.iter().map(|line| match line {
+        DraftLine::Value(key, value, note) => {
+            format!("  {key}: {}{note}", yaml_quote_if_needed(value.expose()))
+        }
+        DraftLine::Fixed(line) => (*line).to_string(),
+    }));
+    lines.push("  pk: auto  # the source primary key `rivet run` recorded".into());
+    lines.push("  cluster_by: auto".into());
     lines
 }
 
@@ -121,62 +79,26 @@ pub(super) fn load_block_lines(
     cdc_source: Option<crate::config::SourceType>,
     d: &mut ScaffoldDecisions,
 ) -> Vec<String> {
-    let refused = |target| {
-        cdc_source
-            .and_then(|s| s.refusal(crate::config::capability::Capability::CdcLoad(target)))
-            .map(|r| {
-                vec![
-                    String::new(),
-                    format!("{NO_LOAD_BLOCK}{}.", r.why),
-                    "# `rivet run` still captures every table to Parquet under its `destination:`."
-                        .to_string(),
-                ]
-            })
-    };
-    if let (Some(url), Some(database)) = (
-        dest.clickhouse_url
-            .as_ref()
-            .map(crate::secret::Secret::expose),
-        dest.clickhouse_database.as_deref(),
-    ) {
-        if let Some(lines) = refused(LoadTargetKind::Clickhouse) {
-            d.load_refused = true;
-            return lines;
-        }
-        d.has_load = true;
-        return clickhouse_load_lines(url, database, dest.clickhouse_user.as_deref());
-    }
-    if let Some(sf) = &dest.snowflake {
-        if let Some(lines) = refused(LoadTargetKind::Snowflake) {
-            d.load_refused = true;
-            return lines;
-        }
-        d.has_load = true;
-        return snowflake_load_lines(sf, compactable, d);
-    }
-    let (Some(project), Some(dataset)) = (
-        dest.bigquery_project.as_deref(),
-        dest.bigquery_dataset.as_deref(),
-    ) else {
+    let Some((target, draft)) = &dest.load else {
         return Vec::new();
     };
-    if let Some(lines) = refused(LoadTargetKind::Bigquery) {
+    let cdc_load = crate::config::capability::Capability::CdcLoad(*target);
+    if let Some(r) = cdc_source.and_then(|s| s.refusal(cdc_load)) {
         d.load_refused = true;
-        return lines;
+        return vec![
+            String::new(),
+            format!("{NO_LOAD_BLOCK}{}.", r.why),
+            "# `rivet run` still captures every table to Parquet under its `destination:`."
+                .to_string(),
+        ];
     }
     d.has_load = true;
-    let mut lines: Vec<String> = vec![
-        String::new(),
-        "# The warehouse half of the cycle: `rivet load` fills it, `rivet compact` merges.".into(),
-        "# Review every value below — they are guesses from the catalog, not decisions.".into(),
-        "load:".into(),
-        "  target: bigquery".into(),
-        format!("  project: {project}"),
-        format!("  dataset: {dataset}"),
-        "  pk: auto  # the source primary key `rivet run` recorded".into(),
-        "  cluster_by: auto".into(),
-    ];
-    lines.extend(base_buffer_lines(compactable, d));
+    let mut lines = drafted_lines(*target, draft);
+    lines.extend(match target.base_support() {
+        BaseSupport::Derived => base_buffer_lines(compactable, d),
+        BaseSupport::Default => default_base_lines(compactable, d),
+        BaseSupport::Never | BaseSupport::TheFiles => Vec::new(),
+    });
     lines.push("  cleanup_source: true".to_string());
     lines
 }
@@ -194,8 +116,10 @@ mod tests {
     #[test]
     fn only_a_delta_mode_scaffolds_the_base_and_buffer_load_layout() {
         let dest = InitYamlDestination {
-            bigquery_project: Some("proj".into()),
-            bigquery_dataset: Some("ds".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "proj"),
+                ("--bigquery-dataset", "ds"),
+            ]),
             ..Default::default()
         };
         let cols = || vec![pk("id", "bigint"), col("updated_at", "timestamp")];
@@ -229,12 +153,7 @@ mod tests {
             gcs_credentials_file: None,
             s3_bucket: None,
             s3_region: None,
-            bigquery_project: None,
-            bigquery_dataset: None,
-            clickhouse_url: None,
-            clickhouse_database: None,
-            clickhouse_user: None,
-            snowflake: None,
+            load: None,
             cdc_name_stem: None,
             azure: None,
         };
@@ -244,8 +163,10 @@ mod tests {
         );
 
         let named = InitYamlDestination {
-            bigquery_project: Some("p".into()),
-            bigquery_dataset: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "p"),
+                ("--bigquery-dataset", "d"),
+            ]),
             ..bare
         };
         let block =
@@ -282,9 +203,11 @@ mod tests {
     fn a_clickhouse_load_block_carries_its_connection_and_no_layout() {
         let dest = InitYamlDestination {
             gcs_bucket: Some("b".into()),
-            clickhouse_url: Some("https://ch:8443".into()),
-            clickhouse_database: Some("raw".into()),
-            clickhouse_user: Some("loader".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--clickhouse-url", "https://ch:8443"),
+                ("--clickhouse-database", "raw"),
+                ("--clickhouse-user", "loader"),
+            ]),
             ..Default::default()
         };
         let block =
@@ -310,16 +233,16 @@ mod tests {
     fn a_snowflake_load_block_carries_its_key_pair_login_and_parses_into_the_target() {
         let dest = InitYamlDestination {
             gcs_bucket: Some("my-bucket".into()),
-            snowflake: Some(crate::init::InitSnowflakeTarget {
-                account: "myorg-acct".into(),
-                user: "RIVET".into(),
-                private_key_path: "/keys/rivet.p8".into(),
-                role: Some("LOADER".into()),
-                warehouse: "COMPUTE_WH".into(),
-                database: "ANALYTICS".into(),
-                schema: "PUBLIC".into(),
-                storage_integration: "MY_GCS_INT".into(),
-            }),
+            load: crate::targets::tests::drafted(&[
+                ("--snowflake-account", "myorg-acct"),
+                ("--snowflake-user", "RIVET"),
+                ("--snowflake-private-key-path", "/keys/rivet.p8"),
+                ("--snowflake-role", "LOADER"),
+                ("--snowflake-warehouse", "COMPUTE_WH"),
+                ("--snowflake-database", "ANALYTICS"),
+                ("--snowflake-schema", "PUBLIC"),
+                ("--snowflake-storage-integration", "MY_GCS_INT"),
+            ]),
             ..Default::default()
         };
         let info = TableInfo {
@@ -377,7 +300,7 @@ mod tests {
                 "{mode}:\n{yaml}"
             );
             assert!(load.cleanup_source, "{mode}");
-            assert!(load.target.compacts(), "{mode}");
+            assert!(load.target.base_support().compacts(), "{mode}");
             let export = cfg
                 .exports
                 .iter()
@@ -394,7 +317,8 @@ mod tests {
                 crate::config::DestinationType::Gcs,
                 "{mode}"
             );
-            assert!(load.target.reads_from(export.destination.destination_type));
+            let snowflake = (crate::targets::WAREHOUSES.of)(load.target.kind());
+            assert!(snowflake.reads_from(export.destination.destination_type));
             if mode == "cdc" {
                 continue;
             }
@@ -417,16 +341,15 @@ mod tests {
     fn a_snowflake_cdc_scaffold_without_a_baseline_writes_log_view_and_loads() {
         let dest = InitYamlDestination {
             gcs_bucket: Some("my-bucket".into()),
-            snowflake: Some(crate::init::InitSnowflakeTarget {
-                account: "myorg-acct".into(),
-                user: "RIVET".into(),
-                private_key_path: "/keys/rivet.p8".into(),
-                role: None,
-                warehouse: "WH".into(),
-                database: "DB".into(),
-                schema: "PUBLIC".into(),
-                storage_integration: "INT".into(),
-            }),
+            load: crate::targets::tests::drafted(&[
+                ("--snowflake-account", "myorg-acct"),
+                ("--snowflake-user", "RIVET"),
+                ("--snowflake-private-key-path", "/keys/rivet.p8"),
+                ("--snowflake-warehouse", "WH"),
+                ("--snowflake-database", "DB"),
+                ("--snowflake-schema", "PUBLIC"),
+                ("--snowflake-storage-integration", "INT"),
+            ]),
             ..Default::default()
         };
         let info = TableInfo {
@@ -462,7 +385,7 @@ mod tests {
     fn a_snowflake_scaffold_of_an_oracle_cdc_stream_has_no_load_block() {
         let dest = InitYamlDestination {
             gcs_bucket: Some("b".into()),
-            snowflake: Some(crate::init::InitSnowflakeTarget::default()),
+            load: crate::targets::tests::drafted(&crate::targets::tests::SNOWFLAKE_FLAGS),
             ..Default::default()
         };
         let mut d = ScaffoldDecisions::default();

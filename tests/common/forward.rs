@@ -68,7 +68,12 @@ struct Answers {
     budget: AtomicUsize,
     /// The bytes still let through over all connections.
     left: AtomicUsize,
+    /// Every answer is kept back while this holds.
+    hold: Mutex<Option<Hold>>,
 }
+
+/// Whether the answers are kept back now.
+type Hold = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// What a relay of requests records of them, how many bytes it carries in all, and the statements it changes.
 #[derive(Clone)]
@@ -117,10 +122,74 @@ impl Answers {
             self.held.store(true, SeqCst);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        while self.keeps_back() {
+            self.held.store(true, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
+    /// Whether the condition of [`TcpForward::hold_reads_once`] holds now.
+    fn keeps_back(&self) -> bool {
+        let hold = self.hold.lock().expect("the hold").clone();
+        hold.is_some_and(|holds| holds())
+    }
+}
+
+/// The source reads of a run, kept back from the moment it has delivered a part: the run cannot read on until the cell lets it.
+pub struct HeldReads<'a> {
+    front: &'a TcpForward,
+    allowed: Arc<AtomicUsize>,
+}
+
+impl HeldReads<'_> {
+    /// Whether the run waits for a read that is kept back.
+    pub fn reached(&self) -> bool {
+        self.front.holds_an_answer()
+    }
+
+    /// Do `act` while the reads are kept back, then let them through. An `act` that waits for a lock of the held read itself gets one more part of the run every three seconds.
+    pub fn during<T>(&self, act: impl FnOnce() -> T) -> T {
+        let (acting, answered) = std::sync::mpsc::channel::<()>();
+        let step = std::time::Duration::from_secs(3);
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                while answered.recv_timeout(step) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    self.allowed.fetch_add(1, SeqCst);
+                }
+            });
+            let acted = act();
+            drop(acting);
+            self.front.let_answers_through();
+            acted
+        })
     }
 }
 
 impl TcpForward {
+    /// Keep back every answer once `parts` has counted a part (it is not asked again before one more is allowed), so a run behind this forwarder stands still at its next read.
+    pub fn hold_reads_once(
+        &self,
+        parts: impl Fn() -> usize + Send + Sync + 'static,
+    ) -> HeldReads<'_> {
+        let allowed = Arc::new(AtomicUsize::new(1));
+        let most = allowed.clone();
+        self.answers.held.store(false, SeqCst);
+        let (one_at_a_time, seen) = (Mutex::new(()), AtomicUsize::new(0));
+        *self.answers.hold.lock().expect("the hold") = Some(Arc::new(move || {
+            let _counts = one_at_a_time.lock().expect("the count of parts");
+            let wanted = most.load(SeqCst);
+            if seen.load(SeqCst) < wanted {
+                seen.fetch_max(parts(), SeqCst);
+            }
+            seen.load(SeqCst) >= wanted
+        }));
+        HeldReads {
+            front: self,
+            allowed,
+        }
+    }
+
     /// Close each connection once the server has sent `bytes` on it.
     pub fn cut_after(&self, bytes: u64) {
         self.answers
@@ -176,6 +245,7 @@ impl TcpForward {
             held: AtomicBool::new(false),
             budget: AtomicUsize::new(usize::MAX),
             left: AtomicUsize::new(usize::MAX),
+            hold: Mutex::new(None),
         });
         let gate = answers.clone();
         std::thread::spawn(move || {
@@ -270,6 +340,7 @@ impl TcpForward {
     /// Pass on what was kept back and every later answer.
     pub fn let_answers_through(&self) {
         self.answers.pass.store(usize::MAX, SeqCst);
+        *self.answers.hold.lock().expect("the hold") = None;
     }
 
     /// Refuse every later connection; those taken so far stay as they are.

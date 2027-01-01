@@ -529,9 +529,9 @@ scenarios:
     mongo: { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_mongo }
 
   - id: cdc_value_under_a_type_no_catalog_bears
-    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type"
+    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column has since moved to a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type"
     varies: none
-    cell: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
+    cell: { test: a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres }
 
   - id: cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop
     what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says"
@@ -878,6 +878,14 @@ scenarios:
     mssql: { test: a_split_export_of_an_unchanged_table_reads_no_drift_mssql }
     oracle: { test: a_split_export_of_an_unchanged_table_reads_no_drift_oracle }
 
+  - id: split_export_loads_the_columns_it_delivered
+    what: "2027-01-01 finding: `rivet load` after `apply --pool --split`: an export with no whole run behind it refused every load (RIVET_LOAD_SPEC_MISSING), and a column the source gained since the last whole run was left out with exit 0; into ClickHouse and Iceberg the load now holds the columns the split run delivered"
+    needs: [mode_chunked]
+    postgres: { test: a_split_export_loads_the_columns_it_delivered_postgres }
+    mysql: { test: a_split_export_loads_the_columns_it_delivered_mysql }
+    mssql: { test: a_split_export_loads_the_columns_it_delivered_mssql }
+    oracle: { test: a_split_export_loads_the_columns_it_delivered_oracle }
+
   - id: stream_drift_is_one_verdict
     what: "2026-12-26 finding: a change stream under `on_schema_drift: fail` whose table gained a column since the last run: `check` and `doctor` said good and `run` refused; over a column list it could not read `run` said good; `check`, `doctor` and `run` now give one refusal"
     code: [RIVET_RUN_SCHEMA_DRIFT, RIVET_STATE_RECORD_UNREADABLE]
@@ -1041,6 +1049,61 @@ scenarios:
     oracle: { test: a_stream_load_into_a_replicated_database_oracle }
     mongo: { test: a_stream_load_into_a_replicated_database_mongo }
 
+  - id: column_type_changed_into_clickhouse
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into ClickHouse and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_clickhouse_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_clickhouse_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_clickhouse_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_clickhouse_oracle }
+
+  - id: column_type_changed_into_bigquery
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into BigQuery and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_bigquery_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_bigquery_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_bigquery_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_bigquery_oracle }
+
+  - id: stream_column_type_changed_into_bigquery
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into BigQuery as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_bigquery]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_mssql }
+    oracle: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_oracle }
+
+  - id: column_type_changed_into_snowflake
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into Snowflake and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_snowflake_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_snowflake_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_snowflake_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_snowflake_oracle }
+
+  - id: stream_column_type_changed_into_snowflake
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into Snowflake as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_snowflake]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_mssql }
+
+  - id: column_type_changed_into_iceberg
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into an Iceberg table and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_iceberg_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_iceberg_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_iceberg_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_iceberg_oracle }
+
+  - id: stream_column_type_changed_into_iceberg
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_iceberg]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_mssql }
+    oracle: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_oracle }
+
   - id: reserved_source_column_bigquery
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier"
     needs: [mode_incremental]
@@ -1163,9 +1226,9 @@ scenarios:
     cell: { test: an_mssql_read_blocked_past_its_lock_timeout_exits_retryable }
 
   - id: time_limits_hold_for_every_statement
-    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither"
-    needs: [mode_chunked]
+    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read"
     postgres: { test: time_limits_hold_for_every_statement_postgres }
     mysql: { test: time_limits_hold_for_every_statement_mysql }
     mssql: { test: time_limits_hold_for_every_statement_mssql }
     oracle: { test: time_limits_hold_for_every_statement_oracle }
+    mongo: { test: time_limits_hold_for_every_statement_mongo }

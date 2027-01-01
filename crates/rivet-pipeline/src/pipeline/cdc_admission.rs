@@ -2,6 +2,7 @@
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
+use crate::load::target::Warehouses;
 use crate::pipeline::cdc_job::{
     RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, captures_changes_only,
     cdc_tables, checkpoint_of, dir_of, refuse_lost_file_anchor, refuse_mixed_id_types,
@@ -23,6 +24,7 @@ use crate::state::{ProgressKey, StateStore};
 #[derive(Clone, Copy)]
 pub struct Stream<'a> {
     pub engines: Engines,
+    pub warehouses: Warehouses,
     pub config: &'a Config,
     pub export: &'a ExportConfig,
     pub config_path: &'a str,
@@ -35,13 +37,14 @@ pub struct Stream<'a> {
 impl<'a> Stream<'a> {
     /// The stream of `export`, asked about outside a run.
     pub fn alone(
-        engines: Engines,
+        assembly: crate::pipeline::Assembly,
         config: &'a Config,
         export: &'a ExportConfig,
         config_path: &'a str,
     ) -> Self {
         Self {
-            engines,
+            engines: assembly.engines,
+            warehouses: assembly.warehouses,
             config,
             export,
             config_path,
@@ -555,7 +558,12 @@ mod tests {
         }
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
-            stream: Stream::alone(ENGINES, &config, &config.exports[0], &path),
+            stream: Stream::alone(
+                crate::pipeline::TEST_ASSEMBLY,
+                &config,
+                &config.exports[0],
+                &path,
+            ),
             baselines: Baselines::default(),
             pending: Vec::new(),
             prior,
@@ -610,7 +618,7 @@ mod tests {
         kept.record(&Position::of_text("0/10")).unwrap();
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
-            stream: Stream::alone(ENGINES, &config, export, &path),
+            stream: Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, export, &path),
             baselines: Baselines::default(),
             pending: Vec::new(),
             prior: PriorRun {

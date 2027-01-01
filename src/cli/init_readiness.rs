@@ -30,13 +30,13 @@ fn refused_streams(
     source_url: &str,
     config_path: &str,
 ) -> Vec<(String, anyhow::Error)> {
-    let engines = crate::engines::ENGINES;
-    let sessions = RunSessions::of_questions(engines);
+    let assembly = crate::targets::ASSEMBLY;
+    let sessions = RunSessions::of_questions(assembly);
     let asked = questions(&config.exports);
     asked
         .iter()
         .filter_map(|export| {
-            let stream = Stream::alone(engines, config, export, config_path);
+            let stream = Stream::alone(assembly, config, export, config_path);
             let refused = refuse_a_first_open(stream.over(&sessions).at(source_url)).err()?;
             Some((export.name.clone(), refused))
         })

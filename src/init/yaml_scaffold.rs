@@ -332,28 +332,23 @@ mod tests {
         ));
         let bq = InitYamlDestination {
             gcs_bucket: Some("b".into()),
-            bigquery_project: Some("p".into()),
-            bigquery_dataset: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "p"),
+                ("--bigquery-dataset", "d"),
+            ]),
             ..Default::default()
         };
         let ch = InitYamlDestination {
             s3_bucket: Some("b".into()),
-            clickhouse_url: Some("http://localhost:8123".into()),
-            clickhouse_database: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--clickhouse-url", "http://localhost:8123"),
+                ("--clickhouse-database", "d"),
+            ]),
             ..Default::default()
         };
         let sf = InitYamlDestination {
             gcs_bucket: Some("b".into()),
-            snowflake: Some(crate::init::InitSnowflakeTarget {
-                account: "a".into(),
-                user: "u".into(),
-                private_key_path: "/k.p8".into(),
-                role: None,
-                warehouse: "w".into(),
-                database: "d".into(),
-                schema: "s".into(),
-                storage_integration: "i".into(),
-            }),
+            load: crate::targets::tests::drafted(&crate::targets::tests::SNOWFLAKE_FLAGS),
             ..Default::default()
         };
         let engines = [
@@ -498,28 +493,23 @@ mod tests {
         let inline = crate::init::SourceProvenance::Inline;
         let bq = InitYamlDestination {
             gcs_bucket: Some("b".into()),
-            bigquery_project: Some("p".into()),
-            bigquery_dataset: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "p"),
+                ("--bigquery-dataset", "d"),
+            ]),
             ..Default::default()
         };
         let ch = InitYamlDestination {
             s3_bucket: Some("b".into()),
-            clickhouse_url: Some("http://localhost:8123".into()),
-            clickhouse_database: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--clickhouse-url", "http://localhost:8123"),
+                ("--clickhouse-database", "d"),
+            ]),
             ..Default::default()
         };
         let sf = InitYamlDestination {
             gcs_bucket: Some("b".into()),
-            snowflake: Some(crate::init::InitSnowflakeTarget {
-                account: "a".into(),
-                user: "u".into(),
-                private_key_path: "/k.p8".into(),
-                role: None,
-                warehouse: "w".into(),
-                database: "d".into(),
-                schema: "s".into(),
-                storage_integration: "i".into(),
-            }),
+            load: crate::targets::tests::drafted(&crate::targets::tests::SNOWFLAKE_FLAGS),
             ..Default::default()
         };
         let none = InitYamlDestination::default();

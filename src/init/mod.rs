@@ -7,7 +7,7 @@ mod partition;
 mod yaml_scaffold;
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::config::load::{Granularity, LoadTargetKind};
+use crate::config::load::LoadTargetKind;
 use crate::scalar::{to_f64, to_i64};
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
@@ -382,15 +382,8 @@ pub(crate) struct InitYamlDestination {
     pub gcs_credentials_file: Option<String>,
     pub s3_bucket: Option<String>,
     pub s3_region: Option<String>,
-    /// `--bigquery-project` / `--bigquery-dataset`.
-    pub bigquery_project: Option<String>,
-    pub bigquery_dataset: Option<String>,
-    /// `--clickhouse-url` / `--clickhouse-database`: the same, for a ClickHouse load.
-    pub clickhouse_url: Option<crate::secret::Secret>,
-    pub clickhouse_database: Option<String>,
-    pub clickhouse_user: Option<String>,
-    /// `--snowflake-*`: the same, for a Snowflake load (all five, or none).
-    pub snowflake: Option<InitSnowflakeTarget>,
+    /// The warehouse the flags name and its draft of a `load:` block.
+    pub load: Option<(LoadTargetKind, crate::load::target::LoadDraft)>,
     /// The `[a-z0-9_]` stem of the `-o` file a CDC scaffold names its slot and `server_id` from, so two configs on one cluster never share them.
     pub cdc_name_stem: Option<String>,
     /// `--azure-container` / `--azure-account` / `--azure-endpoint`: an Azure Blob destination.
@@ -405,50 +398,13 @@ pub(crate) struct InitAzureTarget {
     pub endpoint: Option<String>,
 }
 
-/// The values a Snowflake `load:` block needs — every one but the role is required by the loader.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct InitSnowflakeTarget {
-    /// The account identifier: `myorg-myaccount`, or a locator such as `xy12345.us-east-1`.
-    pub account: String,
-    pub user: String,
-    /// The unencrypted PKCS#8 private key file.
-    pub private_key_path: String,
-    /// The role the load runs under; `None` uses the user's default.
-    pub role: Option<String>,
-    pub warehouse: String,
-    pub database: String,
-    pub schema: String,
-    /// A pre-created GCS `STORAGE INTEGRATION` granting Snowflake read on the bucket.
-    pub storage_integration: String,
-}
-
 impl InitYamlDestination {
     /// The partition granularity init guesses for the named warehouse and its reason; `None` without one.
     pub(crate) fn partition_guess(&self) -> Option<partition::PartitionGuess> {
-        let (target, granularity, why) = if self.clickhouse_url.is_some() {
-            (
-                LoadTargetKind::Clickhouse,
-                Granularity::Month,
-                "ClickHouse advises month or coarser; one INSERT block may touch at most 100 partitions",
-            )
-        } else if self.snowflake.is_some() {
-            (
-                LoadTargetKind::Snowflake,
-                Granularity::Day,
-                "Snowflake has no partitions: this is a leading DATE_TRUNC clustering key, which \
-                 turns on billed Automatic Clustering; drop it to cluster by the key alone",
-            )
-        } else if self.bigquery_project.is_some() {
-            (
-                LoadTargetKind::Bigquery,
-                Granularity::Day,
-                "day holds ~4,000 partitions (11 years); use month for a longer history",
-            )
-        } else {
-            return None;
-        };
+        let (target, draft) = self.load.as_ref()?;
+        let (granularity, why) = draft.partition;
         Some(partition::PartitionGuess {
-            target,
+            target: *target,
             granularity,
             why,
         })
@@ -505,7 +461,7 @@ pub(crate) fn init(
     yaml_destination: InitYamlDestination,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
-    partitions: partition::Partitions,
+    warehouses: crate::load::target::Warehouses,
 ) -> Result<Option<String>> {
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
@@ -527,7 +483,7 @@ pub(crate) fn init(
             scope,
             &yaml_destination,
             mode_override,
-            partitions,
+            warehouses,
         )?,
         InitFormat::DiscoveryJson => {
             if yaml_destination != InitYamlDestination::default() {
@@ -891,7 +847,7 @@ fn init_yaml(
     scope: InitScope<'_>,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
-    partitions: partition::Partitions,
+    warehouses: crate::load::target::Warehouses,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
     let InitScope {
         table,
@@ -917,7 +873,7 @@ fn init_yaml(
             |kind| crate::engines::connect(kind, source_url, tls, None),
         );
         if let Some(guess) = guess {
-            guess.mark(std::slice::from_mut(&mut info), partitions);
+            guess.mark(std::slice::from_mut(&mut info), warehouses);
         }
         let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
@@ -940,7 +896,7 @@ fn init_yaml(
         crate::engines::connect(kind, source_url, tls, None)
     });
     if let Some(guess) = guess {
-        guess.mark(&mut infos, partitions);
+        guess.mark(&mut infos, warehouses);
     }
     let label = schema_scope_label(st, source_url, schema, infos.len())?;
     let scaffold = yaml_scaffold::scaffold_schema(
@@ -1408,8 +1364,10 @@ mod tests {
     #[test]
     fn the_key_read_goes_through_the_engines_quoted_relation_and_stamps_the_table() {
         let wh = InitYamlDestination {
-            bigquery_project: Some("p".into()),
-            bigquery_dataset: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "p"),
+                ("--bigquery-dataset", "d"),
+            ]),
             ..Default::default()
         };
         let table = |schema: &str| TableInfo {
@@ -1435,8 +1393,10 @@ mod tests {
     #[test]
     fn nothing_is_connected_when_no_key_is_wanted_and_a_dead_source_stamps_nothing() {
         let wh = InitYamlDestination {
-            bigquery_project: Some("p".into()),
-            bigquery_dataset: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "p"),
+                ("--bigquery-dataset", "d"),
+            ]),
             ..Default::default()
         };
         let mut infos = vec![make_table(1, vec![col("b", "int", false)])];
@@ -1467,8 +1427,10 @@ mod tests {
     #[test]
     fn source_keys_are_read_for_incremental_tables_into_a_warehouse_only() {
         let wh = InitYamlDestination {
-            bigquery_project: Some("p".into()),
-            bigquery_dataset: Some("d".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "p"),
+                ("--bigquery-dataset", "d"),
+            ]),
             ..Default::default()
         };
         let t = make_table(1, vec![]);
@@ -2744,12 +2706,7 @@ mod tests {
             gcs_credentials_file: None,
             s3_bucket: None,
             s3_region: None,
-            bigquery_project: None,
-            bigquery_dataset: None,
-            clickhouse_url: None,
-            clickhouse_database: None,
-            clickhouse_user: None,
-            snowflake: None,
+            load: None,
             cdc_name_stem: None,
             azure: None,
         };
@@ -2920,12 +2877,7 @@ mod tests {
             gcs_credentials_file: Some("/path/sa.json".to_string()),
             s3_bucket: None,
             s3_region: None,
-            bigquery_project: None,
-            bigquery_dataset: None,
-            clickhouse_url: None,
-            clickhouse_database: None,
-            clickhouse_user: None,
-            snowflake: None,
+            load: None,
             cdc_name_stem: None,
             azure: None,
         };
@@ -2955,12 +2907,7 @@ mod tests {
             gcs_credentials_file: None,
             s3_bucket: Some("my-s3-bucket".to_string()),
             s3_region: Some("eu-central-1".to_string()),
-            bigquery_project: None,
-            bigquery_dataset: None,
-            clickhouse_url: None,
-            clickhouse_database: None,
-            clickhouse_user: None,
-            snowflake: None,
+            load: None,
             cdc_name_stem: None,
             azure: None,
         };
@@ -2995,12 +2942,7 @@ mod tests {
             gcs_credentials_file: None,
             s3_bucket: Some("b".to_string()),
             s3_region: None,
-            bigquery_project: None,
-            bigquery_dataset: None,
-            clickhouse_url: None,
-            clickhouse_database: None,
-            clickhouse_user: None,
-            snowflake: None,
+            load: None,
             cdc_name_stem: None,
             azure: None,
         };
@@ -3024,12 +2966,7 @@ mod tests {
             gcs_credentials_file: None,
             s3_bucket: Some("s".into()),
             s3_region: None,
-            bigquery_project: None,
-            bigquery_dataset: None,
-            clickhouse_url: None,
-            clickhouse_database: None,
-            clickhouse_user: None,
-            snowflake: None,
+            load: None,
             cdc_name_stem: None,
             azure: None,
         };
