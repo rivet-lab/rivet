@@ -3,6 +3,7 @@
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_axis::delivered;
 use crate::live_cdc_batch_values::ungraded;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -4866,25 +4867,24 @@ fn a_dated_stream_of_the_previous_release_goes_on_after_the_upgrade() {
 
 /// A PostgreSQL stream with a baseline under `{date}` delivers each change of three runs, the first one of the release `first` resolves, and the `records` (table, column) of the state name no day.
 fn a_dated_stream_goes_on(first: fn(&Rig) -> Option<Rig>, records: &[(&str, &str)]) {
-    needs_stream::<()>(SourceType::Postgres);
-    let mut trio = cdc_trio(SourceType::Postgres, "cdc_dated");
-    let table = trio.names[0].clone();
+    let kind = SourceType::Postgres;
+    needs_stream::<()>(kind);
     let out = tempfile::tempdir().unwrap();
     let dated = out.path().join("{date}");
-    let rig = trio.rig.cdc_line("initial: snapshot").dest_path(dated);
-    (trio.exec)(&table, Churn::Insert(1));
-    first(&rig).as_ref().unwrap_or(&rig).run_ok();
+    let mut scn = CdcScenario::seeded(kind, "cdc_dated", 1, &|rig, _| {
+        rig.cdc_line("initial: snapshot").dest_path(dated.clone())
+    });
+    first(&scn.rig).as_ref().unwrap_or(&scn.rig).run_ok();
     for id in 2..=3 {
-        (trio.exec)(&table, Churn::Insert(id));
-        rig.run_ok();
+        scn.insert(id);
+        scn.rig.run_ok();
     }
     let today = out
         .path()
         .join(chrono::Utc::now().format("%Y-%m-%d").to_string());
-    assert_eq!(dir_parquet_id_set(&today.join("snapshot")), [1].into());
-    let streamed = read_cdc_changes(&today);
-    assert_eq!(streamed.iter().map(|ch| ch.id).collect::<Vec<_>>(), [2, 3]);
-    let state = rig.state_db(&[]);
+    assert_eq!(delivered(kind, &today.join("snapshot")), [1]);
+    assert_eq!(delivered(kind, &today), [2, 3], "each change once");
+    let state = scn.rig.state_db(&[]);
     for (table, column) in records {
         let day = format!("%{}%", today.display());
         let sql = format!("SELECT {column} FROM {table} WHERE {column} LIKE ?1");
@@ -6607,36 +6607,34 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
 #[test]
 #[ignore = "live: requires docker compose stand and RIVET_MIGRATION_CARRIER_BIN"]
 fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_files_follow() {
-    needs_stream::<()>(SourceType::Mysql);
-    let mut trio = cdc_trio(SourceType::Mysql, "cdc_reldest");
-    let table = trio.names[0].clone();
-    let rig = trio
-        .rig
-        .export_named(&unique_name("stream"))
-        .unwritable_dest_path("./out".into());
-    let beside = rig.config_path().parent().unwrap().join("out");
-    let elsewhere = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
-    let under_cwd = elsewhere.path().join("out");
-    let rig = rig.in_dir(elsewhere.path());
-    let Some(old) = rig.as_migration_carrier() else {
+    let kind = SourceType::Mysql;
+    needs_stream::<()>(kind);
+    let mut scn = CdcScenario::seeded(kind, "cdc_reldest", 0, &|rig, _| {
+        let rig = rig
+            .export_named(&unique_name("stream"))
+            .unwritable_dest_path("./out".into());
+        let beside = rig.config_path().parent().unwrap().join("elsewhere");
+        std::fs::create_dir(&beside).unwrap();
+        rig.in_dir(&beside)
+    });
+    let beside = scn.rig.config_path().parent().unwrap().join("out");
+    let under_cwd = beside.with_file_name("elsewhere").join("out");
+    let Some(old) = scn.rig.as_migration_carrier() else {
         return;
     };
-    let mut insert = |id: i64| (trio.exec)(&table, Churn::Insert(id));
-    let ids = |dir: &std::path::Path| -> Vec<i64> {
-        read_cdc_changes(dir).iter().map(|ch| ch.id).collect()
-    };
+    let ids = |dir: &std::path::Path| delivered(kind, dir);
     old.run_ok();
-    insert(1);
+    scn.insert(1);
     old.run_ok();
     assert_eq!(ids(&under_cwd), [1], "fixture: the old release wrote here");
-    insert(2);
+    scn.insert(2);
     for command in ["run", "run", "validate"] {
-        let out = rig.cli(&[command]);
+        let out = scn.rig.cli(&[command]);
         assert_refused(&out, Refused::by_code("RIVET_DEST_RELATIVE_PATH_MOVED", 5));
         assert!(!beside.exists(), "{command} wrote beside the config");
     }
     std::fs::rename(&under_cwd, &beside).unwrap();
-    rig.run_ok();
+    scn.rig.run_ok();
     assert_eq!(ids(&beside), [1, 2]);
     assert!(!under_cwd.exists(), "nothing lands there again");
 }
