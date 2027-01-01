@@ -21,7 +21,6 @@ const NO_FIXTURE: &str = "no fixture:";
 
 const CONTROL_REFUSED: &str = "control refused:";
 
-const R_WRAP: &str = "2026-11-08: doctor and plan wrap a stop in their own code where run names it; closes when each passes the stop's code through";
 const R_LOADS: &str = "2026-11-10: state loads on a config path that does not exist prints an empty list and exits 0; closes when it opens the config through the seam its state siblings use";
 const R_STRICT: &str = "2026-11-08: check --strict refuses a config target run accepts; closes when run and check agree on config target";
 
@@ -40,39 +39,9 @@ const ACCEPTED_RED: &[(&str, &str, &str)] = &[
         R_STRICT,
     ),
     (
-        "full/secret-missing",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
-        R_WRAP,
-    ),
-    (
-        "full/secret-malformed",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
-        R_WRAP,
-    ),
-    (
-        "full/secret-missing",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_GCP_SECRET_UNREADABLE]",
-        R_WRAP,
-    ),
-    (
-        "full/secret-malformed",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_SOURCE_CONNECTION_INVALID]",
-        R_WRAP,
-    ),
-    (
         "full/override-time_spent-",
         "check-strict-run pre[exit=1 code=RIVET_TYPE_UNSAFE_MAPPING] run[exit=0 code=-]",
         R_STRICT_TYPE,
-    ),
-    (
-        "full/path-TlsConfig-ca_file-beside",
-        "doctor-run pre[exit=1 code=RIVET_CLI_PREFLIGHT_FAILED] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
-        R_WRAP,
-    ),
-    (
-        "full/path-TlsConfig-ca_file-beside",
-        "plan-apply pre[exit=1 code=RIVET_PLAN_SOURCE_UNREADABLE] run[exit=1 code=RIVET_CONFIG_TLS_CA_INVALID]",
-        R_WRAP,
     ),
 ];
 
@@ -83,6 +52,7 @@ const INFRA_CODES: &[&str] = &["RIVET_SOURCE_CONNECT_FAILED"];
 enum Shape {
     Clean,
     OverrideRefused,
+    LaterPartitionRefused,
     CursorMissing,
     PartitionByInvalid,
     UnknownTable,
@@ -98,7 +68,8 @@ fn next_shape(s: Option<Shape>) -> Option<Shape> {
     match s {
         None => Some(Shape::Clean),
         Some(Shape::Clean) => Some(Shape::OverrideRefused),
-        Some(Shape::OverrideRefused) => Some(Shape::CursorMissing),
+        Some(Shape::OverrideRefused) => Some(Shape::LaterPartitionRefused),
+        Some(Shape::LaterPartitionRefused) => Some(Shape::CursorMissing),
         Some(Shape::CursorMissing) => Some(Shape::PartitionByInvalid),
         Some(Shape::PartitionByInvalid) => Some(Shape::UnknownTable),
         Some(Shape::UnknownTable) => Some(Shape::GrantGap),
@@ -215,6 +186,7 @@ fn shape_key(s: Shape) -> &'static str {
     match s {
         Shape::Clean => "clean",
         Shape::OverrideRefused => "override-refused",
+        Shape::LaterPartitionRefused => "later-partition-refused",
         Shape::CursorMissing => "cursor-missing",
         Shape::PartitionByInvalid => "partition-by-invalid",
         Shape::UnknownTable => "unknown-table",
@@ -242,6 +214,7 @@ fn expect_of(engine: SourceType, mode: ExportMode, shape: Shape) -> Expect {
             (_, _) => Expect::Pass,
         },
         Shape::OverrideRefused
+        | Shape::LaterPartitionRefused
         | Shape::CursorMissing
         | Shape::PartitionByInvalid
         | Shape::SecretMalformed
@@ -258,7 +231,9 @@ fn applies(engine: SourceType, mode: ExportMode, shape: Shape) -> bool {
     let sql = !matches!(engine, SourceType::Mongo);
     match shape {
         Shape::Clean | Shape::UnknownTable => true,
-        Shape::UnknownTarget => sql && matches!(mode, ExportMode::Full),
+        Shape::UnknownTarget | Shape::LaterPartitionRefused => {
+            sql && matches!(mode, ExportMode::Full)
+        }
         Shape::OverrideRefused => sql && !matches!(mode, ExportMode::Cdc),
         Shape::CursorMissing => sql && matches!(mode, ExportMode::Incremental),
         Shape::PartitionByInvalid => {
@@ -466,7 +441,7 @@ struct Harness<'a> {
     apply: Box<dyn Fn(&Path) -> Output + 'a>,
     cdc: Option<CallFn<'a>>,
     init: Option<CallFn<'a>>,
-    stream: bool,
+    unplanned: bool,
     export: Option<String>,
     config: PathBuf,
 }
@@ -598,12 +573,12 @@ fn pre_args(pre: &str, export: Option<&str>, plan: &Path) -> Vec<String> {
     v
 }
 
-/// Whether the cell's harness can drive `pre`: an init cell drives init alone, a CDC cell adds `rivet cdc` and drops the batch-only plan.
+/// Whether the cell's harness can drive `pre`: an init cell drives init alone, a CDC cell adds `rivet cdc`, and a stream or a partitioned export, which `plan` does not expand, drops the plan.
 fn drives(h: &Harness<'_>, pre: &str) -> bool {
     match pre {
         "init" => h.init.is_some(),
         "cdc" => h.cdc.is_some() && h.init.is_none(),
-        "plan" => !h.stream && h.init.is_none(),
+        "plan" => !h.unplanned && h.init.is_none(),
         _ => h.init.is_none(),
     }
 }
@@ -689,7 +664,7 @@ fn rig_harness<'a>(rig: &'a Rig, extra: &[(String, String)], all: bool) -> Harne
         apply: Box::new(move |p| rig.apply_env(p, &[], &env_refs(&e3))),
         cdc: None,
         init: None,
-        stream: false,
+        unplanned: false,
     }
 }
 
@@ -697,7 +672,7 @@ fn rig_harness<'a>(rig: &'a Rig, extra: &[(String, String)], all: bool) -> Harne
 fn cdc_harness(rig: &Rig) -> Harness<'_> {
     let mut h = rig_harness(rig, &[], false);
     let own = rig.checkpoint().with_file_name("cdc-cli.ckpt");
-    h.stream = true;
+    h.unplanned = true;
     h.cdc = Some(Box::new(move || {
         rig.cli_cdc_raw(false, &["--checkpoint", &own.display().to_string()])
     }));
@@ -746,7 +721,7 @@ fn raw_harness_in(
         apply: Box::new(move |p| go3(vec!["apply".into(), p.to_str().unwrap().into()])),
         cdc: None,
         init: None,
-        stream: false,
+        unplanned: false,
     }
 }
 
@@ -788,6 +763,7 @@ fn raw_yaml(e: SourceType, shape: Shape, dir: &Path) -> String {
         }
         Shape::Clean
         | Shape::OverrideRefused
+        | Shape::LaterPartitionRefused
         | Shape::CursorMissing
         | Shape::PartitionByInvalid
         | Shape::UnknownTable
@@ -961,6 +937,7 @@ fn stand_free(engine: SourceType, shape: Shape) -> bool {
         Shape::GrantGap => engine == SourceType::Postgres,
         Shape::Clean
         | Shape::OverrideRefused
+        | Shape::LaterPartitionRefused
         | Shape::CursorMissing
         | Shape::PartitionByInvalid
         | Shape::UnknownTable
@@ -1060,7 +1037,7 @@ fn the_axes_come_from_the_code() {
     assert_eq!(engines().len(), 5, "{:?}", engines());
     assert_eq!(modes().len(), 5, "{:?}", modes());
     assert_eq!(targets().len(), 5, "{:?}", targets());
-    assert_eq!(shapes().len(), 10);
+    assert_eq!(shapes().len(), 11);
     assert!(
         registry().contains("RIVET_SOURCE_CONNECT_FAILED"),
         "errors.md registry"
@@ -1342,6 +1319,18 @@ fn fixture(engine: SourceType, mode: ExportMode) -> Result<Fixture, String> {
     })
 }
 
+/// Leaves the first row of `table` in a partition of its own with a JSON label and gives every later partition a label that is no JSON.
+fn no_json_in_a_later_partition(engine: SourceType, table: &str) {
+    let eng = sql_of(engine).expect("a SQL source");
+    for (ids, label, minutes) in [("= 1", "[1]", 4320), ("> 1", "no json", 10)] {
+        eng.exec(&format!(
+            "UPDATE {table} SET label = {}, server_time = {} WHERE id {ids}",
+            eng.text_literal(Some(label)),
+            eng.ago(minutes)
+        ));
+    }
+}
+
 fn base_rig(engine: SourceType, table: &str, mongo_url: Option<&str>) -> Rig {
     match engine {
         SourceType::Postgres => Rig::pg_batch(table),
@@ -1463,6 +1452,13 @@ fn cell_rig(
                 .export_line("columns:")
                 .export_line(&format!("  {col}: \"{ty}\""));
         }
+        Shape::LaterPartitionRefused => {
+            rig = rig
+                .export_line("columns:")
+                .export_line(&format!("  {}: json", spell(engine, "label")))
+                .export_line(&format!("partition_by: {}", spell(engine, "server_time")))
+                .dest_path(out.join("{partition}"));
+        }
         Shape::PartitionByInvalid => {
             rig = rig
                 .export_line(&format!("partition_by: {}", spell(engine, "id")))
@@ -1547,6 +1543,9 @@ fn run_rig_cell(
             }
         },
     };
+    if let (Shape::LaterPartitionRefused, Some(f)) = (s, fx.as_ref()) {
+        no_json_in_a_later_partition(e, &f.table);
+    }
     if m == ExportMode::Cdc && s == Shape::Clean && t.is_none() {
         return run_cdc_scenario_cell(rows, codes, e, false);
     }
@@ -1557,13 +1556,14 @@ fn run_rig_cell(
     let rig = cell_rig(e, m, s, t, fx.as_ref(), out.path(), &slot)
         .source_url_env(URL_ENV)
         .no_oracle(NO_ORACLE);
-    let h = match m {
+    let mut h = match m {
         ExportMode::Cdc => cdc_harness(&rig),
         ExportMode::Full
         | ExportMode::Incremental
         | ExportMode::Chunked
         | ExportMode::TimeWindow => rig_harness(&rig, &[], false),
     };
+    h.unplanned |= s == Shape::LaterPartitionRefused;
     let expect = if t.is_some() {
         Expect::Either
     } else {
@@ -1622,7 +1622,7 @@ fn init_harness<'a>(table: &str, url: &str, dir: &Path, fallback: &'a Rig) -> Ha
         }),
         apply: Box::new(|_: &Path| -> Output { unreachable!("an init cell drives init alone") }),
         cdc: None,
-        stream: false,
+        unplanned: false,
         init: Some(Box::new(move || {
             rivet_command(
                 &[

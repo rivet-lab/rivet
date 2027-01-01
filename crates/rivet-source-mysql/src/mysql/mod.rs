@@ -242,14 +242,18 @@ impl MysqlSource {
     }
 }
 
-/// The largest packet the driver splits its own writes at, given so it does not ask the server.
-const CLIENT_MAX_ALLOWED_PACKET: usize = 64 * 1024 * 1024;
+/// The largest packet the driver takes or sends, the protocol's own maximum, given so it does not ask the server.
+const CLIENT_MAX_ALLOWED_PACKET: usize = 1024 * 1024 * 1024;
 
 /// Options under which the driver's handshake reads no `@@` variable (`@@socket`, `@@max_allowed_packet`).
 fn session_opts(builder: OptsBuilder) -> OptsBuilder {
     builder
         .prefer_socket(false)
-        .max_allowed_packet(Some(CLIENT_MAX_ALLOWED_PACKET))
+        .max_allowed_packet(Some(seeded!(
+            "mysql-client-packet-of-64-mib",
+            CLIENT_MAX_ALLOWED_PACKET / 16,
+            CLIENT_MAX_ALLOWED_PACKET
+        )))
 }
 
 /// Apply an enforced [`TlsConfig`] to the driver's SSL options; anything else stays plaintext.
@@ -925,8 +929,7 @@ mod session_set_tests {
     fn the_session_options_ask_the_server_for_no_variable() {
         let opts = Opts::from(session_opts(OptsBuilder::new()));
         assert!(!opts.get_prefer_socket());
-        assert_eq!(opts.get_max_allowed_packet(), Some(64 * 1024 * 1024));
-        assert_eq!(CLIENT_MAX_ALLOWED_PACKET, 67_108_864);
+        assert_eq!(opts.get_max_allowed_packet(), Some(1_073_741_824));
     }
 
     /// A source over rivet's own pool keeps each connection's settings, so a reused connection is not set again.

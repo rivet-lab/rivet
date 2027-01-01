@@ -49,7 +49,13 @@ pub fn refuse_override_wire_mismatch_on(
             source::cdc::stream_override_refusal(src, &query, &overrides)?;
             continue;
         }
-        source::refuse_override_wire_mismatch(src, config.source.source_type, &query, &overrides)?;
+        source::refuse_override_wire_mismatch(
+            src,
+            config.source.source_type,
+            export.table.as_deref(),
+            &query,
+            &overrides,
+        )?;
     }
     Ok(())
 }

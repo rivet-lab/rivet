@@ -29,8 +29,8 @@ pub mod error {
         PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
         absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
         coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code, findings,
-        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
-        values_unread_note, worst_typed_failure_idx,
+        is_config_fault, named_code, recoded, registered_code, representative_failure_idx, rule_of,
+        states_code, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};

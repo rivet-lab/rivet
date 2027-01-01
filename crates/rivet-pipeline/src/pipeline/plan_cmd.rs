@@ -303,8 +303,11 @@ fn partitioned_preview_note(export: &crate::config::ExportConfig) -> Option<Stri
     })
 }
 
-/// The failure `rivet plan` ends with when its preflight could not read the source: no artifact is sealed.
+/// The failure `rivet plan` ends with when its preflight could not read the source: no artifact is sealed; a fault of the config keeps the code the run ends with.
 fn source_unreadable(export: &str, cause: anyhow::Error) -> anyhow::Error {
+    if crate::error::is_config_fault(&cause) {
+        return cause;
+    }
     cause.context(crate::error::CodedError::new(
         crate::error::codes::PLAN_SOURCE_UNREADABLE,
         format!(
@@ -1890,6 +1893,15 @@ mod tests {
             Some("RIVET_PLAN_SOURCE_UNREADABLE")
         );
         assert_eq!(crate::error::classify_exit(&missing), 1);
+        let config = crate::error::coded(
+            crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+            "the URL names no database",
+        );
+        let kept = plan_cmd::source_unreadable("orders", config);
+        assert_eq!(
+            crate::error::error_code(&kept),
+            Some("RIVET_CONFIG_SOURCE_URL_INVALID")
+        );
         let dropped = crate::pipeline::plan_cmd::source_unreadable(
             "orders",
             crate::test_stub::socket_failed(

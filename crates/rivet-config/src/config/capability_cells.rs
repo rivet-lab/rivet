@@ -71,7 +71,7 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
              destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
         )
     };
-    let checkpointed = "    cdc: { checkpoint: ./t.ckpt }\n";
+    let checkpointed = "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt }\n";
     match capability {
         Capability::Mode(ExportMode::Cdc) => Some(build("cdc", checkpointed, "")),
         Capability::Mode(mode) => Some(build(mode.as_str(), mode_setting(engine, mode), "")),
@@ -90,16 +90,20 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
         )),
         Capability::ContinuousCdc => Some(build(
             "cdc",
-            "    cdc: { checkpoint: ./t.ckpt, until_current: false }\n",
+            "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt, until_current: false }\n",
             "",
         )),
-        Capability::CdcResumeWithoutCheckpoint => Some(build("cdc", "", "")),
-        Capability::BaselineWithoutCheckpoint => {
-            Some(build("cdc", "    cdc: { initial: snapshot }\n", ""))
+        Capability::CdcResumeWithoutCheckpoint => {
+            Some(build("cdc", "    cdc: { capture_instance: dbo_t }\n", ""))
         }
+        Capability::BaselineWithoutCheckpoint => Some(build(
+            "cdc",
+            "    cdc: { capture_instance: dbo_t, initial: snapshot }\n",
+            "",
+        )),
         Capability::CdcPublication => Some(build(
             "cdc",
-            "    cdc: { checkpoint: ./t.ckpt, publication: pub }\n",
+            "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt, publication: pub }\n",
             "",
         )),
         Capability::CdcMultiTable => {

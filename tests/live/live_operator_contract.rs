@@ -2154,7 +2154,7 @@ fn rules_over_an_empty_table_pass_every_command(kind: SourceType) {
     every_command_accepts(&rig, 0);
 }
 
-/// Settings the rows or the columns of the table cannot carry (a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column named `_rivet_row_hash`, a sparse key): check, doctor, plan and run give one answer.
+/// Settings the rows or the columns of the table cannot carry (a NULL `chunk_column`, `chunk_by_days` on an integer, a missing `time_column`, a source column named `_rivet_row_hash`, a sparse key, a value of the first row by the key that its `columns:` type cannot hold): check, doctor, plan and run give one answer.
 fn a_read_the_table_cannot_carry_is_refused_by_every_command(kind: SourceType) {
     needs_source::<()>(kind);
     let engine = sql(kind);
@@ -2201,6 +2201,22 @@ fn a_read_the_table_cannot_carry_is_refused_by_every_command(kind: SourceType) {
             Refused::by_code("RIVET_PLAN_CHUNK_KEY_SPARSE", 1),
         );
     }
+
+    let cents = format!("{id} {int} PRIMARY KEY, {v} {}", engine.decimal(10, 2));
+    let (rig, _cents) = own("oc_firstrow", &cents, 2, &|i| match i {
+        1 => "(2, 1.00)".to_string(),
+        _ => "(1, 9.50)".to_string(),
+    });
+    let table = rig.export_name().to_string();
+    engine.exec(&format!("CREATE INDEX {table}_v ON {table} ({v})"));
+    let held = if engine.folds_upper() { "V" } else { v };
+    let whole = format!("columns: {{ {held}: \"decimal(20,0)\" }}");
+    let rig = engine.staged(rig, "full", &[&whole]);
+    every_command_refuses(
+        &rig,
+        true,
+        Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),
+    );
 }
 
 /// A change stream whose files cannot hold the columns rivet adds (a `row_hash` list naming a missing column, a source column `_rivet_row_hash` or `__op`): check, doctor and run give one refusal.
@@ -5894,18 +5910,67 @@ fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
     }
 }
 
+/// A stream that names no capture instance is refused by `check` as by `doctor` and the run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_change_stream_of_no_capture_instance_is_refused_by_check_doctor_and_run() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let mut scn =
+        CdcScenario::mssql_with("cdcw_noci", "id BIGINT PRIMARY KEY, v BIGINT", |r, t| {
+            r.repoint(&format!("dbo.{t}"))
+        });
+    assert!(scn.rig.cli(&["check"]).status.success());
+    scn.rig
+        .replace_cdc_line("capture_instance:", "until_current: true");
+    every_command_refuses(
+        &scn.rig,
+        false,
+        Refused::by_code("RIVET_CONFIG_MODE_SETTING_INVALID", 1),
+    );
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_query_over_a_mongo_collection_is_refused_by_every_command() {
     let (url, _m, _guard) = mongo_db("oc_query", 3);
     let rig = Rig::mongo_batch("t").source_url(&url);
     every_command_accepts(&rig, 3);
-    let rig = rig.query("SELECT _id FROM t");
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .query("SELECT * FROM t");
+    assert!(
+        rig.cli(&["check"]).status.success(),
+        "the whole collection is read"
+    );
+    let (server, _) = url.rsplit_once('/').unwrap();
+    let want = Refused::by_code("RIVET_CONFIG_SOURCE_URL_INVALID", 1);
+    every_command_refuses(&rig.source_url(server), true, want);
+    let rig = Rig::mongo_batch("t").source_url(&url);
     every_command_refuses(
-        &rig,
+        &rig.query("SELECT _id FROM t"),
         true,
         Refused::by_code("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED", 1),
     );
+}
+
+/// A row wider than 64 MiB, each value of it under `max_value_mb`, is delivered whole.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_row_over_sixty_four_megabytes_is_delivered() {
+    let _mysql = needs::<Mysql>();
+    let wide = "SELECT 1 AS id, REPEAT('a', 40000000) AS a, REPEAT('b', 40000000) AS b";
+    let rig = Rig::mysql_batch("wide").query(wide);
+    rig.run_ok();
+    let parts = read_all_parts(&rig.out_dir());
+    let widths = |i| {
+        let texts = |b: &arrow::record_batch::RecordBatch| {
+            arrow::util::display::array_value_to_string(b.column(i), 0)
+                .unwrap()
+                .len()
+        };
+        parts.iter().map(texts).collect::<Vec<_>>()
+    };
+    assert_eq!((widths(1), widths(2)), (vec![40_000_000], vec![40_000_000]));
 }
 
 #[test]
