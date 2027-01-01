@@ -8,7 +8,6 @@ use crate::load::renamed::Renames;
 use crate::load::{TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
 use crate::state::{LoadSpecColumn, StateStore, TargetTable};
-use crate::types::target::{ExportTarget, TargetType};
 
 /// A column the run `run` wrote as `was`, and this load takes for `now`.
 struct Retyped {
@@ -63,12 +62,6 @@ fn renamed(mut columns: Vec<LoadSpecColumn>, name: impl Fn(&str) -> String) -> V
     columns
 }
 
-/// The type `target` declares `column` with.
-fn landed(target: ExportTarget, column: &LoadSpecColumn) -> Option<TargetType> {
-    let specs = target.resolve_table(&[column.to_mapping()]);
-    specs.into_iter().next().map(|s| s.target_type)
-}
-
 /// The refusal text: each column with both types, what would go wrong, and the way on.
 fn refusal(fqtn: &str, plan: &LoadPlan, changes: &[Retyped]) -> String {
     let told: Vec<String> = changes.iter().map(Retyped::told).collect();
@@ -92,7 +85,7 @@ fn refusal(fqtn: &str, plan: &LoadPlan, changes: &[Retyped]) -> String {
     )
 }
 
-/// Refuse to build one table from values of two types: of the `runs` to load, and of the last loaded one where the warehouse declares both types alike and holds its rows.
+/// Refuse to build one table from values of two types: of the `runs` to load, and of the last loaded one where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
     state: Option<&StateStore>,
@@ -127,12 +120,11 @@ pub(crate) fn refuse_retyped_columns(
             LoadSpecColumn::reads_equal_as,
         ));
     }
-    let warehouse = ExportTarget::parse(plan.load.target.name());
     let loaded = before_write(specs.last_loaded_columns(&plan.export_name, unit, target))?;
-    if let (Some(warehouse), Some(loaded)) = (warehouse, loaded) {
+    if let Some(loaded) = loaded {
         let loaded = renamed(loaded, |name| renames.name_of_loaded(name));
         let held = retyped(None, &loaded, &now, |was, now| {
-            was.is_kind_of(now) || landed(warehouse, was) != landed(warehouse, now)
+            was.is_kind_of(now) || was.reads_equal_as(now)
         });
         if !held.is_empty() && before_write(keeps_older_rows(plan, loader, runs))? {
             changes.extend(held);

@@ -1942,11 +1942,11 @@ mod load_ledger_tests {
         Some(("v", source_type, of))
     }
 
-    /// Waiting runs that wrote one column under types that do not read equal, and a loaded run whose intervals lie in the text column of the new type, stop the load on every cycle with both types named and nothing written.
+    /// Waiting runs that wrote one column under types that do not read equal, and a loaded run whose intervals, bytes or UUIDs are text now, stop the load on every cycle with both types named and nothing written.
     #[test]
     fn a_changed_column_type_stops_a_load_on_every_cycle() {
         const TABLE: &str = "type_stop";
-        use crate::types::RivetType::{Date, Int32, Int64, Interval, Text};
+        use crate::types::RivetType::{Binary, Date, Int32, Int64, Interval, Text, Uuid};
         use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
         use load::plan::LoadMode::{Cdc, Incremental};
         let (int, big) = (v("int4", Int32), v("int8", Int64));
@@ -1986,13 +1986,27 @@ mod load_ledger_tests {
                 }
             }
         }
-        let held =
-            "the table holds column `v` loaded as interval (interval), now it is text (text)";
-        for (layout, rows) in [(LogAndView, [3, 3]), (BaseAndBuffer, [3, 0])] {
-            let runs = [text.clone()];
-            for seen in cycles_after_a_type_change(TABLE, (Cdc, layout), span.clone(), rows, &runs)
-            {
-                wrong.extend(not_stopped(&seen, held).map(|w| format!("{layout:?} loaded: {w}")));
+        for (was, held) in [
+            (
+                span,
+                "the table holds column `v` loaded as interval (interval), now it is text (text)",
+            ),
+            (
+                v("bytea", Binary),
+                "the table holds column `v` loaded as binary (bytea), now it is text (text)",
+            ),
+            (
+                v("uuid", Uuid),
+                "the table holds column `v` loaded as uuid (uuid), now it is text (text)",
+            ),
+        ] {
+            for (layout, rows) in [(LogAndView, [3, 3]), (BaseAndBuffer, [3, 0])] {
+                let (way, runs) = ((Cdc, layout), [text.clone()]);
+                for seen in cycles_after_a_type_change(TABLE, way, was.clone(), rows, &runs) {
+                    wrong.extend(
+                        not_stopped(&seen, held).map(|w| format!("{layout:?} loaded: {w}")),
+                    );
+                }
             }
         }
         assert_eq!(wrong, Vec::<String>::new());
@@ -2010,12 +2024,12 @@ mod load_ledger_tests {
     #[test]
     fn a_load_of_types_that_read_equal_is_not_stopped() {
         const TABLE: &str = "type_equal";
-        use crate::types::RivetType::{Binary, Date, Int32, Int64, Interval, Text};
+        use crate::types::RivetType::{Date, Int32, Int64, Interval, Text};
         use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
         use load::plan::LoadMode::{Cdc, Full, Incremental};
         let (int, big) = (v("int4", Int32), v("int8", Int64));
         let (day, text) = (v("date", Date), v("text", Text));
-        let (bytes, other) = (v("bytea", Binary), Some(("w", "date", Date)));
+        let other = Some(("w", "date", Date));
         let span = v("interval", Interval);
         let stopped = |cycles: Vec<Cycle>| {
             let code = |c: &Cycle| c.exit.and_then(|(_, code)| code);
@@ -2051,8 +2065,8 @@ mod load_ledger_tests {
                 ("emptied tables", span.clone(), [0, 0], &[text.clone()][..]),
                 ("nothing new", span.clone(), [3, 3], &[][..]),
                 (
-                    "another warehouse type",
-                    bytes.clone(),
+                    "a loaded number that is text now",
+                    int.clone(),
                     [3, 3],
                     &[text.clone()][..],
                 ),
