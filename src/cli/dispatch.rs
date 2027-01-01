@@ -262,6 +262,15 @@ fn cdc_file_format(name: &str) -> Result<crate::config::FormatType> {
     }
 }
 
+/// The destination that writes into the local folder `dir`.
+fn local_folder(dir: &str) -> Result<Box<dyn crate::destination::Destination>> {
+    crate::destination::create_destination(&crate::config::DestinationConfig {
+        destination_type: crate::config::DestinationType::Local,
+        path: Some(dir.to_string()),
+        ..Default::default()
+    })
+}
+
 fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let rollover = seeded!(
         "cdc-rollover-flag-unrouted",
@@ -323,11 +332,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         );
     };
     let format = cdc_file_format(&a.format)?;
-    let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
-        destination_type: crate::config::DestinationType::Local,
-        path: Some(dir.clone()),
-        ..Default::default()
-    })?;
+    let dest = local_folder(&dir)?;
     let now = chrono::Utc::now().to_rfc3339();
     let __cdc_read_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     crate::pipeline::cdc::run_capture(
