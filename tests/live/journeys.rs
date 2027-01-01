@@ -35,6 +35,8 @@ const FILTERED_TO: i64 = 25;
 const LAST: i64 = 30;
 /// Rows of the one large table of a config of several exports.
 const LARGE: i64 = 3000;
+/// The first key of a table that has the walked table's name and lies elsewhere.
+const NAMESAKE: i64 = 7001;
 /// The columns of a walked SQL table.
 const COLUMNS: [&str; 4] = ["id", "v", "name", "seen"];
 /// What a load says over a table it cannot prove to be its own.
@@ -136,6 +138,24 @@ impl Feed {
         }
     }
 
+    /// Puts a table named `table` with other rows, which no delivery may hold, into another schema of the source's server; on MongoDB into another database.
+    fn namesake(&mut self, table: &str) {
+        let others = NAMESAKE..=NAMESAKE + 2;
+        let guard: Box<dyn std::any::Any> = match LiveSource::of(self.kind) {
+            LiveSource::Sql(e) => Box::new(Namesake::beside(e, &self.url, table, others)),
+            LiveSource::Mongo => {
+                let db = unique_name("namesake");
+                let there = MongoTest::connect_url(&self.url, &db);
+                for id in others {
+                    let pad = usize::try_from(id).expect("a key is not negative");
+                    there.append_padded(table, pad..=pad, 8);
+                }
+                Box::new(OtherDatabase(there))
+            }
+        };
+        self.guards.push(guard);
+    }
+
     /// The MongoDB client of a MongoDB walk.
     fn collection(&self) -> &MongoTest {
         self.mongo.as_ref().expect("a MongoDB walk holds a client")
@@ -223,6 +243,15 @@ impl Drop for Feed {
         if let Some(mongo) = &self.mongo {
             mongo.drop_database();
         }
+    }
+}
+
+/// A MongoDB database beside the walk's own, dropped with this guard.
+struct OtherDatabase(MongoTest);
+
+impl Drop for OtherDatabase {
+    fn drop(&mut self) {
+        self.0.drop_database();
     }
 }
 
@@ -1629,6 +1658,8 @@ enum Breakage {
     Damaged(Spot),
     /// The directory of the config, its state and its files was moved.
     Moved,
+    /// A table of the source table's name appears in another schema, and stays.
+    Namesake,
 }
 
 /// What a command of a walk needs.
@@ -1679,6 +1710,9 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
     }
     if generated && leaf != Leaf::Init {
         out.push(Breakage::Moved);
+    }
+    if generated && (reads_source || leaf == Leaf::Plan) {
+        out.push(Breakage::Namesake);
     }
     out
 }
@@ -1932,6 +1966,10 @@ fn walk_broken(
         Breakage::Taken(what) => walker.goes_without(steps[at], what),
         Breakage::Damaged(what) => walker.meets_damage(steps[at], what),
         Breakage::Moved => walker.moves(),
+        Breakage::Namesake => {
+            let table = walker.tables[0].clone();
+            walker.feed.namesake(&table);
+        }
     }
     walker.broken = true;
     let mut changed: Vec<usize> = (0..at).collect();
