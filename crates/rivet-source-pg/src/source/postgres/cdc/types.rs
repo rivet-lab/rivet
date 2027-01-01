@@ -11,7 +11,7 @@ use postgres::Client;
 use postgres::types::Type;
 use std::collections::HashMap;
 
-/// The type a column holds now: its label, the label of the type under its domains, whether batch delivers it as a list, whether it delivers it as text, and whether it is a list of text elements.
+/// The type a column holds now: its label, the label of the type under its domains, whether batch delivers it as a list, whether it delivers it as text, whether it is a list of text elements, and whether it has held that type since before every unread change.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ColumnNow {
     pub(super) label: String,
@@ -19,6 +19,7 @@ pub(crate) struct ColumnNow {
     pub(super) list: bool,
     pub(super) text: bool,
     pub(super) text_elems: bool,
+    pub(super) settled: bool,
 }
 
 /// What a session decodes a type label by: each domain at its base, each other type someone created, each server-text array at `text`, the labels no catalog type holds, the type each column holds now, the base of each type name proven to mean what it meant at the write, and the slot its refusals name.
@@ -208,20 +209,25 @@ pub(super) fn current_columns_wanted(
             .any(|c| domains.reads_current(&c.typ))
 }
 
+/// The type each live column holds, and whether neither its row, its table's nor its schema's changed since the slot's catalog horizon, which no unread change precedes.
 const COLUMN_TYPES_SQL: &str = "\
     WITH RECURSIVE col AS ( \
-        SELECT a.attname::pg_catalog.text AS name, a.atttypid AS top, a.atttypid AS oid \
+        SELECT a.attname::pg_catalog.text AS name, a.atttypid AS top, a.atttypid AS oid, \
+               pg_catalog.age(a.xmin) > pg_catalog.age(s.catalog_xmin) \
+               AND pg_catalog.age(c.xmin) > pg_catalog.age(s.catalog_xmin) \
+               AND pg_catalog.age(n.xmin) > pg_catalog.age(s.catalog_xmin) AS settled \
           FROM pg_namespace n \
           JOIN pg_class c ON c.relnamespace = n.oid \
           JOIN pg_attribute a ON a.attrelid = c.oid \
+          LEFT JOIN pg_catalog.pg_replication_slots s ON s.slot_name = $3::pg_catalog.text::pg_catalog.name \
          WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text::pg_catalog.name \
            AND c.relkind IN ('r','p') AND a.attnum > 0 AND NOT a.attisdropped \
         UNION ALL \
-        SELECT col.name, col.top, t.typbasetype \
+        SELECT col.name, col.top, t.typbasetype, col.settled \
           FROM col JOIN pg_type t ON t.oid = col.oid AND t.typtype = 'd') \
     SELECT col.name, pg_catalog.format_type(col.top, NULL), b.oid, \
            CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN e.typtype::pg_catalog.text END, \
-           pg_catalog.format_type(b.oid, NULL) \
+           pg_catalog.format_type(b.oid, NULL), col.settled \
       FROM col JOIN pg_type b ON b.oid = col.oid AND b.typtype <> 'd' \
       LEFT JOIN pg_type e ON e.oid = b.typelem";
 
@@ -294,22 +300,27 @@ pub(super) fn column_now(label: String, oid: u32, elem_typtype: Option<&str>) ->
         list,
         text,
         text_elems,
+        settled: false,
     }
 }
 
-/// The type each live column of a relation holds now, by column name.
+/// The type each live column of a relation holds now, by column name, settled or not for the unread changes of `slot`.
 pub(super) fn read_column_types(
     client: &mut Client,
+    slot: &str,
     schema: &str,
     table: &str,
 ) -> Result<HashMap<String, ColumnNow>> {
-    let rows = client.query(COLUMN_TYPES_SQL, &[&schema, &table]).pg()?;
+    let rows = client
+        .query(COLUMN_TYPES_SQL, &[&schema, &table, &slot])
+        .pg()?;
     Ok(rows
         .iter()
         .map(|r| {
             let elem: Option<String> = r.get(3);
             let now = ColumnNow {
                 base: r.get(4),
+                settled: r.get::<_, Option<bool>>(5) == Some(true),
                 ..column_now(r.get(1), r.get(2), elem.as_deref())
             };
             (r.get(0), now)

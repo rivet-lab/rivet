@@ -406,6 +406,11 @@ server, just without topology discovery.
 | `read_concern` | `server` \| `snapshot` | `server` | `snapshot` gives a point-in-time read (5.0+ replica set) |
 | `no_cursor_timeout` | `bool` | `true` | keep a slow scan's cursor alive |
 
+`tuning.statement_timeout_s` has no default on MongoDB. A value you write goes to the server
+as `maxTimeMS` on each read: it counts the time the server works, not the time rivet takes
+to write, and with `page_size` each page is a read of its own. A read the server cuts ends
+with `RIVET_SOURCE_STATEMENT_TIMEOUT`.
+
 Everything else is the shared surface: `parallel` (an `_id`-range fan-out for
 Mongo), `mode: cdc`, `cdc.{checkpoint, initial, until_current, max_events}`, and
 `--target` / `--format` / `--validate` / `--reconcile` on the CLI.
