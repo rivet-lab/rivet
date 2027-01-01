@@ -171,6 +171,23 @@ seeds:
       mongo:
         na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
 
+  - name: pg-unsent-old-value-read-as-null
+    class: "an UPDATE that changes the key of a row and leaves a large value of it as it was is written with NULL in that column: under a key-only replica identity the old row holds NULL for every other column, and that NULL is taken for the value"
+    history: "found 2027-01-01 by the check of the row image against real servers; RED on 0.35.0"
+    scope: source
+    switch: pg-unsent-old-value-read-as-null
+    engines:
+      postgres:
+        cells: [pg_cdc_unchanged_toast_without_full_identity_fails_loud]
+      mysql:
+        na: "a partial row image is refused by its column bitmap, so no value is ever filled from the image before"
+      mssql:
+        na: "the change table holds every captured column of both images"
+      oracle:
+        na: "the redo is read with every column logged, and a row whose image lacks one is refused"
+      mongo:
+        na: "a change event carries the whole document"
+
   - name: cdc-image-before-an-added-column-left-null
     class: "a row image logged before a column was added with a default, and read after it, is written with NULL in the column while the source shows the default in that row"
     history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"

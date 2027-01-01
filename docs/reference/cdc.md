@@ -963,6 +963,12 @@ downstream. This happens under `REPLICA IDENTITY USING INDEX` on an index that i
 not the key, and with a declared `load.pk:` that is not the primary key. Use
 `REPLICA IDENTITY FULL` for such a table.
 
+A value PostgreSQL stores apart from its row (TOAST, about 2 kB and more) is not logged by an `UPDATE` that leaves it
+as it was. Under `REPLICA IDENTITY FULL` rivet takes it from the old row. Under any other identity the log does not
+hold it, and the stream stops with `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5), also when the `UPDATE` changes the
+key. Set `REPLICA IDENTITY FULL` before the change is made; for one already in the log,
+[re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) after it.
+
 **A statement that renumbers keys.** Oracle checks uniqueness per statement, so
 `UPDATE t SET id = id + 1` is logged as `1 -> 2`, then `2 -> 3`. The delete of 2
 belongs to the row that held 2 before the statement, not to the row that just
