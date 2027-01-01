@@ -16,6 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet_config::facade::config::Config;
+use rivet_config::facade::config::SourceType;
 
 fn parse_err(yaml: &str) -> String {
     let err = Config::from_yaml(yaml).expect_err("config must fail to parse");
@@ -202,29 +203,11 @@ exports:
 /// The state database keeps the position of every stream, so no engine asks for a `cdc.checkpoint:` line, with or without a baseline.
 #[test]
 fn a_change_stream_needs_no_checkpoint_line_on_any_engine() {
-    for (engine, url, own) in [
-        ("postgres", "postgresql://u:p@localhost/db", "slot: s"),
-        ("mysql", "mysql://u:p@localhost:3306/db", "server_id: 7"),
-        (
-            "mssql",
-            "sqlserver://u:p@localhost/db",
-            "capture_instance: dbo_t",
-        ),
-        (
-            "oracle",
-            "oracle://u:p@localhost:1521/db",
-            "until_current: true",
-        ),
-        (
-            "mongo",
-            "mongodb://localhost:27017/db",
-            "until_current: true",
-        ),
-    ] {
+    for engine in SourceType::ALL.map(|e| format!("{e:?}").to_lowercase()) {
         for baseline in ["", ", initial: snapshot"] {
             let yaml = format!(
-                "source:\n  type: {engine}\n  url: \"{url}\"\nexports:\n  - name: t\n    table: t\n    \
-                 mode: cdc\n    format: parquet\n    cdc: {{ {own}{baseline} }}\n    \
+                "source:\n  type: {engine}\n  url_env: U\nexports:\n  - name: t\n    table: t\n    \
+                 mode: cdc\n    format: parquet\n    cdc: {{ until_current: true{baseline} }}\n    \
                  destination: {{ type: local, path: /tmp/x }}\n"
             );
             let config = Config::from_yaml(&yaml).unwrap_or_else(|e| panic!("{engine}: {e:#}"));

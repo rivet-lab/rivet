@@ -134,7 +134,7 @@ guarantees:
       every_engine: { test: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_{engine}", asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_format: { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_store: { test: an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
-      a_dated_destination: { test: a_dated_destination_is_one_place_and_a_resolved_one_fills_it, asserts: "assert!(same_place(dated, \"s3://b/2026-10-08/orders/\"));" }
+      a_dated_destination: { test: a_dated_destination_is_one_place_and_a_resolved_one_fills_it, asserts: "assert!(!another(&at(day, \"parquet\"), &home));" }
 
   - id: a_cursor_past_every_row_of_its_source_is_not_called_up_to_date
     stated:

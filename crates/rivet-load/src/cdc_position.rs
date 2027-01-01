@@ -4,6 +4,7 @@ use std::borrow::Borrow;
 use std::path::{Path, PathBuf};
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::destination::continues_at;
 use crate::config::{Config, DestinationType, ExportConfig};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::{
@@ -11,6 +12,7 @@ use crate::source::cdc::checkpoint_identity::{
 };
 use crate::source::cdc::{CheckpointFile, Position, PositionStore, never_back, resolve_checkpoint};
 use crate::state::{CdcPositionRow, CdcStream, StateStore};
+use rivet_core::facade::change_order::stands_before;
 
 /// What a checkpoint file is renamed to once the state keeps its position.
 const MOVED: &str = ".moved-to-state";
@@ -105,28 +107,40 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(file.map(Position::load).transpose()?.flatten())
     }
 
+    /// The position of `rows` no other stands past.
+    fn furthest(&self, rows: Vec<CdcPositionRow>) -> Result<Option<Position>> {
+        let mut last: Option<Position> = None;
+        for text in rows.into_iter().filter_map(|row| row.position) {
+            let at = self.read(&text)?;
+            if last
+                .as_ref()
+                .is_none_or(|was| stands_before(was.json(), at.json()))
+            {
+                last = Some(at);
+            }
+        }
+        Ok(last)
+    }
+
     /// Where the position of the stream is: its row, else the file an earlier release wrote, else the row it had before its config was changed; writes nothing.
     fn found(&self) -> Result<Found> {
         let state = self.state.as_ref().map(|s| s.borrow().cdc_positions());
         let row = state.as_ref().map(|s| s.of(&self.stream)).transpose()?;
-        if let Some(row) = row.flatten() {
-            let Some(text) = row.position else {
-                return Ok(Found::StartsOver);
-            };
-            let of_an_older_release = row.config.is_none();
-            return Ok(
-                match of_an_older_release
-                    .then(|| self.in_file())
-                    .transpose()?
-                    .flatten()
-                {
-                    Some(position) => Found::InFile(position),
-                    None => Found::Kept(self.read(&text)?),
-                },
-            );
+        if let Some(row) = row.flatten().filter(|row| row.config.is_some()) {
+            return Ok(match row.position {
+                Some(text) => Found::Kept(self.read(&text)?),
+                None => Found::StartsOver,
+            });
         }
         if let Some(position) = self.in_file()? {
             return Ok(Found::InFile(position));
+        }
+        let of_0_35 = state
+            .as_ref()
+            .map(|s| s.of_0_35(&self.stream))
+            .transpose()?;
+        if let Some(position) = self.furthest(of_0_35.unwrap_or_default())? {
+            return Ok(Found::Kept(position));
         }
         let Some(state) = state.filter(|_| !self.anew) else {
             return Ok(Found::Nothing);
@@ -188,7 +202,8 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                     crate::state::shown_source(&was.source),
                     was.destination
                 );
-                if was.destination != self.stream.destination {
+                let (here, name) = (&self.stream.destination, &was.export);
+                if !continues_at(&was.destination, here, name) {
                     log::warn!(
                         "cdc: the destination of export '{}' was changed, and the stream goes on \
                          where it stopped: the changes delivered before this run stay in {}, and \
@@ -483,6 +498,43 @@ mod tests {
                 p.settle().unwrap();
                 assert_eq!(p.load().unwrap(), want);
                 assert!(!file.exists());
+            }
+        });
+    }
+
+    /// 0.35 kept the position of one stream under the destination as written and under each day or name a run filled in: the stream goes on from the furthest of them, and a row of another place is no part of it.
+    #[test]
+    fn a_stream_of_0_35_goes_on_from_the_furthest_of_its_rows() {
+        let layouts = [
+            ("lit", "lit", "lit2"),
+            ("{export}", "o", "other"),
+            ("{table}/x", "o/x", "other/x"),
+            ("{date}/{export}", "2026-12-31/o", "latest/o"),
+        ];
+        each_backend(|state, dir| {
+            for (i, (written, filled, elsewhere)) in layouts.into_iter().enumerate() {
+                let host = format!("h{i}");
+                let engine = PINNED;
+                let of = |out| Of {
+                    out,
+                    host: &host,
+                    engine,
+                    ..O
+                };
+                for (out, n) in [(written, 3), (filled, 7), (elsewhere, 9)] {
+                    position(dir, of(out), state).save(&at(n)).unwrap();
+                }
+                state.exec_for_test(&format!(
+                    "UPDATE cdc_position SET config = NULL WHERE source LIKE '%{}%'",
+                    self::host(dir, &host)
+                ));
+                let p = position(dir, of(written), state);
+                assert_eq!(p.load().unwrap(), Some(at(7)), "{written}");
+                p.settle().unwrap();
+                p.save(&at(8)).unwrap();
+                assert_eq!(p.load().unwrap(), Some(at(8)), "{written}");
+                p.forget_the_anchor().unwrap();
+                assert_eq!(p.load().unwrap(), None, "{written}: told to start over");
             }
         });
     }

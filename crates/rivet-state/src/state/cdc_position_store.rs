@@ -1,3 +1,4 @@
+use crate::config::destination::continues_at;
 use crate::error::Result;
 use crate::state::StateStore;
 
@@ -55,6 +56,23 @@ impl CdcPositions<'_> {
             ],
             row_of,
         )
+    }
+
+    /// The rows release 0.35 left of `stream`, which name no config: it kept one under the destination as written and one under each day or name a run filled in.
+    pub fn of_0_35(&self, stream: &CdcStream) -> Result<Vec<CdcPositionRow>> {
+        let mut rows = self.store.db.query(
+            &format!(
+                "SELECT {COLUMNS} FROM cdc_position
+                 WHERE export_name = ?1 AND source = ?2 AND config IS NULL
+                   AND position IS NOT NULL"
+            ),
+            &[stream.export.as_str().into(), stream.source.as_str().into()],
+            row_of,
+        )?;
+        rows.retain(|row| {
+            continues_at(&row.stream.destination, &stream.destination, &stream.export)
+        });
+        Ok(rows)
     }
 
     /// The positions `stream` may have kept before its destination, its source or its name was changed, the last written first.
