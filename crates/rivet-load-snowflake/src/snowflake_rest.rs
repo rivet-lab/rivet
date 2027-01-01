@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::config::snowflake_account::Account;
 use crate::error::codes;
 use crate::error::retry::{is_transient_status, should_back_off, wait_before};
-use crate::load::{no_attempt_made, truncate};
+use crate::load::{JobLeft, no_attempt_made, truncate};
 
 #[cfg(not(test))]
 const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -26,6 +26,13 @@ const MAX_TRANSIENT_RETRIES: u32 = 5;
 
 /// How long the poll loop waits for ONE statement before giving up on it.
 const STATEMENT_POLL_DEADLINE: Duration = Duration::from_hours(4);
+
+/// How long a load waits to see a statement it cancelled end.
+#[cfg(not(test))]
+const CANCEL_GRACE: Duration = Duration::from_mins(2);
+/// None in the unit tests, where the stand answers at once.
+#[cfg(test)]
+const CANCEL_GRACE: Duration = Duration::ZERO;
 
 /// How long a token lives.
 const JWT_LIFETIME_SECS: u64 = 55 * 60;
@@ -316,35 +323,65 @@ impl SnowflakeApi {
         )
     }
 
-    /// A `200` answer as JSON; a `202` polled until it settles; any other answer as its error.
+    /// A `200` answer as JSON; a `202` polled until it settles, and cancelled when it outlasts `budget`; any other answer as its error.
     fn settle(&self, first: Reply, budget: Duration) -> Result<Value> {
+        let handle = match self.poll(first, budget)? {
+            Polled::Ended(reply) => return ended(&reply),
+            Polled::Running(handle) => handle,
+        };
+        let after = self.cancel(&handle).and_then(|sent| {
+            let reply = self.get_statement(&handle, None)?;
+            Ok((sent, self.poll(reply, CANCEL_GRACE)?))
+        });
+        let left = match after {
+            Ok((_, Polled::Ended(reply))) if was_cancelled(&reply) => JobLeft::Cancelled,
+            Ok((_, Polled::Ended(reply))) => return ended(&reply),
+            Ok((sent, Polled::Running(_))) => JobLeft::MayStillRun(sent),
+            Err(e) => JobLeft::MayStillRun(format!("the cancellation failed: {e:#}")),
+        };
+        Err(crate::load::JobWaitTimeout::snowflake(&handle, budget.as_secs(), left).into())
+    }
+
+    /// Ask for the result again while the statement runs, for `budget` at most.
+    fn poll(&self, first: Reply, budget: Duration) -> Result<Polled> {
         let started = std::time::Instant::now();
         let mut reply = first;
-        let mut attempt = 0_u32;
-        loop {
-            match reply.status {
-                200 => return parse_json(&reply.body),
-                202 => {
-                    let running = parse_json(&reply.body)?;
-                    let handle = running
-                        .get("statementHandle")
-                        .and_then(Value::as_str)
-                        .ok_or_else(unreadable_answer)?
-                        .to_string();
-                    if started.elapsed() >= budget {
-                        return Err(crate::load::JobWaitTimeout::snowflake(
-                            &handle,
-                            budget.as_secs(),
-                        )
-                        .into());
-                    }
-                    wait_before(attempt);
-                    attempt += 1;
-                    reply = self.get_statement(&handle, None)?;
-                }
-                status => return Err(statement_error(status, &reply.body)),
+        let mut attempts = 0_u32..;
+        while reply.status == 202 {
+            let handle = parse_json(&reply.body)?
+                .get("statementHandle")
+                .and_then(Value::as_str)
+                .ok_or_else(unreadable_answer)?
+                .to_string();
+            if started.elapsed() >= budget {
+                return Ok(Polled::Running(handle));
             }
+            wait_before(attempts.next().unwrap_or(u32::MAX));
+            reply = self.get_statement(&handle, None)?;
         }
+        Ok(Polled::Ended(reply))
+    }
+
+    /// Ask Snowflake to cancel a statement, and say how it answered: one that has just ended is refused here, so its own state has the last word.
+    fn cancel(&self, handle: &str) -> Result<String> {
+        let sent = "the cancellation was sent and has not taken effect yet".to_string();
+        if seeded!("expired-warehouse-job-left-running", true, false) {
+            return Ok(sent);
+        }
+        let handle = safe_handle(handle)?;
+        let reply = self.call(
+            reqwest::Method::POST,
+            |_| format!("/api/v2/statements/{handle}/cancel"),
+            None,
+            "statement cancellation",
+        )?;
+        Ok(match reply.status {
+            200 => sent,
+            status => format!(
+                "the cancellation was refused: {:#}",
+                statement_error(status, &reply.body)
+            ),
+        })
     }
 
     /// One request, with the transient failures retried and a refused token minted again once.
@@ -404,6 +441,32 @@ impl SnowflakeApi {
             format!("Snowflake {what} kept failing after {MAX_TRANSIENT_RETRIES} retries"),
         ))
     }
+}
+
+/// Where a polled statement stands.
+enum Polled {
+    Ended(Reply),
+    /// Still running, under this handle.
+    Running(String),
+}
+
+/// The result of a statement that ended, or its error.
+fn ended(reply: &Reply) -> Result<Value> {
+    match reply.status {
+        200 => parse_json(&reply.body),
+        status => Err(statement_error(status, &reply.body)),
+    }
+}
+
+/// Whether a statement ended because it was cancelled (SQLSTATE `57014`).
+fn was_cancelled(reply: &Reply) -> bool {
+    let body: Option<Value> = serde_json::from_str(&reply.body).ok();
+    reply.status != 200
+        && body
+            .as_ref()
+            .and_then(|b| b.get("sqlState"))
+            .and_then(Value::as_str)
+            == Some("57014")
 }
 
 /// The request body for `sql` run in `context`.
@@ -1133,7 +1196,55 @@ mod tests {
             .downcast_ref::<crate::load::JobWaitTimeout>()
             .expect("a wait timeout");
         assert!(timeout.to_string().contains("`hh`"), "{timeout}");
-        assert!(stand.seen().is_empty(), "no poll once the budget is spent");
+        assert!(
+            timeout.to_string().contains("may still be RUNNING"),
+            "{timeout}"
+        );
+        let asked: Vec<String> = stand.seen().iter().map(|r| r.method.clone()).collect();
+        assert_eq!(asked, ["POST", "GET"], "cancelled, then looked at once");
+    }
+
+    /// A statement that outlasts its wait is cancelled, and the answer says what became of it.
+    #[test]
+    fn a_statement_that_outlasts_its_wait_is_cancelled() {
+        let ends = |cancel: (u16, &'static str), after: (u16, String)| {
+            let stand = Stand::start(move |seen, _| match seen.method.as_str() {
+                "POST" => (cancel.0, cancel.1.to_string()),
+                _ => after.clone(),
+            });
+            let first = Reply {
+                status: 202,
+                body: json!({ "statementHandle": "hh" }).to_string(),
+            };
+            let out = stand.api().settle(first, Duration::ZERO);
+            (out, stand.seen().remove(0).path)
+        };
+        let error = |state: &str, said: &str| {
+            let body = json!({ "code": "000604", "sqlState": state, "message": said });
+            (422, body.to_string())
+        };
+        let waited = |out: anyhow::Result<serde_json::Value>| {
+            let e = out.expect_err("the wait ran out");
+            assert!(e.is::<crate::load::JobWaitTimeout>(), "{e:#}");
+            format!("{e:#}")
+        };
+
+        let (out, asked) = ends((200, "{}"), error("57014", "SQL execution canceled"));
+        assert!(asked.starts_with("/api/v2/statements/hh/cancel"), "{asked}");
+        let said = waited(out);
+        assert!(said.contains("so rivet cancelled it"), "{said}");
+
+        let (out, _) = ends((200, "{}"), (200, count_result(1)));
+        out.expect("it ended before the cancellation");
+
+        let failed = ends((200, "{}"), error("22000", "bad row")).0.unwrap_err();
+        assert!(!failed.is::<crate::load::JobWaitTimeout>(), "{failed:#}");
+        assert!(format!("{failed:#}").contains("bad row"), "{failed:#}");
+
+        let running = (202, json!({ "statementHandle": "hh" }).to_string());
+        let said = waited(ends((403, "{}"), running).0);
+        assert!(said.contains("the cancellation was refused"), "{said}");
+        assert!(said.contains("may still be RUNNING"), "{said}");
     }
 
     #[test]

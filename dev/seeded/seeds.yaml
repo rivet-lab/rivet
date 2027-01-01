@@ -13616,6 +13616,73 @@ seeds:
       mongo:
         na: "the key is always `_id`, which no update can change; a_changed_source_key_stops_a_stream_load_mongo asserts it"
 
+  - name: load-by-a-key-the-runs-did-not-read
+    class: "`load.pk` of a change stream is given one more column by hand, and the rows read by the narrower key are merged by the wider one, so an old version of a row stays beside the new one, exit 0"
+    history: "2027-01-01 - #1094, recount of the backlog: an UPDATE of a column, then `pk: [id]` to `pk: [id, code]`, then run and load; both versions served on the local Snowflake stand-in, and by ClickHouse when all the runs wait for one load"
+    scope: source
+    switch: load-by-a-key-the-runs-did-not-read
+    engines:
+      postgres:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_postgres
+          - "lib:a_stream_is_not_loaded_by_a_key_its_rows_were_not_read_by"
+      mysql:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_mysql
+      oracle:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_oracle
+      mssql:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_mssql
+      mongo:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_mongo
+
+  - name: snowflake-ledger-tells-case-apart
+    class: "a load whose config spells a Snowflake name in another letter case reads an empty history and takes another lease than the loads before it, so rivet's own table is refused as foreign and two processes may write it at once"
+    history: "2027-01-01 - #1094, recount of the backlog: `schema: SC` to `schema: sc` on the local Snowflake stand-in, a full load refused RIVET_LOAD_TARGET_NOT_RIVETS over the table rivet had written"
+    scope: target
+    switch: snowflake-ledger-tells-case-apart
+    engines:
+      bigquery:
+        na: "table names are case-sensitive in a dataset with the default settings, so two spellings are two tables"
+      snowflake:
+        cells:
+          - "lib:two_spellings_of_one_table_share_its_history_and_its_lease"
+      clickhouse:
+        na: "table names are case-sensitive, so two spellings are two tables"
+      iceberg:
+        na: "the table is a directory of the bucket, whose names are case-sensitive, so two spellings are two tables"
+
+  - name: dead-load-left-writing
+    class: "the ledger row of a load whose process died stays `writing` for good, so the history shows a load that is not running"
+    history: "2027-01-01 - #1093, recount of the backlog: the closing write cut after the warehouse append, then a load again; the first row stayed `writing` beside the later `success`"
+    scope: state
+    switch: dead-load-left-writing
+    engines:
+      postgres-state:
+        cells: ["lib:a_dead_load_is_closed_in_both_state_backends"]
+      sqlite-state:
+        cells:
+          - "lib:a_dead_load_is_closed_in_both_state_backends"
+          - "lib:a_load_closes_what_a_dead_one_left_open"
+
+  - name: expired-warehouse-job-left-running
+    class: "a load that waited out its four hours reports the warehouse job as failed and leaves it running, so it writes after the load has ended"
+    history: "2027-01-01 - #1096 W04 and W05, read from the code: no request to cancel was ever sent"
+    scope: target
+    switch: expired-warehouse-job-left-running
+    engines:
+      bigquery:
+        cells: ["lib:a_job_that_outlasts_its_wait_is_cancelled"]
+      snowflake:
+        cells: ["lib:a_statement_that_outlasts_its_wait_is_cancelled"]
+      clickhouse:
+        na: "a statement runs inside its own HTTP request; rivet polls no job there"
+      iceberg:
+        na: "the load writes files itself and starts no warehouse job"
+
   - name: load-over-a-changed-type
     class: "`rivet load` reads the files of every waiting run as the newest run typed the column, so values an older run wrote under another type are changed on the way into the warehouse or stand beside the new ones in another form, exit 0"
     history: "2027-01-01 - the type comparison after 0.35.0: a date column made a timestamp between two runs loaded as 1970-01-01, a bigint made an int loaded 9999999999 as 1410065407, and bytes made text stood raw beside `\\x4142` even with a load between the runs"
