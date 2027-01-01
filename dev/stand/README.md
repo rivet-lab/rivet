@@ -40,11 +40,11 @@ Every published host port and every credential in a stand DSN is a compose varia
 
 The live cells read the Mongo replica set at `RIVET_TEST_MONGO_RS_PORT` (default 27018, the
 canonical compose `mongo-rs`). The version is the stand's choice: point the variable at a CDC
-instance of this stand, name that server's version in `MONGO_VERSION`, and the same test body runs on it.
+instance of this stand, name that server's version in `MONGO_RS_TAG`, and the same test body runs on it.
 
 ```bash
 docker compose --profile cdc up -d --wait mongo44-cdc mongo50-cdc mongo80-cdc
-MONGO_VERSION=4.4 RIVET_TEST_MONGO_RS_PORT=27204 python3 dev/pytools/live_slot.py -- cargo nextest run --test live_suite \
+MONGO_RS_TAG=4.4 RIVET_TEST_MONGO_RS_PORT=27204 python3 dev/pytools/live_slot.py -- cargo nextest run --test live_suite \
   --run-ignored all -E 'test(live_clickhouse_load::a_mongo_)'      # 27204 = 4.4, 27205 = 5.0, 27208 = 8.0
 docker compose --profile cdc rm -sf -v mongo44-cdc mongo50-cdc mongo80-cdc
 ```
