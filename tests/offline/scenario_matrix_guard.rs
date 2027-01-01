@@ -61,7 +61,11 @@ fn registry() -> serde_json::Value {
                                 })
                             });
                             let live = d.live().zip(c.column.map(Column::spelling)).map(|(live, (_, variant))| {
-                                serde_json::json!({ "file": live.file, "body": live.body, "variant": variant })
+                                let mut cell = serde_json::json!({ "file": live.file, "body": live.body, "variant": variant });
+                                if let Some(target) = d.warehouse() {
+                                    cell["kind"] = serde_json::json!(format!("ExportTarget::{target:?}"));
+                                }
+                                cell
                             });
                             let stand = c.column.and_then(|column| d.stand_of(column));
                             serde_json::json!({ "column": c.column.map(Column::label), "test": c.test, "wrapper": wrapper, "live": live, "stand": stand })
@@ -811,7 +815,7 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
         let d = s.decl();
         if let Some(live) = d.live() {
             assert!(
-                bodies.insert((live.file, live.body)),
+                bodies.insert((live.file, live.body, d.warehouse().map(ExportTarget::label))),
                 "{}: live body `{}` already grades another row",
                 d.id,
                 live.body

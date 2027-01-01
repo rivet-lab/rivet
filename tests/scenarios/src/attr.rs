@@ -316,6 +316,8 @@ pub enum Body {
     External(External),
     LiveSource(LiveBody),
     LiveSourceFirst(LiveBody),
+    /// A live body that takes the engine, then the warehouse of the row.
+    LiveInto(LiveBody, ExportTarget),
     Open(&'static str),
     OpenSource(&'static str),
 }
@@ -336,6 +338,7 @@ impl Body {
             Body::Source(_)
             | Body::LiveSource(_)
             | Body::LiveSourceFirst(_)
+            | Body::LiveInto(..)
             | Body::OpenSource(_) => Axis::Source,
         }
     }
@@ -362,6 +365,7 @@ impl Body {
                 | Body::External(_)
                 | Body::LiveSource(_)
                 | Body::LiveSourceFirst(_)
+                | Body::LiveInto(..)
                 | Body::Open(_)
                 | Body::OpenSource(_),
                 _,
@@ -513,6 +517,7 @@ impl Decl {
             Body::External(_)
             | Body::LiveSource(_)
             | Body::LiveSourceFirst(_)
+            | Body::LiveInto(..)
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_) => None,
@@ -542,7 +547,7 @@ impl Decl {
                     wrapped: true,
                 })
                 .collect(),
-            Body::LiveSource(live) => self
+            Body::LiveSource(live) | Body::LiveInto(live, _) => self
                 .supported()
                 .into_iter()
                 .map(|c| Cell {
@@ -567,7 +572,7 @@ impl Decl {
     pub fn externals(&self) -> Vec<(&'static str, String)> {
         match self.body {
             Body::External(e) => vec![(e.file, e.test.to_string())],
-            Body::LiveSource(live) => self
+            Body::LiveSource(live) | Body::LiveInto(live, _) => self
                 .supported()
                 .into_iter()
                 .map(|c| (live.file, live.test(c)))
@@ -588,7 +593,9 @@ impl Decl {
     /// The per-engine test names, in both name orders, the row's refused and open columns would have; a fn of such a name contradicts the refusal or the gap.
     pub fn refused_externals(&self) -> Vec<String> {
         let stem = match self.body {
-            Body::LiveSource(live) | Body::LiveSourceFirst(live) => live.stem,
+            Body::LiveSource(live) | Body::LiveSourceFirst(live) | Body::LiveInto(live, _) => {
+                live.stem
+            }
             Body::External(_)
             | Body::Once(_)
             | Body::Destination(_)
@@ -608,8 +615,25 @@ impl Decl {
     /// The live body the row's generated cells call; none for a row of any other shape.
     pub const fn live(&self) -> Option<LiveBody> {
         match self.body {
-            Body::LiveSource(live) | Body::LiveSourceFirst(live) => Some(live),
+            Body::LiveSource(live) | Body::LiveSourceFirst(live) | Body::LiveInto(live, _) => {
+                Some(live)
+            }
             Body::External(_)
+            | Body::Once(_)
+            | Body::Destination(_)
+            | Body::Source(_)
+            | Body::Open(_)
+            | Body::OpenSource(_) => None,
+        }
+    }
+
+    /// The warehouse the row's live body takes after the engine; none for a body that takes none.
+    pub const fn warehouse(&self) -> Option<ExportTarget> {
+        match self.body {
+            Body::LiveInto(_, target) => Some(target),
+            Body::External(_)
+            | Body::LiveSource(_)
+            | Body::LiveSourceFirst(_)
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_)
@@ -729,6 +753,34 @@ const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
 const CDC_COLUMNS: &[Capability] = &[
     Capability::Mode(ExportMode::Cdc),
     Capability::Mode(ExportMode::TimeWindow),
+];
+
+/// What a row needs that loads a stream of declared columns into ClickHouse.
+const COLUMNS_INTO_CLICKHOUSE: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Clickhouse),
+];
+
+/// What a row needs that loads a stream of declared columns into BigQuery.
+const COLUMNS_INTO_BIGQUERY: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Bigquery),
+];
+
+/// What a row needs that loads a stream of declared columns into Snowflake.
+const COLUMNS_INTO_SNOWFLAKE: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Snowflake),
+];
+
+/// What a row needs that loads a stream of declared columns into an Iceberg table.
+const COLUMNS_INTO_ICEBERG: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Iceberg),
 ];
 
 /// What a CDC row over several tables of one export needs.
@@ -6279,12 +6331,12 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBears => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears",
-        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column has since moved to a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
         codes: &[],
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres",
+            test: "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres",
         }),
     };
     ContractCdcValueUnderATypeNoCatalogBearsRebaselinedBeforeTheSlotDrop => {
@@ -7126,6 +7178,62 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_into_a_replicated_database", stem: "a_stream_load_into_a_replicated_database" }),
     };
+    ContractColumnTypeChangedIntoClickhouse => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_clickhouse",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into ClickHouse and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_clickhouse" }, ExportTarget::ClickHouse),
+    };
+    ContractColumnTypeChangedIntoBigquery => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_bigquery",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into BigQuery and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_bigquery" }, ExportTarget::BigQuery),
+    };
+    ContractStreamColumnTypeChangedIntoBigquery => {
+        matrix: OperatorContract,
+        id: "stream_column_type_changed_into_bigquery",
+        what: "2027-01-01 finding: a change stream declares the bytes it loaded into BigQuery as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[],
+        needs: COLUMNS_INTO_BIGQUERY,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "bytes_declared_text_stop_the_stream_load", stem: "bytes_declared_text_stop_a_stream_load_into_bigquery" }, ExportTarget::BigQuery),
+    };
+    ContractColumnTypeChangedIntoSnowflake => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_snowflake",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into Snowflake and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_snowflake" }, ExportTarget::Snowflake),
+    };
+    ContractStreamColumnTypeChangedIntoSnowflake => {
+        matrix: OperatorContract,
+        id: "stream_column_type_changed_into_snowflake",
+        what: "2027-01-01 finding: a change stream declares the bytes it loaded into Snowflake as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[],
+        needs: COLUMNS_INTO_SNOWFLAKE,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "bytes_declared_text_stop_the_stream_load", stem: "bytes_declared_text_stop_a_stream_load_into_snowflake" }, ExportTarget::Snowflake),
+    };
+    ContractColumnTypeChangedIntoIceberg => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_iceberg",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into an Iceberg table and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_iceberg" }, ExportTarget::Iceberg),
+    };
+    ContractStreamColumnTypeChangedIntoIceberg => {
+        matrix: OperatorContract,
+        id: "stream_column_type_changed_into_iceberg",
+        what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[],
+        needs: COLUMNS_INTO_ICEBERG,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "bytes_declared_text_stop_the_stream_load", stem: "bytes_declared_text_stop_a_stream_load_into_iceberg" }, ExportTarget::Iceberg),
+    };
     ContractReservedSourceColumnBigquery => {
         matrix: OperatorContract,
         id: "reserved_source_column_bigquery",
@@ -7328,9 +7436,9 @@ define_scenarios! {
     ContractTimeLimitsHoldForEveryStatement => {
         matrix: OperatorContract,
         id: "time_limits_hold_for_every_statement",
-        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
+        needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_stop_class.rs",
             body: "every_statement_of_a_run_keeps_the_time_limits",
@@ -7679,6 +7787,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_login_picks_another_schema",
             stem: "incremental_login_picks_another_schema",
+        }),
+    };
+    TransitionIncrementalDatabaseDiffersOnlyInCase => {
+        matrix: ModeTransition,
+        id: "incremental_database_differs_only_in_case",
+        what: "MT8 — only the letter case of the database in the source URL changes, over a view of the same name: where the server holds two such databases (PostgreSQL, MySQL) the other one is another stream, refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH), and the source restored, `state reset` and `state accept` each deliver; on the SQL Server of the stand and on Oracle it is the same database, so the run continues from the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_database_differs_only_in_case",
+            stem: "incremental_database_differs_only_in_case",
         }),
     };
     TransitionInterruptedRunLoginPicksAnotherSchema => {
@@ -9159,6 +9279,24 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_changed_source_key_stops_a_stream_load", stem: "a_changed_source_key_stops_a_stream_load" }),
+    };
+    SabotageRefusalLoadColumnTypeChangedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_column_type_changed__incremental",
+        what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of an incremental export that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run and a reset under the old prefix leave the refusal, and with the tables dropped a new `destination.prefix`, `rivet state reset`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers",
+        codes: &[codes::LOAD_COLUMN_TYPE_CHANGED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "a_changed_column_type_stops_an_incremental_load", stem: "a_changed_column_type_stops_an_incremental_load" }),
+    };
+    SabotageRefusalLoadColumnTypeChangedCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_column_type_changed__cdc",
+        what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[codes::LOAD_COLUMN_TYPE_CHANGED],
+        needs: COLUMNS_INTO_CLICKHOUSE,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "a_changed_column_type_stops_a_stream_load", stem: "a_changed_column_type_stops_a_stream_load" }),
     };
     SabotageRefusalLoadCdcPositionUnorderable => {
         matrix: Sabotage,

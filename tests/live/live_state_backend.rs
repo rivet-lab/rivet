@@ -10,26 +10,6 @@ use rivet::config::SourceType;
 
 const ROWS: i64 = 20_000;
 
-/// Whether `dir` holds at least one parquet part yet.
-fn has_a_part(dir: &std::path::Path) -> bool {
-    walk_files(dir)
-        .iter()
-        .any(|p| p.extension().is_some_and(|e| e == "parquet"))
-}
-
-/// Every file under `dir`, recursively (empty when it does not exist).
-fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    rd.flatten()
-        .flat_map(|e| {
-            let p = e.path();
-            if p.is_dir() { walk_files(&p) } else { vec![p] }
-        })
-        .collect()
-}
-
 /// The state ledger lost after the first part of a keyset run: the run fails loudly and
 /// ships no success marker; with the ledger back, the next run delivers every row once.
 /// RED against state writes made best-effort (a swallowed Postgres error): that run reports
@@ -57,19 +37,10 @@ fn a_state_ledger_lost_mid_run_fails_loudly_and_the_next_run_delivers_every_row_
         .export_line("chunk_size: 500");
     let toxi_url = postgres_state_toxi_url(&front);
     let env = [("RIVET_STATE_URL", toxi_url.as_str())];
-    // Slow every ledger round-trip so the run is still paging when the first part lands.
-    toxi_add_latency(&front, 40);
-    let out_dir = rig.out_dir();
-    let cut = front.clone();
-    let killer = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !has_a_part(&out_dir) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        toxi_disable(&cut);
-    });
-    let crashed = rig.run_args_env(&[], &env);
-    killer.join().expect("the killer thread");
+    let (rig, source) = rig.behind_a_forward();
+    let held = source.hold_reads_once(rig.parts_counter());
+    let cut = |_: &Rig| held.during(|| toxi_disable(&front));
+    let crashed = rig.beside_a_live_run(&env, |_| held.reached(), cut).run;
     toxi_enable(&front);
     toxi_reset_toxics(&front);
     let said = String::from_utf8_lossy(&crashed.stderr).to_string();

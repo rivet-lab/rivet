@@ -394,7 +394,16 @@ fn a_load_of_two_split_generations_is_refused_and_walked_out() {
 #[ignore = "live: requires docker compose stand"]
 fn a_load_beside_a_live_run_delivers_the_round_before_it() {
     for pipeline in [Pipeline::Full, Pipeline::Incremental] {
-        let mut s = served(pipeline);
+        let _stand = needs::<(ClickHouse, FakeGcs, Postgres)>();
+        let mut source = None;
+        let stage = |e, rig| {
+            let (rig, front) = pipeline.stage(e, rig).behind_a_forward();
+            source = Some(front);
+            rig
+        };
+        let mut s = Served::batch_export::<()>(SourceType::Postgres, stage)
+            .expect("the stand has a ClickHouse");
+        let front = source.expect("the forwarder of the source");
         s.export_a_round();
         let (db, first) = (s.w.database().to_string(), s.source_keys());
         let before = s.export_rig().fake_gcs_destination_names();
@@ -405,10 +414,10 @@ fn a_load_beside_a_live_run_delivers_the_round_before_it() {
                 .filter(|n| n.ends_with(".parquet") && !before.contains(n))
                 .collect::<Vec<_>>()
         };
-        let live = s
-            .export_rig()
-            .spawn_mid_run(&[], |r| !new_parts(r).is_empty());
+        let reads = front.hold_reads_once(s.export_rig().new_gcs_parts_counter(&before));
+        let live = s.export_rig().spawn_mid_run(&[], |_| reads.reached());
         let held = Held::stop(live.id());
+        front.let_answers_through();
         let staged = new_parts(s.export_rig());
         SqlEngine::Pg.without_the_rows_past(&s.table, 20, || s.w.load(s.export_rig()));
         assert_eq!(s.served_by(&db), first, "{pipeline:?}: the round before");

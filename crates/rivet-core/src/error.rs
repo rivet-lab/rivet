@@ -215,6 +215,18 @@ impl StatementDurationTimeout {
         }
     }
 
+    /// MongoDB server-side `maxTimeMS` (error 50) on a read rivet bounded by `tuning.statement_timeout_s`.
+    pub fn mongo(seconds: u64) -> Self {
+        Self {
+            message: format!(
+                "mongodb: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
+                 the server worked on this read longer than that; read the collection in pages \
+                 with `source.mongo.page_size` (each page is a read of its own) or raise \
+                 `tuning.statement_timeout_s`"
+            ),
+        }
+    }
+
     /// Oracle statement-duration timeout: the driver call timeout plus a check between rows.
     #[cfg(feature = "oracle")]
     pub fn oracle(seconds: u64) -> Self {
@@ -1413,6 +1425,11 @@ pub(crate) mod codes {
         pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
             "RIVET_LOAD_COLUMN_UNIT_CHANGED",
             "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+        );
+        /// A column of one table is held under two types whose values do not read equal.
+        pub const LOAD_COLUMN_TYPE_CHANGED: Code = refusal(
+            "RIVET_LOAD_COLUMN_TYPE_CHANGED",
+            "drop the tables the message names where they exist and deliver the whole table again under a new `destination.prefix`, as the message describes; nothing was written",
         );
         /// The warehouse object at the target name is not what this load writes.
         pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
