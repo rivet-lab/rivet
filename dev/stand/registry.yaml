@@ -57,6 +57,12 @@ dialects:
     float4: REAL|FLOAT4
     float8: DOUBLE PRECISION|FLOAT8
     harm_graded: [pg_tup_returned, pg_tup_fetched, pg_temp_files]
+    canary_login:
+      create: ["CREATE ROLE {u} LOGIN REPLICATION PASSWORD '{p}'", "GRANT CREATE ON DATABASE rivet TO {u}"]
+      table: ["CREATE TABLE {t} (id int PRIMARY KEY, note text)", "ALTER TABLE {t} OWNER TO {u}"]
+      row: "INSERT INTO {t} (id, note) VALUES ({k}, '{m}')"
+      drop_table: ["DROP TABLE IF EXISTS {t}"]
+      drop: ["DROP OWNED BY {u} CASCADE", "DROP ROLE IF EXISTS {u}"]
   mysql:
     cdc_service: mysql-cdc
     golden: {table: orders, pk: id, cursor: updated_at}
@@ -79,6 +85,12 @@ dialects:
     float4: 'FLOAT(\(\d+,\d+\))?( UNSIGNED)?'
     float8: 'DOUBLE(\(\d+,\d+\))?( UNSIGNED)?'
     harm_graded: [mysql_innodb_rows_read, mysql_handler_read_rnd_next, mysql_created_tmp_disk_tables]
+    canary_login:
+      create: ["SET NAMES utf8mb4; CREATE USER '{u}'@'%' IDENTIFIED BY '{p}'", "GRANT ALL ON rivet.* TO '{u}'@'%'", "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '{u}'@'%'"]
+      table: ["CREATE TABLE {t} (id int PRIMARY KEY, note varchar(100))"]
+      row: "INSERT INTO {t} (id, note) VALUES ({k}, '{m}')"
+      drop_table: ["DROP TABLE IF EXISTS {t}"]
+      drop: ["DROP USER IF EXISTS '{u}'@'%'"]
   mssql:
     cdc_service: mssql-cdc
     golden: {table: dbo.users, pk: id, cursor: updated_at}
@@ -101,6 +113,17 @@ dialects:
     float4: REAL
     float8: 'FLOAT(\(\d+\))?'
     harm_graded: [mssql_logical_reads, mssql_worktables_created, mssql_workfiles_created]
+    # The password of `create` is its UTF-16 bytes in hex, so no client code page touches it.
+    canary_login:
+      create:
+        - "DECLARE @p nvarchar(200) = CONVERT(nvarchar(200), 0x{p}); EXEC(N'CREATE LOGIN {u} WITH PASSWORD = N''' + @p + N''', CHECK_POLICY = OFF');"
+        - "CREATE USER {u} FOR LOGIN {u}"
+        - "ALTER ROLE db_owner ADD MEMBER {u}"
+        - "USE master; GRANT VIEW SERVER STATE TO {u}"
+      table: ["CREATE TABLE dbo.{t} (id int PRIMARY KEY, note nvarchar(100))"]
+      row: "INSERT INTO {t} (id, note) VALUES ({k}, '{m}')"
+      drop_table: ["DROP TABLE IF EXISTS dbo.{t}"]
+      drop: ["DROP USER IF EXISTS {u}", "IF SUSER_ID('{u}') IS NOT NULL DROP LOGIN {u}"]
   oracle:
     default_schema: '@user@'
     position_key: "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')"
@@ -114,6 +137,12 @@ dialects:
     float4: BINARY_FLOAT
     float8: BINARY_DOUBLE
     harm_graded: [oracle_logical_reads, oracle_rows_processed]
+    canary_login:
+      create: ['CREATE USER {u} IDENTIFIED BY "{p}" CONTAINER = ALL']
+      table: ["CREATE TABLE {t} (id NUMBER(9) PRIMARY KEY, note VARCHAR2(100))", "GRANT SELECT ON {t} TO {u}"]
+      row: "INSERT INTO {t} (id, note) VALUES ({k}, '{m}')"
+      drop_table: ["DROP TABLE {t} PURGE"]
+      drop: ["DROP USER {u} CASCADE"]
   mongo:
     cdc_service: mongo-rs
     golden: {table: orders, pk: _id, cursor: null}
@@ -121,6 +150,12 @@ dialects:
     position_key: "__pos::VARCHAR"
     retention: oplog_window_s
     harm_graded: [mongo_docs_scanned, mongo_keys_scanned]
+    canary_login:
+      create: ["db.createUser({{user: '{u}', pwd: '{p}', roles: ['readWrite', {{role: 'clusterMonitor', db: 'admin'}}]}})"]
+      table: ["db.createCollection('{t}')"]
+      row: "db.{t}.insertOne({{_id: {k}, note: '{m}'}})"
+      drop_table: ["db.{t}.drop()"]
+      drop: ["db.dropUser('{u}')"]
 
 seeded_token: rivet_seeded
 
