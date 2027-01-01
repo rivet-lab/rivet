@@ -19,6 +19,7 @@ use crate::pipeline::job::metrics::{
     RunMeter, record_metrics, settled_and_recorded, warn_unstored_journal,
 };
 use crate::pipeline::job::open_columns_check::capture_open_forensics;
+use crate::pipeline::job::over::close_a_delivered_run;
 use crate::pipeline::job::plan_warnings::{journal_plan_warnings, plan_warnings};
 use crate::pipeline::job::progress::{
     RunOutcome, commit_baselines_of_a_clean_run, refuse_an_empty_read_of_a_refilled_source,
@@ -121,6 +122,15 @@ fn claim_export_run<'s>(
     let recovered = chunked::recover_checkpoint_run(plan, &progress, tail.run.force)?;
     let marked = finalize::mark_unmarked_runs(state, plan, tail.family);
     finalize::may_replace_the_manifest(&plan.export_name, &marked)?;
+    seeded!(
+        "published-run-is-continued",
+        (),
+        seeded!(
+            "finished-run-continued",
+            (),
+            close_a_delivered_run(state, plan, tail.family, &progress)?
+        )
+    );
     seeded!(
         "cursor-past-manifest-continued",
         (),

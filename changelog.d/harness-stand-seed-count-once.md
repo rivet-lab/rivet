@@ -1,1 +1,0 @@
-- **Harness only: `stand_seed --load-absent` counts a whole seeded table once and counts eight tables at a time.** A table that is short, empty or unreadable is still counted again where it is judged, and after any load every table is. **What to do:** nothing.

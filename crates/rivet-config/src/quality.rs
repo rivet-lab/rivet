@@ -288,8 +288,13 @@ impl QualityTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use arrow::array::{Int64Array, StringArray};
+    use crate::config::QualityConfig;
+    use crate::quality::{
+        QualityIssue, QualityTracker, Severity, check_row_count, failure_message,
+        validate_quality_columns,
+    };
+    use arrow::array::{Array, Int64Array, StringArray};
+    use std::collections::BTreeMap;
 
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;

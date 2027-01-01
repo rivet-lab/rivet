@@ -176,11 +176,10 @@ fn check_stdout_manifest(diags: &mut Vec<Diagnostic>, plan: &ResolvedRunPlan) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::IncrementalCursorMode;
-    use crate::config::SourceConfig;
+    use crate::config::{IncrementalCursorMode, SourceConfig};
     use crate::plan::contract::{ChunkedPlan, IncrementalCursorPlan};
     use crate::plan::test_support::test_plan;
+    use crate::plan::validate::{Diagnostic, DiagnosticLevel, validate_plan};
     use crate::plan::{
         CompressionType, DestinationConfig, DestinationType, ExtractionStrategy, QualityConfig,
         ResolvedRunPlan,

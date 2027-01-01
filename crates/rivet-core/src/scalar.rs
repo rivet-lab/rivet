@@ -106,7 +106,10 @@ pub fn parse_scalar_i64(raw: &str) -> crate::error::Result<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::scalar::{
+        count_u64, count_usize, parse_date_flexible, parse_scalar_i64, to_f32, to_f64, to_i64,
+        to_u32, to_u64, to_usize, whole_i64, whole_i128, whole_u64,
+    };
 
     /// A count that fits is itself; one past an end is that end.
     #[test]

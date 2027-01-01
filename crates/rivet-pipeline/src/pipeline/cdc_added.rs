@@ -8,7 +8,7 @@ use crate::pipeline::cdc_admission::Stream;
 use crate::pipeline::cdc_job::{
     at_the_anchor, cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets,
 };
-use crate::pipeline::column_moves::{Moves, same_column};
+use crate::pipeline::column_moves::{Moves, mark_bystanders, same_column};
 use crate::pipeline::column_replay::{Alters, Numbered, numbered};
 use crate::pipeline::schema_drift::{
     BaselineOf, check_from_cdc_mappings, delivered_columns, migrate_baseline,
@@ -221,6 +221,7 @@ fn marked(mut columns: Vec<SchemaColumn>, marks: Vec<ColumnMark>) -> Vec<SchemaC
                 number: mark.number.unwrap_or(place),
                 definition: mark.definition,
                 rows: mark.rows,
+                signs: mark.signs,
             });
         }
     }
@@ -493,6 +494,7 @@ impl Known {
     fn with(self, taken: &[String], now: Vec<SchemaColumn>) -> Vec<SchemaColumn> {
         match self.columns {
             Some(mut known) if self.streamed => {
+                mark_bystanders(&mut known, &now);
                 for column in now.into_iter().filter(|c| taken.contains(&c.name)) {
                     known.retain(|k| k.name != column.name && !same_column(k, &column));
                     known.push(column);
@@ -545,7 +547,7 @@ const RAN_BEFORE: PriorRun = PriorRun {
 
 /// The refusal of a captured table the log says was removed, as `check` gives it, else `later`.
 pub(super) fn removed_or(stream: Stream<'_>, later: anyhow::Error) -> anyhow::Error {
-    let removed = at_the_anchor(stream, RAN_BEFORE, |engine, at| {
+    let removed = at_the_anchor(stream, RAN_BEFORE, None, |engine, at| {
         engine.refuse_a_removed_cdc_table(at)
     });
     removed.err().unwrap_or(later)
@@ -554,7 +556,7 @@ pub(super) fn removed_or(stream: Stream<'_>, later: anyhow::Error) -> anyhow::Er
 /// The statements that altered the columns of `relation` after the position `stream` saved.
 pub(super) fn logged_alters(stream: Stream<'_>, relation: &str) -> Result<Vec<ColumnAlter>> {
     let mut alters = Vec::new();
-    at_the_anchor(stream, RAN_BEFORE, |engine, at| {
+    at_the_anchor(stream, RAN_BEFORE, None, |engine, at| {
         alters = engine.logged_alters(at, TableName::written(relation))?;
         Ok(())
     })?;
@@ -664,9 +666,21 @@ pub(super) fn accept(stream: Stream<'_>, state: &StateStore) -> Result<Option<St
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig, SchemaDriftPolicy};
+    use crate::manifest::ColumnRename;
+    use crate::pipeline::cdc_added::keep_baseline_columns;
+    use crate::pipeline::cdc_added::{
+        Ahead, Asked, Known, Records, Settled, forget_streamed_columns, keep_baseline_marks,
+        marked, refuse_ahead, removed_or,
+    };
+    use crate::pipeline::cdc_admission::Stream;
+    use crate::pipeline::cdc_job::cdc_drift_key;
+    use crate::pipeline::schema_drift::delivered_columns;
     use crate::source::catalog::scripted::ScriptedCatalog;
-    use crate::types::RivetType;
+    use crate::source::catalog::{ColumnAlter, ColumnMark};
+    use crate::source::cdc::value::RivetValue;
+    use crate::state::{PendingBaselines, SchemaColumn, StateStore};
+    use crate::types::{ColumnOverrides, EngineTypes, RivetType, TypeMapping};
 
     fn mapping(name: &str) -> TypeMapping {
         TypeMapping::from_source(
@@ -966,6 +980,7 @@ mod tests {
             number: (number != 0).then_some(number),
             definition: definition.into(),
             rows: rows.into(),
+            signs: None,
         }
     }
 

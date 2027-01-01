@@ -59,18 +59,86 @@ pub fn check_tx_buffer_caps(
     Ok(())
 }
 
-/// One engine's in-flight transaction (or SQL Server poll batch).
-pub struct TxBuffer {
-    terms: &'static TxTerms,
-    spill_dir: Option<PathBuf>,
+/// The memory one buffer may take, and where it goes past that.
+pub(crate) struct Room {
+    pub(crate) terms: &'static TxTerms,
+    pub(crate) spill_dir: Option<PathBuf>,
     caps: (usize, usize),
-    head: Vec<ChangeEvent>,
-    bytes: cdc::ResidentBytes,
-    spill: Option<(SpillFile, Shapes)>,
     /// How loud the open spill's two lines are: a warning past a cap, else a debug line.
     level: log::Level,
     /// Why the spill directory could not be used; the buffer then stays in memory up to the caps.
     unspillable: Option<anyhow::Error>,
+}
+
+impl Room {
+    /// The room of a buffer at explicit `(row, byte)` caps.
+    pub(crate) fn new(
+        terms: &'static TxTerms,
+        spill_dir: Option<PathBuf>,
+        caps: (usize, usize),
+    ) -> Self {
+        Self {
+            terms,
+            spill_dir,
+            caps,
+            level: log::Level::Debug,
+            unspillable: None,
+        }
+    }
+
+    /// The file a buffer of `rows` and `bytes` goes on in, `None` while it may stay in memory, or the refusal past the caps.
+    pub(crate) fn overflow(
+        &mut self,
+        (rows, bytes): (usize, usize),
+        at: &dyn Display,
+    ) -> Result<Option<SpillFile>> {
+        let over = check_tx_buffer_caps(self.terms, rows, bytes, self.caps);
+        let past_head = rows > self.terms.head.0 || bytes > self.terms.head.1;
+        if over.is_ok() && (!past_head || self.unspillable.is_some()) {
+            return Ok(None);
+        }
+        let Some(dir) = self.spill_dir.as_deref() else {
+            return over.map(|()| None);
+        };
+        if let Some(e) = self.unspillable.take() {
+            return Err(e);
+        }
+        match SpillFile::create(dir, self.terms.label) {
+            Ok(file) => {
+                self.level = spill_level(over.is_err());
+                log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
+                    "{}",
+                    spill_line(self.terms, at, rows, bytes, dir)
+                );
+                Ok(Some(file))
+            }
+            Err(e) if over.is_ok() => {
+                log::warn!(target: "rivet::source::cdc::tx_buffer",
+                    "{} cdc: cannot spill to {}: {e:#}; a {} stays in memory up to the caps",
+                    self.terms.tag, dir.display(), self.terms.unit
+                );
+                self.unspillable = Some(e);
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Say how many rows came from memory and how many, in how many bytes, from disk.
+    pub(crate) fn tell_split(&self, at: &dyn Display, head: usize, (tail, bytes): (usize, u64)) {
+        log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
+            "{}",
+            split_line(self.terms, at, head, tail, bytes)
+        );
+    }
+}
+
+/// One engine's in-flight transaction (or SQL Server poll batch).
+pub struct TxBuffer {
+    room: Room,
+    head: Vec<ChangeEvent>,
+    bytes: cdc::ResidentBytes,
+    spill: Option<(SpillFile, Shapes)>,
 }
 
 /// A closed transaction's tail on disk, replayed after its head by [`replay`].
@@ -100,14 +168,10 @@ impl TxBuffer {
         caps: (usize, usize),
     ) -> Self {
         Self {
-            terms,
-            spill_dir,
-            caps,
+            room: Room::new(terms, spill_dir, caps),
             head: Vec::new(),
             bytes: cdc::ResidentBytes::default(),
             spill: None,
-            level: log::Level::Debug,
-            unspillable: None,
         }
     }
 
@@ -123,35 +187,9 @@ impl TxBuffer {
         }
         self.bytes.add(&ev);
         self.head.push(ev);
-        let (rows, bytes) = (self.head.len(), self.bytes.bytes());
-        let over = check_tx_buffer_caps(self.terms, rows, bytes, self.caps);
-        let past_head = rows > self.terms.head.0 || bytes > self.terms.head.1;
-        if over.is_ok() && (!past_head || self.unspillable.is_some()) {
-            return Ok(());
-        }
-        let Some(dir) = self.spill_dir.as_deref() else {
-            return over;
-        };
-        if let Some(e) = self.unspillable.take() {
-            return Err(e);
-        }
-        match SpillFile::create(dir, self.terms.label) {
-            Ok(file) => {
-                self.level = spill_level(over.is_err());
-                log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
-                    "{}",
-                    spill_line(self.terms, at, rows, bytes, dir)
-                );
-                self.spill = Some((file, Shapes::default()));
-            }
-            Err(e) if over.is_ok() => {
-                log::warn!(target: "rivet::source::cdc::tx_buffer",
-                    "{} cdc: cannot spill to {}: {e:#}; a {} stays in memory up to the caps",
-                    self.terms.tag, dir.display(), self.terms.unit
-                );
-                self.unspillable = Some(e);
-            }
-            Err(e) => return Err(e),
+        let held = (self.head.len(), self.bytes.bytes());
+        if let Some(file) = self.room.overflow(held, at)? {
+            self.spill = Some((file, Shapes::default()));
         }
         Ok(())
     }
@@ -186,10 +224,7 @@ impl TxBuffer {
             return Ok((head, None));
         };
         TxnFramer::close_head_of_group(&mut head, commit, sp.len());
-        log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
-            "{}",
-            split_line(self.terms, at, head.len(), sp.len(), sp.bytes())
-        );
+        self.room.tell_split(at, head.len(), (sp.len(), sp.bytes()));
         let tail = SpooledTx::new(sp.into_reader()?, commit.clone());
         let tail = SpooledTail {
             rows: Spooled::One(tail),
@@ -210,10 +245,7 @@ impl TxBuffer {
         let tail = match self.spill.take() {
             None => None,
             Some((sp, _)) => {
-                log::log!(target: "rivet::source::cdc::tx_buffer", self.level,
-                    "{}",
-                    split_line(self.terms, at, head.len(), sp.len(), sp.bytes())
-                );
+                self.room.tell_split(at, head.len(), (sp.len(), sp.bytes()));
                 let open = |rec: &[u8]| shapes.open(rec, decode);
                 Some(SpooledGroups::new(sp.into_reader()?, open)?)
             }
@@ -368,11 +400,13 @@ pub fn replay(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::source::cdc::ChangeOp;
     use crate::source::cdc::spill::{decode_event, encode_event};
-    use crate::source::cdc::value;
+    use crate::source::cdc::tx_buffer::{
+        Committed, SpooledTail, TxBuffer, TxTerms, check_tx_buffer_caps, close_runs,
+        head_group_continues_on_disk, replay, spill_level, spill_line, split_line,
+    };
     use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{ChangeEvent, ChangeOp, Position, value};
     use serde_json::json;
 
     const TERMS: TxTerms = TxTerms {
@@ -546,7 +580,7 @@ mod tests {
         let mut buf = TxBuffer::with_caps(&LOW_HEAD, Some(d.path().to_path_buf()), caps);
         fill(&mut buf, &rows);
         assert_eq!((buf.head().len(), buf.spilled_rows()), (3, Some(2)));
-        assert_eq!(buf.level, log::Level::Debug);
+        assert_eq!(buf.room.level, log::Level::Debug);
         assert_eq!(spill_level(true), log::Level::Warn);
 
         const WIDE: TxTerms = TxTerms {
@@ -793,7 +827,7 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 
     const TERMS: TxTerms = TxTerms {
         tag: "eng",

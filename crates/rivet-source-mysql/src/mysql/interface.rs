@@ -223,7 +223,9 @@ impl EngineInterface for MysqlEngine {
 
 #[cfg(test)]
 mod load_probe_tests {
-    use super::*;
+    use crate::mysql::interface::MysqlEngine;
+    use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
 
     /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
     #[test]

@@ -107,8 +107,11 @@ pub fn resolve_destination(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::DestinationType;
+    use crate::config::destination::Placeholder;
+    use crate::config::{DestinationConfig, DestinationType};
+    use crate::destination::placeholder::{
+        PlaceholderContext, apply, expand_destination, resolve_destination,
+    };
     use chrono::NaiveDate;
 
     fn ctx_on(date_str: &str, export: &str) -> PlaceholderContext {

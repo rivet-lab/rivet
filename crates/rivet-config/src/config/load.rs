@@ -988,7 +988,10 @@ fn partition_override<'de, D: serde::Deserializer<'de>>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::load::{
+        Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LoadOverride, LoadSection, LoadTarget,
+        LoadTargetKind, PartitionForm, PartitionSpec,
+    };
 
     /// An hourly table fills its 10,000 partitions in 416 whole days.
     #[test]
@@ -1452,7 +1455,7 @@ mod partition_form_tests {
         assert!(ch.reads_from(DestinationType::Azure) && !ch.reads_from(DestinationType::Local));
     }
 
-    use super::*;
+    use crate::config::load::{Granularity, LoadTarget, PartitionForm};
 
     /// The column each `partition:` form keys on.
     #[test]

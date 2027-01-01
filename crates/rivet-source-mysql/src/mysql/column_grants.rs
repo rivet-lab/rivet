@@ -223,7 +223,7 @@ pub(crate) fn server_said(code: u16) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::column_grants::{denied_by_server, server_said};
 
     #[test]
     fn only_the_servers_typed_denial_is_a_denial() {

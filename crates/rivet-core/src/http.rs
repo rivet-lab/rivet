@@ -34,15 +34,32 @@ pub fn blocking_client(
     Ok(reqwest::blocking::Client::builder().tls_certs_only(roots(extra)?))
 }
 
+/// The longest wait for one connection of an async client, shared by the addresses of the host's name.
+const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// An async client of its own that trusts the compiled-in public roots and `extra`, and gives up a silent address for the next one of the name.
+pub fn client_trusting(extra: Vec<Certificate>) -> reqwest::Result<reqwest::Client> {
+    client_connecting_within(extra, CONNECT_WAIT)
+}
+
+/// [`client_trusting`] whose connections are made within `wait`.
+fn client_connecting_within(
+    extra: Vec<Certificate>,
+    wait: std::time::Duration,
+) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .tls_certs_only(roots(extra)?)
+        .connect_timeout(wait)
+        .build()
+}
+
 /// The process's async client, trusting the compiled-in public roots.
 pub fn shared_client() -> reqwest::Result<reqwest::Client> {
     static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     if let Some(http) = HTTP.get() {
         return Ok(http.clone());
     }
-    let built = reqwest::Client::builder()
-        .tls_certs_only(roots(Vec::new())?)
-        .build()?;
+    let built = client_trusting(Vec::new())?;
     Ok(HTTP.get_or_init(|| built).clone())
 }
 
@@ -56,7 +73,11 @@ pub fn test_client() -> reqwest::blocking::Client {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::http::{
+        CONNECT_WAIT, blocking_client, client_connecting_within, client_trusting,
+        install_crypto_provider, roots, shared_client, test_client,
+    };
+    use reqwest::Certificate;
 
     /// Ring is the crypto of the process afterwards, also when it is asked twice.
     #[test]
@@ -120,6 +141,33 @@ mod tests {
             }
         });
         url
+    }
+
+    /// A client given a private CA reaches the server it signed; the process's shared client still does not.
+    #[test]
+    fn a_client_trusts_the_ca_it_was_given_and_no_other_client_does() {
+        let url = tls_server(2);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let given = client_trusting(vec![Certificate::from_pem(CA).unwrap()]).unwrap();
+        assert_eq!(rt.block_on(given.get(&url).send()).unwrap().status(), 200);
+        let shared = rt.block_on(shared_client().unwrap().get(&url).send());
+        assert!(shared.unwrap_err().is_connect());
+    }
+
+    /// A server that takes the connection and never answers the TLS hello is given up within the wait, as a connect that timed out.
+    #[test]
+    fn a_silent_server_is_given_up_within_the_connect_wait() {
+        let listener = crate::test_stub::bind();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        let wait = std::time::Duration::from_millis(200);
+        let client = client_connecting_within(Vec::new(), wait).unwrap();
+        let sent = async {
+            tokio::time::timeout(std::time::Duration::from_secs(20), client.get(&url).send()).await
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let err = rt.block_on(sent).expect("given up").unwrap_err();
+        assert!(err.is_connect() && err.is_timeout(), "{err:?}");
+        assert_eq!(CONNECT_WAIT.as_secs(), 10);
     }
 
     /// Said to the child process whose machine store holds the test CA.

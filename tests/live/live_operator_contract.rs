@@ -143,6 +143,57 @@ fn range_checkpoint_rig(engine: SqlEngine, table: &str) -> Rig {
         .fold(engine.rig(table).mode("chunked"), |r, l| r.export_line(l))
 }
 
+/// A checkpointed export of `ROWS` rows on one engine.
+struct Checkpointed {
+    rig: Rig,
+    url: String,
+    /// The `RIVET_TEST_ERROR_AT` value that fails the second part of a run.
+    second_part: &'static str,
+    /// The collection of a MongoDB rig, whose next run reads only what arrived since.
+    collection: Option<MongoTest>,
+    _guard: Box<dyn std::any::Any>,
+}
+
+impl Checkpointed {
+    fn new(kind: SourceType, tag: &str) -> Self {
+        match LiveSource::of(kind) {
+            LiveSource::Sql(engine) => {
+                let (table, guard) = range_table(engine, tag, ROWS);
+                Self {
+                    rig: range_checkpoint_rig(engine, &table),
+                    url: engine.url().to_string(),
+                    second_part: "chunk_export:1",
+                    collection: None,
+                    _guard: Box::new(guard),
+                }
+            }
+            LiveSource::Mongo => {
+                let (url, m, guard) = mongo_db(tag, ROWS);
+                Self {
+                    rig: Rig::mongo_batch("t")
+                        .source_url(&url)
+                        .mongo("page_size: 5, resume: true")
+                        .export_line("parallel: 2"),
+                    url,
+                    second_part: "keyset_parallel_worker_midrange:0",
+                    collection: Some(m),
+                    _guard: Box::new(guard),
+                }
+            }
+        }
+    }
+
+    /// A run of `args` that has parts to write and fails at the second one.
+    fn cut_after_a_part(&self, args: &[&str]) {
+        if let Some(m) = &self.collection {
+            m.append_int_id("t", ROWS + 1, 20);
+        }
+        let env = [("RIVET_TEST_ERROR_AT", self.second_part)];
+        let cut = self.rig.run_args_env(args, &env);
+        assert!(!cut.status.success(), "fixture: the second part fails");
+    }
+}
+
 // (a) exit 0 over a wrong destination
 
 /// RESULTS 1: a run without the checkpoint beside an unfinished checkpointed run is refused, so no finished run can stand beside a checkpoint a later run would resume.
@@ -1473,14 +1524,12 @@ fn noconn_on_a_store() -> (Rig, String, Box<dyn std::any::Any>) {
 }
 
 /// The neighbour of [`never_connected`]: a run that failed after its first part withdraws `_SUCCESS` and leaves a failed manifest naming that part.
-fn failed_after_a_part(engine: SqlEngine) {
-    let (table, _guard) = range_table(engine, "oc_afterpart", ROWS);
-    let rig = range_checkpoint_rig(engine, &table);
-    rig.run_ok();
-    let store = Store::Local(rig.out_dir());
+fn failed_after_a_part(kind: SourceType) {
+    let c = Checkpointed::new(kind, "oc_afterpart");
+    c.rig.run_ok();
+    let store = Store::Local(c.rig.out_dir());
     let complete = store.files();
-    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "chunk_export:1");
-    assert!(!out.status.success(), "fixture: the second chunk fails");
+    c.cut_after_a_part(&[]);
     let after = store.files();
     let manifest: serde_json::Value =
         serde_json::from_slice(&after["manifest.json"]).expect("a JSON manifest");
@@ -1529,15 +1578,14 @@ fn resume_never_connected(engine: SqlEngine) {
 }
 
 /// docs/cloud-destinations.md, Resume: over a prefix that holds `_SUCCESS`, a `--resume --force` that never connected leaves the marker and manifest; one that wrote a part and then failed withdraws the marker.
-fn forced_resume_over_a_marker(engine: SqlEngine) {
-    let (table, _guard) = range_table(engine, "oc_forcedres", ROWS);
-    let mut rig = range_checkpoint_rig(engine, &table);
-    rig.run_ok();
-    let store = Store::Local(rig.out_dir());
+fn forced_resume_over_a_marker(kind: SourceType) {
+    let mut c = Checkpointed::new(kind, "oc_forcedres");
+    c.rig.run_ok();
+    let store = Store::Local(c.rig.out_dir());
     let complete = store.files();
-    let dead = unreachable(engine.url());
-    rig.rebuilt(|r| r.source_url(&dead));
-    let unreached = rig.run_args(&["--resume", "--force"]);
+    let dead = unreachable(&c.url);
+    c.rig.rebuilt(|r| r.source_url(&dead));
+    let unreached = c.rig.run_args(&["--resume", "--force"]);
     assert!(
         !unreached.status.success(),
         "fixture: nothing listens at {dead}"
@@ -1549,12 +1597,9 @@ fn forced_resume_over_a_marker(engine: SqlEngine) {
         marker_and_manifest(&after),
         changed(&complete, &after)
     );
-    rig.rebuilt(|r| r.source_url(engine.url()));
-    let cut = rig.run_args_env(
-        &["--resume", "--force"],
-        &[("RIVET_TEST_ERROR_AT", "chunk_export:1")],
-    );
-    assert!(!cut.status.success(), "fixture: the second chunk fails");
+    let url = c.url.clone();
+    c.rig.rebuilt(|r| r.source_url(&url));
+    c.cut_after_a_part(&["--resume", "--force"]);
     assert_eq!(
         marker_and_manifest(&store.files()),
         "`_SUCCESS` absent, manifest.json `failed`",
@@ -2058,20 +2103,18 @@ fn rows_gone_unlogged_are_refused_by_code(
 }
 
 /// Both reports, RESULTS 13: a corrupt checkpoint is refused as `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), every cycle; restoring the file or the re-baseline delivers the source, and deleting the file alone ends as `delete_alone`.
-fn corrupt_checkpoint_is_refused_by_code(s: CdcScenario, delete_alone: Then<'_>) {
-    let (mut s, good) = with_a_corrupt_checkpoint(s);
-    s.rig.refuses_twice_and_walks_out(
-        &["run"],
-        &[],
-        Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5),
-        vec![
-            Remedy::new("Restore the file", Then::DeliversTheSource, move |r| {
-                std::fs::write(r.checkpoint(), &good).expect("restore the checkpoint")
-            }),
-            deletes_only_the_checkpoint(delete_alone),
-            rebaseline(true),
-        ],
-    );
+fn corrupt_checkpoint_is_refused_by_code(stream: impl Fn() -> CdcScenario, delete_alone: Then<'_>) {
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+    let (mut s, _) = with_a_corrupt_checkpoint(stream());
+    let given_up = vec![deletes_only_the_checkpoint(delete_alone), rebaseline(true)];
+    s.rig
+        .refuses_twice_and_walks_out(&["run"], &[], refused, given_up);
+    let (mut s, good) = with_a_corrupt_checkpoint(stream());
+    let restored = Remedy::new("Restore the file", Then::DeliversTheSource, move |r| {
+        std::fs::write(r.checkpoint(), &good).expect("restore the checkpoint")
+    });
+    s.rig
+        .refuses_twice_then(&["run"], &[], refused, vec![restored]);
 }
 
 /// `rivet check`, `doctor`, `plan` (a batch export has one) and `run` each refuse the config of `rig` as `want`.
@@ -4889,38 +4932,48 @@ fn a_corrupt_cdc_checkpoint_is_refused_by_code(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::pg_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-                    r.cdc("initial: snapshot").relative_checkpoint("cdc.ckpt")
-                }),
+                || {
+                    CdcScenario::pg_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
+                        r.cdc("initial: snapshot").relative_checkpoint("cdc.ckpt")
+                    })
+                },
                 Then::DeliversTheSource,
             );
         }
         LiveSource::Sql(SqlEngine::Mysql) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::mysql_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-                    r.cdc("initial: snapshot")
-                }),
+                || {
+                    CdcScenario::mysql_with(
+                        "oc_ckptc",
+                        "id BIGINT PRIMARY KEY, v BIGINT",
+                        |r, _| r.cdc("initial: snapshot"),
+                    )
+                },
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::mssql_with("oc_ckptc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-                    r.cdc("initial: snapshot")
-                }),
+                || {
+                    CdcScenario::mssql_with(
+                        "oc_ckptc",
+                        "id BIGINT PRIMARY KEY, v BIGINT",
+                        |r, _| r.cdc("initial: snapshot"),
+                    )
+                },
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::oracle_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
+                || CdcScenario::oracle_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
         LiveSource::Mongo => {
             corrupt_checkpoint_is_refused_by_code(
-                CdcScenario::mongo_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
+                || CdcScenario::mongo_with("oc_ckptc", |r, _| r.cdc("initial: snapshot")),
                 Then::Refuses(CHECKPOINT_INVALID),
             );
         }
@@ -5716,12 +5769,12 @@ fn a_forced_resume_over_a_complete_prefix_lands_beside_it(kind: SourceType) {
 
 /// The operator-contract row `forced_resume_over_a_marker` on the source `kind`.
 fn a_forced_resume_keeps_the_marker_until_it_writes(kind: SourceType) {
-    forced_resume_over_a_marker(sql(kind));
+    forced_resume_over_a_marker(kind);
 }
 
 /// The operator-contract row `failed_after_a_part` on the source `kind`.
 fn a_run_that_failed_after_a_part_withdraws_the_marker(kind: SourceType) {
-    failed_after_a_part(sql(kind));
+    failed_after_a_part(kind);
 }
 
 /// The operator-contract row `resume_failed_before_first_write` on the source `kind`.
@@ -6569,7 +6622,7 @@ fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_pos
     }
 }
 
-/// A re-baseline run before the slot is dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
+/// A re-baseline run before the slot is dropped skips the refused change and writes a snapshot and `cdc_snapshot` rows; the slot dropped after it ends in `RIVET_SOURCE_CDC_LOG_GAP`; the printed recovery (those files moved out and those rows deleted again) delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
@@ -6593,8 +6646,8 @@ fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgr
                     .expect("run the early re-baseline");
                 assert_eq!(
                     early.status.code(),
-                    Some(5),
-                    "the early re-baseline is refused"
+                    Some(0),
+                    "the early re-baseline skips the refused change"
                 );
                 drop_the_slot(&slot);
                 let gap = rivet_command(&["run", "--config", &config], &[])
@@ -9981,6 +10034,13 @@ fn a_run_that_failed_after_a_part_withdraws_the_marker_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_run_that_failed_after_a_part_withdraws_the_marker_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was(SourceType::Postgres)
@@ -10071,6 +10131,13 @@ fn a_forced_resume_keeps_the_marker_until_it_writes_mssql() {
 fn a_forced_resume_keeps_the_marker_until_it_writes_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_forced_resume_keeps_the_marker_until_it_writes(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_forced_resume_keeps_the_marker_until_it_writes_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_forced_resume_keeps_the_marker_until_it_writes(SourceType::Mongo)
 }
 
 #[test]

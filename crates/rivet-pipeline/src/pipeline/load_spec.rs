@@ -403,8 +403,17 @@ fn capture_and_record(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
-    use crate::types::SourceColumn;
+    use crate::config::Config;
+    use crate::error::Result;
+    use crate::pipeline::load_spec::{
+        Recorded, declared_overrides, delivered_at_nanoseconds, record_after_run,
+        recorded_microseconds, refuse_recorded_microseconds, refuse_unchecked_microseconds,
+        unit_changed,
+    };
+    use crate::pipeline::summary::RunSummary;
+    use crate::state::{LoadSpecColumn, StateStore};
+    use crate::types::{ColumnOverrides, RivetType, SourceColumn, TimeUnit, TypeMapping};
+    use std::path::Path;
 
     /// A finished run records the columns and key it resolved as the load spec of (export, table, source).
     #[test]

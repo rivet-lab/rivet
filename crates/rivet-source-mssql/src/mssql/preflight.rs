@@ -253,10 +253,15 @@ use crate::sql::table_from_simple_query;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::ExportConfig;
+    use crate::mssql::preflight::{
+        grants_projection, mssql_error_code, mssql_schema_verdict, open,
+    };
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::source::cdc::ReadableColumns;
     use crate::source::engine_interface::SourceLink;
+    use crate::source::preflight::ProbedSource;
+    use crate::sql::{strip_select_star_from, table_from_simple_query};
 
     /// A source whose catalog answers `dbo.t` with the readable projection `select`, or with nothing.
     fn grants(select: Option<&'static str>) -> ScriptedSource {

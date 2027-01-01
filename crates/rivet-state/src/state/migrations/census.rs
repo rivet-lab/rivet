@@ -901,7 +901,7 @@ fn a_table_without_a_role_and_a_role_without_a_table_are_drift() {
     );
 }
 
-/// The role each table must carry, stated by how its rows are written: the run record, observations a failed run may add, the delivered files, the observed schema, the chunk plan, and the next run's start.
+/// The role each table must carry, stated by how its rows are written: the run record, observations a failed run may add, the delivered files, the observed schema, the position a CDC stream confirmed, the chunk plan, and the next run's start.
 const ROLE_BY_HOW_ROWS_ARE_WRITTEN: &[(TableRole, &[&str])] = &[
     (
         TableRole::Journal,
@@ -922,6 +922,7 @@ const ROLE_BY_HOW_ROWS_ARE_WRITTEN: &[(TableRole, &[&str])] = &[
     ),
     (TableRole::FileLog, &["file_log"]),
     (TableRole::ObservedSchema, &["export_schema"]),
+    (TableRole::CdcCheckpoint, &["cdc_slot_position"]),
     (
         TableRole::ChunkCheckpoint,
         &["chunk_run", "chunk_task", "keyset_range", "run_shape"],

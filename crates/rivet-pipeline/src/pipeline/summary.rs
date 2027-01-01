@@ -222,7 +222,10 @@ impl RunSummary {
 
     /// Record the key a keyset run starts after, and whether that is the table's first page.
     pub(super) fn keyset_starts_after(&mut self, incremental: bool, after: Option<String>) {
-        self.from_first_key = Some(keyset::reads_from_first_key(incremental, after.as_deref()));
+        self.from_first_key = Some(keyset::anchor::reads_from_first_key(
+            incremental,
+            after.as_deref(),
+        ));
         self.cursor_low = after;
     }
 
@@ -934,7 +937,11 @@ fn fmt_thousands(n: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::summary::{
+        RunSummary, compact_error, fmt_duration_ms, fmt_thousands, format_block, fresh_run_id,
+        incremental_position_line, run_scoped_stamp, run_scoped_tag, sanitize_run_id,
+        time_window_skip_line,
+    };
     use crate::plan::test_support::test_plan;
 
     /// The summary of a run reaches stderr as one block that ends its line.

@@ -478,7 +478,11 @@ pub(crate) fn detect_and_generate_chunks(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::pipeline::chunked::detect::{
+        SparseAction, bail_if_fractional, chunk_sparsity_line, detect_and_generate_chunks,
+        holds_fractions, query_wrapped_row_count, read_key_span, sparse_chunk_action,
+    };
     use crate::source::catalog::scripted::ScriptedSource;
     use crate::sql::dialect::SqlEngine;
     use std::collections::VecDeque;

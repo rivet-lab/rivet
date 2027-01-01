@@ -511,7 +511,18 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         43,
-        "ALTER TABLE export_progression RENAME TO export_progression_v42;
+        "CREATE TABLE cdc_slot_position (
+            export_name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            slot TEXT NOT NULL,
+            lsn TEXT NOT NULL,
+            PRIMARY KEY (export_name, source, destination)
+        );",
+    ),
+    (
+        44,
+        "ALTER TABLE export_progression RENAME TO export_progression_v43;
         CREATE TABLE export_progression (
             export_name TEXT NOT NULL,
             source TEXT NOT NULL DEFAULT '',
@@ -534,8 +545,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
             SELECT export_name, last_committed_strategy, last_committed_cursor, last_committed_chunk_index,
                 last_committed_run_id, last_committed_at, last_verified_strategy, last_verified_cursor,
                 last_verified_chunk_index, last_verified_run_id, last_verified_at
-            FROM export_progression_v42;
-        DROP TABLE export_progression_v42;",
+            FROM export_progression_v43;
+        DROP TABLE export_progression_v43;",
     ),
 ];
 
@@ -998,6 +1009,17 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         43,
+        "CREATE TABLE IF NOT EXISTS cdc_slot_position (
+            export_name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            slot TEXT NOT NULL,
+            lsn TEXT NOT NULL,
+            PRIMARY KEY (export_name, source, destination)
+        );",
+    ),
+    (
+        44,
         "ALTER TABLE export_progression ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
         ALTER TABLE export_progression DROP CONSTRAINT IF EXISTS export_progression_pkey;
         ALTER TABLE export_progression ADD PRIMARY KEY (export_name, source);",
@@ -1017,6 +1039,8 @@ pub enum TableRole {
     ObservedSchema,
     /// The chunk or range plan a checkpointed run resumes from.
     ChunkCheckpoint,
+    /// The log position a CDC stream confirmed, as its checkpoint file holds it.
+    CdcCheckpoint,
     /// Where the next run of an export or load starts.
     ResumePoint,
 }
@@ -1044,6 +1068,7 @@ pub const TABLE_ROLES: &[(&str, TableRole)] = &[
     ("export_progression", TableRole::ResumePoint),
     ("loaded_source_run", TableRole::ResumePoint),
     ("cdc_snapshot", TableRole::ResumePoint),
+    ("cdc_slot_position", TableRole::CdcCheckpoint),
     ("export_load_spec", TableRole::ResumePoint),
     ("export_load_spec_run", TableRole::ResumePoint),
     ("load_spec_version", TableRole::ResumePoint),
@@ -1821,8 +1846,14 @@ mod golden;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::{StateConn, StateStore, connect_pg, open_connection};
+    use crate::error::Result;
+    use crate::state::migrations::{
+        MIGRATIONS, PG_MIGRATIONS, SCHEMA_VERSION, already_current, created_table_names,
+        ensure_schema_version_table, get_current_version, migrate, migrate_pg, needs_copy,
+        pg_backup_schema, pg_state_table_names, wait_while_a_lease_is_held,
+    };
+    use crate::state::{StateConn, StateStore, connect_pg, load_lease, open_connection};
+    use rusqlite::Connection;
 
     /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
     pub(super) fn live_pg_state_url() -> std::result::Result<String, &'static str> {
@@ -1869,7 +1900,7 @@ mod tests {
             (34, "keyset_range"),
             (38, "export_load_spec"),
             (42, "loaded_source_run"),
-            (43, "export_progression"),
+            (44, "export_progression"),
         ];
         for &(v, sql) in MIGRATIONS {
             if let Some(pg_tables) = pg.get(&v) {

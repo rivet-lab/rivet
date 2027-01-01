@@ -554,7 +554,11 @@ mod tests {
         test_anyhow!("permission denied for table users")
     }
 
-    use super::*;
+    use crate::error::retry::{
+        Attempt, PERMANENT, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_driver,
+        classify_error, classify_marker, is_value_conversion, should_retry, socket_kind, transient,
+    };
+    use anyhow::Driver;
 
     /// The typed [`StatementDurationTimeout`] marker is permanent through anyhow context, before any text scan.
     #[test]
