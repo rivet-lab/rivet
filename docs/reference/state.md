@@ -144,8 +144,10 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   parts are the same, the earlier stream read one of its tables, no config reads that stream any more,
   and it read through the same slot or from this config file. So an edited name, destination or address
   goes on, an edit taken back goes on from where the stream stands by then, and of two streams joined
-  into one the position that stands first in the log counts: a change may be delivered twice, none is
-  skipped. Everything else is a new stream and starts as a first run does. One config file run into two
+  into one, under a new name or an old one, the position that stands first in the log counts: a change
+  may be delivered twice, none is skipped. On PostgreSQL each slot has its own log, so a changes-only
+  stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
+  earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is a new stream and starts as a first run does. One config file run into two
   places by a variable is two streams. After a changed destination the run warns that the changes
   delivered before stay in the old place: move those files too, or take a new baseline.
 - **Another server at the address.** The position names its server's log (on MongoDB, a place only that

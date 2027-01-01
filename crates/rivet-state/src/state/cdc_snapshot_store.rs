@@ -103,7 +103,7 @@ impl BaselineLog<'_> {
         destination: &str,
     ) -> Result<Option<Vec<String>>> {
         let row = self.store.db.query_opt(
-            "SELECT stream, last_run_at FROM export_state
+            "SELECT stream, COALESCE(source_schema, last_run_at) FROM export_state
              WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3",
             &[
                 key.export_name.as_str().into(),
@@ -386,8 +386,15 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         let key = ProgressKey::cdc("e", "pg://h/db", &names(&["a"]));
         s.baselines().record_captured_tables(&key, "b/out").unwrap();
-        s.db.execute("UPDATE export_state SET stream = 'public.a'", &[])
-            .unwrap();
+        let batch = ProgressKey {
+            stream: "public.a".into(),
+            schema: "public".into(),
+            column: Some("id".into()),
+            ..key.clone()
+        };
+        s.cursors().set_resume_run_id(&batch, "killed").unwrap();
+        assert_eq!(s.baselines().captured_tables(&key, "b/out").unwrap(), None);
+        s.cursors().update_with_column(&batch, "7").unwrap();
         assert_eq!(s.baselines().captured_tables(&key, "b/out").unwrap(), None);
     }
 

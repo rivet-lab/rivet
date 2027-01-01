@@ -131,15 +131,20 @@ fn the_records_match_the_disk(rig: &Rig, crashed: Option<(&str, &str)>) -> BTree
     disk.difference(&listed).cloned().collect()
 }
 
-/// The ids the manifests under `dir` declare, each as often as it was delivered.
-pub(crate) fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
-    let (key, value) = if kind == SourceType::Mongo {
+/// The names the parts of a stream of `kind` give the two columns of an `(id, v)` table.
+pub(crate) fn id_and_value(kind: SourceType) -> (&'static str, &'static str) {
+    if kind == SourceType::Mongo {
         ("_id", "document.v")
     } else if kind == SourceType::Oracle {
         ("ID", "V")
     } else {
         ("id", "v")
-    };
+    }
+}
+
+/// The ids the manifests under `dir` declare, each as often as it was delivered.
+pub(crate) fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
+    let (key, value) = id_and_value(kind);
     let pairs = Warehouse::declared_pairs(dir, key, value, false);
     let own = pairs.iter().all(|(id, v)| id == v);
     assert!(own, "every row was written as (id, id): {pairs:?}");

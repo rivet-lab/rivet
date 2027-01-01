@@ -4145,6 +4145,26 @@ seeds:
         switch: cdc-edit-taken-back-goes-on-from-the-old-row
         cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
 
+  - name: cdc-joined-table-loses-its-position
+    class: "a table another CDC stream read is added to an export that keeps its own name: only that export's row is asked, so the changes of the table between the two positions are never delivered, exit 0"
+    history: "0.36 before its release: found by joining two streams on a stand, 2027-01-01; 0.35.0 lost them on PostgreSQL"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-joined-table-loses-its-position
+        cells: ["lib:a_table_that_joins_a_stream_brings_its_position"]
+      mysql:
+        switch: cdc-joined-table-loses-its-position
+        cells: ["lib:a_table_that_joins_a_stream_brings_its_position"]
+      mssql:
+        na: "SQL Server takes no `tables:`, so no export gains a table"
+      mongo:
+        switch: cdc-joined-table-loses-its-position
+        cells: ["lib:a_table_that_joins_a_stream_brings_its_position"]
+      oracle:
+        switch: cdc-joined-table-loses-its-position
+        cells: ["lib:a_table_that_joins_a_stream_brings_its_position"]
+
   - name: cdc-frontier-passes-an-undelivered-change
     class: "a drained CDC stream saves the end of the log as its position though a change it handed out was not taken to the end of its transaction, so the change is never delivered"
     history: "review of the saved positions, 2027-01-01: the drain counted only commits not acknowledged"

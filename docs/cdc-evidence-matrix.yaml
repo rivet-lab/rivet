@@ -571,6 +571,14 @@ defects:
     oracle: { caught_by: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"] }
     mongo: { caught_by: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"] }
 
+  - id: cdc-joined-table-loses-its-position
+    what: "a table another CDC stream read is added to an export that keeps its own name: only that export's row is asked, so the changes of the table between the two positions are never delivered, exit 0"
+    postgres: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
+    mysql: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
+    mssql: { na: "SQL Server takes no `tables:`, so no export gains a table" }
+    oracle: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
+    mongo: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
+
   - id: cdc-frontier-passes-an-undelivered-change
     what: "a drained CDC stream saves the end of the log as its position though a change it handed out was not taken to the end of its transaction, so the change is never delivered"
     postgres: { caught_by: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"] }

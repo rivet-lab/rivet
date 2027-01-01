@@ -3,7 +3,8 @@
 use crate::common::need::*;
 use crate::common::position;
 use crate::common::*;
-use crate::live_cdc_axis::delivered;
+use crate::live_cdc::cdc_trio;
+use crate::live_cdc_axis::{delivered, id_and_value};
 use crate::live_sabotage::not_sqlite_state;
 use rivet::config::SourceType;
 use std::path::{Path, PathBuf};
@@ -225,6 +226,82 @@ fn a_new_stream_beside_a_dead_one_starts_on_its_own(kind: SourceType) {
     }
 }
 
+/// Two streams of one config joined into one under the name of the first, which stands further in the log: the changes the second had not read are delivered, and PostgreSQL, where each stream has its own slot, stops until it is told to start over.
+fn a_table_that_joins_a_stream_brings_its_position(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut trio = cdc_trio(kind, "cdc_joined");
+        let shared = tempfile::tempdir().expect("a place both streams share");
+        let [a, b, _] = &trio.names;
+        let pinned = kind == SourceType::Postgres;
+        let second = unique_name("rivet_joined_slot");
+        let _slot = pinned.then(|| Slot::new(second.clone()));
+        let mut rig = trio
+            .rig
+            .dest_path(shared.path().join("{export}"))
+            .no_oracle("the oracle reads one stream of a rig; the ids of both are read below");
+        if let Some(url) = url {
+            rig = rig.on_state(url);
+        }
+        let own = rig.take_cdc_lines();
+        let of_second = |line: &String| match line.starts_with("slot: ") {
+            true => format!("slot: {second}"),
+            false => line.clone(),
+        };
+        let reads = |rig: &mut Rig, name: &str, tables: &[&str]| {
+            rig.rebuilt(|mut rig| {
+                rig.take_cdc_lines();
+                let lines = own.iter().map(|line| match name {
+                    "two" => of_second(line),
+                    _ => line.clone(),
+                });
+                let rig = rig.export_named(name).tables(tables);
+                lines.fold(rig, |rig, line| rig.cdc_line(&line))
+            });
+        };
+        let alone = shared.path().join("one");
+        let ids = |of: &Path| {
+            let (key, value) = id_and_value(kind);
+            let pairs = Warehouse::declared_pairs(of, key, value, false);
+            let ids = pairs.into_iter().map(|(id, _)| id);
+            ids.collect::<std::collections::BTreeSet<i64>>()
+        };
+        for table in [a, b] {
+            (trio.exec)(table, Churn::Insert(0));
+        }
+        for (name, table) in [("two", b), ("one", a)] {
+            reads(&mut rig, name, &[table]);
+            rig.run_ok();
+        }
+        for table in [a, b] {
+            (trio.exec)(table, Churn::Insert(1));
+        }
+        rig.run_ok();
+        reads(&mut rig, "one", &[a, b]);
+        if pinned {
+            for _ in 0..2 {
+                let refused = rig.run_args(&[]);
+                assert_refused(&refused, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
+            }
+            let reset = rig.cli(&["state", "reset", "--export", "one"]);
+            assert!(reset.status.success(), "{reset:?}");
+        }
+        rig.run_ok();
+        for table in [a, b] {
+            (trio.exec)(table, Churn::Insert(2));
+        }
+        rig.run_ok();
+        let of_a = &ids(&alone) | &ids(&alone.join(a));
+        assert_eq!(of_a, [1, 2].into(), "{kind:?}: the first stream's table");
+        let of_b = if pinned { vec![2] } else { vec![1, 2] };
+        assert_eq!(
+            ids(&alone.join(b)),
+            of_b.into_iter().collect(),
+            "{kind:?}: the joined table"
+        );
+    });
+}
+
 /// With the whole state gone, its files or its database, the manifests say the stream was read: a changes-only stream stops until it is told to start over, and PostgreSQL goes on from its slot.
 fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
@@ -426,6 +503,35 @@ fn a_new_stream_beside_a_dead_one_starts_on_its_own_oracle() {
 fn a_new_stream_beside_a_dead_one_starts_on_its_own_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_new_stream_beside_a_dead_one_starts_on_its_own(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_that_joins_a_stream_brings_its_position_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_that_joins_a_stream_brings_its_position(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_that_joins_a_stream_brings_its_position_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_that_joins_a_stream_brings_its_position(SourceType::Mysql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_that_joins_a_stream_brings_its_position_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_that_joins_a_stream_brings_its_position(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_that_joins_a_stream_brings_its_position_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_that_joins_a_stream_brings_its_position(SourceType::Mongo)
 }
 
 #[test]

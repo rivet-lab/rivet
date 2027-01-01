@@ -9581,6 +9581,14 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_new_stream_beside_a_dead_one_starts_on_its_own", stem: "a_new_stream_beside_a_dead_one_starts_on_its_own" }),
     };
+    SabotageCdcPositionJoined => {
+        matrix: Sabotage,
+        id: "cdc_position_of_joined_streams",
+        what: "two CDC exports of one config joined into one `tables:` export under the name of the one that stands further in the log: it goes on from the older position and delivers what the other had not read, and on PostgreSQL, where each had its own slot, it is refused (RIVET_SOURCE_CDC_LOG_GAP, exit 5) until `rivet state reset`",
+        codes: &[],
+        needs: CDC_TABLES,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_table_that_joins_a_stream_brings_its_position", stem: "a_table_that_joins_a_stream_brings_its_position" }),
+    };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,
         id: "takeaway_state_refuses_a_cdc_position",

@@ -8,7 +8,7 @@ use crate::config::destination::continues_at;
 use crate::config::{Config, DestinationType, ExportConfig, cdc_slot};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::{
-    CheckpointOwner, checkpoint_invalid, drop_owner, refuse_a_shared_checkpoint,
+    CheckpointOwner, RECOVER, checkpoint_invalid, drop_owner, log_gap, refuse_a_shared_checkpoint,
 };
 use crate::source::cdc::{CheckpointFile, Position, PositionStore, never_back, resolve_checkpoint};
 use crate::state::{CdcPositionRow, CdcReader, CdcStream, StateStore};
@@ -75,6 +75,8 @@ pub struct StreamPosition<S> {
     file: Option<PathBuf>,
     /// Whether the server holds the log for this reader, so a stream without a row goes on from there.
     pinned: bool,
+    /// Whether no table of the stream ever gets a baseline, so a change it misses is lost.
+    changes_only: bool,
     /// Whether the run takes every baseline again, so neither what its server-held log stood at nor an earlier place of the stream matters.
     anew: bool,
 }
@@ -95,6 +97,10 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             me,
             file: named.map(|raw| resolve_checkpoint(raw, dir)),
             pinned: config.source.source_type.pins_log_for_reader(),
+            changes_only: export
+                .cdc
+                .as_ref()
+                .is_none_or(|c| c.captures_changes_only()),
             anew: false,
         }
     }
@@ -112,7 +118,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                  treat it as absent and anchor at the current position, which would skip every \
                  change since it was kept. Restore it, or: {}",
                 self.in_the_state(),
-                crate::source::cdc::checkpoint_identity::RECOVER
+                RECOVER
             ))
         })
     }
@@ -138,25 +144,31 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(last)
     }
 
-    /// The rows the stream goes on from, the one that stands first in the log at the front: for each of its tables the last one written that read it, of its `own` and those an edit of its config ties it to.
+    /// The rows the stream goes on from, the one that stands first in the log at the front: for each of its tables the last one written that read it, of its `own` and those an edit of its config ties it to, and for a table none of them read, of the streams it may have been before an edit.
     fn goes_on_from(&self, own: Option<CdcPositionRow>) -> Result<Vec<CdcPositionRow>> {
         let Some(state) = self.state.as_ref().map(|s| s.borrow().cdc_positions()) else {
             return Ok(Vec::new());
         };
-        let mut rows = match own {
-            None => {
-                let mut before = state.before_a_change_of(&self.stream)?;
-                before.retain(|row| self.was_read_here(row) && still_read(row).is_none());
-                before
-            }
-            Some(own) => {
-                let mut later = Self::made_from(&own, state.of_config(self.me.config())?);
-                later.retain(|row| self.edited(row) && still_read(row).is_none());
-                later.push(own);
-                later
-            }
-        };
+        let mut rows = Vec::new();
+        if let Some(own) = own {
+            rows = Self::made_from(&own, state.of_config(self.me.config())?);
+            rows.retain(|row| self.edited(row) && still_read(row).is_none());
+            rows.push(own);
+        }
         rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let gained = |table: &&String| !rows.iter().any(|row| reads(row, table));
+        let gained: Vec<&String> = self.reader.tables.iter().filter(gained).collect();
+        if rows.is_empty()
+            || (!gained.is_empty() && !seeded!("cdc-joined-table-loses-its-position", true, false))
+        {
+            let mut before = state.before_a_change_of(&self.stream)?;
+            before.retain(|row| {
+                gained.iter().any(|table| reads(row, table))
+                    && self.was_read_here(row)
+                    && still_read(row).is_none()
+            });
+            rows.extend(before);
+        }
         let last_of = |table: &String| rows.iter().position(|row| reads(row, table));
         let mut of_tables: Vec<usize> = self.reader.tables.iter().filter_map(last_of).collect();
         of_tables.sort_unstable();
@@ -171,6 +183,35 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             from.insert(at, row.clone());
         }
         Ok(from)
+    }
+
+    /// Refuse to go on from `rows` of several streams where the server holds the log for its reader and one of them read another slot: this one's does not hold all that one left.
+    fn refuse_another_log(&self, rows: &[CdcPositionRow]) -> Result<()> {
+        let slot_of = |row: &CdcPositionRow| row.reader.as_ref().map(|by| by.slot.clone());
+        let other = rows.iter().find_map(|row| {
+            let slot = slot_of(row).filter(|slot| *slot != self.reader.slot)?;
+            row.position.is_some().then_some((row, slot))
+        });
+        let Some((row, slot)) =
+            other.filter(|_| self.pinned && self.changes_only && rows.len() > 1)
+        else {
+            return Ok(());
+        };
+        Err(log_gap(format!(
+            "cdc: export '{}' joins streams that were read through several slots. Export '{}' read \
+             {} through slot '{slot}', and slot '{}' need not hold every change made to it since. \
+             Nothing was read. To lose nothing, put the earlier exports back, each with its slot. \
+             To accept the loss of those changes and go on from where slot '{}' stands, run `rivet \
+             state reset` for the export; or: {RECOVER}",
+            self.stream.export,
+            row.stream.export,
+            row.reader
+                .as_ref()
+                .map(|by| by.tables.join(", "))
+                .unwrap_or_default(),
+            self.reader.slot,
+            self.reader.slot,
+        )))
     }
 
     /// The rows of `rows` an edit made from `own`, or from one an edit made from it.
@@ -233,11 +274,12 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
     /// Where the position of the stream is: its row or the one an edit taken back left it for, else the file an earlier release wrote, else the row it had before its config was changed; writes nothing.
     fn found(&self) -> Result<Found> {
         if let Some(own) = self.own_row()? {
-            let first = match self.anew {
-                true => None,
-                false => self.goes_on_from(Some(own.clone()))?.into_iter().next(),
+            let from = match self.anew {
+                true => Vec::new(),
+                false => self.goes_on_from(Some(own.clone()))?,
             };
-            return self.at_row(first.unwrap_or(own));
+            self.refuse_another_log(&from)?;
+            return self.at_row(from.into_iter().next().unwrap_or(own));
         }
         if let Some(position) = self.in_file()? {
             return Ok(Found::InFile(position));
@@ -250,7 +292,9 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         if self.anew {
             return Ok(Found::Nothing);
         }
-        match self.goes_on_from(None)?.into_iter().next() {
+        let from = self.goes_on_from(None)?;
+        self.refuse_another_log(&from)?;
+        match from.into_iter().next() {
             Some(row) => self.at_row(row),
             None => Ok(Found::Nothing),
         }
@@ -808,6 +852,108 @@ mod tests {
                 assert_eq!(joined.load().unwrap(), Some(at(5)), "{engine}: joined");
                 joined.save(&at(8)).unwrap();
                 assert_eq!(whole().load().unwrap(), Some(at(8)), "{engine}: renamed");
+            }
+        });
+    }
+
+    /// A table another stream read joins one under its old name: the stream goes on from the first of the two positions, unless it was told to start over since.
+    #[test]
+    fn a_table_that_joins_a_stream_brings_its_position() {
+        each_backend(|state, dir| {
+            for engine in ["mysql", "oracle", "mongo", PINNED] {
+                let of = |export: &'static str, table: &'static str| {
+                    let out = &format!("{engine}/{{export}}");
+                    position(
+                        dir,
+                        Of {
+                            engine,
+                            export,
+                            table,
+                            out,
+                            ..O
+                        },
+                        state,
+                    )
+                };
+                of("b", "t2").save(&at(4)).unwrap();
+                of("a", "t1").save(&at(6)).unwrap();
+                let joined = of("a", "t1, t2");
+                assert_eq!(joined.load().unwrap(), Some(at(4)), "{engine}");
+                joined.save(&at(5)).unwrap();
+                assert_eq!(
+                    joined.load().unwrap(),
+                    Some(at(5)),
+                    "{engine}: part of the way"
+                );
+                joined.save(&at(7)).unwrap();
+                assert_eq!(
+                    of("b", "t2").load().unwrap(),
+                    Some(at(7)),
+                    "{engine}: split again"
+                );
+                of("b", "t2").save(&at(8)).unwrap();
+                let joined = of("a", "t1, t2, t3");
+                joined.start_over().unwrap();
+                assert_eq!(joined.load().unwrap(), None, "{engine}: told to start over");
+            }
+        });
+    }
+
+    /// Two streams of two slots cannot be joined without a gap where the server holds the log for its reader: the joined one stops, under a new name or an old one, until it is told to start over.
+    #[test]
+    fn streams_of_two_slots_are_not_joined() {
+        each_backend(|state, dir| {
+            for name in ["a", "joined"] {
+                let of = |export: &'static str, table: &'static str, slot: &'static str| {
+                    let (engine, out) = (PINNED, &format!("{name}/{{export}}"));
+                    position(
+                        dir,
+                        Of {
+                            slot,
+                            engine,
+                            host: name,
+                            export,
+                            table,
+                            out,
+                            ..O
+                        },
+                        state,
+                    )
+                };
+                of("b", "t2", "s2").save(&at(4)).unwrap();
+                of("a", "t1", "s1").save(&at(6)).unwrap();
+                for slot in ["s1", "s2", "s3"] {
+                    let why = of(name, "t1, t2", slot).load().unwrap_err();
+                    let code = crate::error::codes::SOURCE_CDC_LOG_GAP;
+                    assert_eq!(crate::error::code_of(&why), Some(code), "{slot}");
+                    let why = format!("{why:#}");
+                    assert!(why.contains("several slots"), "{slot}: {why}");
+                }
+                let (path, config, mut export) = written(
+                    dir,
+                    Of {
+                        engine: PINNED,
+                        out: &format!("{name}/{{export}}"),
+                        host: name,
+                        export: name,
+                        table: "t1, t2",
+                        slot: "s1",
+                        ..O
+                    },
+                );
+                export.cdc.as_mut().unwrap().initial =
+                    Some(crate::config::CdcInitialMode::Snapshot);
+                let with_baselines = StreamPosition::of(&config, &export, &path, Some(state));
+                assert_eq!(
+                    with_baselines.load().unwrap(),
+                    Some(at(4)),
+                    "{name}: a baseline covers the gap"
+                );
+                let joined = of(name, "t1, t2", "s1");
+                joined.start_over().unwrap();
+                assert_eq!(joined.load().unwrap(), None, "{name}");
+                joined.save(&at(9)).unwrap();
+                assert_eq!(joined.load().unwrap(), Some(at(9)), "{name}");
             }
         });
     }
