@@ -575,7 +575,7 @@ fn statements_on_a_namesake_in_another_database_pass() {
     rig.run_ok();
     for sql in [
         insert("kinds", "(7,70)").as_str(),
-        "TRUNCATE TABLE kinds",
+        format!("TRUNCATE TABLE `{}`.`kinds`", other.db).as_str(),
         "ALTER TABLE kinds RENAME COLUMN v TO w",
         "ALTER TABLE kinds MODIFY w BIGINT",
         "ALTER TABLE kinds DISCARD TABLESPACE",
