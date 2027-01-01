@@ -1,40 +1,90 @@
-# `rivet-mcp` — database health for AI agents
+# `rivet-mcp`: database health for AI agents
 
-`rivet-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server binary that lets an AI agent answer *"is this database healthy enough to extract from right now?"* — before any rows are touched.
+`rivet-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server that lets an AI agent ask a running database server what an operator asks: is it healthy enough to extract from now, who blocks whom, is change capture ready. It runs as a separate binary, only reads, and never needs write access.
 
-It reads PostgreSQL 12 to 18, MySQL 5.7 to 8.4 and pgBouncer. SQL Server, Oracle and MongoDB have no tools.
+It asks PostgreSQL 12 to 18, MySQL 5.7 to 8.4, SQL Server 2019 and 2022, Oracle 21c and 26ai, MongoDB 4.4 to 8.0, and pgBouncer.
 
-| Tool | Answers | Rights it needs |
-|---|---|---|
-| `pg_active_sessions` | sessions that are not idle, how long each query and transaction has run, who blocks whom | `pg_read_all_stats` to see other logins' sessions |
-| `pg_checkpoint_pressure` | scheduled and requested checkpoints since the counters were reset | none |
-| `pg_table_stats` | the 20 largest tables: live and dead rows, last vacuum and analyze | none |
-| `pg_locks` | relation locks of every other session, the waiting ones first | none |
-| `pg_top_queries_by_io` | the ten statements with most I/O time | the `pg_stat_statements` extension and `track_io_timing = on`; `pg_read_all_stats` for other logins' statements |
-| `mysql_processlist` | `SHOW PROCESSLIST` | `PROCESS` to see other logins' sessions |
-| `mysql_key_metrics` | nine counters of `SHOW GLOBAL STATUS` | none |
-| `mysql_table_stats` | the 20 largest tables the login may read | `SELECT` on them |
-| `pgbouncer_pools` | `SHOW POOLS`: clients waiting and for how long | `PGBOUNCER_ADMIN_URL` of a login in `admin_users` or `stats_users` |
-| `pgbouncer_stats` | `SHOW STATS` | the same |
+## Start it
 
-An answer holds at most 200 rows and says when it leaves rows out or when the login may not see some sessions. `password=` pairs and credentials in URLs are masked in statements and errors; a password written another way, as in `CREATE ROLE ... PASSWORD '...'`, is not. A call that fails is marked `isError`.
-
-Works with [Claude Desktop](https://claude.ai/), [Claude Code](https://claude.ai/code), and any MCP-compatible client. It runs as a separate binary and never needs write access to the source database.
+Give it the config `rivet run` reads; the database of its `source:` is the one to ask, with the same login, TLS and password variables:
 
 ```bash
-export DATABASE_URL="postgresql://..."
-rivet-mcp        # DATABASE_URL is the PostgreSQL server; MySQL is given with --mysql-url
+rivet-mcp --config rivet.yaml
 ```
 
-Add to your MCP client config:
+In an MCP client ([Claude Desktop](https://claude.ai/), [Claude Code](https://claude.ai/code) or another):
 
 ```json
 {
   "mcpServers": {
     "rivet": {
       "command": "rivet-mcp",
-      "env": { "DATABASE_URL": "postgresql://..." }
+      "args": ["--config", "/path/to/rivet.yaml"]
     }
   }
 }
 ```
+
+Without a config, `--pg-url` (or `DATABASE_URL`) and `--mysql-url` name a PostgreSQL and a MySQL server. One process asks at most one database of each engine; the config wins over a URL of the same engine. With several databases every tool takes `database` (`postgres`, `mysql`, ...), and the tool list names the ones there are.
+
+## The tools
+
+| Tool | Answers |
+|---|---|
+| `server_health` | version, role, connections and their limit, running statements, blocked sessions, the longest transaction, signs of write or memory pressure |
+| `active_sessions` | every session that runs a statement or holds a transaction open, how long, what it waits for and who blocks it |
+| `blocked_sessions` | every session that waits for a lock, on which table, and the session that holds it with its last statement |
+| `table_sizes` | the 20 largest tables with indexes: estimated rows, bytes, age of the statistics; `schema` restricts it to one schema, in MySQL and MongoDB to one database |
+| `top_queries` | the 10 statements that took most time in all, with calls and milliseconds |
+| `change_log` | the settings change capture needs, how much of the log is kept and since when, and who reads it |
+| `pgbouncer_pools` | `SHOW POOLS`: clients waiting and for how long |
+| `pgbouncer_stats` | `SHOW STATS` |
+
+The pgBouncer tools need `PGBOUNCER_ADMIN_URL` with a login in `admin_users` or `stats_users`.
+
+How to read an answer:
+
+- `-` is "the server says nothing here".
+- A note under the table says what the login may not see and which right shows it. When it may see nothing, the answer begins with `Cannot tell`.
+- Values in statements of other sessions are shown as `?`: strings, numbers and passwords alike. A statement is cut after 200 characters.
+- An answer holds at most 50 rows and says when there are more.
+- The server stops a question after 10 seconds. A database that does not answer at all ends the call after 50 seconds.
+- A call that fails is marked `isError`.
+
+## Rights
+
+Every tool answers what the login of `rivet run` may see. These rights show the rest; none of them lets the login change data.
+
+| Engine | Sessions, locks, statements | `top_queries` | `change_log` |
+|---|---|---|---|
+| PostgreSQL | `pg_read_all_stats` | the same, and the `pg_stat_statements` extension; `track_io_timing = on` for I/O times | none |
+| MySQL | `PROCESS`, and `SELECT` on `performance_schema.*` | `SELECT` on `performance_schema.*` | `REPLICATION CLIENT` for the log files |
+| SQL Server | `VIEW SERVER STATE`, `VIEW DATABASE STATE` | `VIEW SERVER STATE` | `SELECT` on the schema `cdc` and on `msdb.dbo.cdc_jobs`, `VIEW DATABASE STATE` |
+| Oracle | `SELECT_CATALOG_ROLE` | the same | the same |
+| MongoDB | `clusterMonitor` | `dbAdmin` on the database, and its profiler on | `clusterMonitor` |
+
+`table_sizes` lists the tables the login may read and needs no right of its own; in Oracle, other schemas need `SELECT_CATALOG_ROLE`.
+
+What an engine cannot tell:
+
+- MongoDB does not say who holds a lock. `blocked_sessions` names the transactions that are open instead.
+- MySQL 5.7 does not record who holds a metadata lock unless `wait/lock/metadata/sql/mdl` is on.
+- SQL Server keeps some table names behind the lock another session holds. `table_sizes` then leaves out the rows of that table, and `blocked_sessions` may show its id.
+- MongoDB transactions and change capture exist only on a replica set.
+
+## Names of 0.35
+
+The tools of 0.35 named an engine. They are no longer listed, still answer in this release with a note, and go in the next one.
+
+| 0.35 | Now |
+|---|---|
+| `pg_active_sessions` | `active_sessions` |
+| `pg_checkpoint_pressure` | `server_health` |
+| `pg_table_stats` | `table_sizes` |
+| `pg_locks` | `blocked_sessions` |
+| `pg_top_queries_by_io` | `top_queries` |
+| `mysql_processlist` | `active_sessions` |
+| `mysql_key_metrics` | `server_health` |
+| `mysql_table_stats` | `table_sizes` |
+
+The columns follow the new tool, not the old one.

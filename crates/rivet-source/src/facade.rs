@@ -161,6 +161,11 @@ pub mod source {
             wrap_key_range,
         };
     }
+    pub mod server_stats {
+        pub use crate::source::server_stats::{
+            AnswerLimit, ServerQuestion, ServerStats, StatAnswer, StatRows, Told, ask,
+        };
+    }
     #[cfg(any(test, feature = "testkit"))]
     pub mod statement_truth {
         pub use crate::source::statement_truth::{

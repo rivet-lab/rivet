@@ -12,6 +12,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+mod server_stats;
 use crate::scalar::whole_i64;
 pub use interface::OracleEngine;
 mod kind;

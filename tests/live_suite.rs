@@ -436,6 +436,8 @@ mod sec_terminal_inject;
 mod sec_tls_defaults;
 #[path = "live/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "live/server_scene.rs"]
+mod server_scene;
 
 #[path = "live/oracle_sensitivity.rs"]
 mod oracle_sensitivity;

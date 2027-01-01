@@ -59,6 +59,15 @@ impl EngineInterface for MssqlEngine {
         )?))
     }
 
+    fn server_stats(
+        &self,
+        source: SourceLink<'_>,
+    ) -> Result<Box<dyn crate::source::server_stats::ServerStats>> {
+        Ok(Box::new(crate::mssql::server_stats::MssqlStats::open(
+            source,
+        )?))
+    }
+
     fn columns_from_grants_boundary(&self) -> &'static str {
         column_grants::BOUNDARY
     }

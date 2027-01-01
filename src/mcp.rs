@@ -1,4 +1,4 @@
-//! MCP (Model Context Protocol) server — read-only DB introspection tools.
+//! MCP (Model Context Protocol) server: read-only questions to a running database server.
 //!
 //! The public entry point is [`run_stdio`]; it is invoked by the `rivet-mcp`
 //! binary in `src/bin/rivet-mcp.rs`. See that file for client integration
@@ -7,21 +7,67 @@
 //! The server speaks JSON-RPC 2.0 over stdin/stdout (one object per line).
 //! All tools are read-only — no writes, no DDL.
 
+use crate::config::capability::EngineCapabilities as _;
+use crate::config::{Config, SourceType, TlsConfig};
 use crate::error::codes;
+use crate::secret::Secret;
 use crate::source::ServerRows;
-use crate::source::mysql::server_stats as mysql_stats;
+use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::server_stats as pg_stats;
+use crate::source::server_stats::{ServerQuestion, Told, ask};
 use anyhow::OrCode as _;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 // ─── Public entry point ────────────────────────────────────────────────────
 
-/// Run the MCP server loop on stdin/stdout until EOF.
-///
-/// `pg_url` and `mysql_url` are used for tool calls against each database.
-/// Either (or both) may be `None`; tools for a missing database return an error.
-pub fn run_stdio(pg_url: Option<&str>, mysql_url: Option<&str>) -> anyhow::Result<()> {
+/// One database the process was started for.
+#[derive(Clone)]
+pub struct Database {
+    engine: SourceType,
+    url: Secret,
+    tls: Option<TlsConfig>,
+}
+
+impl Database {
+    /// The database at `url`, whose scheme names the engine and whose `sslmode` is the transport policy.
+    pub fn at(url: &Secret) -> anyhow::Result<Self> {
+        let (url, tls) = crate::config::url::url_tls(url.expose());
+        let engine = SourceType::from_url_scheme(&url).ok_or_else(|| {
+            refused("--pg-url, --mysql-url or DATABASE_URL names no database rivet-mcp can ask: it must start like postgresql:// or mysql://".into())
+        })?;
+        Ok(Self {
+            engine,
+            url: Secret::new(url),
+            tls,
+        })
+    }
+
+    /// The source of the rivet config at `path`, reached as `rivet run` reaches it.
+    pub fn of_config(path: &str) -> anyhow::Result<Self> {
+        let source = Config::load(path)?.source;
+        Ok(Self {
+            engine: source.source_type,
+            url: source.resolve_url()?,
+            tls: source.tls,
+        })
+    }
+
+    /// Whether a caller cannot tell this database from `other` by name.
+    pub fn is_of_engine_of(&self, other: &Self) -> bool {
+        self.engine == other.engine
+    }
+
+    /// The name a caller picks this database by.
+    fn name(&self) -> &'static str {
+        self.engine.label()
+    }
+}
+
+/// Run the MCP server loop on stdin/stdout until EOF, asking `databases`, one per engine.
+pub fn run_stdio(databases: &[Database]) -> anyhow::Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
 
@@ -50,7 +96,7 @@ pub fn run_stdio(pg_url: Option<&str>, mysql_url: Option<&str>) -> anyhow::Resul
         let Some(id) = id else { continue };
 
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let envelope = match dispatch(method, &msg, pg_url, mysql_url) {
+        let envelope = match dispatch(method, &msg, databases) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             // The MCP client is prompt-injectable (it is an LLM); route every
             // error through the shared redaction chokepoint so a connect error
@@ -81,12 +127,7 @@ fn reply(out: &mut impl Write, message: &Value) -> anyhow::Result<()> {
 
 // ─── Dispatcher ────────────────────────────────────────────────────────────
 
-fn dispatch(
-    method: &str,
-    msg: &Value,
-    pg_url: Option<&str>,
-    mysql_url: Option<&str>,
-) -> anyhow::Result<Value> {
+fn dispatch(method: &str, msg: &Value, databases: &[Database]) -> anyhow::Result<Value> {
     match method {
         "initialize" => Ok(json!({
             "protocolVersion": "2024-11-05",
@@ -99,7 +140,7 @@ fn dispatch(
 
         "ping" => Ok(json!({})),
 
-        "tools/list" => Ok(json!({ "tools": tools_list() })),
+        "tools/list" => Ok(json!({ "tools": tools_list(databases) })),
 
         "tools/call" => {
             let params = msg.get("params").ok_or_else(|| {
@@ -113,23 +154,14 @@ fn dispatch(
             })?;
             let args = params.get("arguments").unwrap_or(&Value::Null);
             // Per MCP spec, tool execution errors are text content, not JSON-RPC errors.
-            Ok(
-                match call_tool(
-                    name,
-                    args,
-                    Servers {
-                        pg: pg_url,
-                        mysql: mysql_url,
-                    },
-                ) {
-                    Ok(v) => v,
-                    // Redact before the error reaches the (prompt-injectable) client.
-                    Err(e) => json!({
-                        "content": [{ "type": "text", "text": format!("error: {}", crate::redact::redact_error(&e)) }],
-                        "isError": true
-                    }),
-                },
-            )
+            Ok(match call_tool(name, args, databases) {
+                Ok(v) => v,
+                // Redact before the error reaches the (prompt-injectable) client.
+                Err(e) => json!({
+                    "content": [{ "type": "text", "text": format!("error: {}", crate::redact::redact_error(&e)) }],
+                    "isError": true
+                }),
+            })
         }
 
         _ => Err(crate::error::coded(
@@ -141,101 +173,143 @@ fn dispatch(
 
 // ─── Tool registry ─────────────────────────────────────────────────────────
 
-/// The servers the process was started for.
+/// What a tool asks.
 #[derive(Clone, Copy)]
-struct Servers<'a> {
-    pg: Option<&'a str>,
-    mysql: Option<&'a str>,
+enum Asks {
+    /// A database server, whatever its engine.
+    Server(ServerQuestion),
+    /// The admin console of pgBouncer.
+    PgBouncer(fn(&str) -> anyhow::Result<ServerRows>),
 }
 
-/// One tool: what `tools/list` says of it and how it is answered.
+/// One tool: what `tools/list` says of it and what it asks.
+#[derive(Clone, Copy)]
 struct Tool {
     name: &'static str,
     description: &'static str,
     /// What the optional `schema` argument restricts, for a tool that takes it.
     schema: Option<&'static str>,
-    answer: fn(Servers<'_>, Option<&str>) -> anyhow::Result<String>,
+    asks: Asks,
 }
 
-const TOOLS: &[Tool] = &[
+/// The tool that asks `question`.
+fn tool_of(question: ServerQuestion) -> Tool {
+    let (name, description) = match question {
+        ServerQuestion::Health => (
+            "server_health",
+            "Is this database server healthy enough to be read from now: version, role, open connections and their limit, running statements, blocked sessions, the longest transaction, signs of write or memory pressure. One row per measure with what it means. A counter 'since the start' shows no rate: ask twice and compare.",
+        ),
+        ServerQuestion::ActiveSessions => (
+            "active_sessions",
+            "Who works on the server now: every session that runs a statement or holds a transaction open, the oldest transaction first. running_s is the time of the running statement, transaction_s how long its transaction has been open, waits_for what it waits for, blocked_by the sessions it waits for. A session 'idle in transaction' runs nothing and still holds its locks; its statement is the last one it ran.",
+        ),
+        ServerQuestion::BlockedSessions => (
+            "blocked_sessions",
+            "Who blocks whom: every session that waits for a lock, for how long and on which table, with the session that holds it, its user, client, state and last statement. No row means nothing waits for a lock now.",
+        ),
+        ServerQuestion::TableSizes => (
+            "table_sizes",
+            "The 20 largest tables (collections in MongoDB) with indexes: an estimate of the rows, total bytes, and when the statistics the estimate comes from were last renewed. The estimate is not a count.",
+        ),
+        ServerQuestion::TopQueries => (
+            "top_queries",
+            "The 10 statements that took most time in all since the server began to count them, with the number of calls, total milliseconds and what they read. Says so when the server keeps no such statistics.",
+        ),
+        ServerQuestion::ChangeLog => (
+            "change_log",
+            "Is the server ready for change data capture, and how long may a reader be stopped: the settings capture needs, how much of the change log is kept and from when, and each reader that holds it (replication slots, capture instances).",
+        ),
+    };
+    let schema = match question {
+        ServerQuestion::TableSizes => {
+            Some("Only the tables of this schema (MySQL and MongoDB: of this database)")
+        }
+        ServerQuestion::Health
+        | ServerQuestion::ActiveSessions
+        | ServerQuestion::BlockedSessions
+        | ServerQuestion::TopQueries
+        | ServerQuestion::ChangeLog => None,
+    };
     Tool {
-        name: "pg_active_sessions",
-        description: "PostgreSQL client sessions that are not idle, the longest transaction first: pid, state, query_s (seconds the running query has taken), transaction_s (seconds its transaction has been open), blocked_by (pids that hold the lock it waits for), wait event, query snippet, user, application. Use it for long-running, blocked and blocking sessions.",
-        schema: None,
-        answer: |on, _| pg_active_sessions(require_pg(on.pg)?),
-    },
-    Tool {
-        name: "pg_checkpoint_pressure",
-        description: "PostgreSQL checkpoint counters, cumulative since counted_since (UTC): checkpoints_timed (by schedule), checkpoints_req (requested, rising under write pressure), write and sync milliseconds, buffers written. One reading shows no rate: call it twice and compare.",
-        schema: None,
-        answer: |on, _| pg_checkpoint_pressure(require_pg(on.pg)?),
-    },
-    Tool {
-        name: "pg_table_stats",
-        description: "The 20 PostgreSQL tables with most live rows; a smaller table is not listed. n_live_tup and n_dead_tup are estimates, not a count; dead_pct; last_vacuum and last_analyze are the later of the manual and the automatic run, '-' for never; times are UTC.",
-        schema: Some("Restrict to a specific schema (default: all user schemas)"),
-        answer: |on, schema| pg_table_stats(require_pg(on.pg)?, schema),
-    },
-    Tool {
-        name: "pg_locks",
-        description: "Relation-level PostgreSQL locks of every other session: pid, database, relation, mode, granted; waiting ones (granted = false) first. Who blocks whom is in pg_active_sessions, column blocked_by.",
-        schema: None,
-        answer: |on, _| pg_locks(require_pg(on.pg)?),
-    },
-    Tool {
-        name: "pg_top_queries_by_io",
-        description: "The 10 PostgreSQL statements with most total I/O time since the statistics were reset, from the pg_stat_statements extension; says so when the extension is missing or the server does not time I/O.",
-        schema: None,
-        answer: |on, _| pg_top_queries_by_io(require_pg(on.pg)?),
-    },
-    Tool {
-        name: "mysql_processlist",
-        description: "MySQL sessions from SHOW PROCESSLIST, without the one that asks: id, user, db, command, time (seconds in the present state), state, query snippet. A login without the PROCESS privilege sees only its own sessions; the answer then says how many are hidden.",
-        schema: None,
-        answer: |on, _| mysql_processlist(require_mysql(on.mysql)?),
-    },
-    Tool {
-        name: "mysql_key_metrics",
-        description: "MySQL global status. Now: Threads_running (the session that asks is one of them), Threads_connected. Cumulative since the server started: Queries, Slow_queries, Connections, Aborted_connects, Innodb_log_waits, Innodb_row_lock_waits; Innodb_row_lock_time_avg is milliseconds. A cumulative counter does not show whether anything waits at this moment.",
-        schema: None,
-        answer: |on, _| mysql_key_metrics(require_mysql(on.mysql)?),
-    },
-    Tool {
-        name: "mysql_table_stats",
-        description: "The 20 MySQL tables with most rows from information_schema.TABLES, of the tables this login may read. table_rows is an estimate for InnoDB, not a count, and MySQL 8 may keep it for a day; data and index length are bytes.",
-        schema: Some("Restrict to a specific schema/database (default: all non-system schemas)"),
-        answer: |on, schema| mysql_table_stats(require_mysql(on.mysql)?, schema),
-    },
+        name,
+        description,
+        schema,
+        asks: Asks::Server(question),
+    }
+}
+
+const PGBOUNCER_TOOLS: [Tool; 2] = [
     Tool {
         name: "pgbouncer_pools",
         description: "pgBouncer pools (SHOW POOLS): clients active and waiting (cl_waiting), server connections, maxwait (seconds the oldest client has waited). Requires PGBOUNCER_ADMIN_URL env var (e.g. postgresql://pgbouncer@127.0.0.1:6432/pgbouncer).",
         schema: None,
-        answer: |_, _| pgbouncer(pg_stats::pgbouncer_pools),
+        asks: Asks::PgBouncer(pg_stats::pgbouncer_pools),
     },
     Tool {
         name: "pgbouncer_stats",
         description: "pgBouncer statistics per database (SHOW STATS): total_* since it started, avg_* over its last stats period. Requires PGBOUNCER_ADMIN_URL env var.",
         schema: None,
-        answer: |_, _| pgbouncer(pg_stats::pgbouncer_stats),
+        asks: Asks::PgBouncer(pg_stats::pgbouncer_stats),
     },
 ];
 
-/// The registry as `tools/list` answers it.
-fn tools_list() -> Value {
-    TOOLS
-        .iter()
+/// Every tool the server lists.
+fn tools() -> impl Iterator<Item = Tool> {
+    let server = ServerQuestion::ALL.into_iter().map(tool_of);
+    server.chain(PGBOUNCER_TOOLS)
+}
+
+/// The names 0.35 listed, each with the key name of the engine it asked and the question that replaced it; they answer until the next release.
+const FORMER_TOOLS: [(&str, &str, ServerQuestion); 8] = [
+    (
+        "pg_active_sessions",
+        "postgres",
+        ServerQuestion::ActiveSessions,
+    ),
+    ("pg_checkpoint_pressure", "postgres", ServerQuestion::Health),
+    ("pg_table_stats", "postgres", ServerQuestion::TableSizes),
+    ("pg_locks", "postgres", ServerQuestion::BlockedSessions),
+    (
+        "pg_top_queries_by_io",
+        "postgres",
+        ServerQuestion::TopQueries,
+    ),
+    ("mysql_processlist", "mysql", ServerQuestion::ActiveSessions),
+    ("mysql_key_metrics", "mysql", ServerQuestion::Health),
+    ("mysql_table_stats", "mysql", ServerQuestion::TableSizes),
+];
+
+/// The registry as `tools/list` answers it: a tool that asks a server names the ones it can ask.
+fn tools_list(databases: &[Database]) -> Value {
+    let names: Vec<&str> = databases.iter().map(Database::name).collect();
+    tools()
         .map(|tool| {
-            let properties = match tool.schema {
-                Some(about) => json!({ "schema": { "type": "string", "description": about } }),
-                None => json!({}),
-            };
+            let mut properties = serde_json::Map::new();
+            let mut required = Vec::new();
+            if matches!(tool.asks, Asks::Server(_)) && !names.is_empty() {
+                let about = "The database to ask, by its engine";
+                properties.insert(
+                    DATABASE.into(),
+                    json!({ "type": "string", "enum": names, "description": about }),
+                );
+                if names.len() > 1 {
+                    required.push(DATABASE);
+                }
+            }
+            if let Some(about) = tool.schema {
+                properties.insert(
+                    SCHEMA.into(),
+                    json!({ "type": "string", "description": about }),
+                );
+            }
             json!({
                 "name": tool.name,
                 "description": tool.description,
+                "annotations": { "readOnlyHint": true },
                 "inputSchema": {
                     "type": "object",
                     "properties": properties,
-                    "required": [],
+                    "required": required,
                     "additionalProperties": false
                 }
             })
@@ -245,14 +319,54 @@ fn tools_list() -> Value {
 
 // ─── Tool dispatch ──────────────────────────────────────────────────────────
 
+/// The argument that picks a database.
+const DATABASE: &str = "database";
+
+/// The argument that picks a schema.
+const SCHEMA: &str = "schema";
+
 /// Answer the tool `name`; an `Err` is what the client gets with `isError`.
-fn call_tool(name: &str, args: &Value, on: Servers<'_>) -> anyhow::Result<Value> {
-    let tool = TOOLS
-        .iter()
-        .find(|tool| tool.name == name)
-        .ok_or_else(|| refused(format!("unknown tool: {name}")))?;
-    let schema = schema_argument(tool, args)?;
-    let body = crate::redact::redact_secrets(&(tool.answer)(on, schema)?);
+fn call_tool(name: &str, args: &Value, databases: &[Database]) -> anyhow::Result<Value> {
+    let former = FORMER_TOOLS.iter().find(|(former, ..)| *former == name);
+    let (tool, body) = match former {
+        Some((former, engine, question)) => {
+            let tool = tool_of(*question);
+            let given = arguments(former, &tool, args, false)?;
+            let engine = SourceType::from_key_name(engine);
+            let database = databases.iter().find(|d| Some(d.engine) == engine);
+            let database = database.ok_or_else(|| no_database(former))?;
+            let body = answer(database, *question, given.schema)?;
+            (
+                tool,
+                format!(
+                    "{body}\n\nNote: {former} goes in the next release; call {} instead.",
+                    tool.name
+                ),
+            )
+        }
+        None => {
+            let tool = tools()
+                .find(|tool| tool.name == name)
+                .ok_or_else(|| refused(format!("unknown tool: {name}")))?;
+            let body = match tool.asks {
+                Asks::PgBouncer(read) => {
+                    arguments(name, &tool, args, false)?;
+                    pgbouncer(read)?
+                }
+                Asks::Server(question) => {
+                    let given = arguments(name, &tool, args, true)?;
+                    answer(
+                        picked(name, given.database, databases)?,
+                        question,
+                        given.schema,
+                    )?
+                }
+            };
+            (tool, body)
+        }
+    };
+    log::debug!("mcp: {} answered {} bytes", tool.name, body.len());
+    let body = crate::redact::redact_secrets(&body);
     Ok(json!({ "content": [{ "type": "text", "text": body }] }))
 }
 
@@ -261,49 +375,137 @@ fn refused(why: String) -> anyhow::Error {
     crate::error::coded(crate::error::codes::MCP_REQUEST_INVALID, why)
 }
 
-/// The `schema` argument of a call; an argument the tool does not take is refused, not ignored.
-fn schema_argument<'a>(tool: &Tool, args: &'a Value) -> anyhow::Result<Option<&'a str>> {
+/// The arguments of one call.
+#[derive(Default)]
+struct Arguments<'a> {
+    database: Option<&'a str>,
+    schema: Option<&'a str>,
+}
+
+/// The arguments of a call to `name`; one the tool does not take is refused, not ignored.
+fn arguments<'a>(
+    name: &str,
+    tool: &Tool,
+    args: &'a Value,
+    takes_database: bool,
+) -> anyhow::Result<Arguments<'a>> {
+    let mut read = Arguments::default();
     if args.is_null() {
-        return Ok(None);
+        return Ok(read);
     }
     let given = args
         .as_object()
         .ok_or_else(|| refused("arguments must be an object".into()))?;
-    let mut schema = None;
     for (key, value) in given {
-        if key != "schema" || tool.schema.is_none() {
-            return Err(refused(format!("{} takes no argument `{key}`", tool.name)));
-        }
-        schema = value.as_str();
-        if schema.is_none() && !value.is_null() {
-            return Err(refused(format!("`schema` must be a string, got {value}")));
+        let slot = match key.as_str() {
+            SCHEMA if tool.schema.is_some() => &mut read.schema,
+            DATABASE if takes_database => &mut read.database,
+            _ => return Err(refused(format!("{name} takes no argument `{key}`"))),
+        };
+        *slot = value.as_str();
+        if slot.is_none() && !value.is_null() {
+            return Err(refused(format!("`{key}` must be a string, got {value}")));
         }
     }
-    Ok(schema)
+    Ok(read)
 }
 
-fn require_pg(url: Option<&str>) -> anyhow::Result<&str> {
-    url.ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::CONFIG_SECRET_UNSET,
-            "no Postgres URL configured — pass --pg-url or set DATABASE_URL",
-        )
+/// The refusal of a question to a database the process was not started for.
+fn no_database(tool: &str) -> anyhow::Error {
+    crate::error::coded(
+        codes::CONFIG_SECRET_UNSET,
+        format!(
+            "{tool}: rivet-mcp was started without that database; start it with --config <rivet.yaml>, --pg-url, --mysql-url or DATABASE_URL"
+        ),
+    )
+}
+
+/// The database `named` by the caller, or the only one there is.
+fn picked<'a>(
+    tool: &str,
+    named: Option<&str>,
+    databases: &'a [Database],
+) -> anyhow::Result<&'a Database> {
+    let names = || {
+        let names: Vec<&str> = databases.iter().map(Database::name).collect();
+        names.join(", ")
+    };
+    match (named, databases) {
+        (_, []) => Err(no_database(tool)),
+        (None, [only]) => Ok(only),
+        (None, _) => Err(refused(format!("name the `database` to ask: {}", names()))),
+        (Some(named), _) => databases
+            .iter()
+            .find(|d| d.name() == named)
+            .ok_or_else(|| refused(format!("no database `{named}` here; there is {}", names()))),
+    }
+}
+
+/// The longest a call waits for a database, under the minute an MCP client gives it.
+const ANSWER_WAIT: Duration = Duration::from_secs(50);
+
+/// What `ask` answers within `longest`; a server that falls silent keeps the thread, not the client.
+fn within(
+    longest: Duration,
+    ask: impl FnOnce() -> anyhow::Result<String> + Send + 'static,
+) -> anyhow::Result<String> {
+    let (tell, told) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("rivet-mcp-ask".into())
+        .spawn(move || tell.send(ask()).ok())
+        .or_code(&codes::SOURCE_RUNTIME_UNAVAILABLE)?;
+    told.recv_timeout(longest).unwrap_or_else(|silent| {
+        Err(match silent {
+            RecvTimeoutError::Timeout => crate::error::coded(
+                codes::SOURCE_STATEMENT_TIMEOUT,
+                format!(
+                    "the database gave no answer within {} s and the question was given up: the server hangs, or something on the way drops its traffic",
+                    longest.as_secs()
+                ),
+            ),
+            RecvTimeoutError::Disconnected => crate::error::coded(
+                codes::INTERNAL_RUN_INVARIANT,
+                "the thread that asked the database ended without an answer",
+            ),
+        })
     })
 }
 
-fn require_mysql(url: Option<&str>) -> anyhow::Result<&str> {
-    url.ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::CONFIG_SECRET_UNSET,
-            "no MySQL URL configured — pass --mysql-url",
-        )
+/// [`told`] within [`ANSWER_WAIT`].
+fn answer(
+    database: &Database,
+    question: ServerQuestion,
+    schema: Option<&str>,
+) -> anyhow::Result<String> {
+    let (database, schema) = (database.clone(), schema.map(str::to_string));
+    within(ANSWER_WAIT, move || {
+        told(&database, question, schema.as_deref())
     })
 }
 
-// ─── Postgres tools ────────────────────────────────────────────────────────
+/// What the server of `database` says to `question`, as text.
+fn told(
+    database: &Database,
+    question: ServerQuestion,
+    schema: Option<&str>,
+) -> anyhow::Result<String> {
+    let source = SourceLink::alone(database.url.expose(), database.tls.as_ref());
+    let mut server = crate::engines::of(database.engine).server_stats(source)?;
+    let told = match ask(server.as_mut(), question, schema)? {
+        Told::Rows(rows) => table(&rows),
+        Told::CannotTell(why) => format!("Cannot tell: {why}."),
+    };
+    Ok(format!(
+        "{} of {}\n\n{told}",
+        tool_of(question).name,
+        database.name()
+    ))
+}
+
+// ─── Answers as text ───────────────────────────────────────────────────────
 
 /// The most rows one answer carries.
-const SHOWN_ROWS: usize = 200;
+const SHOWN_ROWS: usize = 50;
 
 /// The first [`SHOWN_ROWS`] rows of `found` as a table, "(no rows)" without one, then what they do not show.
 fn table(found: &ServerRows) -> String {
@@ -320,9 +522,8 @@ fn table(found: &ServerRows) -> String {
     };
     if found.rows.len() > shown.len() {
         out.push_str(&format!(
-            "\n\nNote: the first {} of {} rows are shown.",
-            shown.len(),
-            found.rows.len()
+            "\n\nNote: the first {} rows are shown; there are more.",
+            shown.len()
         ));
     }
     if let Some(note) = &found.note {
@@ -334,70 +535,6 @@ fn table(found: &ServerRows) -> String {
 /// `cell` with each run of white space as one space, so a statement of several lines stays in its row.
 fn one_line(cell: &str) -> String {
     cell.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn pg_active_sessions(url: &str) -> anyhow::Result<String> {
-    let found = pg_stats::active_sessions(url)?;
-    Ok(format!(
-        "Active sessions ({})\n\n{}",
-        found.rows.len(),
-        table(&found)
-    ))
-}
-
-fn pg_checkpoint_pressure(url: &str) -> anyhow::Result<String> {
-    let found = pg_stats::checkpoint_pressure(url)?;
-    Ok(format!("Checkpoint counters\n\n{}", table(&found)))
-}
-
-fn pg_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
-    let found = pg_stats::table_stats(url, schema)?;
-    Ok(format!("Table stats (top 20)\n\n{}", table(&found)))
-}
-
-fn pg_locks(url: &str) -> anyhow::Result<String> {
-    let found = pg_stats::relation_locks(url)?;
-    if found.rows.is_empty() {
-        return Ok("No other session holds a relation-level lock.".into());
-    }
-    Ok(format!(
-        "Relation locks ({})\n\n{}",
-        found.rows.len(),
-        table(&found)
-    ))
-}
-
-fn pg_top_queries_by_io(url: &str) -> anyhow::Result<String> {
-    let Some(found) = pg_stats::top_queries_by_io(url)? else {
-        return Ok("pg_stat_statements extension is not installed. \
-             Run: CREATE EXTENSION IF NOT EXISTS pg_stat_statements;"
-            .into());
-    };
-    Ok(format!("Top 10 queries by I/O time\n\n{}", table(&found)))
-}
-
-// ─── MySQL tools ───────────────────────────────────────────────────────────
-
-fn mysql_processlist(url: &str) -> anyhow::Result<String> {
-    let found = mysql_stats::processlist(url)?;
-    Ok(format!(
-        "SHOW PROCESSLIST ({})\n\n{}",
-        found.rows.len(),
-        table(&found)
-    ))
-}
-
-fn mysql_key_metrics(url: &str) -> anyhow::Result<String> {
-    let found = mysql_stats::key_metrics(url)?;
-    if found.rows.is_empty() {
-        return Ok("(no metrics returned)".into());
-    }
-    Ok(format!("MySQL key metrics\n\n{}", table(&found)))
-}
-
-fn mysql_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
-    let found = mysql_stats::table_stats(url, schema)?;
-    Ok(format!("Table stats (top 20)\n\n{}", table(&found)))
 }
 
 // ─── pgBouncer tools ───────────────────────────────────────────────────────
@@ -416,7 +553,7 @@ fn pgbouncer(ask: fn(&str) -> anyhow::Result<ServerRows>) -> anyhow::Result<Stri
                 ),
             )
         })?;
-    Ok(table(&ask(&admin_url)?))
+    within(ANSWER_WAIT, move || Ok(table(&ask(&admin_url)?)))
 }
 
 // ─── ASCII table formatter ─────────────────────────────────────────────────
@@ -459,23 +596,7 @@ fn ascii_table(headers: &[impl AsRef<str>], rows: &[Vec<String>]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::mcp::{
-        ascii_table, pg_active_sessions, pg_checkpoint_pressure, pg_locks, pg_table_stats,
-        pg_top_queries_by_io, require_mysql, require_pg, table,
-    };
-
-    #[test]
-    fn a_configured_url_is_passed_through_and_a_missing_one_names_the_flag() {
-        assert_eq!(require_mysql(Some("mysql://h/db")).unwrap(), "mysql://h/db");
-        assert_eq!(
-            require_mysql(None).unwrap_err().to_string(),
-            "no MySQL URL configured — pass --mysql-url"
-        );
-        assert_eq!(
-            require_pg(Some("postgres://h/db")).unwrap(),
-            "postgres://h/db"
-        );
-    }
+    use crate::mcp::{ascii_table, table};
 
     #[test]
     fn ascii_table_widens_columns_to_longest_cell() {
@@ -511,14 +632,16 @@ mod tests {
         use crate::source::ServerRows;
         let found = ServerRows {
             headers: vec!["q".into()],
-            rows: vec![vec!["a\n  b".into()]; 201],
+            rows: vec![vec!["a\n  b".into()]; 51],
             note: Some("more is hidden".into()),
         };
         let out = table(&found);
         assert!(out.starts_with("q  \n---\na b\n"), "{out}");
-        assert_eq!(out.matches("a b").count(), 200);
+        assert_eq!(out.matches("a b").count(), 50);
         assert!(
-            out.ends_with("Note: the first 200 of 201 rows are shown.\n\nNote: more is hidden."),
+            out.ends_with(
+                "Note: the first 50 rows are shown; there are more.\n\nNote: more is hidden."
+            ),
             "{out}"
         );
     }
@@ -533,123 +656,139 @@ mod tests {
         // Header width = max(1, 2) = 2 bytes — header padded to 2.
         assert!(out.contains("x "), "header padded to byte-width 2");
     }
-
-    #[test]
-    fn the_table_stats_are_the_rows_the_server_returns() {
-        use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
-        let row = vec![Some("public"), Some("orders"), Some("2026-10-11 08:45")];
-        let (url, _queries) = answering_server(Answer::Rows(3, vec![row]));
-        let out = pg_table_stats(&url, None).unwrap();
-        assert_eq!(
-            out,
-            "Table stats (top 20)\n\n\
-             c0     | c1     | c2              \n\
-             -------+--------+-----------------\n\
-             public | orders | 2026-10-11 08:45"
-        );
-    }
-
-    /// What `tool` prints when the server answers every statement with `rows` of one column.
-    fn shown(tool: fn(&str) -> anyhow::Result<String>, rows: &[&'static str]) -> String {
-        use rivet_source_pg::facade::connect::postgres::wire_recorder::{Answer, answering_server};
-        let rows = rows.iter().map(|cell| vec![Some(*cell)]).collect();
-        let (url, _queries) = answering_server(Answer::Rows(1, rows));
-        tool(&url).unwrap()
-    }
-
-    #[test]
-    fn the_checkpoint_counters_are_titled() {
-        use rivet_source_pg::facade::connect::postgres::wire_recorder::{
-            Answer, Script, answering_server,
-        };
-        let script = |statement, column, cell: &[u8]| Script {
-            statement,
-            params: Vec::new(),
-            columns: vec![column],
-            rows: vec![vec![Some(cell.to_vec())]],
-        };
-        let (url, _queries) = answering_server(Answer::Scripted(vec![
-            script("to_regclass", 16, &[1]),
-            script("FROM pg_stat_checkpointer", 25, b"7"),
-        ]));
-        let out = pg_checkpoint_pressure(&url).unwrap();
-        assert!(out.starts_with("Checkpoint counters\n\n"), "{out}");
-        assert!(out.ends_with("\n7"), "{out}");
-    }
-
-    #[test]
-    fn each_postgres_tool_titles_its_rows_and_says_when_there_are_none() {
-        assert_eq!(
-            shown(pg_active_sessions, &["a", "b"]),
-            "Active sessions (2)\n\nc0\n--\na \nb "
-        );
-        assert_eq!(
-            shown(pg_active_sessions, &[]),
-            "Active sessions (0)\n\n(no rows)"
-        );
-        assert_eq!(shown(pg_locks, &["t"]), "Relation locks (1)\n\nc0\n--\nt ");
-        assert_eq!(
-            shown(pg_locks, &[]),
-            "No other session holds a relation-level lock."
-        );
-        assert!(
-            shown(pg_top_queries_by_io, &[])
-                .starts_with("pg_stat_statements extension is not installed.")
-        );
-    }
 }
 
 #[cfg(test)]
-mod error_code_tests {
-    #[test]
-    fn an_unknown_method_or_tool_is_refused_by_code() {
-        let err = crate::mcp::dispatch("nope", &serde_json::json!({}), None, None).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
-        let err =
-            crate::mcp::dispatch("tools/call", &serde_json::json!({}), None, None).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
-        let err = crate::mcp::call_tool("nope", &serde_json::Value::Null, NONE).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
+mod call_tests {
+    use crate::config::SourceType;
+    use crate::mcp::{
+        Database, FORMER_TOOLS, arguments, call_tool, dispatch, picked, tool_of, tools, tools_list,
+    };
+    use crate::secret::Secret;
+    use crate::source::server_stats::ServerQuestion;
+    use serde_json::{Value, json};
+
+    /// One unreachable database per engine.
+    fn databases() -> Vec<Database> {
+        let schemes = ["postgresql", "mysql", "sqlserver", "oracle", "mongodb"];
+        let all: Vec<Database> = schemes
+            .iter()
+            .map(|scheme| {
+                let url = format!("{scheme}://rivet:s3cret@127.0.0.1:1/orders");
+                Database::at(&Secret::new(url)).expect("a database")
+            })
+            .collect();
+        let engines: Vec<SourceType> = all.iter().map(|d| d.engine).collect();
+        assert_eq!(engines, SourceType::ALL);
+        all
     }
 
-    const NONE: crate::mcp::Servers<'static> = crate::mcp::Servers {
-        pg: None,
-        mysql: None,
-    };
+    fn invalid(result: anyhow::Result<impl Sized>) -> String {
+        let err = result.err().expect("a refusal");
+        crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
+        err.to_string()
+    }
 
-    /// An argument a tool does not take, or of another type, is refused by every tool before it dials.
+    #[test]
+    fn an_unknown_method_or_tool_is_refused_by_code() {
+        invalid(dispatch("nope", &json!({}), &[]));
+        invalid(dispatch("tools/call", &json!({}), &[]));
+        invalid(call_tool("nope", &Value::Null, &[]));
+        assert!(dispatch("ping", &json!({}), &[]).is_ok());
+    }
+
+    /// An argument a tool does not take, or of another type, is refused by every tool, listed or former, before it dials.
     #[test]
     fn every_tool_refuses_an_argument_it_would_ignore() {
-        use serde_json::json;
-        for tool in crate::mcp::TOOLS {
+        let former = FORMER_TOOLS.iter().map(|(name, ..)| *name);
+        for name in tools().map(|t| t.name).chain(former) {
             for args in [json!({"table": "x"}), json!({"schema": 7}), json!([1])] {
-                let err = crate::mcp::call_tool(tool.name, &args, NONE).unwrap_err();
-                crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
+                invalid(call_tool(name, &args, &databases()));
             }
         }
     }
 
-    /// The reference page names every tool.
+    /// Every question is one tool; the schema belongs to the one that lists tables.
+    #[test]
+    fn every_question_is_a_listed_tool_and_no_former_name_is() {
+        let listed = tools_list(&databases());
+        let names: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for question in ServerQuestion::ALL {
+            assert!(names.contains(&tool_of(question).name));
+        }
+        assert_eq!(names.len(), ServerQuestion::ALL.len() + 2);
+        assert!(FORMER_TOOLS.iter().all(|(name, ..)| !names.contains(name)));
+        let tables = tool_of(ServerQuestion::TableSizes);
+        let given = json!({"schema": "s", "database": "mysql"});
+        let read = arguments(tables.name, &tables, &given, true).unwrap();
+        assert_eq!((read.schema, read.database), (Some("s"), Some("mysql")));
+    }
+
+    /// The caller must name one database of several, and is told the names.
+    #[test]
+    fn a_database_is_picked_by_name_or_because_it_is_the_only_one() {
+        let all = databases();
+        for database in &all {
+            let found = picked("t", Some(database.name()), &all).unwrap();
+            assert_eq!(found.name(), database.name());
+            let alone = std::slice::from_ref(database);
+            assert_eq!(picked("t", None, alone).unwrap().name(), database.name());
+        }
+        assert!(invalid(picked("t", None, &all)).contains(all[0].name()));
+        assert!(invalid(picked("t", Some("nope"), &all)).contains("no database `nope`"));
+        let listed = tools_list(&all);
+        assert_eq!(listed[0]["inputSchema"]["required"], json!(["database"]));
+        let one = tools_list(&all[..1]);
+        assert_eq!(one[0]["inputSchema"]["required"], json!([]));
+        let err = picked("t", None, &[]).err().unwrap();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
+        let err = call_tool("pg_locks", &Value::Null, &[]).unwrap_err();
+        assert!(err.to_string().contains("--config"), "{err}");
+    }
+
+    /// The reference page names every tool, and each former name beside the one that replaces it.
     #[test]
     fn the_reference_page_lists_every_tool() {
         let page = include_str!("../docs/reference/mcp.md");
-        for tool in crate::mcp::TOOLS {
-            assert!(
-                page.contains(&format!("| `{}` |", tool.name)),
-                "{}",
-                tool.name
-            );
+        for name in tools().map(|t| t.name) {
+            assert!(page.contains(&format!("| `{name}` |")), "{name}");
+        }
+        for (former, _, question) in FORMER_TOOLS {
+            let now = tool_of(question).name;
+            let row = page.lines().find(|l| l.contains(&format!("`{former}`")));
+            assert!(row.is_some_and(|l| l.contains(now)), "{former}: {now}");
         }
     }
 
-    /// A failure reaches the client as a failure, with no password in it.
+    /// A server that falls silent, or a thread that dies, is an error and not an endless wait.
+    #[test]
+    fn a_silent_server_does_not_hold_the_client() {
+        use crate::mcp::within;
+        use std::time::Duration;
+        let moment = Duration::from_millis(20);
+        let silent = || {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(String::new())
+        };
+        let err = within(moment, silent).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_STATEMENT_TIMEOUT", 1);
+        let answer = within(Duration::from_secs(5), || Ok("rows".into()));
+        assert_eq!(answer.unwrap(), "rows");
+    }
+
+    /// A failure of every engine reaches the client as a failure, with no password in it.
     #[test]
     fn a_failed_tool_sets_is_error_and_masks_the_password() {
-        let call = serde_json::json!({"params": {"name": "pg_locks"}});
-        let url = "postgresql://rivet:s3cret@127.0.0.1:1/orders";
-        let answer = crate::mcp::dispatch("tools/call", &call, Some(url), None).unwrap();
-        assert_eq!(answer["isError"], true, "{answer}");
-        assert!(!answer.to_string().contains("s3cret"), "{answer}");
-        assert!(crate::mcp::dispatch("ping", &call, None, None).is_ok());
+        for database in databases() {
+            let call = json!({"params": {"name": "server_health"}});
+            let answer = dispatch("tools/call", &call, std::slice::from_ref(&database)).unwrap();
+            assert_eq!(answer["isError"], true, "{answer}");
+            assert!(!answer.to_string().contains("s3cret"), "{answer}");
+        }
     }
 }

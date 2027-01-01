@@ -99,14 +99,12 @@ fn mcp_tools_list_contains_expected_tools() {
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
 
     for expected in &[
-        "pg_active_sessions",
-        "pg_checkpoint_pressure",
-        "pg_table_stats",
-        "pg_locks",
-        "pg_top_queries_by_io",
-        "mysql_processlist",
-        "mysql_key_metrics",
-        "mysql_table_stats",
+        "server_health",
+        "active_sessions",
+        "blocked_sessions",
+        "table_sizes",
+        "top_queries",
+        "change_log",
         "pgbouncer_pools",
         "pgbouncer_stats",
     ] {
@@ -161,12 +159,12 @@ fn mcp_tool_call_no_pg_url_returns_error_content() {
     proc.send(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
     proc.recv();
 
-    // No DATABASE_URL set — pg tools should return an error in the text content.
+    // No DATABASE_URL set — a tool that asks a server should return an error in the text content.
     proc.send(&json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
-        "params": { "name": "pg_checkpoint_pressure", "arguments": {} }
+        "params": { "name": "server_health", "arguments": {} }
     }));
     let resp = proc.recv();
     proc.close();

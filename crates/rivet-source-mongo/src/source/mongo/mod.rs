@@ -36,6 +36,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+mod server_stats;
 pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;

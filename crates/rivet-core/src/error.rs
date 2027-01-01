@@ -1001,7 +1001,7 @@ pub(crate) mod codes {
         );
         /// A statement that ran past the configured duration cap, carried by the existing
         /// `source::StatementDurationTimeout` marker (recognised in [`super::error_code`]).
-        pub(crate) const SOURCE_STATEMENT_TIMEOUT: Code = environment(
+        pub const SOURCE_STATEMENT_TIMEOUT: Code = environment(
             "RIVET_SOURCE_STATEMENT_TIMEOUT",
             Retry::Never,
             "raise `tuning.statement_timeout_s`, or narrow the chunk",

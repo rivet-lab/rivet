@@ -60,8 +60,14 @@
 //! they cannot be made reliably-RED until the production seam above exists; the
 //! fix wave converts them into true assertions on the shared TLS-aware builder.
 
-use crate::common::need::{Mysql, Mysql57, PgBouncer, Postgres, Postgres12, PostgresCdc, needs};
+use crate::common::need::{
+    self, MongoAuth, Mysql, Mysql57, PgBouncer, Postgres, Postgres12, PostgresCdc, needs,
+};
 use crate::common::*;
+use crate::server_scene::{PlainLogin, SCENE_SECRET, ServerScene};
+use rivet::config::SourceType;
+use rivet::config::capability::EngineCapabilities as _;
+use rivet_source::facade::source::server_stats::ServerQuestion;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -152,7 +158,7 @@ fn sec_mcp_error_is_redacted_pg() {
         unique_name("nodb")
     );
     let mut proc = McpProc::start(&["--pg-url", &url]);
-    let resp = call_tool(&mut proc, "pg_checkpoint_pressure");
+    let resp = call_tool(&mut proc, "server_health");
     proc.close();
 
     let payload = full_payload(&resp);
@@ -180,7 +186,7 @@ fn sec_mcp_error_is_redacted_mysql() {
         unique_name("nodb")
     );
     let mut proc = McpProc::start(&["--mysql-url", &url]);
-    let resp = call_tool(&mut proc, "mysql_processlist");
+    let resp = call_tool(&mut proc, "server_health");
     proc.close();
 
     let payload = full_payload(&resp);
@@ -212,7 +218,7 @@ fn sec_mcp_pg_honors_sslmode() {
     // the hardcoded NoTls path and connects regardless of sslmode — the vuln.)
     let url = "postgresql://rivet:rivet@127.0.0.1:5432/rivet?sslmode=require";
     let mut proc = McpProc::start(&["--pg-url", url]);
-    let resp = call_tool(&mut proc, "pg_checkpoint_pressure");
+    let resp = call_tool(&mut proc, "server_health");
     proc.close();
 
     let payload = full_payload(&resp);
@@ -237,7 +243,7 @@ fn sec_mcp_mysql_pool_sets_ssl_opts() {
     let mysql = needs::<Mysql>();
     let url = format!("{}?sslmode=require", mysql.url());
     let mut proc = McpProc::start(&["--mysql-url", &url]);
-    let resp = call_tool(&mut proc, "mysql_processlist");
+    let resp = call_tool(&mut proc, "server_health");
     proc.close();
 
     let payload = full_payload(&resp);
@@ -247,27 +253,6 @@ fn sec_mcp_mysql_pool_sets_ssl_opts() {
         "the MCP must strip `sslmode` before the mysql driver parses the URL, or every \
          TLS spelling fails as a parse error; got: {payload}"
     );
-}
-
-/// The MySQL tools that read the server answer with its rows over the session they dial.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mcp_mysql_tools_answer_with_the_servers_rows() {
-    let mysql = needs::<Mysql>();
-    let _seeded = seed_mysql_numeric_table(3);
-    let ask = |tool: &str| {
-        let mut proc = McpProc::start(&["--mysql-url", &mysql.url()]);
-        let resp = call_tool(&mut proc, tool);
-        proc.close();
-        full_payload(&resp)
-    };
-    let (processes, stats) = (ask("mysql_processlist"), ask("mysql_table_stats"));
-    assert!(processes.contains("SHOW PROCESSLIST ("), "{processes}");
-    assert!(stats.contains("InnoDB"), "{stats}");
-    let metrics = ask("mysql_key_metrics");
-    for name in ["Innodb_log_waits", "Threads_connected", "Aborted_connects"] {
-        assert!(metrics.contains(name), "{name}: {metrics}");
-    }
 }
 
 /// Both pgBouncer tools answer with the rows of its admin console.
@@ -343,160 +328,121 @@ fn row<'a>(
         .unwrap_or_else(|| panic!("no {column} = {value} in {rows:?}"))
 }
 
-/// One PostgreSQL tool against the same server read by the `postgres` client; a tool without an arm fails.
-fn postgres_tool_agrees(tool: &str, url: &str) {
-    let connect = || postgres::Client::connect(url, postgres::NoTls).expect("connect");
-    let mut c = connect();
-    let mut proc = McpProc::start(&["--pg-url", url]);
-    let mut ask = |args: Value| rows_of(&mut proc, tool, &args);
-    let pid = |c: &mut postgres::Client| -> String {
-        let pid: i32 = c.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
-        pid.to_string()
-    };
-    let count =
-        |c: &mut postgres::Client, sql: &str| -> i64 { c.query_one(sql, &[]).unwrap().get(0) };
-    match tool {
-        "pg_active_sessions" | "pg_locks" => {
-            let lock = "LOCK TABLE public.users IN SHARE UPDATE EXCLUSIVE MODE";
-            let (mut holder, mut waiter) = (connect(), connect());
-            let (held, waits) = (pid(&mut holder), pid(&mut waiter));
-            holder.batch_execute(&format!("BEGIN; {lock}")).unwrap();
-            let sql = format!("BEGIN; {lock}\n/* password=hunter2 */; ROLLBACK");
-            let waiting = std::thread::spawn(move || waiter.batch_execute(&sql).unwrap());
-            wait_until("the second session waits for the lock", || {
-                let sql =
-                    format!("SELECT count(*) FROM pg_locks WHERE NOT granted AND pid = {waits}");
-                count(&mut c, &sql) > 0
-            });
-            let (rows, text) = ask(json!({}));
-            holder.batch_execute("ROLLBACK").unwrap();
-            waiting.join().unwrap();
-            let (holds, waits) = (row(&rows, "pid", &held), row(&rows, "pid", &waits));
-            if tool == "pg_locks" {
-                let told =
-                    |r: &HashMap<String, String>| (r["relation"].clone(), r["granted"].clone());
-                assert_eq!(told(holds), ("users".into(), "true".into()));
-                assert_eq!(told(waits), ("users".into(), "false".into()));
-            } else {
-                assert_eq!(holds["state"], "idle in transaction");
-                assert_eq!(waits["blocked_by"], held, "{text}");
-                assert!(
-                    text.contains("password=") && !text.contains("hunter2"),
-                    "{text}"
-                );
-            }
-        }
-        "pg_checkpoint_pressure" => {
-            let new: bool = c
-                .query_one(
-                    "SELECT to_regclass('pg_stat_checkpointer') IS NOT NULL",
-                    &[],
-                )
-                .unwrap()
-                .get(0);
-            let sql = match new {
-                true => "SELECT num_requested FROM pg_stat_checkpointer",
-                false => "SELECT checkpoints_req FROM pg_stat_bgwriter",
-            };
-            let before = count(&mut c, sql);
-            let said: i64 = ask(json!({})).0[0]["checkpoints_req"].parse().unwrap();
-            let after = count(&mut connect(), sql);
-            assert!(
-                (before..=after).contains(&said),
-                "{before} <= {said} <= {after}"
-            );
-        }
-        "pg_table_stats" => {
-            let sql = "SELECT n_live_tup FROM pg_stat_user_tables
-                       WHERE schemaname = 'public' AND relname = 'users'";
-            let (rows, _) = ask(json!({"schema": "public"}));
-            assert!(rows.iter().all(|r| r["schemaname"] == "public"), "{rows:?}");
-            let said = &row(&rows, "tablename", "users")["n_live_tup"];
-            assert_eq!(*said, count(&mut c, sql).to_string());
-        }
-        "pg_top_queries_by_io" => {
-            let loaded = count(
-                &mut c,
-                "SELECT count(*) FROM pg_settings WHERE name = 'pg_stat_statements.max'",
-            ) > 0;
-            if !loaded {
-                assert!(ask(json!({})).1.contains("extension is not installed"));
-                return;
-            }
-            c.batch_execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
-                .unwrap();
-            let (rows, text) = ask(json!({}));
-            assert!(!rows.is_empty(), "{text}");
-            for said in rows {
-                let calls: i64 = said["calls"].parse().unwrap();
-                let io: f64 = said["io_ms"].parse().unwrap();
-                assert!(calls > 0 && io >= 0.0, "{text}");
-            }
-        }
-        other => panic!("{other} has no second source: add its arm here"),
-    }
-    proc.close();
+/// `value` as a number.
+fn number(value: &str) -> f64 {
+    let read = value.parse();
+    read.unwrap_or_else(|e| panic!("{value} is no number: {e}"))
 }
 
-/// One MySQL tool against the same server read by the `mysql` client; a tool without an arm fails.
-fn mysql_tool_agrees(tool: &str, url: &str) {
-    use mysql::prelude::Queryable;
-    let connect = || mysql::Conn::new(url).expect("connect");
-    let mut c = connect();
-    let mut proc = McpProc::start(&["--mysql-url", url]);
-    match tool {
-        "mysql_processlist" => {
-            let mut other = connect();
-            let id = other.connection_id().to_string();
-            let asleep = std::thread::spawn(move || other.query_drop("SELECT SLEEP(3)").unwrap());
-            wait_until("the other session runs", || {
-                let n: Option<u8> = c
-                    .query_first(format!("SELECT 1 FROM information_schema.processlist WHERE id = {id} AND command = 'Query'"))
-                    .unwrap();
-                n.is_some()
-            });
-            let (rows, _) = rows_of(&mut proc, tool, &json!({}));
-            asleep.join().unwrap();
-            assert_eq!(row(&rows, "Id", &id)["Info"], "SELECT SLEEP(3)");
+/// The row of the session an answer names by its id or its client.
+fn session<'a>(
+    rows: &'a [HashMap<String, String>],
+    who: &str,
+    text: &str,
+) -> &'a HashMap<String, String> {
+    rows.iter()
+        .find(|r| r["session"] == who || (who.starts_with(' ') && r["client"].contains(who.trim())))
+        .unwrap_or_else(|| panic!("no session {who} in {text}"))
+}
+
+/// The answer `tool` gives to `question` about `scene` is what the engine's own client saw or made.
+fn is_what_the_client_saw(
+    question: ServerQuestion,
+    tool: &str,
+    proc: &mut McpProc,
+    scene: &ServerScene,
+) {
+    let of_schema = question == ServerQuestion::TableSizes;
+    let args = if of_schema {
+        json!({ "schema": scene.schema })
+    } else {
+        json!({})
+    };
+    let (rows, text) = rows_of(proc, tool, &args);
+    assert!(!text.contains(SCENE_SECRET), "{text}");
+    let measured = |(measure, value): &(String, String)| {
+        assert_eq!(&row(&rows, "measure", measure)["value"], value, "{text}");
+    };
+    match question {
+        ServerQuestion::Health => {
+            measured(&scene.health);
+            let waits = ["blocked_sessions", "row_lock_waits", "blocked_operations"];
+            let waiting = rows.iter().find(|r| waits.contains(&r["measure"].as_str()));
+            let waiting = waiting.unwrap_or_else(|| panic!("no count of waits in {text}"));
+            assert!(number(&waiting["value"]) >= 1.0, "{text}");
         }
-        "mysql_key_metrics" => {
-            let read = |c: &mut mysql::Conn| -> u64 {
-                let (_, n): (String, u64) = c
-                    .query_first("SHOW GLOBAL STATUS LIKE 'Connections'")
-                    .unwrap()
-                    .unwrap();
-                n
-            };
-            let before = read(&mut c);
-            let (rows, _) = rows_of(&mut proc, tool, &json!({}));
-            let said: u64 = row(&rows, "metric", "Connections")["value"]
-                .parse()
-                .unwrap();
-            let after = read(&mut c);
-            assert!(
-                (before..=after).contains(&said),
-                "{before} <= {said} <= {after}"
+        ServerQuestion::ActiveSessions => {
+            let (holds, waits) = (
+                session(&rows, &scene.blocker, &text),
+                session(&rows, &scene.waiter, &text),
             );
+            assert_eq!(holds["state"], "idle in transaction", "{text}");
+            assert_eq!(waits["state"], "active", "{text}");
+            if scene.names_the_holder {
+                assert_eq!(waits["blocked_by"], scene.blocker, "{text}");
+                let ran = holds["statement"].to_lowercase();
+                assert!(ran.contains("update"), "{text}");
+            }
         }
-        "mysql_table_stats" => {
-            let sql = "SELECT table_rows FROM information_schema.tables
-                       WHERE table_schema = 'rivet' AND table_name = 'users'";
-            let truth: u64 = c.query_first(sql).unwrap().unwrap();
-            let (rows, _) = rows_of(&mut proc, tool, &json!({"schema": "rivet"}));
-            let rows: Vec<HashMap<String, String>> = rows
-                .into_iter()
-                .map(|r| r.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect())
-                .collect();
-            assert!(
-                rows.iter().all(|r| r["table_schema"] == "rivet"),
-                "{rows:?}"
-            );
-            assert_eq!(
-                row(&rows, "table_name", "users")["table_rows"],
-                truth.to_string()
-            );
+        ServerQuestion::BlockedSessions => {
+            let of_scene = |r: &&HashMap<String, String>| r["object"] == scene.table;
+            let found: Vec<_> = rows.iter().filter(of_scene).collect();
+            assert_eq!(found.len(), 1, "{text}");
+            assert!(number(&found[0]["waiting_s"]) < 60.0, "{text}");
+            if scene.names_the_holder {
+                assert_eq!(found[0]["session"], scene.waiter, "{text}");
+                assert_eq!(found[0]["blocked_by"], scene.blocker, "{text}");
+                assert_eq!(found[0]["blocker_state"], "idle in transaction", "{text}");
+            } else {
+                assert!(text.contains(scene.blocker.trim()), "{text}");
+            }
         }
-        other => panic!("{other} has no second source: add its arm here"),
+        ServerQuestion::TableSizes => {
+            let said = row(&rows, "table", &scene.table);
+            assert_eq!(said["rows_estimate"], "3", "{text}");
+            assert!(number(&said["total_bytes"]) > 0.0, "{text}");
+        }
+        ServerQuestion::TopQueries => {
+            assert!(!rows.is_empty() || text.contains("Cannot tell"), "{text}");
+            for said in &rows {
+                assert!(number(&said["calls"]) >= 0.0, "{text}");
+                assert!(number(&said["total_ms"]) >= 0.0, "{text}");
+            }
+        }
+        ServerQuestion::ChangeLog => measured(&scene.change_log),
+    }
+}
+
+/// The server process for the database at `url`, with the names of its database tools in the order of their questions.
+fn asking(url: &str) -> (McpProc, Vec<(ServerQuestion, String)>) {
+    let dir = tempfile::tempdir().unwrap();
+    let kind = SourceType::from_url_scheme(url).expect("a source URL");
+    let config = dir.path().join("rivet.yaml");
+    let text = format!(
+        "source: {{ type: {}, url: \"{url}\" }}\nexports:\n  - {{ name: e, table: t, format: parquet, \
+         destination: {{ type: local, path: ./out }} }}\n",
+        kind.key_name()
+    );
+    std::fs::write(&config, text).unwrap();
+    let mut proc = McpProc::start(&["--config", config.to_str().unwrap()]);
+    let tools = listed(&mut proc);
+    let tools: Vec<_> = ServerQuestion::ALL.into_iter().zip(tools).collect();
+    assert_eq!(tools.len(), ServerQuestion::ALL.len());
+    (proc, tools)
+}
+
+/// Every question to the server of `kind` at `url` while one session waits for another.
+fn every_question_agrees(kind: SourceType, url: &str) {
+    let scene = ServerScene::on(kind, url);
+    let (mut proc, tools) = asking(&scene.url);
+    wait_until("the second session waits", || {
+        let blocked = &tools[2];
+        assert_eq!(blocked.0, ServerQuestion::BlockedSessions);
+        let (rows, _) = rows_of(&mut proc, &blocked.1, &json!({}));
+        rows.iter().any(|r| r["object"] == scene.table)
+    });
+    for (question, tool) in &tools {
+        is_what_the_client_saw(*question, tool, &mut proc, &scene);
     }
     proc.close();
 }
@@ -526,41 +472,70 @@ fn pgbouncer_tool_agrees(tool: &str, console: &str) {
     assert_eq!(said.len(), columns.len(), "{text}");
 }
 
-/// Every PostgreSQL tool the server lists, on the version the CDC stand runs (the nightly scout runs 13 and 17).
+/// Every question on the PostgreSQL version the CDC stand runs (the nightly scout runs 13 and 17).
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mcp_postgres_tools_agree_with_the_server() {
     let url = needs::<PostgresCdc>().url();
-    let mut proc = McpProc::start(&[]);
-    let tools = listed(&mut proc);
-    proc.close();
-    for tool in tools.iter().filter(|t| t.starts_with("pg_")) {
-        postgres_tool_agrees(tool, &url);
-    }
+    every_question_agrees(SourceType::Postgres, &url);
 }
 
-/// Every tool the server lists, on the oldest and the default server of its kind.
+/// Every question on the change-capture server of every engine and on the oldest one of its kind, and every pgBouncer tool.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn every_listed_mcp_tool_agrees_with_the_server_it_asks() {
-    let ((old, new), (my, my57), pool) =
-        needs::<((Postgres12, Postgres), (Mysql, Mysql57), PgBouncer)>();
-    let root = |url: String| url.replace("rivet:rivet@", "root:rivet@");
-    let console = format!("{}pgbouncer", pool.url().trim_end_matches("rivet"));
-    let mut proc = McpProc::start(&[]);
-    let tools = listed(&mut proc);
-    proc.close();
-    assert!(!tools.is_empty());
-    for tool in &tools {
-        match tool.split('_').next() {
-            Some("pg") => [old.url(), new.url()]
-                .iter()
-                .for_each(|url| postgres_tool_agrees(tool, url)),
-            Some("mysql") => [my.url(), my57.url()]
-                .into_iter()
-                .for_each(|url| mysql_tool_agrees(tool, &root(url))),
-            Some("pgbouncer") => pgbouncer_tool_agrees(tool, &console),
-            _ => panic!("{tool} has no second source: add its server here"),
-        }
+    let (old, my57, pool) =
+        need::needs_streams::<(Postgres12, Mysql57, PgBouncer)>(&SourceType::ALL);
+    for kind in SourceType::ALL {
+        every_question_agrees(kind, &need::stream_url(kind));
     }
+    every_question_agrees(SourceType::Postgres, &old.url());
+    every_question_agrees(SourceType::Mysql, &my57.url());
+    let console = format!("{}pgbouncer", pool.url().trim_end_matches("rivet"));
+    for tool in ["pgbouncer_pools", "pgbouncer_stats"] {
+        pgbouncer_tool_agrees(tool, &console);
+    }
+}
+
+/// A login without rights is told what it cannot see, and no question fails.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_login_without_rights_is_told_what_it_cannot_see() {
+    let sources: Vec<_> = SourceType::ALL.map(need::source_entry).to_vec();
+    need::needs_beside::<MongoAuth>(&sources);
+    for kind in SourceType::ALL {
+        let login = PlainLogin::on(kind);
+        let (mut proc, tools) = asking(login.url());
+        for (question, tool) in &tools {
+            let (rows, text) = rows_of(&mut proc, tool, &json!({}));
+            if *question == ServerQuestion::ActiveSessions {
+                let told = ["hidden", "not shown", "Cannot tell", "sees", "only the"];
+                assert!(told.iter().any(|t| text.contains(t)), "{kind:?}: {text}");
+            }
+            assert!(!rows.is_empty() || text.len() > 40, "{kind:?}: {text}");
+        }
+        proc.close();
+    }
+}
+
+/// A name of 0.35 still answers, and says what to call instead.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_former_tool_name_still_answers_and_names_the_new_one() {
+    let (pg, my) = needs::<(Postgres, Mysql)>();
+    let mut proc = McpProc::start(&["--pg-url", &pg.url(), "--mysql-url", &my.url()]);
+    for (former, now) in [
+        ("pg_active_sessions", "active_sessions"),
+        ("pg_checkpoint_pressure", "server_health"),
+        ("pg_table_stats", "table_sizes"),
+        ("pg_locks", "blocked_sessions"),
+        ("pg_top_queries_by_io", "top_queries"),
+        ("mysql_processlist", "active_sessions"),
+        ("mysql_key_metrics", "server_health"),
+        ("mysql_table_stats", "table_sizes"),
+    ] {
+        let (_, text) = rows_of(&mut proc, former, &json!({}));
+        assert!(text.ends_with(&format!("call {now} instead.")), "{text}");
+    }
+    proc.close();
 }

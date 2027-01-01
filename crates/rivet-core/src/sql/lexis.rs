@@ -13,6 +13,12 @@ pub(crate) struct Lexis {
     pub(crate) oracle_q_strings: bool,
     /// A `/* */` comment ends at its first `*/`.
     pub(crate) flat_comments: bool,
+    /// `"…"` is a string, or may be one by a session setting.
+    pub(crate) quoted_strings: bool,
+    /// `[…]` is a name.
+    pub(crate) bracket_names: bool,
+    /// What a parameter starts with, where its name may begin with a digit.
+    pub(crate) parameter_mark: &'static str,
 }
 
 /// `query` with every comment and string only `engine` knows replaced by a blank or an empty string, for a reader of the relations it names.
@@ -34,6 +40,51 @@ pub fn shared_text(engine: SqlEngine, query: &str) -> Cow<'_, str> {
         return Cow::Borrowed(query);
     }
     Cow::Owned(out)
+}
+
+/// The word an account's password follows, in several dialects without quotes.
+const PASSWORD_FOLLOWS: &str = "IDENTIFIED";
+
+/// `query` with `?` for every string and number it spells out, without its comments, and cut after [`PASSWORD_FOLLOWS`]; text left open is hidden to its end.
+pub fn without_values(engine: SqlEngine, query: &str) -> String {
+    let lexis = engine.lexis();
+    let mut out = String::new();
+    let mut rest = query;
+    let (mut in_word, mut named) = (false, false);
+    while let Some(c) = rest.chars().next() {
+        let (len, instead) = lexis.masked(rest, c, in_word, named);
+        let (token, tail) = rest
+            .split_at_checked(len.max(c.len_utf8()))
+            .unwrap_or((rest, ""));
+        out.push_str(instead.unwrap_or(token));
+        in_word = instead.is_none() && token.len() == c.len_utf8() && word_char(c);
+        named = token == lexis.parameter_mark;
+        rest = tail;
+    }
+    out
+}
+
+/// Whether the first word of `rest` is `word`, in any case.
+fn starts_with_word(rest: &str, word: &str) -> bool {
+    let (head, tail) = rest.split_at_checked(word.len()).unwrap_or(("", ""));
+    head.eq_ignore_ascii_case(word) && !tail.starts_with(word_char)
+}
+
+/// Byte length of the number `rest` starts with, its exponent or hex digits included.
+fn number(rest: &str) -> usize {
+    rest.find(|c: char| !word_char(c) && c != '.')
+        .unwrap_or(rest.len())
+}
+
+/// Byte length of the `[…]` name `rest` starts with, where `]]` is a bracket inside it.
+fn bracket_name(rest: &str) -> usize {
+    let mut chars = rest.char_indices().skip(1).peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == ']' && chars.next_if(|(_, next)| *next == ']').is_none() {
+            return at + 1;
+        }
+    }
+    rest.len()
 }
 
 /// Whether `c` may stand inside an unquoted word, so the next character does not start a token.
@@ -87,11 +138,43 @@ fn q_string(rest: &str) -> Option<usize> {
     Some(through(rest, 2 + open.len_utf8(), &format!("{close}'")))
 }
 
+/// What a shared reader gets instead of a comment.
+const BLANK: Option<&str> = Some(" ");
+
+/// What a shared reader gets instead of a string.
+const STRING: Option<&str> = Some("''");
+
 impl Lexis {
+    /// Byte length of the token `rest` starts with, and what stands for it in a statement shown without its values; the digits of a parameter (`named`) are its name.
+    fn masked(
+        &self,
+        rest: &str,
+        c: char,
+        in_word: bool,
+        named: bool,
+    ) -> (usize, Option<&'static str>) {
+        const VALUE: Option<&str> = Some("?");
+        if !in_word && starts_with_word(rest, PASSWORD_FOLLOWS) {
+            return (rest.len(), Some("IDENTIFIED ?"));
+        }
+        if !in_word && c.is_ascii_digit() {
+            return (number(rest), VALUE.filter(|_| !named));
+        }
+        if self.bracket_names && c == '[' {
+            return (bracket_name(rest), None);
+        }
+        let (len, instead) = self.token(rest, c, in_word);
+        let comment = instead == BLANK || rest.starts_with("--") || rest.starts_with("/*");
+        let string = instead == STRING || c == '\'' || (self.quoted_strings && c == '"');
+        match (comment, string) {
+            (true, _) => (len, BLANK),
+            (false, true) => (len, VALUE),
+            (false, false) => (len, instead),
+        }
+    }
+
     /// Byte length of the token `rest` starts with, and what a shared reader gets instead of it; `c` is its first character.
     fn token(&self, rest: &str, c: char, in_word: bool) -> (usize, Option<&'static str>) {
-        const BLANK: Option<&str> = Some(" ");
-        const STRING: Option<&str> = Some("''");
         if self.mysql_text && c == '#' {
             return (rest.find('\n').unwrap_or(rest.len()), BLANK);
         }
@@ -139,7 +222,7 @@ impl Lexis {
 #[cfg(test)]
 mod tests {
     use crate::sql::dialect::SqlEngine::{self, Mssql, Mysql, Oracle, Postgres};
-    use crate::sql::lexis::shared_text;
+    use crate::sql::lexis::{shared_text, without_values};
     use crate::sql::{relations_read, single_relation};
 
     /// The tables a reader finds in `query` as `engine` reads it.
@@ -225,5 +308,74 @@ mod tests {
         let read = shared_text(Postgres, query);
         let parts = single_relation(&read, true).unwrap();
         assert_eq!([parts[0].name.as_str(), parts[1].name.as_str()], ["s", "t"]);
+    }
+
+    /// No value of a statement is shown, whatever its engine writes a string like, and its names stay.
+    #[test]
+    fn a_statement_shown_without_values_keeps_its_names() {
+        for (engine, query, shown) in [
+            (
+                Postgres,
+                "UPDATE t1 SET a = 'it''s', b=$1 WHERE id=4111",
+                "UPDATE t1 SET a = ??, b=$1 WHERE id=?",
+            ),
+            (
+                Postgres,
+                r#"SELECT E'it\'s x', $$it's$$, "a'b" -- secret"#,
+                r#"SELECT ?, ?, "a'b"  "#,
+            ),
+            (
+                Postgres,
+                "SELECT 1e-5, 0x1F, .5 /* secret */",
+                "SELECT ?-?, ?, .?  ",
+            ),
+            (
+                Postgres,
+                "CREATE ROLE r PASSWORD 'secret'",
+                "CREATE ROLE r PASSWORD ?",
+            ),
+            (
+                Mysql,
+                r#"SELECT 'it\'s x', "secret", `a'b` # secret"#,
+                "SELECT ?, ?, `a'b`  ",
+            ),
+            (
+                Mysql,
+                "CREATE USER u identified BY 'secret'",
+                "CREATE USER u IDENTIFIED ?",
+            ),
+            (
+                Oracle,
+                "ALTER USER u IDENTIFIED BY secret",
+                "ALTER USER u IDENTIFIED ?",
+            ),
+            (
+                Oracle,
+                "SELECT q'[it's x]', \"A'b\" FROM t",
+                "SELECT ?, \"A'b\" FROM t",
+            ),
+            (
+                Mssql,
+                "SELECT [a]]'b] FROM [t'] WHERE x = N'secret' AND \"y\" = 5",
+                "SELECT [a]]'b] FROM [t'] WHERE x = N? AND ? = ?",
+            ),
+            (
+                Mssql,
+                "SELECT unidentified, identified2 FROM t",
+                "SELECT unidentified, identified2 FROM t",
+            ),
+            (Mssql, "SELECT [open 'secret", "SELECT [open 'secret"),
+        ] {
+            assert_eq!(without_values(engine, query), shown, "{engine:?}: {query}");
+        }
+    }
+
+    /// A value cut off by the server is hidden to its end on every engine.
+    #[test]
+    fn a_value_left_open_is_hidden_to_its_end() {
+        for engine in SqlEngine::ALL {
+            let shown = without_values(engine, "INSERT INTO t VALUES (7, 'secret and mo");
+            assert_eq!(shown, "INSERT INTO t VALUES (?, ?", "{engine:?}");
+        }
     }
 }
