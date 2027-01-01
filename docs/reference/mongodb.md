@@ -10,8 +10,8 @@ exactly two columns —
 
 Rivet does **not** flatten fields into typed columns. Documents in one collection
 rarely share a schema, so rivet keeps each document intact as one JSON value and
-lets the warehouse type it on the way in (`PARSE_JSON` → `VARIANT` on Snowflake,
-`JSON` on BigQuery). This is lossless and schema-drift-proof: a new field in a
+lands it in the warehouse as text, which you parse in a query (`PARSE_JSON` on
+Snowflake and BigQuery). This is lossless and schema-drift-proof: a new field in a
 document never breaks a load.
 
 Two run modes:
@@ -97,14 +97,13 @@ SQL sources and don't apply to Mongo; ignore them.)
 ```console
 $ rivet check -c batch.yaml --target snowflake
 
-  document  json → VARIANT   warn ~
-     autoload: TEXT
-     note: JSON autoloads as TEXT; recover native VARIANT with PARSE_JSON after load
-     recover: PARSE_JSON("document")
+  document  document  json  Utf8  logical_string  VARCHAR(134217728)  ok
 ```
 
-This tells you the exact recovery: load `document` as `TEXT`/`VARCHAR`, then
-`PARSE_JSON` it into a `VARIANT`. Swap `--target bigquery` for the BigQuery form.
+The document lands as text with every digit. Read a field with `PARSE_JSON("document"):sku`.
+Declare `columns: {document: json}` to have a `VARIANT` instead, which
+[rounds long numbers](../type-mapping.md#json-columns-in-the-warehouse). Swap
+`--target bigquery` for the BigQuery form.
 
 ### 4. Run + validate — `rivet run --validate`
 
@@ -428,8 +427,8 @@ downstream depends on the JSON mode and the reader:
 as IEEE-754 **doubles** (most JavaScript-based tools) will round it. Two safe
 paths:
 
-- Target **Snowflake** or **BigQuery** — their `PARSE_JSON` parses JSON integers
-  as exact `NUMBER` (up to 38 digits), **not** doubles. Verified round-trip:
+- Target **Snowflake** or **BigQuery** — their `PARSE_JSON` keeps a 64-bit
+  integer exact, **not** as a double. Verified round-trip:
   `9007199254740993` survives relaxed → Parquet → `PARSE_JSON` → `INTEGER`.
 - Or set `json: canonical` — `$numberLong` is a string, lossless for any reader.
 
@@ -474,12 +473,13 @@ It costs time: a million small documents on a local server took 11.8 s instead o
 The two-column blob (`_id` + `document`) loads into any warehouse, but two things
 are worth knowing before you write the `MERGE`.
 
-### `document` is JSON — `rivet load` lands it as `JSON` on BigQuery
+### `document` is JSON text — `rivet load` lands it as `STRING` on BigQuery
 
 Rivet tags the `document` column with the Arrow `arrow.json` extension. `rivet load`
 declares each column's BigQuery type in its `LOAD DATA` statement, so `document`
-lands as a native `JSON` column (`rivet check --target bigquery` reports it as
-`JSON`, autoload `BYTES`). A load that does NOT declare the schema (`bq load` or a
+lands as `STRING` (`rivet check --target bigquery` reports it as `STRING`, autoload
+`BYTES`), or as `JSON` where the export declares `columns: {document: json}`
+([what that costs](../type-mapping.md#json-columns-in-the-warehouse)). A load that does NOT declare the schema (`bq load` or a
 schema-less `LOAD DATA` over the same Parquet) lets BigQuery's Parquet autoloader
 read the extension, and the column lands as `BYTES`; convert it on read:
 
@@ -488,10 +488,10 @@ PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(document))   -- BigQuery, autoloaded onl
 ```
 
 The `MERGE` examples below are written for an autoloaded `BYTES` column; over a
-table `rivet load` wrote, use `document` where they say
+table `rivet load` wrote, use `PARSE_JSON(document)` where they say
 `PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(document))`.
 
-Snowflake autoloads `document` as `TEXT`, so `PARSE_JSON(document)` is direct —
+On Snowflake `document` is text either way, so `PARSE_JSON(document)` is direct;
 see `rivet check --target snowflake`.
 
 ### Merging on `_id`
