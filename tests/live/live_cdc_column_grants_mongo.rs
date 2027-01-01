@@ -594,7 +594,7 @@ pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
 fn doctor_notes_the_right_that_harm_metrics_need() {
     let db = unique_name("harmnote");
     let account = ViewAccount::new(&db, "people");
-    account.admin.insert_many("people", vec![doc! { "_id": 1 }]);
+    seed_people(&account);
     account.grant(vec![
         account.privilege("people", &["find"]),
         account.privilege("", &["listCollections"]),

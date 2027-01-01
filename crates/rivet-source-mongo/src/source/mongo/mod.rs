@@ -1337,12 +1337,11 @@ impl MongoSession {
         let asked = self.block_on(async { db.run_command(doc! { "serverStatus": 1 }).await });
         match asked {
             Ok(_) => Some(true),
-            Err(e) if not_allowed(&e) => Some(seeded!(
+            Err(e) => not_allowed(&e).then_some(seeded!(
                 "mongo-doctor-silent-without-server-status",
                 true,
                 false
             )),
-            Err(_) => None,
         }
     }
 
