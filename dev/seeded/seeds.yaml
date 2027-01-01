@@ -4166,6 +4166,26 @@ seeds:
         switch: cdc-variable-taken-for-an-edit
         cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
 
+  - name: cdc-variables-edited-goes-on-from-the-last-row
+    class: "one config read into two places by a variable, and an edit changes which variables the place takes: no earlier row takes the new set, so the last one written is gone on from, and a value that stood behind it skips the changes between, exit 0"
+    history: "0.36 before its release: found by an independent check, 2027-01-01; 0.35.0 kept a file per value"
+    scope: source
+    engines:
+      mysql:
+        switch: cdc-variables-edited-goes-on-from-the-last-row
+        cells: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"]
+      mssql:
+        switch: cdc-variables-edited-goes-on-from-the-last-row
+        cells: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"]
+      mongo:
+        switch: cdc-variables-edited-goes-on-from-the-last-row
+        cells: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"]
+      oracle:
+        switch: cdc-variables-edited-goes-on-from-the-last-row
+        cells: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"]
+      postgres:
+        na: "each value reads a slot of its own there, and the slot holds the log for it"
+
   - name: cdc-idle-first-run-keeps-no-position
     class: "a CDC stream that goes on from the row of another one and finds no change in its first run writes no row of its own, so its next run goes on from wherever the other stands by then and never delivers what that one read between, exit 0"
     history: "0.36 before its release: found by the live cell of two values of a variable, 2027-01-01; 0.35.0 kept a file per stream"

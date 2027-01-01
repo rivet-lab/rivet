@@ -12,21 +12,37 @@ pub struct CdcStream {
     pub destination: String,
 }
 
-/// `streams` as `came_from` names them.
-fn names_of(streams: &[CdcStream]) -> String {
-    let parts = |of: &CdcStream| [of.export.clone(), of.source.clone(), of.destination.clone()];
-    serde_json::json!(streams.iter().map(parts).collect::<Vec<_>>()).to_string()
+/// A row another stream went on from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WentOnFrom {
+    pub stream: CdcStream,
+    /// When that row was written; one written since is of a stream that is read on.
+    pub written: String,
 }
 
-/// The streams a `came_from` names.
-fn named_in(names: &str) -> Vec<CdcStream> {
-    let named: Vec<[String; 3]> = serde_json::from_str(names).unwrap_or_default();
-    let stream = |[export, source, destination]: [String; 3]| CdcStream {
-        export,
-        source,
-        destination,
+/// `rows` as `came_from` names them.
+fn names_of(rows: &[WentOnFrom]) -> String {
+    let parts = |WentOnFrom {
+                     stream: of,
+                     written,
+                 }: &WentOnFrom| {
+        [&of.export, &of.source, &of.destination, written].map(String::from)
     };
-    named.into_iter().map(stream).collect()
+    serde_json::json!(rows.iter().map(parts).collect::<Vec<_>>()).to_string()
+}
+
+/// The rows a `came_from` names.
+fn named_in(names: &str) -> Vec<WentOnFrom> {
+    let named: Vec<[String; 4]> = serde_json::from_str(names).unwrap_or_default();
+    let row = |[export, source, destination, written]: [String; 4]| WentOnFrom {
+        stream: CdcStream {
+            export,
+            source,
+            destination,
+        },
+        written,
+    };
+    named.into_iter().map(row).collect()
 }
 
 /// Who reads a stream, and what of the source.
@@ -45,24 +61,41 @@ pub struct CdcReader {
 /// `spelling` as a `config_mark` holds it.
 fn mark_of(spelling: &Spelling) -> String {
     let [name, source, destination] = &spelling.parts;
-    let (variables, values) = (&spelling.variables, &spelling.values);
-    [name, source, destination, variables, values]
-        .map(String::as_str)
-        .join(" ")
+    let mut marks = vec![name.clone(), source.clone(), destination.clone()];
+    let taken = spelling.variables.iter();
+    marks.extend(taken.map(|(name, value)| format!("{name}={value}")));
+    marks.join(" ")
 }
 
 /// The spelling a `config_mark` holds.
 fn spelled_in(mark: &str) -> Spelling {
     let mut marks = mark.split(' ').map(String::from);
     let mut next = || marks.next().unwrap_or_default();
+    let parts = [next(), next(), next()];
     Spelling {
-        parts: [next(), next(), next()],
-        variables: next(),
-        values: next(),
+        parts,
+        variables: marks
+            .filter_map(|taken| {
+                let (name, value) = taken.split_once('=')?;
+                Some((name.into(), value.into()))
+            })
+            .collect(),
+        ..Spelling::default()
     }
 }
 
 impl CdcPositionRow {
+    /// Whether this stream went on from `row` as it stands, so what `row` left is its to read; a row written since is of a stream that is read on.
+    pub fn went_on_from(&self, row: &Self) -> bool {
+        let mut from = self.came_from.iter();
+        from.any(|was| was.stream == row.stream && was.written >= row.updated_at)
+    }
+
+    /// Whether this stream was `stream` once.
+    pub fn was_once(&self, stream: &CdcStream) -> bool {
+        self.came_from.iter().any(|was| &was.stream == stream)
+    }
+
     /// Whether an edit of one config lies between this stream and `stream` as `reader` reads it: each part that tells the two apart is spelled another way. Two values of a variable are two streams.
     pub fn is_an_edit_of(&self, stream: &CdcStream, reader: &CdcReader) -> bool {
         let Some(by) = self.reader.as_ref().filter(|by| by.config == reader.config) else {
@@ -94,8 +127,8 @@ pub struct CdcPositionRow {
     pub reader: Option<CdcReader>,
     /// The engine's position as JSON text; `None` once the stream was told to start over.
     pub position: Option<String>,
-    /// The streams this one was before an edit of its config.
-    pub came_from: Vec<CdcStream>,
+    /// The rows the stream went on from.
+    pub came_from: Vec<WentOnFrom>,
     /// When it was written, later in the order of the text.
     pub updated_at: String,
 }
@@ -193,13 +226,13 @@ impl CdcPositions<'_> {
         )
     }
 
-    /// Record `position` as where `stream` goes on from, `None` when it starts over, and `came_from` as the streams an edit of its config made it from.
+    /// Record `position` as where `stream` goes on from, `None` when it starts over, and `came_from` as the rows it went on from.
     pub fn record(
         &self,
         stream: &CdcStream,
         reader: &CdcReader,
         position: Option<&str>,
-        came_from: &[CdcStream],
+        came_from: &[WentOnFrom],
     ) -> Result<()> {
         let key = |of: &CdcStream| -> [StateParam; 3] {
             [&of.export, &of.source, &of.destination].map(|part| part.as_str().into())
@@ -249,7 +282,7 @@ impl CdcPositions<'_> {
 #[cfg(test)]
 mod tests {
     use crate::state::StateStore;
-    use crate::state::cdc_position_store::{CdcPositionRow, CdcReader, CdcStream};
+    use crate::state::cdc_position_store::{CdcPositionRow, CdcReader, CdcStream, WentOnFrom};
 
     /// The stream `export` of the source `host`, delivered to `destination`.
     fn stream(export: &str, host: &str, destination: &str) -> CdcStream {
@@ -377,7 +410,10 @@ mod tests {
             p.record(&a, &by(&config), Some("1"), &[]).unwrap();
             p.record(&c, &by(&config), Some("2"), &[]).unwrap();
             assert_eq!(from(), []);
-            let both = [a.clone(), b];
+            let both = [&a, &b].map(|stream| WentOnFrom {
+                stream: stream.clone(),
+                written: "2027".into(),
+            });
             p.record(&c, &by(&config), Some("3"), &both).unwrap();
             assert_eq!(from(), both);
             p.record(&a, &by(&config), Some("5"), &[]).unwrap();

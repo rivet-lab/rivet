@@ -147,10 +147,15 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   into one, under a new name or an old one, the position that stands first in the log counts: a change
   may be delivered twice, none is skipped. On PostgreSQL each slot has its own log, so a changes-only
   stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
-  earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is a new stream
-  and starts as a first run does. One config file run into two places by a variable in `name:` or in the destination is two streams, and no edit of the file moves one
-  onto the position of the other; only the first run of a new value goes on from the last stream of the
-  file, and on PostgreSQL only through the same slot.
+  earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is
+  a new stream and starts as a first run does; an edit of the name and the destination at once is one.
+  One config file run into several places by a variable in `name:` or in the destination (`out/${D}`) is
+  a stream for each value. After an edit rivet may not be able to tell which of these streams a place was
+  (a renamed variable, a new value, a variable taken out). It then goes on from the earliest position any
+  of them stands at, so a place may get a change twice and never skips one. A place that is named anew
+  each day should use `{date}`, which is one stream; a variable whose value begins with a date
+  (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
+  any variable of a config whose `cdc.checkpoint` names one file for all values.
   A table moved out of an export that keeps its name (`shop: [t1, t2]` becomes `shop: [t1]` and
   `moved: [t2]`) is not covered: its new export starts at the current position with a warning, so the
   changes to that table since the last run of `shop` are not delivered. Run `shop` once more before the

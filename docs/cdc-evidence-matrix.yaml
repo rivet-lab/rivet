@@ -579,6 +579,14 @@ defects:
     oracle: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
     mongo: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
 
+  - id: cdc-variables-edited-goes-on-from-the-last-row
+    what: "one config read into two places by a variable, and an edit changes which variables the place takes: no earlier row takes the new set, so the last one written is gone on from, and a value that stood behind it skips the changes between, exit 0"
+    postgres: { na: "each value reads a slot of its own there, and the slot holds the log for it" }
+    mysql: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
+    mssql: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
+    oracle: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
+    mongo: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
+
   - id: cdc-idle-first-run-keeps-no-position
     what: "a CDC stream that goes on from the row of another one and finds no change in its first run writes no row of its own, so its next run goes on from wherever the other stands by then and never delivers what that one read between, exit 0"
     postgres: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
