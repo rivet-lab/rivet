@@ -552,6 +552,11 @@ def live_selection(engines: list[str], part: str, shard: tuple[int, int] | None 
     return LiveSelection(sel, plan, left, part_filter(expr, part, table))
 
 
+def live_threads(part: str) -> int | None:
+    """How many tests of `part` run at once: two per core in the devbox half, whose tests wait on a warehouse; nextest's own one per core elsewhere."""
+    return 2 * (os.cpu_count() or 1) if part == DEVBOX else None
+
+
 def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str = HOSTED, shard: tuple[int, int] | None = None) -> None:
     """Run the live_suite modules and tests no dedicated cell ran and `part` (hosted, replicas or devbox) can run, those of `engines` only when named and of slice `shard` (i, n) only when given; one ledger row per test."""
     grade_listing(led, live_test_table())
@@ -572,7 +577,7 @@ def verify_live_modules(led: Ledger, engines: list[str] | None = None, part: str
     env, again = live_modules_env(os.environ.get("RIVET_CDC_STATE_URL") or os.environ.get("RIVET_GATE_STATE_URL") or "")
     _run_live_modules(led, "live" if part == HOSTED else f"live_{part}", label,
                       f"every other live_suite module ({len(left)}), derived from tests/live_suite.rs",
-                      left, env=env, again=again, keep=True, register=False,
+                      left, env=env, again=again, keep=True, register=False, threads=live_threads(part),
                       expr=f"({expr}) - test(/::({'|'.join(excl)})$/)" if excl else expr)
     if excl:
         _run_live_modules(led, "live_modules" if part == HOSTED else f"live_{part}_excl", f"{label} (exclusive)",
