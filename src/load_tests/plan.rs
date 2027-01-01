@@ -463,6 +463,44 @@ load:
         }
     }
 
+    /// Two columns that differ only by letter case are refused where the warehouse takes them for one, and held elsewhere.
+    #[test]
+    fn two_columns_that_differ_by_case_are_refused_where_the_warehouse_sees_one() {
+        use crate::load::target::CaseTwins;
+        let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
+            "source": { "type": "postgres", "url": "postgresql://h/db" },
+            "load": { "target": "bigquery", "project": "p", "dataset": "d" },
+            "exports": [{ "name": "users", "table": "users", "format": "parquet",
+                "destination": { "type": "gcs", "bucket": "b", "prefix": "e/{table}" } }]
+        }))
+        .unwrap();
+        let load = cfg.load.clone().unwrap();
+        let named = ["id", "v", "V"].map(|c| col(c, TargetStatus::Ok)).into();
+        let twins = report("users", named);
+        let plan = build_plans_keyed(
+            &cfg,
+            &load,
+            vec![twins],
+            &RecordedKeys::new(),
+            SpecFit::Strict,
+        )
+        .expect("the plan is built")
+        .pop()
+        .unwrap();
+        for target in crate::targets::tests::every_target() {
+            let name = target.name();
+            let one = plan.targets.warehouse_of(&target).case_twins() == CaseTwins::OneColumn;
+            assert_eq!(one, ["bigquery", "snowflake"].contains(&name), "{name}");
+            let mut plan = plan.clone();
+            plan.load.target = target;
+            let said = plan.refused();
+            assert_eq!(said.is_err(), one, "{name}: {said:?}");
+            assert!(!one || code_of(said) == Some("RIVET_LOAD_IDENTIFIER_UNSAFE"));
+            plan.specs.retain(|s| s.column_name != "V");
+            plan.refused().expect(name);
+        }
+    }
+
     /// The reserved `__` vocabulary is one predicate, and it holds all four names.
     #[test]
     fn a_source_column_in_rivets_reserved_namespace_is_refused() {

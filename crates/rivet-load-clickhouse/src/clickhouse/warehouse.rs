@@ -178,6 +178,10 @@ impl Warehouse for ClickHouse {
         None
     }
 
+    fn case_twins(&self) -> crate::load::target::CaseTwins {
+        crate::load::target::CaseTwins::Held
+    }
+
     fn dedups_within_a_partition_only(&self) -> bool {
         true
     }

@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::config::DestinationType;
 use crate::config::load::{LoadTargetKind, PartitionSpec};
 use crate::load::plan::{LoadMode, PartitionKey};
-use crate::load::target::{Warehouse, Warehouses};
+use crate::load::target::{CaseTwins, Warehouse, Warehouses};
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
 /// A warehouse of the answers the pipeline reads.
@@ -114,6 +114,10 @@ impl Warehouse for Answers {
     }
 
     fn unclusterable(&self, _t: &TargetType) -> Option<&'static str> {
+        unreachable!("no pipeline code asks a warehouse this")
+    }
+
+    fn case_twins(&self) -> CaseTwins {
         unreachable!("no pipeline code asks a warehouse this")
     }
 

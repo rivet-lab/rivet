@@ -122,7 +122,7 @@ pub mod load {
     }
     pub mod target {
         pub use crate::load::target::{
-            DraftLine, LoadDraft, Targets, Warehouse, Warehouses, no_shape_control_note,
+            CaseTwins, DraftLine, LoadDraft, Targets, Warehouse, Warehouses, no_shape_control_note,
         };
     }
     pub mod target_range {
