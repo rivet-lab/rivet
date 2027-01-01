@@ -554,7 +554,7 @@ mod tests {
         escape_pg_literal, first_rows, mssql_cursor_literal, page_limit, quote_for_source,
         quote_ident, row_at, row_estimate_sql, sampler_estimate_sql, spelled_dialect,
     };
-    use crate::sql::dialect::{uuid_byte_order, uuid_text_in_any_case_sql};
+    use crate::sql::dialect::{bytes_as_hex, unquoted, uuid_byte_order, uuid_text_in_any_case_sql};
 
     /// MySQL alone repeats its bind marker, whose every place is filled with the one cursor.
     #[test]
@@ -903,6 +903,14 @@ mod tests {
             SqlEngine::ALL.map(|engine| uuid_byte_order(engine).is_sorted()),
             [true, true, false, true]
         );
+    }
+
+    /// The second column a refusal spells is named as the engine stores an unquoted name.
+    #[test]
+    fn a_name_without_quotes_is_folded_as_the_engine_stores_it() {
+        let folded = SqlEngine::ALL.map(|e| unquoted(e, "K_text"));
+        assert_eq!(folded, ["k_text", "K_text", "K_text", "K_TEXT"]);
+        assert_eq!(bytes_as_hex(SqlEngine::Oracle, "K"), "RAWTOHEX(K)");
     }
 
     /// The question about uuid text holds every pair of hex letters in every case and touches no row.

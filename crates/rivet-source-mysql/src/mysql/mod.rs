@@ -1420,6 +1420,47 @@ fn read_no_rows(total_rows: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A batch whose uuid cursor the server sorts apart from the uuid is refused; the other rows are built.
+    #[test]
+    fn a_uuid_cursor_in_upper_case_stops_a_case_sensitive_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "k".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let declared = [("k".to_string(), crate::types::RivetType::Uuid)].into();
+        let request = crate::source::ExportRequest {
+            incremental: Some(&plan),
+            ..crate::source::ExportRequest::unwrapped("q", &tuning, &declared)
+        };
+        let no = |_: &str| Ok(Some("no".to_string()));
+        let keys = crate::source::keyset_key::uuid_keys(
+            crate::sql::dialect::SqlEngine::Mysql,
+            &request,
+            no,
+        );
+        let types = [DataType::FixedSizeBinary(16)];
+        let schema =
+            std::sync::Arc::new(Schema::new(vec![Field::new("k", types[0].clone(), true)]));
+        let read = |text: &str| {
+            let column = mysql::Column::new(mysql::consts::ColumnType::MYSQL_TYPE_VAR_STRING)
+                .with_name(b"k");
+            let value = mysql::Value::Bytes(text.as_bytes().to_vec());
+            let rows = [mysql_common::row::new_row(
+                vec![value],
+                std::sync::Arc::from([column]),
+            )];
+            crate::mysql::batch_sorted_by(keys.as_ref().unwrap(), (&schema, &types), &rows, None)
+        };
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(read(id).unwrap().num_rows(), 1);
+        let err = read(&id.to_uppercase()).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
     /// A read takes the lock limit of the export and the statement limit it names itself.
     #[test]
     fn a_read_keeps_the_exports_lock_limit_under_its_own_statement_limit() {

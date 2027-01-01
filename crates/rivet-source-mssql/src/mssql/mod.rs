@@ -2024,6 +2024,44 @@ mod tests {
     use crate::error::Result;
     use crate::mssql::{is_set, time_limit, within};
 
+    /// A row whose uuid cursor the server sorts apart from the uuid is refused; the spaces a CHAR is filled with are not part of its text.
+    #[test]
+    fn a_uuid_cursor_in_upper_case_stops_a_case_sensitive_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use tiberius::{ColumnData, ColumnType, Row};
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "k".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let declared = [("k".to_string(), crate::types::RivetType::Uuid)].into();
+        let request = crate::source::ExportRequest {
+            incremental: Some(&plan),
+            ..crate::source::ExportRequest::unwrapped("q", &tuning, &declared)
+        };
+        let no = |_: &str| Ok(Some("no".to_string()));
+        let keys = crate::source::keyset_key::uuid_keys(
+            crate::sql::dialect::SqlEngine::Mssql,
+            &request,
+            no,
+        );
+        let field = Field::new("k", DataType::FixedSizeBinary(16), true);
+        let schema = std::sync::Arc::new(Schema::new(vec![field]));
+        let read = |text: String| {
+            let text = ColumnData::String(Some(text.into()));
+            let rows = [Row::builder()
+                .column("k", ColumnType::NVarchar, text)
+                .build()];
+            crate::mssql::refuse_unsorted_uuids(&schema, keys.as_ref().unwrap(), &rows)
+        };
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert!(read(format!("{id}    ")).is_ok());
+        let err = read(id.to_uppercase()).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
     #[test]
     fn a_flag_is_set_only_by_a_one() {
         assert_eq!([Some(1), Some(0), None].map(is_set), [true, false, false]);
