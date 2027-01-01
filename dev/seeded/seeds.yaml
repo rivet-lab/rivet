@@ -14477,7 +14477,7 @@ seeds:
       mssql:
         na: "the description the types come from holds no nullability, so sp_describe_first_result_set is asked (crates/rivet-source-mssql)"
       oracle:
-        cells: [not_null_cursor_delivers_once_oracle]
+        cells: [a_view_over_a_nullable_cursor_is_refused_oracle]
       mongo:
         na: "a collection has no described columns (crates/rivet-source-mongo)"
       lib:
