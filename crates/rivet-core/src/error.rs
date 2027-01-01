@@ -2047,7 +2047,7 @@ pub(crate) mod codes {
         /// A `rivet load` export with no column types recorded in the state DB.
         pub const LOAD_SPEC_MISSING: Code = refusal(
             "RIVET_LOAD_SPEC_MISSING",
-            "run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first",
+            "run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first; when `rivet apply --pool --split` wrote the export's destination prefix, empty the prefix before the run",
         );
         /// A JSON-RPC request the MCP server does not understand: an unknown method or tool, or missing params.
         pub const MCP_REQUEST_INVALID: Code = usage(
