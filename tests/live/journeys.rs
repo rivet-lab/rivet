@@ -1899,7 +1899,7 @@ fn crash_points(start: Start, kind: SourceType, cmd: &Cmd, again: bool) -> Vec<&
     };
     let more: &[&str] = match (cmd.parsed.leaf, start, again) {
         (Leaf::Run, Start::LocalState, true) => return Vec::new(),
-        (Leaf::Run, Start::InitStream, true) => {
+        (Leaf::Run | Leaf::Apply, Start::InitStream, true) => {
             return vec![
                 "manifest_before_success_marker",
                 "cdc_before_manifest",
@@ -2014,11 +2014,16 @@ fn may_answer(cmd: &Cmd, configured: bool, code: &str) -> bool {
         (Leaf::Run, false) => &["RIVET_STATE_CURSOR_STREAM_MISMATCH"],
         (Leaf::Load, _) => &["RIVET_LOAD_SPEC_MISSING", TARGET_NOT_RIVETS],
         (Leaf::Repair, _) => &[
+            "RIVET_PLAN_NOTHING_TO_PLAN",
             "RIVET_STATE_CHUNK_RUN_MISSING",
             "RIVET_STATE_CHUNK_RUN_UNFINISHED",
             "RIVET_CLI_INPUT_UNREADABLE",
         ],
-        (Leaf::Reconcile, _) => &[SOURCE_STRAYED, "RIVET_STATE_CHUNK_RUN_MISSING"],
+        (Leaf::Reconcile, _) => &[
+            SOURCE_STRAYED,
+            "RIVET_STATE_CHUNK_RUN_MISSING",
+            "RIVET_PLAN_NOTHING_TO_PLAN",
+        ],
         (Leaf::StateCopy, _) => &[
             "RIVET_STATE_COPY_TARGET_NOT_EMPTY",
             "RIVET_STATE_COPY_SOURCE_EMPTY",
