@@ -1475,7 +1475,7 @@ pub(crate) mod codes {
             Retry::ByCause,
             "restore the state backend (lower `--pool` if workers could not reconnect), then re-run",
         );
-        /// A run finished between typing the load and listing its runs.
+        /// A run finished between typing the load and listing its runs, or wrote a file again that the load had checked.
         pub const LOAD_RUN_LANDED_DURING_LOAD: Code = environment(
             "RIVET_LOAD_RUN_LANDED_DURING_LOAD",
             Retry::Always,

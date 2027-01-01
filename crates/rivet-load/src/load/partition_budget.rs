@@ -1,6 +1,6 @@
 //! The partitions a load touches, estimated from the Parquet footers it is about to load.
 
-use crate::destination::gcs::GcsStore;
+use crate::destination::gcs::{GcsStore, Seen};
 use crate::error::codes;
 use crate::load;
 use crate::load::plan::{Granularity, PartitionKey, TablePartition};
@@ -69,7 +69,7 @@ pub fn plan_load_batches(
     let mut blind: Vec<String> = Vec::new();
     for uri in uris {
         let (_, key) = crate::load::split_object_uri(uri)?;
-        let meta = read_footer(store, key)
+        let (meta, _) = read_footer(store, key)
             .with_context(|| format!("reading the Parquet footer of {uri}"))?;
         let rows = meta.file_metadata().num_rows();
         let rows = footer_buckets(&meta, &partition.key).map_or(rows, |b| rows.min(b));
@@ -159,23 +159,26 @@ fn footer_buckets(meta: &ParquetMetaData, key: &PartitionKey) -> Option<i64> {
 /// Bytes of an object's end read in one request; a footer that fits needs no second read.
 const FOOTER_GUESS: u64 = 65_536;
 
-/// The footer of the Parquet object at the bucket-relative `key`.
-pub fn read_footer(store: &GcsStore, key: &str) -> Result<ParquetMetaData> {
+/// The footer of the Parquet object at the bucket-relative `key`, and the object it was read from.
+pub fn read_footer(store: &GcsStore, key: &str) -> Result<(ParquetMetaData, Seen)> {
     read_footer_guessing(store, key, FOOTER_GUESS)
 }
 
 /// [`read_footer`] with the size of its first read given.
-fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<ParquetMetaData> {
-    let size = store.stat_size(key)?;
+fn read_footer_guessing(
+    store: &GcsStore,
+    key: &str,
+    guess: u64,
+) -> Result<(ParquetMetaData, Seen)> {
     let tail_len = to_u64(FOOTER_SIZE);
+    let (end, seen) = store.read_tail(key, guess.max(tail_len))?;
+    let size = seen.size();
     if size < tail_len {
         crate::rivet_bail!(
             crate::error::codes::LOAD_STAGING_OBJECT_UNSAFE,
             "{key} is {size} bytes, too short to be a Parquet file"
         );
     }
-    let guess = size.min(guess.max(tail_len));
-    let end = store.read_range(key, size - guess, guess)?;
     let tail = end.last_chunk::<FOOTER_SIZE>().ok_or_else(|| {
         crate::error::coded(
             codes::LOAD_STAGING_OBJECT_UNSAFE,
@@ -194,11 +197,14 @@ fn read_footer_guessing(store: &GcsStore, key: &str, guess: u64) -> Result<Parqu
         );
     }
     if let Some(metadata) = metadata_in(&end, len) {
-        return ParquetMetaDataReader::decode_metadata(metadata)
-            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE);
+        let meta = ParquetMetaDataReader::decode_metadata(metadata)
+            .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
+        return Ok((meta, seen));
     }
     let bytes = store.read_range(key, size - tail_len - len, len)?;
-    ParquetMetaDataReader::decode_metadata(&bytes).or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
+    let meta = ParquetMetaDataReader::decode_metadata(&bytes)
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
+    Ok((meta, seen))
 }
 
 /// The `len` metadata bytes that sit before the 8-byte tail of `end`, an object's last bytes.
@@ -687,10 +693,10 @@ mod tests {
         let size = store.stat_size("p.parquet").unwrap();
         let tail = store.read_range("p.parquet", size - 8, 8).unwrap();
         let len = u64::from(u32::from_le_bytes(tail[..4].try_into().unwrap()));
-        let whole = read_footer(&store, "p.parquet").unwrap();
+        let whole = read_footer(&store, "p.parquet").unwrap().0;
         assert_eq!(whole.file_metadata().num_rows(), 2);
         for guess in [0, 8, len + 7, len + 8, len + 9, size, size + 1] {
-            let got = read_footer_guessing(&store, "p.parquet", guess).unwrap();
+            let got = read_footer_guessing(&store, "p.parquet", guess).unwrap().0;
             assert_eq!(
                 (got.file_metadata().num_rows(), got.num_row_groups()),
                 (2, whole.num_row_groups()),
@@ -718,11 +724,12 @@ mod tests {
             write(dir.path(), name, field, column, stats);
         }
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let check =
-            |name: &str| timestamp_outside(&read_footer(&store, name).unwrap(), lo, hi + HOUR - 1);
+        let check = |name: &str| {
+            timestamp_outside(&read_footer(&store, name).unwrap().0, lo, hi + HOUR - 1)
+        };
         assert_eq!(check("inside.parquet"), None);
         assert_eq!(
-            timestamp_outside(&read_footer(&store, "inside.parquet").unwrap(), lo, hi),
+            timestamp_outside(&read_footer(&store, "inside.parquet").unwrap().0, lo, hi),
             None,
             "a value exactly at either end is inside"
         );

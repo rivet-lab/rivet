@@ -214,7 +214,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("p.parquet"), buf).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = crate::load::partition_budget::read_footer(&store, "p.parquet").unwrap();
+        let meta = crate::load::partition_budget::read_footer(&store, "p.parquet")
+            .unwrap()
+            .0;
         let err = refuse_null_lists(&store, "p.parquet", "gs://b/p.parquet", &meta, cdc).err()?;
         assert_eq!(
             crate::error::error_code(&err),

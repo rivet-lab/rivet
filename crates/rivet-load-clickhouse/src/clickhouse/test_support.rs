@@ -34,5 +34,6 @@ pub(super) fn part(columns: &[&str]) -> Part {
     Part {
         rows: 1,
         columns: columns.iter().map(ToString::to_string).collect(),
+        seen: Default::default(),
     }
 }

@@ -7,7 +7,7 @@ pub mod destination {
         log_capabilities, transient_retries_summary, transient_retries_total, trim_probe_error,
     };
     pub mod gcs {
-        pub use crate::destination::gcs::GcsStore;
+        pub use crate::destination::gcs::{GcsStore, Seen};
         pub use crate::destination::store_writer::StoreWriter;
     }
     pub mod local {

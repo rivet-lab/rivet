@@ -76,8 +76,35 @@ fn load_budget() -> opendal::layers::ConcurrentLimitLayer {
         .clone()
 }
 
-/// Bytes a streamed object is read by.
-const STREAM_CHUNK: usize = 4 << 20;
+/// One object as a read found it: its length, and the tag its store changes when the object is written again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    size: u64,
+    tag: Option<String>,
+}
+
+impl Seen {
+    /// The object's length in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Whether the store can tell this object from one written over it.
+    pub fn is_tagged(&self) -> bool {
+        self.tag.is_some()
+    }
+
+    /// What `meta` says of an object.
+    fn of(meta: &opendal::Metadata) -> Self {
+        Self {
+            size: meta.content_length(),
+            tag: meta.etag().filter(|t| !t.is_empty()).map(str::to_string),
+        }
+    }
+}
+
+/// Bytes of a streamed object read before the rest of it is asked for.
+const STREAM_HEAD: usize = 4 << 20;
 
 impl GcsStore {
     /// Build a blocking GCS store for `config`'s bucket.
@@ -147,21 +174,63 @@ impl GcsStore {
             .to_vec())
     }
 
-    /// The object at the bucket-relative `path` as a stream, and its size.
-    pub fn stream(&self, path: &str) -> Result<(impl std::io::Read + Send + 'static, u64)> {
-        let size = self.stat_size(path)?;
+    /// The last `len` bytes of the object at the bucket-relative `path`, all of a shorter one, and the object they are of; one request where the store serves a range counted from the end.
+    pub fn read_tail(&self, path: &str, len: u64) -> Result<(Vec<u8>, Seen)> {
+        let op = &self.async_op;
+        let from_the_end = op.info().capability().read_with_suffix();
+        self._runtime
+            .block_on(async {
+                let reader = op.reader(path).await?;
+                let (range, stated) = if from_the_end {
+                    (opendal::BytesRange::suffix(len), Seen::default())
+                } else {
+                    let size = op.stat(path).await?.content_length();
+                    (
+                        (size - size.min(len)..size).into(),
+                        Seen { size, tag: None },
+                    )
+                };
+                match reader.read(range).await {
+                    Ok(tail) => Ok((tail.to_vec(), reader.metadata().map_or(stated, Seen::of))),
+                    Err(e) if e.kind() == opendal::ErrorKind::RangeNotSatisfied => {
+                        Ok((Vec::new(), Seen::default()))
+                    }
+                    Err(e) => Err(e),
+                }
+            })
+            .or_code(&codes::DEST_REQUEST_FAILED)
+    }
+
+    /// The object at the bucket-relative `path` as a stream with its size, or `None` when it is no longer the one `seen`.
+    pub fn stream(
+        &self,
+        path: &str,
+        seen: &Seen,
+    ) -> Result<Option<(impl std::io::Read + Send + use<>, u64)>> {
         let options = opendal::options::ReaderOptions {
-            chunk: Some(STREAM_CHUNK),
+            if_match: seen.tag.clone(),
             ..Default::default()
         };
-        let reader = self
+        let head = seen.size.min(to_u64(STREAM_HEAD));
+        let opened = self._runtime.block_on(async {
+            let reader = self.async_op.reader_options(path, options.clone()).await?;
+            let first = reader.read(0..head).await?;
+            Ok((first, reader.metadata().map(Seen::of)))
+        });
+        let first = match opened {
+            Ok((first, now)) if seen.tag.is_none() || now.as_ref() == Some(seen) => first,
+            Ok(_) => return Ok(None),
+            Err(e) if opendal::Error::kind(&e) == opendal::ErrorKind::ConditionNotMatch => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e).or_code(&codes::DEST_REQUEST_FAILED),
+        };
+        let rest = self
             .op
             .reader_options(path, options)
+            .and_then(|reader| reader.into_std_read(head..seen.size))
             .or_code(&codes::DEST_REQUEST_FAILED)?;
-        let body = reader
-            .into_std_read(0..size)
-            .or_code(&codes::DEST_REQUEST_FAILED)?;
-        Ok((body, size))
+        Ok(Some((std::io::Read::chain(first, rest), seen.size)))
     }
 
     /// `parse(path, body)` over each object in `paths`, in order, 16 in flight.
@@ -572,19 +641,111 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    /// A streamed object arrives 4 MB at a time, so its reader never holds it whole.
+    /// A streamed object arrives at most 4 MB at a time, so its reader never holds it whole.
     #[test]
-    fn a_streamed_object_arrives_four_megabytes_at_a_time() {
+    fn a_streamed_object_never_arrives_more_than_four_megabytes_at_a_time() {
         use std::io::Read as _;
         const MB: usize = 1024 * 1024;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("part"), vec![b'x'; 9 * MB]).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let (mut body, size) = store.stream("part").unwrap();
+        let (tail, seen) = store.read_tail("part", 8).unwrap();
+        assert_eq!(tail, [b'x'; 8]);
+        let (mut body, size) = store.stream("part", &seen).unwrap().unwrap();
         assert_eq!(size, 9 * 1024 * 1024);
         let mut whole = vec![0_u8; 9 * MB];
         let reads = std::iter::from_fn(|| Some(body.read(&mut whole).unwrap()).filter(|n| *n > 0));
-        assert_eq!(reads.collect::<Vec<_>>(), [4 * MB, 4 * MB, MB]);
+        let reads: Vec<usize> = reads.collect();
+        assert!(reads.iter().all(|n| *n <= 4 * MB), "{reads:?}");
+        assert_eq!(reads.iter().sum::<usize>(), 9 * MB);
+    }
+
+    /// A store over a stand-in bucket.
+    fn store_of(stand: &crate::test_stub::http::Stand) -> GcsStore {
+        GcsStore::new(&DestinationConfig {
+            destination_type: DestinationType::Gcs,
+            bucket: Some("b".into()),
+            allow_anonymous: true,
+            endpoint: Some(stand.endpoint().to_string()),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    /// The end of an object takes one request and says the whole object's size and tag; its stream then takes one request, and one more for what is past the first four megabytes.
+    #[test]
+    fn an_object_is_checked_and_streamed_without_asking_for_its_size() {
+        use crate::test_stub::http::Stand;
+        use std::io::Read as _;
+        let bytes: Vec<u8> = (0..3 * STREAM_HEAD)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        for (size, requests) in [(3, 1), (STREAM_HEAD, 1), (3 * STREAM_HEAD, 2)] {
+            let held = bytes[..size].to_vec();
+            let stand = Stand::bucket(true, move |_| ("one", held.clone()));
+            let store = store_of(&stand);
+            let (tail, seen) = store.read_tail("p", 4).unwrap();
+            assert_eq!(tail, bytes[size - size.min(4)..size], "{size}");
+            assert_eq!((seen.size(), seen.is_tagged()), (to_u64(size), true));
+            assert_eq!(stand.seen().len(), 1, "{:#?}", stand.seen());
+            let (mut body, told) = store.stream("p", &seen).unwrap().unwrap();
+            let mut whole = Vec::new();
+            body.read_to_end(&mut whole).unwrap();
+            assert!(whole == bytes[..size] && told == to_u64(size), "{size}");
+            assert_eq!(stand.seen().len(), 1 + requests, "{:#?}", stand.seen());
+        }
+    }
+
+    /// An object written again since it was seen is not streamed, whether the store holds to the condition or ignores it; one from a store without tags is.
+    #[test]
+    fn an_object_written_again_is_not_the_one_that_was_seen() {
+        use crate::test_stub::http::Stand;
+        for (holds, tags, opens) in [
+            (true, ["one", "two"], false),
+            (false, ["one", "two"], false),
+            (false, ["one", ""], false),
+            (true, ["", ""], true),
+        ] {
+            let stand = Stand::bucket(holds, move |nth| (tags[nth.min(1)], b"bytes".to_vec()));
+            let store = store_of(&stand);
+            let (_, seen) = store.read_tail("p", 4).unwrap();
+            assert_eq!(seen.is_tagged(), !tags[0].is_empty());
+            let opened = store.stream("p", &seen).unwrap();
+            assert_eq!(opened.is_some(), opens, "{holds} {tags:?}");
+        }
+    }
+
+    /// An object written again after its first bytes were streamed ends in an error, never in bytes of both.
+    #[test]
+    fn an_object_written_again_while_it_is_streamed_is_an_error() {
+        let stand = crate::test_stub::http::Stand::bucket(true, |nth| match nth {
+            0 | 1 => ("one", vec![1; STREAM_HEAD + 9]),
+            _ => ("two", vec![2; STREAM_HEAD + 9]),
+        });
+        let store = store_of(&stand);
+        let (_, seen) = store.read_tail("p", 4).unwrap();
+        let (mut body, _) = store.stream("p", &seen).unwrap().unwrap();
+        let mut got = Vec::new();
+        assert!(std::io::Read::read_to_end(&mut body, &mut got).is_err());
+        assert!(got.iter().all(|b| *b == 1), "{}", got.len());
+    }
+
+    /// An object of no bytes has an empty end, and one that is not there is an error.
+    #[test]
+    fn the_end_of_an_empty_object_is_empty_and_of_a_missing_one_an_error() {
+        let stand = crate::test_stub::http::Stand::bucket(true, |_| ("one", Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("p"), b"").unwrap();
+        let disk = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
+        for store in [&store_of(&stand), &disk] {
+            let (tail, seen) = store.read_tail("p", 4).unwrap();
+            assert_eq!((tail.len(), seen.size()), (0, 0));
+        }
+        let none = crate::test_stub::http::Stand::start(|_, _| (404, String::new()));
+        for store in [&store_of(&none), &disk] {
+            let gone = store.read_tail("gone", 4).unwrap_err();
+            crate::error::assert_coded(&gone, "RIVET_DEST_REQUEST_FAILED", 1);
+        }
     }
 
     #[test]
