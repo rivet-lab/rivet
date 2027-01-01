@@ -16,7 +16,7 @@
 - **`rivet init` could write a config that rivet refuses.** It used the table's name as the export name as it
   was, so one table named `a/b` or `.a` made `check` and `run` refuse the whole file, and a table name with a
   line break or a space at its end gave an export name nobody can read. **Now** such a table gets an export
-  name and a directory of its letters and digits with a short hash, as `a_b_1f2e3d4c`; `table:` and `query:`
+  name and a directory of its letters and digits with a short hash, as `a_b_75860604`; `table:` and `query:`
   keep the real name. Every other table is named as before.
 - **An export name with a control character, or a space at an end, passed without a word.** **Now** it is
   refused with `RIVET_CONFIG_PATH_UNSAFE`, like a name with `/`. **What to do:** correct `name:`. The progress

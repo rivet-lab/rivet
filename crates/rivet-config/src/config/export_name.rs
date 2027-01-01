@@ -75,7 +75,7 @@ mod tests {
         }
         let distinct: std::collections::BTreeSet<_> = made.iter().collect();
         assert_eq!(distinct.len(), names.len(), "{made:?}");
-        assert!(export_name_for("a/b").starts_with("a_b_"));
+        assert_eq!(export_name_for("a/b"), "a_b_75860604");
         assert_eq!(export_name_for(&wide).len(), 199);
         assert_eq!(export_name_for(&"/".repeat(300)).len(), 200);
     }
