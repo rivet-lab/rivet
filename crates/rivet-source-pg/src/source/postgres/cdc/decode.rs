@@ -59,16 +59,21 @@ fn undecodable_refusal(schema: &str, table: &str, cols: &[ParsedColumn]) -> Opti
 }
 
 /// Why a change is refused when the source did not log a value it left unchanged.
-fn lost_toast_refusal(schema: &str, table: &str, unrecovered: &[String]) -> Option<String> {
+fn lost_toast_refusal(
+    schema: &str,
+    table: &str,
+    slot: &str,
+    unrecovered: &[String],
+) -> Option<String> {
     (!unrecovered.is_empty()).then(|| {
         format!(
             "pg cdc: {schema}.{table}: column(s) [{}] arrived as an unchanged-TOAST \
              datum with no pre-image value — logical decoding does not re-log an \
              externally stored value that an UPDATE leaves unchanged, so rivet cannot \
              recover it and refuses to write the literal `unchanged-toast-datum` marker \
-             as data. Capture the full pre-image so the value is preserved: \
-             ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;",
-            unrecovered.join(", ")
+             as data. {}",
+            unrecovered.join(", "),
+            lost_value_steps(schema, table, slot)
         )
     })
 }
@@ -165,7 +170,7 @@ pub(super) fn decode_line(
     };
     let infinity_poison = refused(&named);
     let before_poison = old_named.as_deref().and_then(refused);
-    let poison = lost_toast_refusal(&schema, &table, &unrecovered);
+    let poison = lost_toast_refusal(&schema, &table, &domains.slot, &unrecovered);
 
     let names: std::sync::Arc<[String]> = named.iter().map(|c| c.name.clone()).collect();
     let image_types = domains.says_types.then(|| {
@@ -222,6 +227,20 @@ struct ParsedColumn {
     unrepresentable: bool,
     unresolved: Option<String>,
     shifted: Option<String>,
+}
+
+/// What to do about a value the log does not hold: keep the old rows of later changes, and read this one from the table.
+pub(in crate::source::postgres) fn lost_value_steps(
+    schema: &str,
+    table: &str,
+    slot: &str,
+) -> String {
+    format!(
+        "Log the whole old row with every later change: \
+         `ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;`. This change is in the log already \
+         and stays without the value, so then take it from the table. {}",
+        rebaseline_steps(slot)
+    )
 }
 
 /// The re-baseline order a refusal prints, each step built by its own seeded switch.

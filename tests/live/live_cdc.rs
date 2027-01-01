@@ -647,8 +647,10 @@ fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
         std::fs::create_dir_all(&out).unwrap();
         let err = Rig::pg_cdc(&tbl, &slot).dest_path(out).run_expect_fail();
         assert!(
-            err.contains("unchanged-TOAST") && err.contains("REPLICA IDENTITY FULL"),
-            "{change}: must fail loud on an unrecoverable TOAST datum and name the upstream fix; got: {err}"
+            err.contains("unchanged-TOAST")
+                && err.contains("REPLICA IDENTITY FULL")
+                && err.contains(&format!("pg_drop_replication_slot('{slot}')")),
+            "{change}: must fail loud on an unrecoverable TOAST datum and name the whole way out; got: {err}"
         );
     }
 }

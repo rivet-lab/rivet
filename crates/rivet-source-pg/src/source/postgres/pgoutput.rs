@@ -5,6 +5,7 @@ use crate::scalar::to_usize;
 use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer};
 use crate::source::postgres::arrow_convert;
 use crate::source::postgres::cdc::TX_TERMS;
+use crate::source::postgres::cdc::decode::lost_value_steps;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::wire_types;
 
@@ -965,9 +966,9 @@ impl Image {
         if !self.unrecovered.is_empty() {
             return Some(format!(
                 "pgoutput: {schema}.{table}: column(s) [{}] are an unchanged-TOAST value this \
-                 UPDATE did not carry, and no pre-image holds it. Capture the old row with the \
-                 change: `ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;`",
-                self.unrecovered.join(", ")
+                 UPDATE did not carry, and no pre-image holds it. {}",
+                self.unrecovered.join(", "),
+                lost_value_steps(schema, table, slot)
             ));
         }
         if !self.unrepresentable.is_empty() {
