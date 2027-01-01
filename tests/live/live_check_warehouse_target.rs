@@ -3,7 +3,7 @@
 //!     docker compose up -d postgres fake-gcs
 //!     cargo test --test live_suite check_warehouse_target -- --ignored
 
-use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
+use crate::common::need::{ClickHouse, FakeGcs, Mssql, Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
 use std::io::{BufRead, BufReader, Write};
@@ -47,6 +47,11 @@ impl Warehouse {
         Warehouse { port, paths }
     }
 
+    /// The address of this stand's API.
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
     fn asked(&self) -> Vec<String> {
         self.paths.lock().unwrap().clone()
     }
@@ -61,7 +66,7 @@ impl Warehouse {
         if let Some(line) = load {
             rig = rig.top_line(line);
         }
-        let base = format!("http://127.0.0.1:{}", self.port);
+        let base = self.base();
         let envs = [
             ("RIVET_BQ_API_ENDPOINT", base.as_str()),
             ("RIVET_BQ_ACCESS_TOKEN", "tok"),
@@ -479,6 +484,136 @@ fn reason_of(stderr: &str) -> String {
     let (_, coded) = stderr.split_once("Error: [").expect("a coded refusal");
     let (_, reason) = coded.split_once("] ").expect("a reason after the code");
     reason.lines().next().expect("the reason").to_string()
+}
+
+/// `check` refuses a table whose name the load refuses, before anything is exported. Fix cell of #2110.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_a_table_name_the_load_refuses() {
+    let _ch = needs::<ClickHouse>();
+    let (rig, _table) = staged_rig(&clickhouse_load("default"));
+    let rig = rig
+        .export_named(&unique_name("order items"))
+        .query("SELECT 1 AS id");
+    let envs = [(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
+    let out = rig.cli_env(&["check"], &envs);
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(code_of(&err), "RIVET_LOAD_IDENTIFIER_UNSAFE", "{err}");
+}
+
+/// Two exports whose tables differ only by letter case are one table in Snowflake, and `check` refuses them. Fix cell of #2108.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_two_tables_that_snowflake_files_under_one_name() {
+    let load = "load: { target: snowflake, account: stand, user: u, private_key_path: /nonexistent/key.p8, \
+                warehouse: w, database: d, schema: s, storage_integration: i }";
+    let (rig, table) = staged_rig(load);
+    let lower = unique_name("case_orders");
+    let rig = rig
+        .export_named(&lower)
+        .query(&format!("SELECT * FROM {}", table.name()))
+        .also_export(
+            &lower.to_uppercase(),
+            &format!("SELECT * FROM {}", table.name()),
+        );
+    let out = rig.cli(&["check"]);
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(code_of(&err), "RIVET_LOAD_TARGET_COLLISION", "{err}");
+}
+
+/// A PostgreSQL table under a name that holds a quote, until it is dropped.
+struct NamedWithQuote(String);
+
+impl NamedWithQuote {
+    /// `table` renamed to itself and a quote.
+    fn of(table: &str) -> Self {
+        SqlEngine::Pg.exec(&format!("ALTER TABLE {table} RENAME TO \"{table}\"\"s\""));
+        Self(table.to_string())
+    }
+}
+
+impl Drop for NamedWithQuote {
+    fn drop(&mut self) {
+        let Self(table) = self;
+        SqlEngine::Pg.exec(&format!("ALTER TABLE \"{table}\"\"s\" RENAME TO {table}"));
+    }
+}
+
+/// What `rivet load` into the stand BigQuery says of the config at `config`.
+fn said_by_a_load(config: &std::path::Path) -> String {
+    let wh = Warehouse::start(403);
+    let base = wh.base();
+    let envs = [
+        ("RIVET_BQ_API_ENDPOINT", base.as_str()),
+        ("RIVET_BQ_ACCESS_TOKEN", "tok"),
+    ];
+    stderr_of(&run_rivet_env(
+        &["load", "-c", config.to_str().unwrap()],
+        &envs,
+    ))
+}
+
+/// The statement of `said` that renames a column on the source, when it prints one.
+fn printed_rename(said: &str) -> Option<&str> {
+    let at = said.find("ALTER TABLE").or(said.find("EXEC sp_rename"))?;
+    said[at..].split_once(';').map(|(statement, _)| statement)
+}
+
+/// The rename a BigQuery load prints for a column with Cyrillic look-alike letters runs on the source as printed.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_printed_rename_of_a_lookalike_column_runs_on_the_source() {
+    let (_pg, _mssql, gcs) = needs::<(Postgres, Mssql, FakeGcs)>();
+    ensure_gcs_bucket(GCS_BUCKET);
+    for engine in [SqlEngine::Pg, SqlEngine::Mssql] {
+        let column = engine.quoted("\u{441}omment");
+        let (table, _guard) =
+            engine.create("lookalike", &format!("id INT PRIMARY KEY, {column} INT"));
+        engine.insert_rows(&table, "id", 1..=1, |i| format!("({i})"));
+        let rig = engine
+            .rig(&table)
+            .dest_gcs(GCS_BUCKET, &unique_name("check_wt"), &gcs.url())
+            .top_line(LOAD);
+        rig.run_ok();
+        let said = said_by_a_load(&rig.config_path());
+        let statement = printed_rename(&said).unwrap_or_else(|| panic!("no rename: {said}"));
+        engine.exec(statement);
+        engine.exec(&format!("UPDATE {table} SET comment = 1"));
+    }
+}
+
+/// With a `table:` that holds a quote, `rivet load` prints no rename the source refuses to run: it prints one that runs, or refuses the name first. Fix cell of #2128.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_prints_no_rename_the_source_cannot_run() {
+    let (_pg, gcs) = needs::<(Postgres, FakeGcs)>();
+    ensure_gcs_bucket(GCS_BUCKET);
+    let pg = SqlEngine::Pg;
+    let (table, _guard) = pg.create("lookalike", "id INT PRIMARY KEY, \"\u{441}omment\" INT");
+    pg.insert_rows(&table, "id", 1..=1, |i| format!("({i})"));
+    let _named = NamedWithQuote::of(&table);
+    let rig = Rig::pg_batch(&table)
+        .query(&format!("SELECT * FROM \"{table}\"\"s\""))
+        .dest_gcs(GCS_BUCKET, &unique_name("check_wt"), &gcs.url())
+        .top_line(LOAD);
+    rig.run_ok();
+    let config = rig.config_path();
+    let by_table: Vec<String> = std::fs::read_to_string(&config)
+        .expect("read the config")
+        .lines()
+        .map(|line| match line.split_once("query:") {
+            Some((lead, _)) => format!("{lead}table: '{table}\"s'"),
+            None => line.to_string(),
+        })
+        .collect();
+    std::fs::write(&config, by_table.join("\n")).expect("write the config");
+    let said = said_by_a_load(&config);
+    match printed_rename(&said) {
+        Some(statement) => pg.exec(statement),
+        None => assert_eq!(code_of(&said), "RIVET_LOAD_IDENTIFIER_UNSAFE", "{said}"),
+    }
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
