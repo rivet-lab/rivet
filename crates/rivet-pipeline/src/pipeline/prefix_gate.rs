@@ -374,6 +374,14 @@ pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
     Ok(listing.is_empty())
 }
 
+/// How many of the files `run` recorded lie at `dest`.
+pub(crate) fn recorded_files_at(dest: &DestinationConfig, run: &DueRun) -> Result<usize> {
+    let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
+    let keys: std::collections::HashSet<&str> = listing.iter().map(|o| o.key.as_str()).collect();
+    let there = |file: &&crate::state::FileRecord| keys.contains(file.file_name.as_str());
+    Ok(run.files.iter().filter(there).count())
+}
+
 /// The key range of each part of a keyset page the manifest's run logged.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
     let logged = state

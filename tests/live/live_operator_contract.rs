@@ -8054,7 +8054,11 @@ fn resume_leaves_a_run_finished_a_day_later(fresh: impl Fn() -> Rig, point: &str
     let names = |day: &str| fake_gcs_names(UNREAD_BUCKET, &format!("{prefix}/{day}/"));
     let gcs = DayStore {
         dest: &|rig, day| {
-            rig.dest_gcs(UNREAD_BUCKET, &format!("{prefix}/{day}"), FAKE_GCS_ENDPOINT)
+            rig.dest_gcs(
+                UNREAD_BUCKET,
+                &format!("{prefix}//{day}"),
+                FAKE_GCS_ENDPOINT,
+            )
         },
         rows: &|day| match names(day).is_empty() {
             true => 0,

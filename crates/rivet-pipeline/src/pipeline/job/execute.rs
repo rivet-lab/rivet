@@ -454,7 +454,6 @@ pub(super) fn execute_resolved_plan(
     let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
-
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 

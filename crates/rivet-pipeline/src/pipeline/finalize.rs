@@ -920,16 +920,9 @@ pub(crate) fn stands_on_a_later_day(
         return Ok(None);
     };
     let holds = |dest: &crate::config::DestinationConfig| -> Result<(bool, usize)> {
-        let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
-        let keys: std::collections::HashSet<&str> =
-            listing.iter().map(|object| object.key.as_str()).collect();
-        let parts = run
-            .files
-            .iter()
-            .filter(|f| keys.contains(f.file_name.as_str()));
         Ok((
             published_manifest(dest, &run.run_id)?.is_some(),
-            parts.count(),
+            crate::pipeline::prefix_gate::recorded_files_at(dest, run)?,
         ))
     };
     let mut most = holds(&own)?;
