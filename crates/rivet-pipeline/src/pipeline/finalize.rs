@@ -886,7 +886,7 @@ pub(super) fn published_manifest(
     Ok(None)
 }
 
-/// Where the delivered `run` stands, by URI and by a time of that day, when it is the folder of a later day than the one it recorded; `on` names the folder of a day. A release before 0.36 finished a killed run there and kept its first folder on record. The copy of its manifest tells, and without one the folder that holds the most of its parts.
+/// Where the delivered `run` stands, by URI and by a time of that day, when it is the folder of a later day than the one it recorded; `on` names the folder of a day. A release before 0.36 finished a killed run there and kept its first folder on record. Its success manifest tells, since a cloud store keeps a `running` one where the run was killed; without one, the folder that holds the most of its parts.
 pub(crate) fn stands_on_a_later_day(
     run: &crate::state::DueRun,
     on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
@@ -908,7 +908,6 @@ pub(crate) fn stands_on_a_later_day(
     else {
         return Ok(None);
     };
-    let copy = crate::manifest::run_unique_manifest_name(&run.run_id);
     let holds = |dest: &crate::config::DestinationConfig| -> Result<(bool, usize)> {
         let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
         let keys: std::collections::HashSet<&str> =
@@ -917,7 +916,10 @@ pub(crate) fn stands_on_a_later_day(
             .files
             .iter()
             .filter(|f| keys.contains(f.file_name.as_str()));
-        Ok((keys.contains(copy.as_str()), parts.count()))
+        Ok((
+            published_manifest(dest, &run.run_id)?.is_some(),
+            parts.count(),
+        ))
     };
     let mut most = holds(&own)?;
     let mut stands = None;
@@ -2638,12 +2640,22 @@ pub(crate) mod tests {
         assert_eq!(found(&run), None, "a tie is the recorded folder's");
         put(3, "b.parquet");
         assert_eq!(found(&run), moved(3, "2026-03-03T23:59:59+00:00"));
-        let copy = crate::manifest::run_unique_manifest_name("r");
-        put(4, &copy);
+        let copy = |n, status| {
+            let m = crate::manifest::RunManifest {
+                status,
+                ..crate::manifest::RunManifest::for_test("r", &[("a.parquet", 1)])
+            };
+            put(n, "a.parquet");
+            let name = crate::manifest::run_unique_manifest_name("r");
+            let to = root.path().join(day(n)).join(name);
+            std::fs::write(to, serde_json::to_vec(&m).unwrap()).unwrap();
+        };
+        copy(1, crate::manifest::ManifestStatus::Running);
+        copy(4, crate::manifest::ManifestStatus::Success);
         assert_eq!(found(&run), moved(4, "2026-03-04T00:30:00+00:00"));
         assert_eq!(found(&ran(4, 4, 3)), None, "a run of one day");
         assert_eq!(found(&ran(1, 4, 9)), None, "another destination");
-        put(1, &copy);
+        copy(1, crate::manifest::ManifestStatus::Success);
         assert_eq!(found(&run), None, "the recorded folder holds its manifest");
     }
 
