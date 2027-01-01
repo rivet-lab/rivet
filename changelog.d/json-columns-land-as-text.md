@@ -3,7 +3,8 @@
   number as a 64-bit integer (BigQuery), about 38 digits (Snowflake) or a double. **Now** the column lands as text,
   `STRING` or `VARCHAR`, with every digit; ClickHouse and Iceberg already did so. `columns: {doc: json}` still builds the
   warehouse's own type, at your own risk. **What to do:** in queries over a newly loaded table read a field with
-  `PARSE_JSON(doc)`. An incremental or CDC load into a table of 0.35 or older stops with
+  `JSON_VALUE(doc, '$.field')` in BigQuery, where `PARSE_JSON` refuses a document with such a number, or
+  `PARSE_JSON(doc):field` in Snowflake. An incremental or CDC load into a table of 0.35 or older stops with
   `RIVET_LOAD_TARGET_OBJECT_CONFLICT` before it writes anything: declare the column `json` to keep that table as it is, or drop it
   and deliver the whole table again to have the text. A `mode: full` load replaces the table, so its column
   becomes text with the next load. See "JSON columns in the warehouse" in docs/type-mapping.md, which also says which
