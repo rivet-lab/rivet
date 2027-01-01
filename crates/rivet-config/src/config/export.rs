@@ -580,7 +580,7 @@ impl ExportConfig {
             (Some(q), None) => {
                 let written = self.query_as_written.clone();
                 let written = written.filter(|w| resolve_vars(w, params).is_ok_and(|r| r == *q));
-                if params.is_some() {
+                if params.is_some() && self.query_as_written.is_none() {
                     resolve_vars(q, params).map(|q| (q, written))
                 } else {
                     Ok((q.clone(), written))

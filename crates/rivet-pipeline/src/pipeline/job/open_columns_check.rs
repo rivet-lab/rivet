@@ -118,6 +118,8 @@ pub(crate) fn plan_open_columns(
                 let keys: Vec<String> = plan.column_overrides.keys().cloned().collect();
                 let names: Vec<&str> = m.iter().map(|m| m.column_name.as_str()).collect();
                 crate::types::refuse_override_case_miss(&keys, &names)?;
+                let own = own_override_keys(plan);
+                crate::types::refuse_override_of_no_column(&own, &[("", names)])?;
             }
             let planned = crate::types::plan_columns(
                 m.clone(),
@@ -150,6 +152,13 @@ pub(crate) fn plan_open_columns(
         None => {}
     }
     Ok(())
+}
+
+/// The `columns:` keys `plan` answers for itself: none of a stream's baseline leg, whose keys are judged over every captured table.
+pub(crate) fn own_override_keys(plan: &ResolvedRunPlan) -> Vec<String> {
+    let is_leg = crate::manifest::snapshot_family(&plan.export_name) != plan.export_name;
+    let keys = plan.column_overrides.keys().filter(|_| !is_leg);
+    keys.cloned().collect()
 }
 
 /// The refusal the sink gives over the export's columns: a `row_hash` or `quality` rule on a column it does not deliver, or a source column named like one rivet adds.
@@ -242,7 +251,7 @@ mod tests {
         assert!(plan_open_columns(&plan, &mut None, false, Some(cause)).is_ok());
     }
 
-    /// An override key that differs from its column in case alone stops the plan before any read; the exact key and a key of no column pass.
+    /// An override key that differs from its column in case alone stops the plan before any read, and so does a key of no column; the exact key passes.
     #[test]
     fn plan_open_columns_refuses_an_override_key_in_another_case() {
         use crate::types::{RivetType, SourceColumn, TypeMapping};
@@ -258,9 +267,13 @@ mod tests {
             crate::error::error_code(&err),
             Some("RIVET_CONFIG_COLUMN_OVERRIDE_CASE")
         );
-        for passes in ["amount", "nope"] {
-            assert!(open(passes).is_ok(), "{passes}");
-        }
+        let err = open("nope").unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN")
+        );
+        assert!(format!("{err:#}").contains("It reads: amount."), "{err:#}");
+        assert!(open("amount").is_ok());
     }
 
     /// A column the export's format cannot write stops the plan before any read, under warn and strict alike.

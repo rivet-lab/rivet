@@ -112,6 +112,9 @@ impl<'a> AdmittedStream<'a> {
                 });
             admitted.captured = Some(captured.map_err(|e| admitted.first_refusal(e))?);
         }
+        if baseline_first && asker != Asker::Rehearsal {
+            admitted.refuse_override_of_no_column()?;
+        }
         Ok(admitted)
     }
 
@@ -173,7 +176,44 @@ impl<'a> AdmittedStream<'a> {
         if let Some(state) = state {
             crate::pipeline::cdc_added::refuse_ahead(self.stream, state, &self.pending)?;
         }
+        self.refuse_override_of_no_column()?;
         Ok(legs)
+    }
+
+    /// Refuse a `columns:` key no captured table has, as the run refuses it once it has read them all; a table whose columns cannot be read is left to the step that reads it.
+    fn refuse_override_of_no_column(&self) -> Result<()> {
+        let Stream {
+            engines,
+            config,
+            export,
+            ..
+        } = self.stream;
+        let overrides = crate::pipeline::load_spec::declared_overrides(config, export)?;
+        if overrides.is_empty() {
+            return Ok(());
+        }
+        let (tables, multi) = cdc_tables(export)?;
+        let url = config.source.resolve_url()?;
+        let open = (engines.of)(config.source.source_type);
+        let meta = crate::pipeline::cdc::CaptureMeta::Open(open);
+        let tls = config.source.tls.as_ref();
+        let mut resolver = crate::pipeline::cdc::schema_resolver(engines, meta, open, &url, tls)?;
+        let mut read = Vec::with_capacity(tables.len());
+        for target in snapshot_targets(self.stream, &tables, multi)? {
+            let readable = self.grants.as_ref().and_then(|g| g.get(&target.label));
+            let of_table = crate::types::overrides_for_unit(&overrides, Some(&target.label));
+            match resolver.resolve(&target.read, &of_table, readable) {
+                Ok(columns) => read.push((target.label, columns)),
+                Err(e) => {
+                    log::debug!(
+                        "cdc: the columns of `{}` are judged by the run: {e:#}",
+                        target.label
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        refuse_overrides_outside(&overrides, read.iter().map(|(t, c)| (t.as_str(), c)))
     }
 
     /// Pin the stream's anchor and record what it captures; the baseline legs the run takes before the drain.
@@ -251,6 +291,17 @@ impl<'a> AdmittedStream<'a> {
     ) -> Result<()> {
         at_the_anchor(self.stream, self.prior, what)
     }
+}
+
+/// Refuse a key of `overrides` that none of the captured `tables` it applies to has.
+pub(super) fn refuse_overrides_outside<'t>(
+    overrides: &crate::types::ColumnOverrides,
+    tables: impl Iterator<Item = (&'t str, &'t Vec<crate::types::TypeMapping>)>,
+) -> Result<()> {
+    let tables: Vec<(&str, Vec<&str>)> = tables
+        .map(|(t, columns)| (t, columns.iter().map(|m| m.column_name.as_str()).collect()))
+        .collect();
+    crate::types::refuse_override_of_no_column(overrides.keys(), &tables)
 }
 
 /// The baseline legs `stream` still has to take, asked of no source.
@@ -424,4 +475,77 @@ fn mark_an_unmarked_baseline(
         let family = export.family();
         finalize::mark_unmarked_runs_of(state, &leg.export_name, &target.dcfg, &family).stop()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::connecting_engine::Connecting;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::types::{RivetType, SourceColumn, TypeMapping};
+
+    /// Every table has one column `amount`, except `dark`, whose columns cannot be read.
+    const TABLES: Connecting = Connecting(|| {
+        let catalog = ScriptedCatalog::default().mapping_with(|query, _| {
+            if query.contains("dark") {
+                return Err(test_anyhow!("no such table"));
+            }
+            let amount = SourceColumn::simple("amount", "int8", true);
+            Ok(vec![TypeMapping::from_source(&amount, RivetType::Int64)])
+        });
+        ScriptedSource::over(catalog)
+    });
+
+    /// What a stream of `tables` with the `columns:` key `key` is told by `asker`: its refusal code, else `None`.
+    fn told(tables: &str, key: &str, initial: &str, asker: Asker) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let path = dir.path().join("rivet.yaml");
+        let yaml = format!(
+            "source: {{ type: postgres, url: \"postgresql://u:p@localhost/app\" }}\nexports:\n  \
+             - name: o\n    tables: [{tables}]\n    mode: cdc\n    format: parquet\n    \
+             columns: {{ {key}: string }}\n    cdc: {{ checkpoint: ./o.ckpt, slot: s{initial} }}\n    \
+             destination: {{ type: local, path: \"{}\" }}\n",
+            out.display()
+        );
+        std::fs::write(&path, yaml).unwrap();
+        let path = path.display().to_string();
+        let config = Config::load(&path).unwrap();
+        let engines = Engines {
+            of: |_| &TABLES,
+            all: || &[&TABLES],
+        };
+        let stream = Stream::alone(engines, &config, &config.exports[0], &path);
+        let admitted = AdmittedStream::of(stream, None, None, asker);
+        let end = match asker {
+            Asker::Rehearsal => admitted.and_then(|a| a.rehearse(None)).map(|_| ()),
+            Asker::Run { .. } => admitted.map(|_| ()),
+        };
+        end.err().map(|e| {
+            crate::error::error_code(&e)
+                .unwrap_or_else(|| panic!("uncoded: {e:#}"))
+                .to_string()
+        })
+    }
+
+    /// A key no captured table has is refused before a baseline is written and by a rehearsal; a stream that opens at once leaves it to the capture, and a table that cannot be read to the step that reads it.
+    #[test]
+    fn a_key_of_no_captured_table_is_refused_before_the_first_write() {
+        const UNKNOWN: Option<&str> = Some("RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN");
+        let run = Asker::Run { validated: false };
+        let snapshot = ", initial: snapshot";
+        for (tables, key, initial, asker, expected) in [
+            ("a, b", "nope", snapshot, run, UNKNOWN),
+            ("a, b", "nope", snapshot, Asker::Rehearsal, UNKNOWN),
+            ("a, b", "nope", "", Asker::Rehearsal, UNKNOWN),
+            ("a, b", "b.nope", snapshot, run, UNKNOWN),
+            ("a, b", "nope", "", run, None),
+            ("a, b", "amount", snapshot, run, None),
+            ("a, b", "b.amount", snapshot, Asker::Rehearsal, None),
+            ("a, dark", "nope", snapshot, run, None),
+        ] {
+            let got = told(tables, key, initial, asker);
+            assert_eq!(got.as_deref(), expected, "{tables} {key} {initial}");
+        }
+    }
 }

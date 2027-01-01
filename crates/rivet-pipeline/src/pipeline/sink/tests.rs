@@ -733,6 +733,7 @@ fn minimal_sink() -> ExportSink {
             meta: crate::config::MetaColumns::default(),
             exported_at_us: 0,
             override_columns: Vec::new(),
+            own_override_keys: Vec::new(),
         },
         max_value_bytes: None,
         evidence: ColumnEvidence::default(),
@@ -1824,7 +1825,7 @@ fn a_cursor_column_that_matches_only_ignoring_case_is_refused() {
         .expect("a zero-row empty schema still opens");
 }
 
-/// A `columns:` key that matches a result column only ignoring case is refused, not silently dropped.
+/// A `columns:` key that matches a result column only ignoring case, or none at all, is refused, not silently dropped.
 #[test]
 fn a_column_override_key_spelled_in_another_case_is_refused_at_schema() {
     let schema = Arc::new(Schema::new(vec![
@@ -1848,14 +1849,17 @@ fn a_column_override_key_spelled_in_another_case_is_refused_at_schema() {
         "{err:#}"
     );
 
-    let mut exact = crate::plan::test_support::test_plan();
-    for key in ["CREATED_AT", "not_there"] {
-        exact
-            .column_overrides
+    let over = |export: &str, key: &str, schema: &Arc<Schema>| {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.export_name = export.into();
+        plan.column_overrides
             .insert(key.into(), crate::types::RivetType::String);
-    }
-    ExportSink::new(&exact)
-        .unwrap()
-        .on_schema(schema)
-        .expect("an exact key, or one naming no column in any case, passes");
+        let mut sink = ExportSink::new(&plan).unwrap();
+        sink.on_schema(Arc::clone(schema))
+    };
+    over("orders", "CREATED_AT", &schema).expect("an exact key passes");
+    let err = over("orders", "not_there", &schema).expect_err("a key of no column is refused");
+    crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN", 1);
+    over("s__snapshot_t", "not_there", &schema).expect("a baseline leg leaves it to its stream");
+    over("orders", "not_there", &Arc::new(Schema::empty())).expect("no schema, no verdict");
 }

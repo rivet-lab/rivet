@@ -7,6 +7,7 @@ pub(crate) mod cursor;
 pub(crate) mod destination;
 pub(crate) mod destination_credential;
 pub(crate) mod dial;
+mod document_vars;
 mod export;
 mod format;
 mod gcp_secret;
@@ -27,10 +28,11 @@ pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
 pub use destination_credential::DestinationCredential;
+pub use document_vars::{resolve_document, unset_vars};
 pub use export::*;
 pub use format::*;
 pub use notifications::*;
-pub use resolve::{literal_parts, resolve_vars, unset_vars};
+pub use resolve::{literal_parts, resolve_vars};
 #[allow(unused_imports)]
 pub(crate) use resolve::{parse_file_size, resolve_env_vars};
 pub use rule::ConfigRule;
@@ -273,8 +275,9 @@ impl Config {
                 )
             }
         })?;
-        resolve::warn_unused_params(&contents, params);
-        let resolved = resolve_vars(&contents, params)?;
+        document_vars::warn_unused_params(&contents, params);
+        let resolved = resolve_document(&contents, params)
+            .map_err(|e| e.context(format!("config file '{}'", path)))?;
         let mut config =
             Self::from_yaml(&resolved).map_err(|e| e.context(format!("config file '{}'", path)))?;
         config.record_queries_as_written(&contents);
@@ -1238,11 +1241,28 @@ fn unused_cursors(config: &Config) -> Vec<String> {
         .collect()
 }
 
-/// Warn once a process about the settings `config` names for an older rivet or for another mode.
+/// One line for each export whose name holds a control character or a space at an end, which no reader of the config sees.
+fn unseen_in_names(config: &Config) -> Vec<String> {
+    let unseen = |name: &str| name.trim() != name || name.chars().any(char::is_control);
+    let named = config.exports.iter().filter(|e| unseen(&e.name));
+    named
+        .map(|e| {
+            format!(
+                "export name \"{}\" holds a control character or a space at its end. It is used as \
+                 written, so its state and its files are not those of the name without it. Correct \
+                 `name:` if that is a typing mistake.",
+                rivet_core::facade::redact::one_line(&e.name)
+            )
+        })
+        .collect()
+}
+
+/// Warn once a process about the settings `config` names for an older rivet or for another mode, and about names with characters nobody sees.
 fn warn_about_settings(config: &Config) {
     static WARNED: std::sync::Once = std::sync::Once::new();
     let mut lines = older_settings(config);
     lines.extend(unused_cursors(config));
+    lines.extend(unseen_in_names(config));
     if !lines.is_empty() {
         WARNED.call_once(|| {
             for line in &lines {

@@ -26,7 +26,7 @@ use crate::plan::rollover::PartitionUnit;
 use crate::plan::{CompressionType, FormatType, MetaColumns, ResolvedRunPlan};
 use crate::quality::QualityTracker;
 use crate::source::BatchSink;
-use crate::types::refuse_override_case_miss;
+use crate::types::{refuse_override_case_miss, refuse_override_of_no_column};
 
 pub(crate) struct CompletedPart {
     pub(in crate::pipeline) tmp: tempfile::NamedTempFile,
@@ -62,6 +62,8 @@ pub(in crate::pipeline) struct DestShape {
     pub(super) exported_at_us: i64,
     /// The `columns:` override keys, checked against the result's spelling at `on_schema`.
     pub(super) override_columns: Vec<String>,
+    /// The override keys that must each name a column this sink receives.
+    pub(super) own_override_keys: Vec<String>,
 }
 
 /// The counters every sink of one run adds to, shared from its plan.
@@ -516,6 +518,7 @@ impl ExportSink {
             meta: plan.meta_columns.clone(),
             exported_at_us: chrono::Utc::now().timestamp_micros(),
             override_columns: plan.column_overrides.keys().cloned().collect(),
+            own_override_keys: crate::pipeline::job::open_columns_check::own_override_keys(plan),
         };
         let shared = RunCounters {
             bytes_read: Arc::clone(&plan.bytes_read),
@@ -667,6 +670,7 @@ impl BatchSink for ExportSink {
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
         self.cursor.refuse_case_miss(&names)?;
         refuse_override_case_miss(&self.shape.override_columns, &names)?;
+        refuse_override_of_no_column(&self.shape.own_override_keys, &[("", names)])?;
         self.cursor.refuse_untimed_settle(&schema)?;
         let enriched = enrich::enrich_schema(&dest_schema, &self.shape.meta)?;
         self.parts

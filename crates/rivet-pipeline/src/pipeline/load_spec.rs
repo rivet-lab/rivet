@@ -255,7 +255,7 @@ fn unloadable(head: String, unset: &[String], why: anyhow::Error) -> anyhow::Err
 /// Whether the config text, its unset variables stubbed, parses and feeds no table that keeps the column type.
 fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bool {
     let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
-    crate::config::resolve_vars(written, Some(&stubs))
+    crate::config::resolve_document(written, Some(&stubs))
         .and_then(|text| Config::from_yaml(&text))
         .ok()
         .and_then(|config| {

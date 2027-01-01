@@ -1751,3 +1751,68 @@ exports:
     assert!(cfg.exports[0].chunk_checkpoint);
     assert_eq!(cfg.exports[0].chunk_max_attempts, Some(7));
 }
+
+/// A loaded config holds each `--param` as it was given: a value that reads as YAML or as another placeholder stays text, in a query too.
+#[test]
+fn a_loaded_param_is_a_value_and_is_substituted_once() {
+    rivet_core::facade::test_stub::warn_log::install_warn_capture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rivet.yaml");
+    let written = "# was: ${doc_only}\nsource: {type: postgres, host: h, user: u, database: d, password: ${pw}}\nexports:\n  - name: o\n    query: SELECT * FROM t WHERE v = '${v}'\n    format: parquet\n    mode: chunked\n    chunk_column: id\n    chunk_size: ${n}\n    destination: {type: local, path: ./out}\n";
+    std::fs::write(&path, written).unwrap();
+    let pairs = [
+        ("pw", "x, url: y #z"),
+        ("v", "${pw}"),
+        ("n", "7"),
+        ("doc_only", "1"),
+    ];
+    let own = |(k, v): (&str, &str)| (k.to_string(), v.to_string());
+    let params = Some(pairs.into_iter().map(own).collect());
+    let config = Config::load_with_params(path.to_str().unwrap(), params.as_ref()).unwrap();
+    assert_eq!(
+        config
+            .source
+            .password
+            .as_ref()
+            .map(|p| p.expose().to_string()),
+        Some("x, url: y #z".to_string())
+    );
+    let export = &config.exports[0];
+    assert_eq!(export.chunk_size, 7);
+    let (query, template) = export
+        .resolve_query_and_template(dir.path(), params.as_ref())
+        .unwrap();
+    assert_eq!(query, "SELECT * FROM t WHERE v = '${pw}'");
+    assert_eq!(
+        template.as_deref(),
+        Some("SELECT * FROM t WHERE v = '${v}'")
+    );
+    let warned =
+        rivet_core::facade::test_stub::warn_log::captured_warnings_mentioning("--param 'doc_only'");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+}
+
+/// A name with a control character or a space at an end is told, each once and on one line; any other name is not.
+#[test]
+fn a_name_with_an_unseen_character_is_told() {
+    let told = |name: &str| {
+        let yaml = format!(
+            "source: {{type: postgres, url: 'postgresql://h/d'}}\nexports:\n  - {{name: {name}, table: t, format: parquet, destination: {{type: local, path: ./out}}}}\n"
+        );
+        unseen_in_names(&Config::from_yaml(&yaml).unwrap())
+    };
+    for (name, shown) in [
+        (r#""orders ""#, "\"orders \""),
+        (r#"" orders""#, "\" orders\""),
+        (r#""a\nb""#, r#""a\nb""#),
+        (r#""a\x1bb""#, r#""a\u{1b}b""#),
+    ] {
+        let lines = told(name);
+        assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+        assert!(lines[0].contains(shown), "{name}: {lines:?}");
+        assert!(!lines[0].contains('\n'), "{lines:?}");
+    }
+    for name in ["orders", r#""my orders""#, r#""\u0441""#] {
+        assert!(told(name).is_empty(), "{name}");
+    }
+}

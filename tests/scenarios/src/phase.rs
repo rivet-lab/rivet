@@ -63,6 +63,7 @@ pub const PHASES: &[(&str, Phase)] = &[
     ("RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE", Phase::Before(Cell::Row(Scenario::ContractPreRunVerdictMatrix))),
     ("RIVET_CONFIG_CURSOR_COLUMN_CASE", Phase::Before(Cell::Row(Scenario::ContractCursorColumnCaseCode))),
     ("RIVET_CONFIG_COLUMN_OVERRIDE_CASE", Phase::Before(Cell::Row(Scenario::ContractColumnOverrideCaseCode))),
+    ("RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN", Phase::Before(Cell::Row(Scenario::ContractOverrideKeyCaseIsOneVerdict))),
     ("RIVET_CONFIG_FILE_UNREADABLE", Phase::Before(Cell::Probe)),
     ("RIVET_CONFIG_YAML_INVALID", Phase::Before(Cell::Probe)),
     ("RIVET_CONFIG_SOURCE_CONNECTION_INVALID", Phase::Before(Cell::Probe)),

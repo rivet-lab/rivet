@@ -119,6 +119,9 @@ pub mod for_tests {
     pub use crate::plan::build_time_window_query;
 }
 
+#[cfg(test)]
+pub(crate) mod connecting_engine;
+
 /// The engine assembly of a pipeline unit test: every engine answers its identity and refuses every read.
 #[cfg(test)]
 pub(crate) const TEST_ENGINES: crate::source::engine_interface::Engines =
