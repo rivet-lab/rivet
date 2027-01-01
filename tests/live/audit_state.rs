@@ -20,7 +20,7 @@ use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Chunked-checkpoint rig for `table` so a real chunk run is recorded in the
-/// state DB (mirrors `state_reset_chunks_clears_checkpoint` in live_cli_flags).
+/// state DB.
 fn chunked_checkpoint_rig(table: &str, out_dir: &std::path::Path) -> Rig {
     Rig::pg_batch(table)
         .query(&format!("SELECT id, name FROM {table}"))

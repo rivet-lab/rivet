@@ -15,13 +15,15 @@ journeys:
     needs: [mode_full]
     steps:
       - cli: "init --source-env {source_env} --table {table} -o {config}"
+      - cli: "check --config {config}"
       - cli: "run --config {config} --validate"
 
   - id: j02_readiness
-    docs: [docs/getting-started.md]
+    docs: [docs/getting-started.md, docs/reference/cli.md]
     needs: [mode_full]
     steps:
       - cli: "doctor --config {config}"
+        with: ["--json"]
       - cli: "check --config {config}"
       - cli: "run --config {config} --validate --reconcile"
 
@@ -98,6 +100,7 @@ journeys:
       - cli: "run --config {config}"
       - cli: "load --config {config}"
       - source: update_rows
+      - cli: "doctor --config {config}"
       - cli: "run --config {config}"
       - cli: "load --config {config}"
       - cli: "compact --config {config}"
@@ -105,7 +108,7 @@ journeys:
       - cli: "validate --config {config}"
       - cli: "state move-slot --config {config} --export {export}"
     unhappy:
-      - after: 9
+      - after: 10
         cli: "compact --config {config}"
         remedy: "compact --config {config}"
 

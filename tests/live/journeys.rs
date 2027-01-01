@@ -35,6 +35,8 @@ const FILTERED_TO: i64 = 25;
 const LAST: i64 = 30;
 /// Rows of the one large table of a config of several exports.
 const LARGE: i64 = 3000;
+/// The first key of a table that has the walked table's name and lies elsewhere.
+const NAMESAKE: i64 = 7001;
 /// The columns of a walked SQL table.
 const COLUMNS: [&str; 4] = ["id", "v", "name", "seen"];
 /// What a load says over a table it cannot prove to be its own.
@@ -136,6 +138,24 @@ impl Feed {
         }
     }
 
+    /// Puts a table named `table` with other rows, which no delivery may hold, into another schema of the source's server; on MongoDB into another database.
+    fn namesake(&mut self, table: &str) {
+        let others = NAMESAKE..=NAMESAKE + 2;
+        let guard: Box<dyn std::any::Any> = match LiveSource::of(self.kind) {
+            LiveSource::Sql(e) => Box::new(Namesake::beside(e, &self.url, table, others)),
+            LiveSource::Mongo => {
+                let db = unique_name("namesake");
+                let there = MongoTest::connect_url(&self.url, &db);
+                for id in others {
+                    let pad = usize::try_from(id).expect("a key is not negative");
+                    there.append_padded(table, pad..=pad, 8);
+                }
+                Box::new(OtherDatabase(there))
+            }
+        };
+        self.guards.push(guard);
+    }
+
     /// The MongoDB client of a MongoDB walk.
     fn collection(&self) -> &MongoTest {
         self.mongo.as_ref().expect("a MongoDB walk holds a client")
@@ -223,6 +243,15 @@ impl Drop for Feed {
         if let Some(mongo) = &self.mongo {
             mongo.drop_database();
         }
+    }
+}
+
+/// A MongoDB database beside the walk's own, dropped with this guard.
+struct OtherDatabase(MongoTest);
+
+impl Drop for OtherDatabase {
+    fn drop(&mut self) {
+        self.0.drop_database();
     }
 }
 
@@ -692,6 +721,9 @@ impl Walker {
             Leaf::Doctor | Leaf::Check => {
                 reads_only();
                 config_kept();
+                if cmd.parsed.leaf == Leaf::Doctor {
+                    self.vouches(&out.stdout, given("json"));
+                }
                 if given("type_report") {
                     self.reports(&said);
                 }
@@ -718,7 +750,13 @@ impl Walker {
             }
             Leaf::Metrics | Leaf::Journal => {
                 reads_only();
-                self.says(&said, &[self.state().latest_run_id(&export)]);
+                let state = self.state();
+                let mut facts = vec![state.latest_run_id(&export)];
+                facts.extend(state.run_statuses(&export).pop());
+                if cmd.parsed.leaf == Leaf::Journal {
+                    facts.extend(self.delivered_files());
+                }
+                self.says(&said, &facts);
             }
             Leaf::StateReset => {
                 self.require(cursor.is_some(), || "no cursor to reset".to_string());
@@ -753,7 +791,7 @@ impl Walker {
                 reads_only();
                 let state = self.state();
                 let run = state.chunk_run_id(&export).expect("a chunk run");
-                self.says(&said, &[run]);
+                self.says(&said, &[run, "completed".to_string()]);
                 self.says(&said, &self.delivered_files());
             }
             Leaf::StateProgression => {
@@ -1067,10 +1105,25 @@ impl Walker {
         }
     }
 
-    /// Every column of the source must open a line of the printed report.
+    /// `doctor` must call every check it lists good, in its text or its JSON.
+    fn vouches(&self, stdout: &[u8], json: bool) {
+        let said = String::from_utf8_lossy(stdout);
+        let good = if json {
+            let report: serde_json::Value = serde_json::from_slice(stdout).expect("JSON");
+            let checks = report["checks"].as_array().expect("checks");
+            report["all_ok"] == true && !checks.is_empty() && checks.iter().all(|c| c["ok"] == true)
+        } else {
+            said.contains("[OK]") && !said.contains("[FAIL]")
+        };
+        self.require(good, || format!("doctor exits 0 and says:\n{said}"));
+    }
+
+    /// Every column of the source must open a line of the printed report that calls its type kept.
     fn reports(&self, said: &str) {
+        let kept = ["exact", "compatible", "logical_string"];
         let named: Vec<&str> = said
             .lines()
+            .filter(|line| line.split_whitespace().any(|word| kept.contains(&word)))
             .filter_map(|line| line.split_whitespace().next())
             .collect();
         for column in self.feed.columns() {
@@ -1110,15 +1163,23 @@ impl Walker {
         });
     }
 
-    /// The plan file must name the export and the config it was made from.
+    /// The plan file must name the export, its mode and the config it was made from.
     fn sealed(&self, export: &str) {
         let text = std::fs::read_to_string(&self.plan).expect("the plan file");
         let plan: serde_json::Value = serde_json::from_str(&text).expect("a plan is JSON");
         let from = plan["config_path"].as_str().map(Path::new);
         let config = std::fs::canonicalize(&self.config).expect("the config file");
+        let text = self.config_text();
+        let paged = text.contains("chunk_by_key:");
+        let want = if paged { "keyset" } else { "full" };
         self.require(
-            plan["export_name"] == export && from == Some(config.as_path()),
-            || format!("the plan is of {} from {from:?}", plan["export_name"]),
+            plan["export_name"] == export
+                && plan["strategy"] == want
+                && from == Some(config.as_path()),
+            || {
+                let [name, how] = ["export_name", "strategy"].map(|k| &plan[k]);
+                format!("the plan is of {name}, {how}, from {from:?}")
+            },
         );
     }
 
@@ -1629,6 +1690,8 @@ enum Breakage {
     Damaged(Spot),
     /// The directory of the config, its state and its files was moved.
     Moved,
+    /// A table of the source table's name appears in another schema, and stays.
+    Namesake,
 }
 
 /// What a command of a walk needs.
@@ -1679,6 +1742,9 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
     }
     if generated && leaf != Leaf::Init {
         out.push(Breakage::Moved);
+    }
+    if generated && (reads_source || leaf == Leaf::Plan) {
+        out.push(Breakage::Namesake);
     }
     out
 }
@@ -1932,6 +1998,10 @@ fn walk_broken(
         Breakage::Taken(what) => walker.goes_without(steps[at], what),
         Breakage::Damaged(what) => walker.meets_damage(steps[at], what),
         Breakage::Moved => walker.moves(),
+        Breakage::Namesake => {
+            let table = walker.tables[0].clone();
+            walker.feed.namesake(&table);
+        }
     }
     walker.broken = true;
     let mut changed: Vec<usize> = (0..at).collect();
