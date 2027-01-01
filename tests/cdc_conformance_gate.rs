@@ -972,7 +972,8 @@ fn oracle_class_census_is_pinned() {
 // 142 -> 143 (2026-12-27): the Oracle cell of an update of an invisible column reads the delivered rows with DuckDB.
 // 143 -> 145 (2026-12-29): the PostgreSQL cells of memory against the transaction's size (`row_census`) and of a peek longer than a portion (DuckDB).
 // 145 -> 208 (2026-12-31): a generated cell counts by the body it calls, and the bodies of the per-engine CDC cells read the parts with DuckDB.
-const PIN_INDEPENDENT: usize = 208; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 208 -> 209 (2026-12-31): the SQL Server cell of a capture job that has not scanned yet reads the parts with DuckDB.
+const PIN_INDEPENDENT: usize = 209; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

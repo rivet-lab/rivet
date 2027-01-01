@@ -1795,6 +1795,24 @@ fn cell_fallthrough(data: &ColumnData<'_>) -> Result<RivetValue> {
     )
 }
 
+/// Refuse to anchor a baseline in a database the catalog has CDC off for.
+fn refuse_cdc_off(enabled: bool) -> Result<()> {
+    if enabled {
+        return Ok(());
+    }
+    crate::rivet_bail!(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        "mssql cdc initial snapshot: CDC is not enabled on the database — enable it first \
+         (EXEC sys.sp_cdc_enable_db) so the anchor exists before the snapshot"
+    )
+}
+
+/// T-SQL: the position before every change instance `@P1` will hold when the capture job has not reached its start, otherwise the end of the scanned log.
+const ANCHOR_SQL: &str = "DECLARE @max binary(10) = sys.fn_cdc_get_max_lsn(); \
+    SELECT CONVERT(varchar(24), ISNULL((SELECT sys.fn_cdc_decrement_lsn(start_lsn) \
+        FROM cdc.change_tables WHERE capture_instance = @P1 AND (@max IS NULL OR start_lsn > @max)), \
+        @max), 1)";
+
 /// Persist the anchor for `cdc.initial: snapshot` to `ckpt`, BEFORE the snapshot read.
 pub(crate) fn pin_checkpoint_at_max_lsn(
     source: SourceLink<'_>,
@@ -1803,24 +1821,12 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
 ) -> Result<()> {
     let mut src = MssqlSource::lent(source)?;
     let probe = src.cdc_health(None)?;
-    if probe_max_lsn(&probe).is_none() {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            "mssql cdc initial snapshot: sys.fn_cdc_get_max_lsn() is NULL — enable CDC first \
-             (EXEC sys.sp_cdc_enable_db) so the anchor exists before the snapshot"
-        );
-    }
+    refuse_cdc_off(probe.cdc_enabled)?;
     let (rt, client) = src.session()?;
     let (identity, anchor) = rt.block_on(async {
         let identity = db_identity(client).await?;
         let anchor = client
-            .query(
-                "DECLARE @max binary(10) = sys.fn_cdc_get_max_lsn(); \
-                 SELECT CONVERT(varchar(24), ISNULL((SELECT sys.fn_cdc_decrement_lsn(start_lsn) \
-                     FROM cdc.change_tables WHERE capture_instance = @P1 AND start_lsn > @max), \
-                     @max), 1)",
-                &[&capture_instance],
-            )
+            .query(ANCHOR_SQL, &[&capture_instance])
             .await
             .ms()?
             .into_row()
@@ -1832,8 +1838,12 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
     src.leave(source);
     let anchor = anchor.ok_or_else(|| {
         crate::error::coded(
-            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-            "mssql cdc initial snapshot: the server returned no anchor LSN".to_string(),
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            format!(
+                "mssql cdc initial snapshot: the capture job has not scanned the log yet and \
+                 capture instance '{capture_instance}' has no start position — start the job \
+                 (EXEC sys.sp_cdc_start_job @job_type = N'capture') and run again"
+            ),
         )
     })?;
     with_identity(
@@ -1848,14 +1858,6 @@ fn bare_lsn(s: &str) -> String {
     s.trim_start_matches("0x")
         .trim_start_matches("0X")
         .to_ascii_lowercase()
-}
-
-/// The probe's max LSN as the bare hex the checkpoint stores (strip `0x`).
-fn probe_max_lsn(probe: &crate::mssql::MssqlCdcProbe) -> Option<String> {
-    if !probe.cdc_enabled {
-        return None;
-    }
-    probe.max_lsn_hex.as_deref().map(bare_lsn)
 }
 
 #[cfg(test)]
@@ -1941,15 +1943,18 @@ mod tests {
         assert_eq!(f(true, Some("0fff"), Some("ff")), None, "unequal widths");
     }
 
+    /// Only a database with CDC off refuses the anchor, by the prerequisite code.
+    #[test]
+    fn a_baseline_is_anchored_only_where_cdc_is_enabled() {
+        cdc::refuse_cdc_off(true).expect("CDC is enabled");
+        let refused = cdc::refuse_cdc_off(false).expect_err("CDC is off");
+        let code = crate::error::error_code(&refused);
+        assert_eq!(code, Some(crate::error::codes::SOURCE_CDC_PREREQUISITE.id));
+    }
+
     #[test]
     fn the_pinned_anchor_uses_the_event_lsn_case_so_warehouse_views_rank_it_right() {
-        let probe = crate::mssql::MssqlCdcProbe {
-            cdc_enabled: true,
-            max_lsn_hex: Some("0x0000002D000000D80194".into()),
-            instance: crate::mssql::InstanceState::Unscanned,
-            agent_running: None,
-        };
-        let anchor = cdc::probe_max_lsn(&probe).unwrap();
+        let anchor = cdc::bare_lsn("0x0000002D000000D80194");
         assert_eq!(
             anchor,
             crate::types::hex_bytes(&[0, 0, 0, 0x2d, 0, 0, 0, 0xd8, 0x01, 0x94])

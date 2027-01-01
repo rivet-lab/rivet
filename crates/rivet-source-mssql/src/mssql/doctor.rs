@@ -40,14 +40,28 @@ impl EngineDoctor for crate::mssql::MssqlEngine {
     }
 }
 
-/// Normalise an LSN hex string (`0x…` or bare, any case) to a fixed-width uppercase form so string comparison equals numeric comparison.
-fn norm_lsn(s: &str) -> String {
+/// The number an LSN hex string (`0x…` or bare, any case) writes; `None` for text that is no LSN.
+fn lsn_number(s: &str) -> Option<u128> {
     let h = s.trim().trim_start_matches("0x").trim_start_matches("0X");
-    format!("{:0>20}", h.to_ascii_uppercase())
+    u128::from_str_radix(h, 16).ok()
+}
+
+/// Whether the position after `ckpt`, the one the next run reads from, is below the retained minimum `min`.
+fn resumes_below(ckpt: &str, min: &str) -> bool {
+    let next = lsn_number(ckpt).and_then(|n| n.checked_add(1));
+    let next = seeded!(
+        "mssql-doctor-refuses-the-anchor-before-an-instance",
+        lsn_number(ckpt),
+        next
+    );
+    next < lsn_number(min)
 }
 
 struct MssqlHealth {
+    /// Whether the catalog has CDC on for the database.
     cdc_enabled: bool,
+    /// Whether the capture job has recorded a scan of the log.
+    log_scanned: bool,
     /// What the catalog and the login's rights say of the capture instance.
     instance: InstanceState,
     /// `None` ⇒ could not verify (no VIEW SERVER STATE).
@@ -59,6 +73,7 @@ impl From<crate::mssql::MssqlCdcProbe> for MssqlHealth {
     fn from(p: crate::mssql::MssqlCdcProbe) -> Self {
         Self {
             cdc_enabled: p.cdc_enabled,
+            log_scanned: p.log_scanned,
             instance: p.instance,
             agent_running: p.agent_running,
         }
@@ -84,7 +99,7 @@ fn checkpoint_check(export: &str, min: &str, ckpt_lsn: Option<Option<String>>) -
             "no checkpoint yet — the first run starts at the retained minimum".into(),
             None,
         ),
-        Some(Some(ckpt)) if norm_lsn(&ckpt) < norm_lsn(min) => named(
+        Some(Some(ckpt)) if resumes_below(&ckpt, min) => named(
             false,
             format!(
                 "checkpoint LSN {ckpt} is below the retained minimum {min} — the cleanup job \
@@ -133,13 +148,25 @@ fn mssql_verdicts(
         out.push(DoctorCheck::new(
             format!("CDC enabled on database (export '{export}')"),
             false,
-            Some("sys.fn_cdc_get_max_lsn() is NULL — CDC is not enabled".into()),
+            Some("sys.databases.is_cdc_enabled is 0 — CDC is not enabled".into()),
             Some(
                 "EXEC sys.sp_cdc_enable_db (requires db_owner); Express/Web editions have no CDC"
                     .into(),
             ),
         ));
         return out;
+    }
+    if !health.log_scanned {
+        out.push(DoctorCheck::new(
+            format!("CDC enabled on database (export '{export}')"),
+            true,
+            Some(
+                "CDC is enabled and its capture job has not scanned the log yet \
+                 (sys.fn_cdc_get_max_lsn() is NULL), so no change is readable until it does"
+                    .into(),
+            ),
+            None,
+        ));
     }
     let Some(ci) = ci else {
         out.push(DoctorCheck::new(
@@ -249,6 +276,7 @@ mod tests {
     fn healthy() -> MssqlHealth {
         MssqlHealth {
             cdc_enabled: true,
+            log_scanned: true,
             instance: InstanceState::Floor("0x00000028000009F00005".into()),
             agent_running: Some(true),
         }
@@ -258,6 +286,7 @@ mod tests {
     fn mssql_cdc_disabled_fails_with_enable_hint() {
         let h = MssqlHealth {
             cdc_enabled: false,
+            log_scanned: false,
             instance: InstanceState::Missing,
             agent_running: None,
         };
@@ -265,6 +294,22 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(!out[0].ok);
         assert!(out[0].hint.as_ref().unwrap().contains("sp_cdc_enable_db"));
+    }
+
+    /// A database whose capture job has not scanned yet is reported as pending, never as CDC switched off.
+    #[test]
+    fn mssql_an_unscanned_log_is_pending_and_not_called_disabled() {
+        let mut h = healthy();
+        h.log_scanned = false;
+        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, Some(None));
+        assert!(out.iter().all(|c| c.ok), "{out:?}");
+        let said = out[0].detail.as_ref().expect("a detail");
+        assert!(said.contains("has not scanned the log yet"), "{said}");
+        assert!(!said.contains("not enabled"), "{said}");
+        assert_eq!(
+            out.len(),
+            1 + mssql_verdicts("orders", Some("dbo_orders"), &healthy(), Some(None)).len()
+        );
     }
 
     #[test]
@@ -405,8 +450,16 @@ mod tests {
     }
 
     #[test]
-    fn norm_lsn_compares_across_prefix_and_case() {
-        assert!(norm_lsn("0x0000001000000001") < norm_lsn("00000028000009f0"));
-        assert_eq!(norm_lsn("0xABC"), norm_lsn("abc"));
+    fn a_resume_is_below_the_floor_only_when_the_next_position_is() {
+        let floor = "0x0000002A00000B58003A";
+        assert!(
+            !resumes_below("0000002a00000b580039", floor),
+            "the anchor before the instance"
+        );
+        assert!(!resumes_below("0000002a00000b58003a", floor));
+        assert!(resumes_below("0000002a00000b580038", floor));
+        assert!(resumes_below("0x0000001000000001", "00000028000009f0"));
+        assert_eq!(lsn_number("0xABC"), lsn_number("abc"));
+        assert_eq!(lsn_number("no lsn"), None);
     }
 }
