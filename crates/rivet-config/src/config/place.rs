@@ -2,12 +2,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::config::ExportConfig;
+use crate::config::cdc::cdc_captured_tables;
 use crate::config::destination::{Placeholder, normalized};
 use crate::config::unit_name::{family_of, partition_label};
-
-/// How many directories below the one a destination names a capture writes: `<table>/snapshot`.
-const BELOW_A_DESTINATION: usize = 2;
+use crate::config::{ExportConfig, ExportMode};
 
 /// The destination `written` with the tokens that stand for the export's name replaced by `name`.
 pub fn named_place(written: &str, name: &str) -> String {
@@ -26,6 +24,11 @@ pub fn continues_at(was: &str, now: &str, export: &str) -> bool {
     })
 }
 
+/// Whether `text` is a day as `{date}` spells it.
+fn is_day(text: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok_and(|day| day.to_string() == text)
+}
+
 /// Whether `text` is `template` with a day in the place of each `{date}`.
 fn resolves_to(template: &str, text: &str) -> bool {
     let mut around = template.split(Placeholder::Date.token());
@@ -33,8 +36,7 @@ fn resolves_to(template: &str, text: &str) -> bool {
     around
         .try_fold(rest, |rest, literal| {
             let (day, tail) = rest?.split_at_checked("YYYY-MM-DD".len())?;
-            let parsed = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
-            (parsed.to_string() == day).then(|| tail.strip_prefix(literal))
+            is_day(day).then(|| tail.strip_prefix(literal))
         })
         .flatten()
         .is_some_and(str::is_empty)
@@ -61,16 +63,22 @@ fn anchored_at(written: &str, anchored: &str) -> bool {
         && (end == tail || resolves_to(&end.to_string_lossy(), &tail.to_string_lossy()))
 }
 
-/// A local destination split at its first component with a placeholder: the directory above it and the components from it on.
-pub(crate) struct Layout {
+/// Where the runs of one export put their manifests under a local destination, its first placeholder splitting it in two.
+pub(crate) struct Layout<'a> {
+    export: &'a ExportConfig,
+    /// The directory above the first component that still names more than one.
     pub(crate) root: PathBuf,
     below: Vec<String>,
 }
 
-impl Layout {
-    /// The layout of the destination `path`.
-    pub(crate) fn of(path: &Path) -> Self {
-        let path = normalized(path);
+impl<'a> Layout<'a> {
+    /// The layout of `export` at the destination `path`.
+    pub(crate) fn of(path: &Path, export: &'a ExportConfig) -> Self {
+        let named = match export.partition_by {
+            Some(_) => path.to_path_buf(),
+            None => PathBuf::from(named_place(&path.to_string_lossy(), &export.name)),
+        };
+        let path = normalized(&named);
         let literal = |c: &Component<'_>| !c.as_os_str().to_string_lossy().contains('{');
         let root: PathBuf = path.components().take_while(literal).collect();
         let below = path
@@ -78,30 +86,57 @@ impl Layout {
             .skip_while(literal)
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
-        Self { root, below }
-    }
-
-    /// Whether a manifest of `export` lies where this layout puts one.
-    pub(crate) fn holds(&self, export: &ExportConfig) -> bool {
-        holds(&self.root, &self.below, BELOW_A_DESTINATION, export)
-    }
-}
-
-/// Whether `dir`, or a directory the components `below` lead to, or one up to `deeper` levels under those, holds a manifest of `export`.
-fn holds(dir: &Path, below: &[String], deeper: usize, export: &ExportConfig) -> bool {
-    let (below, deeper) = match below {
-        [] if wrote(export, dir) => return true,
-        [] if deeper == 0 => return false,
-        [] => (below, deeper - 1),
-        [literal, rest @ ..] if !literal.contains('{') => {
-            return holds(&dir.join(literal), rest, deeper, export);
+        Self {
+            export,
+            root,
+            below,
         }
-        [_, rest @ ..] => (rest, deeper),
-    };
-    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    entries
-        .map(|entry| entry.path())
-        .any(|sub| sub.is_dir() && holds(&sub, below, deeper, export))
+    }
+
+    /// Whether a manifest of the export lies where this layout puts one.
+    pub(crate) fn holds(&self) -> bool {
+        self.holds_under(&self.root, &self.below)
+    }
+
+    /// Whether a manifest of the export lies where the components `below` lead from `dir`; only a directory a component can name is entered.
+    fn holds_under(&self, dir: &Path, below: &[String]) -> bool {
+        match below {
+            [] => self.units().any(|unit| wrote(self.export, &dir.join(unit))),
+            [literal, rest @ ..] if !literal.contains('{') => {
+                self.holds_under(&dir.join(literal), rest)
+            }
+            [template, rest @ ..] => {
+                let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+                entries
+                    .filter(|entry| self.leads(template, &entry.file_name().to_string_lossy()))
+                    .any(|entry| self.holds_under(&entry.path(), rest))
+            }
+        }
+    }
+
+    /// Whether `entry` is a directory the component `template` can name: by its text up to the first token a partition fills, and by the day at the first `{date}`.
+    fn leads(&self, template: &str, entry: &str) -> bool {
+        let Some(column) = &self.export.partition_by else {
+            return resolves_to(template, entry);
+        };
+        let named = named_place(template, &format!("{}__{{", self.export.name))
+            .replace("{partition}", &format!("{column}={{"));
+        let (head, tail) = named.split_once('{').unwrap_or((&named, ""));
+        entry
+            .strip_prefix(head)
+            .is_some_and(|rest| !tail.starts_with("date}") || rest.get(..10).is_some_and(is_day))
+    }
+
+    /// The directories under a destination a run of the export writes a manifest in: itself and, for a capture, those of its tables and of their first reads.
+    fn units(&self) -> impl Iterator<Item = PathBuf> {
+        let captured = (self.export.mode == ExportMode::Cdc).then(|| {
+            let tables = cdc_captured_tables(self.export).into_iter();
+            std::iter::once(PathBuf::new()).chain(tables.map(PathBuf::from))
+        });
+        let first_reads = captured.into_iter().flatten();
+        std::iter::once(PathBuf::new())
+            .chain(first_reads.flat_map(|unit| [unit.join("snapshot"), unit]))
+    }
 }
 
 /// Whether the `manifest.json` in `dir` is of a run of `export`: of the export itself, a table it captures, a split unit or a partition.

@@ -263,13 +263,13 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
 }
 
 /// The transition decision for a relative local path.
-fn relative_path_moved(export: &crate::config::ExportConfig, old: &Layout, new: &Layout) -> bool {
+fn relative_path_moved(old: &Layout<'_>, new: &Layout<'_>) -> bool {
     old.root != new.root
-        && old.holds(export)
+        && old.holds()
         && seeded!(
             "relative-destination-path-moved-by-the-upgrade",
-            new.holds(export),
-            !new.holds(export)
+            new.holds(),
+            !new.holds()
         )
 }
 
@@ -291,14 +291,14 @@ pub(super) fn anchor_paths(
             continue;
         };
         let Some(cwd) = &cwd else { continue };
-        let old = Layout::of(&cwd.join(&written));
+        let old = Layout::of(&cwd.join(&written), export);
         let now = export.destination.path.as_deref();
         let now = now.or(export.destination.prefix.as_deref());
-        let new = Layout::of(Path::new(now.unwrap_or("")));
-        if relative_path_moved(export, &old, &new) {
+        let new = Layout::of(Path::new(now.unwrap_or("")), export);
+        if relative_path_moved(&old, &new) {
             crate::rivet_bail!(
                 crate::error::codes::DEST_RELATIVE_PATH_MOVED,
-                "export '{}': `destination.path: {written}` is relative and names {} (beside the config) since 0.32, while {} (under the working directory, where a release before 0.32 wrote it) holds this export's files and {} holds none: move the files to {}, or make `destination.path` absolute",
+                "export '{}': `destination.path: {written}` is relative and names {} (beside the config) since 0.32, while {} (under the working directory, where a release before 0.32 wrote it) holds this export's files and {} holds none: move the files to {} (or remove them if nothing needs them any more), or make `destination.path` absolute",
                 export.name,
                 new.root.display(),
                 old.root.display(),
@@ -321,7 +321,7 @@ mod tests {
     /// The export `orders` of a config, with `more` among its settings.
     fn orders(more: &str) -> crate::config::ExportConfig {
         let yaml = format!(
-            "name: orders\ntable: orders\nformat: parquet\n\
+            "name: orders\nformat: parquet\n\
              destination: {{ type: local, path: ./out }}\n{more}"
         );
         serde_yaml_ng::from_str(&yaml).unwrap()
@@ -339,25 +339,23 @@ mod tests {
     fn a_relative_path_has_moved_only_when_the_old_place_alone_holds_the_export() {
         let root = tempfile::tempdir().unwrap();
         let (cwd, beside) = (root.path().join("cwd/out"), root.path().join("cfg/out"));
-        let (old, new) = (Layout::of(&cwd), Layout::of(&beside));
         let orders = orders("");
-        assert!(!relative_path_moved(&orders, &old, &new), "neither holds");
+        let dated = |at: &Path| Layout::of(&at.join("{date}"), &orders);
+        let (old, new) = (dated(&cwd), dated(&beside));
+        assert!(!relative_path_moved(&old, &new), "neither holds");
         plant(&cwd.join("2026-10-16"), "items", "items");
         assert!(
-            !relative_path_moved(&orders, &old, &new),
+            !relative_path_moved(&old, &new),
             "another export's manifest is not this export's"
         );
         plant(&cwd.join("2026-10-17"), "orders", "");
         assert!(
-            relative_path_moved(&orders, &old, &new),
+            relative_path_moved(&old, &new),
             "the old place alone holds it (one level down)"
         );
-        assert!(
-            !relative_path_moved(&orders, &old, &old),
-            "the same directory"
-        );
-        plant(&beside, "orders", "orders");
-        assert!(!relative_path_moved(&orders, &old, &new), "both hold");
+        assert!(!relative_path_moved(&old, &old), "the same directory");
+        plant(&beside.join("2026-10-18"), "orders", "orders");
+        assert!(!relative_path_moved(&old, &new), "both hold");
         assert_eq!(
             normalized(Path::new("/home/op/../etc/rivet/./out/..")),
             Path::new("/home/etc/rivet")
@@ -373,7 +371,7 @@ mod tests {
     #[test]
     fn a_relative_path_has_moved_in_every_layout_a_run_writes() {
         let by_month = "partition_by: d\npartition_granularity: month\n";
-        let cdc = "mode: cdc\n";
+        let cdc = "mode: cdc\ntables: [items]\n";
         for (path, more, at, name, family) in [
             (
                 "out/{partition}",
@@ -418,18 +416,15 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (cwd, beside) = (root.path().join("cwd"), root.path().join("cfg"));
-            let (old, new) = (Layout::of(&cwd.join(path)), Layout::of(&beside.join(path)));
             let orders = orders(more);
+            let (old, new) = (
+                Layout::of(&cwd.join(path), &orders),
+                Layout::of(&beside.join(path), &orders),
+            );
             plant(&cwd.join(at), name, family);
-            assert!(
-                relative_path_moved(&orders, &old, &new),
-                "{path}: {name} at {at}"
-            );
+            assert!(relative_path_moved(&old, &new), "{path}: {name} at {at}");
             plant(&beside.join(at), name, family);
-            assert!(
-                !relative_path_moved(&orders, &old, &new),
-                "{path}: both hold"
-            );
+            assert!(!relative_path_moved(&old, &new), "{path}: both hold");
         }
     }
 
@@ -445,14 +440,39 @@ mod tests {
                 "orders__archive",
             ),
             ("", "out", "orders", "stream"),
-            ("", "out/a/b/c", "orders", "orders"),
+            ("", "out/a", "orders", "orders"),
+            ("mode: cdc\ntable: items\n", "out/other", "orders", "orders"),
         ] {
             let root = tempfile::tempdir().unwrap();
             plant(&root.path().join("cwd").join(at), name, family);
-            let at = |dir: &str| Layout::of(&root.path().join(dir).join("out"));
+            let orders = orders(more);
+            let at = |dir: &str| Layout::of(&root.path().join(dir).join("out"), &orders);
             assert!(
-                !relative_path_moved(&orders(more), &at("cwd"), &at("cfg")),
+                !relative_path_moved(&at("cwd"), &at("cfg")),
                 "{name} of {family}"
+            );
+        }
+    }
+
+    /// A directory a placeholder cannot name is not entered, whatever lies in it.
+    #[test]
+    fn a_directory_the_path_cannot_name_moves_nothing() {
+        let by_month = "partition_by: d\n";
+        for (path, more, at, name) in [
+            ("{date}", "", "archive", "orders"),
+            ("{date}", by_month, "archive", "orders__2026-01"),
+            ("{export}", "", "items", "orders"),
+            ("{export}", by_month, "items", "orders__2026-01"),
+            ("x-{date}", by_month, "y-2026-01-02", "orders__2026-01"),
+            ("{partition}", by_month, "e=2026-01", "orders__2026-01"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let orders = orders(more);
+            plant(&root.path().join("cwd").join(at), name, name);
+            let at_dir = |dir: &str| Layout::of(&root.path().join(dir).join(path), &orders);
+            assert!(
+                !relative_path_moved(&at_dir("cwd"), &at_dir("cfg")),
+                "{path}: {at}"
             );
         }
     }

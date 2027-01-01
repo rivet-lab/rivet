@@ -4847,13 +4847,34 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
+    let records = [
+        ("cdc_slot_position", "destination"),
+        ("export_schema", "export_name"),
+    ];
+    a_dated_stream_goes_on(|_| None, &records);
+}
+
+/// The same stream whose first run was of the previous release, which kept its position under the day. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand and RIVET_PREV_RELEASE_BIN"]
+fn a_dated_stream_of_the_previous_release_goes_on_after_the_upgrade() {
+    a_dated_stream_goes_on(
+        Rig::as_previous_release,
+        &[("cdc_slot_position", "destination")],
+    );
+}
+
+/// A PostgreSQL stream with a baseline under `{date}` delivers each change of three runs, the first one of the release `first` resolves, and the `records` (table, column) of the state name no day.
+fn a_dated_stream_goes_on(first: fn(&Rig) -> Option<Rig>, records: &[(&str, &str)]) {
     needs_stream::<()>(SourceType::Postgres);
     let mut trio = cdc_trio(SourceType::Postgres, "cdc_dated");
     let table = trio.names[0].clone();
     let out = tempfile::tempdir().unwrap();
     let dated = out.path().join("{date}");
     let rig = trio.rig.cdc_line("initial: snapshot").dest_path(dated);
-    for id in 1..=3 {
+    (trio.exec)(&table, Churn::Insert(1));
+    first(&rig).as_ref().unwrap_or(&rig).run_ok();
+    for id in 2..=3 {
         (trio.exec)(&table, Churn::Insert(id));
         rig.run_ok();
     }
@@ -4864,10 +4885,7 @@ fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
     let streamed = read_cdc_changes(&today);
     assert_eq!(streamed.iter().map(|ch| ch.id).collect::<Vec<_>>(), [2, 3]);
     let state = rig.state_db(&[]);
-    for (table, column) in [
-        ("cdc_slot_position", "destination"),
-        ("export_schema", "export_name"),
-    ] {
+    for (table, column) in records {
         let day = format!("%{}%", today.display());
         let sql = format!("SELECT {column} FROM {table} WHERE {column} LIKE ?1");
         let of_the_day = state.rows(&sql, &[&day]);

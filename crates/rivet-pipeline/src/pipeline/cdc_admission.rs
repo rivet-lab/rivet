@@ -562,8 +562,8 @@ mod tests {
         }
     }
 
-    /// The recorded position the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
-    fn position_handed_over(cdc: &str, taken: bool) -> Option<Position> {
+    /// The recorded positions the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
+    fn position_handed_over(cdc: &str, taken: bool) -> Vec<Position> {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::from_yaml(&format!(
             "source:\n  type: postgres\n  url: \"postgres://u:p@localhost/app\"\nexports:\n  - name: o\n    \
@@ -589,7 +589,7 @@ mod tests {
             captured: None,
             opens_at_once: false,
         };
-        let mut handed = None;
+        let mut handed = Vec::new();
         admitted
             .at_its_anchor(Some(&state), |_, at| {
                 handed = at.position.expect("a slot keeps a position").confirmed()?;
@@ -611,7 +611,7 @@ mod tests {
         ] {
             assert_eq!(
                 position_handed_over(cdc, taken),
-                want.map(Position::of_text),
+                Vec::from_iter(want.map(Position::of_text)),
                 "{cdc:?}, taken {taken}"
             );
         }
