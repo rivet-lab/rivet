@@ -210,7 +210,9 @@ load together when every older value is the same value under the new type: an in
 digits on both sides of the point, text and JSON as each other, and lists of these. Any other change (a date
 as a timestamp, a number as a narrower one, bytes, dates, times, decimals, booleans, UUIDs or intervals as
 text, and back) stops the load with `RIVET_LOAD_COLUMN_TYPE_CHANGED` (exit 5) before anything is written. So
-does a loaded table whose column has the same warehouse type for both, such as bytes and text in ClickHouse.
+does a loaded table whose rows are of the older type: bytes beside text, a date beside a timestamp. There a number
+of another width is no stop, since each loaded value stays what the source held. Converting the column in the
+warehouse by hand does not lift the stop.
 The message names the run, the column, both types and how to deliver the whole table again. Runs written by a
 release that recorded no column types are not compared.
 
