@@ -1197,6 +1197,10 @@ impl crate::load::target::Warehouse for BigQuery {
         format!("BigQuery dataset `{}`", names.join(":"))
     }
 
+    fn keeps_beside_the_parts(&self, _key: &str, _dir: &str) -> bool {
+        false
+    }
+
     fn server_key(&self, _address: &str) -> String {
         String::new()
     }

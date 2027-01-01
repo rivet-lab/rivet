@@ -398,10 +398,7 @@ fn rehearse_stream_prefixes(export: &ExportConfig) -> Result<()> {
 
 /// Every selected batch export, and with `whole_run` its chunk windows (`rivet plan` cuts them itself) and every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
 pub fn plan_run(
-    crate::pipeline::Assembly {
-        engines,
-        warehouses,
-    }: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly,
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
@@ -409,9 +406,9 @@ pub fn plan_run(
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
-    let sessions = RunSessions::of_run(engines, 0);
+    let sessions = RunSessions::of_run(assembly, 0);
     plan_run_over(
-        (&sessions, warehouses),
+        &sessions,
         config,
         config_path,
         export_name,
@@ -423,7 +420,7 @@ pub fn plan_run(
 
 /// [`plan_run`] over the connections of `sessions`, which keep the one it asked over.
 pub fn plan_run_over(
-    (sessions, warehouses): (&RunSessions, crate::load::target::Warehouses),
+    sessions: &RunSessions,
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
@@ -431,11 +428,11 @@ pub fn plan_run_over(
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
-    let engines = sessions.engines();
-    let assembly = crate::pipeline::Assembly {
+    let assembly = sessions.assembly();
+    let crate::pipeline::Assembly {
         engines,
         warehouses,
-    };
+    } = assembly;
     let config_dir = cdc_job::dir_of(config_path);
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
@@ -1120,19 +1117,11 @@ mod tests {
         let path = dir.path().join("rivet.yaml");
         let mut config = incremental_config(dir.path(), "updated_at", "out");
         config.source.columns_from = Some(crate::config::ColumnsFrom::Grants);
-        let sessions = RunSessions::of_questions(crate::pipeline::TEST_ENGINES);
+        let sessions = RunSessions::of_questions(crate::pipeline::TEST_ASSEMBLY);
         let kept = crate::source::catalog::scripted::ScriptedSource::default();
         sessions.give(Box::new(kept.context("kept")));
         let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
-        let planned = plan_run_over(
-            (&sessions, crate::pipeline::TEST_ASSEMBLY.warehouses),
-            &config,
-            path,
-            None,
-            None,
-            flags,
-            false,
-        );
+        let planned = plan_run_over(&sessions, &config, path, None, None, flags, false);
         assert!(planned.is_ok(), "no connection of its own is opened");
         let told = sessions.take().and_then(|mut src| src.server_context());
         assert_eq!(told.as_deref(), Some("kept"));

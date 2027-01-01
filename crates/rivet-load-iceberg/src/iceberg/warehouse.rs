@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use crate::config::load::PartitionSpec;
 use crate::config::{DestinationType, SourceType};
+use crate::iceberg::table::HINT;
 use crate::load::plan::{LoadMode, PartitionKey};
 use crate::load::target::Warehouse;
 use crate::types::target::{IceType, TargetType, TemporalKind, ValueRange};
@@ -113,6 +114,21 @@ impl Warehouse for Iceberg {
 
     fn place(&self, _names: &[&str]) -> String {
         "Iceberg tables over the exported files".to_string()
+    }
+
+    fn keeps_beside_the_parts(&self, key: &str, dir: &str) -> bool {
+        let dir = dir.trim_end_matches('/');
+        let under = match dir.is_empty() {
+            true => Some(key),
+            false => key.strip_prefix(dir).and_then(|k| k.strip_prefix('/')),
+        };
+        under.is_some_and(|name| {
+            name == HINT
+                || name.starts_with("metadata/")
+                    && [".metadata.json", ".avro", ".puffin"]
+                        .iter()
+                        .any(|end| name.ends_with(end))
+        })
     }
 
     fn server_key(&self, _address: &str) -> String {

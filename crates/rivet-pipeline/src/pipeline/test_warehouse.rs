@@ -14,6 +14,7 @@ struct Answers {
     fills: bool,
     renames: bool,
     stops: bool,
+    beside: bool,
     keeps: fn(LoadMode) -> bool,
 }
 
@@ -27,24 +28,28 @@ fn answers(kind: LoadTargetKind) -> &'static dyn Warehouse {
             fills: false,
             renames: true,
             stops: false,
+            beside: false,
             keeps: |_| true,
         },
         LoadTargetKind::Snowflake => &Answers {
             fills: false,
             renames: false,
             stops: false,
+            beside: false,
             keeps: |_| false,
         },
         LoadTargetKind::Clickhouse => &Answers {
             fills: true,
             renames: true,
             stops: true,
+            beside: false,
             keeps: |mode| mode != LoadMode::Full,
         },
         LoadTargetKind::Iceberg => &Answers {
             fills: false,
             renames: false,
             stops: false,
+            beside: true,
             keeps: |mode| mode != LoadMode::Full,
         },
     }
@@ -142,6 +147,10 @@ impl Warehouse for Answers {
 
     fn place(&self, _names: &[&str]) -> String {
         unreachable!("no pipeline code asks a warehouse this")
+    }
+
+    fn keeps_beside_the_parts(&self, key: &str, _dir: &str) -> bool {
+        self.beside && key.ends_with(".metadata.json")
     }
 
     fn server_key(&self, _address: &str) -> String {

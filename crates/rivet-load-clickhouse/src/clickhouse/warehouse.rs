@@ -216,6 +216,10 @@ impl Warehouse for ClickHouse {
         format!("ClickHouse database `{}`", names.join("."))
     }
 
+    fn keeps_beside_the_parts(&self, _key: &str, _dir: &str) -> bool {
+        false
+    }
+
     fn server_key(&self, address: &str) -> String {
         server_of(address).unwrap_or_default()
     }

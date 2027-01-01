@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::SourceConfig;
 use crate::error::Result;
+use crate::pipeline::Assembly;
 use crate::source::Source;
 use crate::source::engine_interface::{Engines, KeptConnections};
 
@@ -20,7 +21,7 @@ struct Kept {
 
 /// The connections of one run to its one source: an export takes one, and hands it back when it delivered.
 pub struct RunSessions {
-    engines: Engines,
+    assembly: Assembly,
     /// The exports that have yet to begin: with none, a connection handed back is closed.
     waiting: AtomicUsize,
     kept: Mutex<Vec<Kept>>,
@@ -45,9 +46,9 @@ fn has_to_answer(idle: Duration) -> bool {
 
 impl RunSessions {
     /// The sessions of a run of `exports` exports, no connection yet.
-    pub(crate) fn of_run(engines: Engines, exports: usize) -> Self {
+    pub(crate) fn of_run(assembly: Assembly, exports: usize) -> Self {
         Self {
-            engines,
+            assembly,
             waiting: AtomicUsize::new(exports),
             kept: Mutex::new(Vec::new()),
             context: Mutex::new(None),
@@ -55,16 +56,21 @@ impl RunSessions {
     }
 
     /// The sessions of a command that asks its source question after question: a connection handed back stays open until they are dropped.
-    pub fn of_questions(engines: Engines) -> Self {
+    pub fn of_questions(assembly: Assembly) -> Self {
         Self::of_run(
-            engines,
+            assembly,
             seeded!("check-connects-for-each-kind-of-question", 0, 1),
         )
     }
 
     /// The engine assembly the connections are opened through.
     pub(crate) fn engines(&self) -> Engines {
-        self.engines
+        self.assembly.engines
+    }
+
+    /// The assembly the run received from the bin.
+    pub(crate) fn assembly(&self) -> Assembly {
+        self.assembly
     }
 
     /// `more` baselines of a change stream wait to be read like exports.
@@ -106,7 +112,7 @@ impl RunSessions {
     pub(crate) fn open(&self, cfg: &SourceConfig) -> Result<Box<dyn Source>> {
         match self.answering() {
             Some(src) => Ok(src),
-            None => self.engines.create_source(cfg),
+            None => self.assembly.engines.create_source(cfg),
         }
     }
 
@@ -263,7 +269,7 @@ mod tests {
 
     /// The sessions of a run and a kept connection that was handed back `ago`.
     fn kept_since(ago: Duration, answers: bool, asked: &Arc<AtomicUsize>) -> RunSessions {
-        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
         sessions.kept.lock().unwrap().push(Kept {
             src: Box::new(renewing(answers, asked)),
             since: Instant::now().checked_sub(ago).unwrap(),
@@ -277,7 +283,7 @@ mod tests {
         let cfg = unreachable_source();
         for (answers, opens) in [(true, true), (false, false)] {
             let asked = Arc::default();
-            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
             sessions.keep(Box::new(renewing(answers, &asked)));
             assert_eq!(sessions.open(&cfg).is_ok(), opens);
             assert!(sessions.open(&cfg).is_err(), "nothing is kept any more");
@@ -289,7 +295,7 @@ mod tests {
     #[test]
     fn questions_are_asked_over_the_connection_handed_back() {
         let asked = Arc::default();
-        let sessions = RunSessions::of_questions(crate::pipeline::TEST_ENGINES);
+        let sessions = RunSessions::of_questions(crate::pipeline::TEST_ASSEMBLY);
         let kept: &dyn KeptConnections = &sessions;
         assert!(kept.take().is_none());
         kept.give(Box::new(renewing(true, &asked)));
@@ -333,7 +339,7 @@ mod tests {
     /// The server's settings are asked until they are told, and then not again.
     #[test]
     fn the_server_settings_are_told_once_a_run() {
-        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
         let mut silent = ScriptedSource::default();
         assert_eq!(sessions.server_context(&mut silent), None);
         for later in ["first", "second"] {
@@ -351,7 +357,7 @@ mod tests {
     #[test]
     fn no_connection_lies_unused_once_every_export_has_begun() {
         let cfg = unreachable_source();
-        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
         for _ in 0..4 {
             sessions.keep(Box::new(ScriptedSource::default()));
         }
@@ -371,7 +377,7 @@ mod tests {
     #[test]
     fn a_stream_keeps_the_connections_until_it_has_asked_everything() {
         for (exports, left) in [(1, 0), (2, 1)] {
-            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, exports);
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, exports);
             sessions.wait_no_more(1);
             let stream = sessions.asked_by_a_stream();
             assert!(stream.take().is_none());
@@ -390,7 +396,7 @@ mod tests {
     /// A stream refused before it opened leaves no connection behind.
     #[test]
     fn a_stream_that_never_opened_stops_asking_too() {
-        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 0);
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 0);
         let stream = sessions.asked_by_a_stream();
         stream.give(Box::new(ScriptedSource::default()));
         assert_eq!(unused(&sessions), 1);
@@ -402,7 +408,7 @@ mod tests {
     #[test]
     fn baselines_read_at_once_leave_one_connection() {
         for (baselines, left) in [(0, 3), (1, 3), (2, 1)] {
-            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 1);
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 1);
             for _ in 0..3 {
                 sessions.keep(Box::new(ScriptedSource::default()));
             }
@@ -415,7 +421,7 @@ mod tests {
     #[test]
     fn a_stream_lends_its_connection_to_the_baselines_it_has() {
         for (baselines, stays, kept) in [(0, true, 0), (2, false, 1)] {
-            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 1);
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 1);
             let src: Box<dyn crate::source::Source> = Box::new(ScriptedSource::default());
             let left = sessions.lend_to_baselines(baselines, Some(src));
             assert_eq!(left.is_some(), stays, "{baselines} baselines");
@@ -427,7 +433,7 @@ mod tests {
     /// The baselines of a change stream wait like exports, and one too many that begins changes nothing.
     #[test]
     fn a_baseline_that_waits_keeps_the_connection() {
-        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 1);
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 1);
         sessions.wait_no_more(3);
         sessions.keep(Box::new(ScriptedSource::default()));
         assert_eq!(unused(&sessions), 0);

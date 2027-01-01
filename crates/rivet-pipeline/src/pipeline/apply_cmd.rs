@@ -137,7 +137,7 @@ pub fn run_apply_command(
     );
     let config = admitted_config(opts.assembly(), &artifact, &state, plan_dir, &plan)?;
     let (result, summary) = crate::pipeline::run_export_job_with_chunk_source(
-        engines,
+        opts.assembly(),
         &plan,
         &state,
         planned_chunks(&artifact),

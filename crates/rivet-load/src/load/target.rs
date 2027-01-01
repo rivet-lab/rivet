@@ -81,6 +81,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// The place a load writes to, by the `names` its tables stand under.
     fn place(&self, names: &[&str]) -> String;
 
+    /// Whether `key` is a file this warehouse keeps of its own beside the parts exported into `dir`.
+    fn keeps_beside_the_parts(&self, key: &str, dir: &str) -> bool;
+
     /// The one spelling of the server `address` names, without its scheme, login and path; empty where a table's full name says which server holds it, and for an address no client could dial.
     fn server_key(&self, address: &str) -> String;
 
@@ -163,6 +166,13 @@ impl Warehouses {
         (self.of)(kind)
             .partition_expr("init", spec, &|_| Ok(landed.clone()))
             .is_ok()
+    }
+
+    /// Whether `key` is a file some warehouse keeps of its own beside the parts exported into `dir`.
+    pub fn keep_beside_the_parts(self, key: &str, dir: &str) -> bool {
+        LoadTargetKind::ALL
+            .into_iter()
+            .any(|kind| (self.of)(kind).keeps_beside_the_parts(key, dir))
     }
 
     /// The warehouse `config` loads into, `None` without a `load:` block.

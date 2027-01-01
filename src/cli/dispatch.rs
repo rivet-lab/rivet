@@ -408,7 +408,7 @@ fn dispatch_check(
     if let Some(name) = export.as_deref() {
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
-    let sessions = crate::pipeline::sessions::RunSessions::of_questions(ENGINES);
+    let sessions = crate::pipeline::sessions::RunSessions::of_questions(ASSEMBLY);
     let plans = batch_plans(&sessions, &config, export.as_deref(), p.as_ref(), strict)?;
     let checked = preflight::check(
         &config,
@@ -520,7 +520,7 @@ fn batch_plans(
 ) -> Result<Vec<BatchPlan>> {
     let config = Config::load_with_params(config_path, params)?;
     crate::pipeline::planning::plan_run_over(
-        (sessions, WAREHOUSES),
+        sessions,
         &config,
         config_path,
         export_name,
@@ -880,7 +880,7 @@ fn dispatch_validate(args: crate::cli::args::ValidateArgs) -> Result<()> {
         prefix_override: prefix,
         depth,
     };
-    pipeline::run_validate_command(ENGINES, &config, export.as_deref(), fmt, target)
+    pipeline::run_validate_command(ASSEMBLY, &config, export.as_deref(), fmt, target)
 }
 
 fn dispatch_reconcile(
@@ -927,7 +927,7 @@ fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
         ReconcileFormat::Pretty => pipeline::RepairOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::RepairOutputFormat::Json(output),
     };
-    pipeline::run_repair_command(ENGINES, &config, &export, p.as_ref(), source, execute, fmt)
+    pipeline::run_repair_command(ASSEMBLY, &config, &export, p.as_ref(), source, execute, fmt)
 }
 
 fn dispatch_state(action: StateAction) -> Result<()> {
@@ -1343,7 +1343,7 @@ mod check_plan_compatibility_tests {
         )
         .unwrap();
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             cfg.to_str().unwrap(),
             None,
             None,
@@ -1462,7 +1462,7 @@ mod subcommand_error_tests {
         .unwrap();
         let path = cfg.to_str().unwrap();
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             None,
             None,
@@ -1484,7 +1484,7 @@ mod subcommand_error_tests {
         let refused = dispatch::report_plan_compatibility(plans, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let one = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             Some("whole"),
             None,
@@ -1512,7 +1512,7 @@ mod subcommand_error_tests {
         .unwrap();
         let built = |name: &str| {
             let plans = dispatch::batch_plans(
-                &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+                &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
                 cfg.to_str().unwrap(),
                 Some(name),
                 None,
@@ -1555,7 +1555,7 @@ mod subcommand_error_tests {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
         let whole = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             None,
             None,
@@ -1566,7 +1566,7 @@ mod subcommand_error_tests {
         let refused = dispatch::report_plan_compatibility(whole, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let named = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             Some("base"),
             None,
@@ -1599,7 +1599,7 @@ mod subcommand_error_tests {
         };
         let pending = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "a.yaml");
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             &pending,
             None,
             None,
@@ -1621,7 +1621,7 @@ mod subcommand_error_tests {
         assert!(none.is_empty());
         let stream_only = write("{ slot: s, checkpoint: ./c.ckpt }", "b.yaml");
         let asked = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             &stream_only,
             None,
             None,
@@ -1633,7 +1633,7 @@ mod subcommand_error_tests {
         std::fs::write(dir.path().join("out/snapshot/_SUCCESS"), b"{}").unwrap();
         let done = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "c.yaml");
         let asked = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             &done,
             None,
             None,

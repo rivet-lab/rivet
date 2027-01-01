@@ -12,13 +12,13 @@ use crate::pipeline::validate_manifest;
 use crate::state::{RunScope, RunsAt, StateStore};
 
 use crate::pipeline::prefix_verdict::{
-    Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
-    ReadStep, Refusal, ResumeAction, StateView, inspect, inspect_without_manifest, resume_action,
+    Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixVerdict, Read, ReadStep,
+    Refusal, ResumeAction, StateView, inspect, inspect_without_manifest, resume_action,
 };
 
 /// The verdict of one export's prefix and what `--resume` does about it.
 pub(crate) struct ResumeVerdict {
-    pub inspection: PrefixInspection,
+    pub verdict: PrefixVerdict,
     pub action: ResumeAction,
     pub read_cause: Option<RetryClass>,
     pub state_error: Option<anyhow::Error>,
@@ -51,10 +51,10 @@ pub(crate) fn resume_verdict(
     let scope = RunScope::new(&export.name, &source);
     let (evidence, read_cause, state_error) =
         read_evidence(dest, export, state, scope, class == ModeClass::Cursor);
-    let inspection = inspect(&evidence);
-    let action = resume_action(inspection.verdict.kind(), class, force);
+    let verdict = inspect(&evidence);
+    let action = resume_action(verdict.kind(), class, force);
     ResumeVerdict {
-        inspection,
+        verdict,
         action,
         read_cause,
         state_error,
@@ -536,7 +536,6 @@ mod tests {
                 }
             }
             resume_verdict(&config, &dest, export, &state, false)
-                .inspection
                 .verdict
                 .kind()
         };

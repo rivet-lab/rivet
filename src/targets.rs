@@ -41,11 +41,11 @@ impl Targets for Assembly {
 }
 
 /// The warehouses the pipeline receives as a value (Rule 7).
-pub(crate) const WAREHOUSES: crate::load::target::Warehouses =
+pub const WAREHOUSES: crate::load::target::Warehouses =
     crate::load::target::Warehouses { of: warehouse_of };
 
 /// Both assemblies, as the pipeline takes them.
-pub(crate) const ASSEMBLY: crate::pipeline::Assembly = crate::pipeline::Assembly {
+pub const ASSEMBLY: crate::pipeline::Assembly = crate::pipeline::Assembly {
     engines: crate::engines::ENGINES,
     warehouses: WAREHOUSES,
 };

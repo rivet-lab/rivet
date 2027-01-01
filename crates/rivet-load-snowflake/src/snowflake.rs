@@ -1117,6 +1117,10 @@ impl crate::load::target::Warehouse for Snowflake {
         format!("Snowflake schema `{}`", names.join("."))
     }
 
+    fn keeps_beside_the_parts(&self, _key: &str, _dir: &str) -> bool {
+        false
+    }
+
     fn server_key(&self, address: &str) -> String {
         crate::config::snowflake_account::Account::parse(address)
             .map(|a| a.name().to_string())

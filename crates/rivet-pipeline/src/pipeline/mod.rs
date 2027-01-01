@@ -108,8 +108,8 @@ pub mod for_tests {
         Commit, Delivery, ManifestBuilder, Marker, write_manifest, write_manifest_as,
     };
     pub use crate::pipeline::prefix_verdict::{
-        Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict,
-        Read, ReadStep, Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,
+        Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixVerdict, Read, ReadStep,
+        Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,
     };
     pub use crate::pipeline::report::{RunReport, report_dir, write_run_report};
     pub use crate::pipeline::resume_decisions::{

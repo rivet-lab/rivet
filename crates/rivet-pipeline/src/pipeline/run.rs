@@ -571,7 +571,7 @@ pub fn run(
         exports: exports.len(),
         sibling_child: multi_export_concurrent(),
     });
-    let sessions = RunSessions::of_run(engines, exports.len());
+    let sessions = RunSessions::of_run(asked.assembly(), exports.len());
     let opts = RunOptions {
         parallel_snapshots,
         ..asked
@@ -788,7 +788,7 @@ pub(crate) fn run_waves(
         log::warn!("apply: config '{config_path}' defines no exports");
         return Ok(());
     }
-    let sessions = RunSessions::of_run(engines, runnable.len());
+    let sessions = RunSessions::of_run(opts.assembly(), runnable.len());
     let opts = opts.sharing(&sessions);
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
@@ -1597,7 +1597,7 @@ pub(crate) fn run_pool(
     let (run_harm, started_at) = RunHarmBracket::open(engines, &config.source);
     let collected: std::sync::Mutex<Vec<PoolOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
-    let sessions = RunSessions::of_run(engines, effective.len());
+    let sessions = RunSessions::of_run(opts.assembly(), effective.len());
     let worker = PoolWorker {
         config_path,
         config: &config,
@@ -1776,7 +1776,7 @@ mod sharing_tests {
     /// The options of a wave or of a pool carry the connections of their run and stay as they were otherwise.
     #[test]
     fn shared_options_carry_the_connections_of_the_run() {
-        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
         let alone = RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, true, true);
         assert!(alone.sessions.is_none());
         let shared = alone.sharing(&sessions);
