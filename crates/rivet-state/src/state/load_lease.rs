@@ -760,7 +760,7 @@ mod tests {
     use crate::state::StateStore;
     use crate::state::load_lease::{
         Dead, Keeper, Kept, LoadLease, Place, Shared, holder_is_dead_here, host_name,
-        keeper_unavailable, pid_space,
+        keeper_unavailable,
     };
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -833,6 +833,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_pid_space_is_the_boot_and_the_pid_namespace() {
+        use crate::state::load_lease::pid_space;
         let read = std::process::Command::new("sh")
             .args([
                 "-c",
