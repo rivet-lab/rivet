@@ -292,7 +292,7 @@ mod tests {
     /// The reader of a run over `src`.
     fn over(src: &mut Box<dyn crate::source::Source>) -> crate::pipeline::single::Reader<'_> {
         crate::pipeline::single::Reader {
-            engines: crate::pipeline::TEST_ENGINES,
+            assembly: crate::pipeline::TEST_ASSEMBLY,
             src,
             types: crate::pipeline::open_columns::TypesFrom::Question,
         }

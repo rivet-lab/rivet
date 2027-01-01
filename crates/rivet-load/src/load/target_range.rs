@@ -69,43 +69,42 @@ pub fn map_footers<T: Send>(
     Ok(out)
 }
 
-/// Refuse a load when a part of `uris` holds a date or timestamp outside the warehouse's range, or a NULL list a BigQuery REPEATED field cannot hold.
+/// Refuse a load when a part of `uris` holds a date or timestamp outside the warehouse's range, or a NULL list its table cannot hold.
 pub(crate) fn refuse_unholdable_parts(
     store: &GcsStore,
     plan: &plan::LoadPlan,
     uris: &[String],
 ) -> Result<()> {
-    let warehouse = plan.targets.warehouse_of(&plan.load.target);
-    let ranges = match plan.specs.iter().any(holds_temporal)
-        && !seeded!("bq-load-skips-range-guard", true, false)
-    {
-        true => warehouse.orchestrated_ranges(),
-        false => &[],
-    };
-    let lists = warehouse.refuses_null_lists()
-        && plan.specs.iter().any(holds_list)
-        && !seeded!("bigquery-null-array-loads-as-empty", true, false);
-    if ranges.is_empty() && !lists {
+    let warehouse = plan.warehouse();
+    let types = || plan.specs.iter().map(|s| &s.target_type);
+    let ranges = types()
+        .map(|t| warehouse.orchestrated_ranges(t))
+        .find(|ranges| !ranges.is_empty() && !seeded!("bq-load-skips-range-guard", true, false))
+        .unwrap_or_default();
+    let list = types()
+        .find_map(|t| warehouse.null_list_refusal(t))
+        .filter(|_| !seeded!("bigquery-null-array-loads-as-empty", true, false));
+    if ranges.is_empty() && list.is_none() {
         return Ok(());
     }
     let cdc = plan.mode == plan::LoadMode::Cdc;
     map_footers(store, uris, |key, uri, meta, _| {
         refuse_outside_ranges(meta, uri, ranges)?;
-        match lists {
-            true => refuse_null_lists(store, key, uri, meta, cdc),
-            false => Ok(()),
+        match list {
+            Some(why) => refuse_null_lists(store, (key, uri), meta, why, cdc),
+            None => Ok(()),
         }
     })
     .map(|_| ())
     .with_context(|| format!("export `{}`", plan.export_name))
 }
 
-/// Refuse a part holding a NULL list, which a BigQuery REPEATED field cannot keep and would load as `[]`, before any write.
+/// Refuse, before any write, a part holding a NULL list, which the table cannot keep for the reason `why`.
 pub fn refuse_null_lists(
     store: &GcsStore,
-    key: &str,
-    uri: &str,
+    (key, uri): (&str, &str),
     meta: &ParquetMetaData,
+    why: &str,
     cdc: bool,
 ) -> Result<()> {
     let columns = part_lists::list_columns(meta);
@@ -113,27 +112,8 @@ pub fn refuse_null_lists(
         None => Ok(()),
         Some(column) => crate::rivet_bail!(
             crate::error::codes::LOAD_VALUE_OUT_OF_TARGET_RANGE,
-            "{uri}: column `{column}` holds a NULL list, and a BigQuery REPEATED field cannot be NULL: it would load as [], the same value as an empty list. Nothing was written. {}",
+            "{uri}: column `{column}` holds a NULL list, and {why}. Nothing was written. {}",
             part_lists::null_list_remedy(column, cdc)
         ),
-    }
-}
-
-/// A column the warehouse declares as a list.
-fn holds_list(spec: &crate::types::target::TargetColumnSpec) -> bool {
-    use crate::types::target::{BqType, TargetType};
-    matches!(&spec.target_type, TargetType::BigQuery(BqType::Array(_)))
-}
-
-/// A column the warehouse declares as a date or a timestamp, or a list of them.
-pub fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
-    use crate::types::target::TargetType;
-    match &spec.target_type {
-        TargetType::BigQuery(t) => t.is_temporal(),
-        TargetType::Snowflake(_)
-        | TargetType::ClickHouse(_)
-        | TargetType::DuckDb(_)
-        | TargetType::Iceberg(_)
-        | TargetType::Unmapped => false,
     }
 }
