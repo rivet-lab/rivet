@@ -47,11 +47,7 @@ fn range_source(
         if open.key_sampler().is_some() {
             return Ok(open);
         }
-        let no_rows = format!(
-            "SELECT COUNT(*) FROM ({}) {} WHERE 1 = 0",
-            plan.base_query,
-            crate::sql::derived(plan.sql_engine()?, "_rivet_live")
-        );
+        let no_rows = crate::sql::answering_sql(plan.sql_engine()?, &plan.base_query);
         if open.query_scalar(&no_rows).is_ok() {
             return Ok(open);
         }
@@ -619,7 +615,7 @@ mod tests {
     fn a_source_with_its_own_sampler_answers_the_ceiling_and_the_ranges() {
         let dir = tempfile::tempdir().unwrap();
         let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
-        plan.base_query = "SELECT * FROM orders".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM orders");
         let mut src = of_its_own_keys();
         assert_eq!(
             keyset::boundaries::ceiling_past(&mut src, &plan, "_id", Some("a")).unwrap(),
@@ -641,7 +637,7 @@ mod tests {
                 (1, Some(cut), Some("z".to_string()), false)
             ]
         );
-        plan.base_query = "SELECT * FROM orders WHERE x = 1".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM orders WHERE x = 1");
         let refused = keyset::boundaries::ceiling_past(&mut src, &plan, "_id", None).unwrap_err();
         crate::error::assert_coded(&refused, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
     }

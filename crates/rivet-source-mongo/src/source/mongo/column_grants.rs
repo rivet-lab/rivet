@@ -178,7 +178,7 @@ pub(crate) fn readable_columns_of_view(
     })?;
     let (view, columns) = exposed_by(db, base, &listed)?;
     Ok(ReadableColumns {
-        select: format!("SELECT * FROM {view}"),
+        select: crate::sql::TableName::written(&view).select_all(),
         columns,
         unreadable: Vec::new(),
     })
@@ -522,7 +522,7 @@ mod tests {
             "orders".to_string(),
             ReadableColumns {
                 columns: vec!["_id".to_string()],
-                select: String::new(),
+                select: crate::sql::Statement::in_test(String::new()),
                 unreadable: Vec::new(),
             },
         )]);

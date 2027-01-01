@@ -222,7 +222,10 @@ mod tests {
         let base = test_plan();
         type Edit = Box<dyn Fn(&mut ResolvedRunPlan)>;
         let edits: Vec<(&str, Edit)> = vec![
-            ("query", Box::new(|p| p.base_query = "SELECT 2".into())),
+            (
+                "query",
+                Box::new(|p| p.base_query = crate::sql::Statement::in_test("SELECT 2")),
+            ),
             ("format", Box::new(|p| p.format = FormatType::Csv)),
             (
                 "compression",
@@ -274,9 +277,9 @@ mod tests {
     fn a_value_substituted_into_the_query_is_not_an_edit() {
         let mut a = test_plan();
         a.query_template = Some("SELECT ${n}".into());
-        a.base_query = "SELECT 1".into();
+        a.base_query = crate::sql::Statement::in_test("SELECT 1");
         let mut b = a.clone();
-        b.base_query = "SELECT 2".into();
+        b.base_query = crate::sql::Statement::in_test("SELECT 2");
         assert_eq!(
             b.run_shape().changed_from(&a.run_shape()),
             Vec::<&str>::new()

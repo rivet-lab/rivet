@@ -1916,7 +1916,7 @@ pub(crate) mod tests {
                 crate::journal::PlanSnapshot {
                     row_hash: None,
                     export_name: plan.export_name.clone(),
-                    base_query: plan.base_query.clone(),
+                    base_query: plan.base_query.to_string(),
                     strategy: "snapshot".into(),
                     format: "parquet".into(),
                     compression: "none".into(),

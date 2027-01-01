@@ -244,7 +244,7 @@ mod tests {
         assert!(bound_to_collection(ENGINES, &sql).unwrap().is_none());
         let mut mongo = test_plan();
         mongo.source.source_type = crate::config::SourceType::Mongo;
-        mongo.base_query = "SELECT * FROM t".into();
+        mongo.base_query = crate::sql::Statement::in_test("SELECT * FROM t");
         assert!(bound_to_collection(ENGINES, &mongo).unwrap().is_none());
     }
 
@@ -266,7 +266,7 @@ mod tests {
         let mut plan = test_plan();
         plan.source.source_type = crate::config::SourceType::Mongo;
         plan.source.url = Some("mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300".into());
-        plan.base_query = "SELECT * FROM t".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM t");
         plan.strategy = strategy;
         plan
     }
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(collection_to_bind(&sql), None);
         assert!(bound_to_collection(ENGINES, &sql).unwrap().is_none());
         let mut filtered = mongo_plan(keyset(true, true));
-        filtered.base_query = "SELECT * FROM t WHERE x = 1".into();
+        filtered.base_query = crate::sql::Statement::in_test("SELECT * FROM t WHERE x = 1");
         assert_eq!(collection_to_bind(&filtered), None);
         assert!(bound_to_collection(ENGINES, &filtered).unwrap().is_none());
     }
@@ -343,9 +343,10 @@ mod tests {
         let mut plan = mongo_plan(strategy);
         plan.source.source_type = engine;
         plan.source.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
-        plan.base_query = "SELECT a.* FROM t a JOIN s.u b ON a.id = b.id JOIN t c ON 1 = 1 \
-                           JOIN d.s.t x ON 1 = 1"
-            .into();
+        plan.base_query = crate::sql::Statement::in_test(
+            "SELECT a.* FROM t a JOIN s.u b ON a.id = b.id JOIN t c ON 1 = 1 \
+             JOIN d.s.t x ON 1 = 1",
+        );
         plan
     }
 
@@ -376,7 +377,7 @@ mod tests {
             (Oracle, "SELECT q'[it's from w x]' FROM t"),
         ] {
             let mut plan = sql_plan(engine, keyset(true, true));
-            plan.base_query = query.into();
+            plan.base_query = crate::sql::Statement::in_test(query);
             let names = tables_to_bind(&plan);
             assert_eq!(names.len(), 1, "{names:?}");
             assert_eq!(names[0][0].name, "t");
@@ -388,7 +389,8 @@ mod tests {
     fn the_tables_asked_for_are_bounded() {
         let mut plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         let names: Vec<String> = (0..NAMES_ASKED + 3).map(|n| format!("t{n}")).collect();
-        plan.base_query = format!("SELECT 1 FROM {}", names.join(", "));
+        plan.base_query =
+            crate::sql::Statement::in_test(format!("SELECT 1 FROM {}", names.join(", ")));
         assert_eq!(tables_to_bind(&plan).len(), NAMES_ASKED);
     }
 

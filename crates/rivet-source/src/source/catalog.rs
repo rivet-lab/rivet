@@ -1,7 +1,7 @@
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cursor_plan::IncrementalCursorPlan;
-use crate::sql::{FoundRelation, NamePart, TableName};
+use crate::sql::{FoundRelation, NamePart, Statement, TableName};
 use crate::types::{ColumnOverrides, TypeMapping};
 
 /// A column the source holds a value of in rows its log has no change for.
@@ -61,14 +61,14 @@ pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>>;
 
     /// The `TypeMapping` of every column of a run that sends `query` itself; [`Catalog::type_mappings`] answers for one that reads it as a derived table.
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>>;
 
@@ -79,16 +79,20 @@ pub trait Catalog {
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>>;
 
     /// Whether `column` of `query` may hold NULL, as the server describes the statement.
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>>;
+    fn column_nullable(&mut self, query: &Statement, column: &str) -> Result<Option<bool>>;
 
     /// The `datetime2` / `datetimeoffset` / `TIMESTAMP` columns of `table` the catalog declares finer than a microsecond.
     fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
 
     /// The `timestamp` columns of the result of `query` the engine describes finer than a microsecond.
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
+    fn finer_than_microsecond_in_query(&mut self, query: &Statement) -> Result<Vec<String>>;
 
     /// The refusal a read of `query`, incremental by `cursor` when there is one, meets over the form of the statement or the type of its cursor column.
-    fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
+    fn refuse_read(
+        &mut self,
+        query: &Statement,
+        cursor: Option<&IncrementalCursorPlan>,
+    ) -> Result<()>;
 
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
@@ -260,7 +264,7 @@ mod tests {
         let mut c = ScriptedCatalog::default();
         let no_overrides = ColumnOverrides::default();
         assert!(
-            c.type_mappings("select 1", &no_overrides)
+            c.type_mappings(&crate::sql::Statement::in_test("select 1"), &no_overrides)
                 .unwrap()
                 .is_empty()
         );
@@ -270,14 +274,18 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(c.column_nullable("select 1", "a").unwrap(), None);
+        assert_eq!(
+            c.column_nullable(&crate::sql::Statement::in_test("select 1"), "a")
+                .unwrap(),
+            None
+        );
         assert!(
             c.finer_than_microsecond_columns(TableName::written("t"))
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            c.finer_than_microsecond_in_query("select 1")
+            c.finer_than_microsecond_in_query(&crate::sql::Statement::in_test("select 1"))
                 .unwrap()
                 .is_empty()
         );

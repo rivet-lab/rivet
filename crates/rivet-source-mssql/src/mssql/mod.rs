@@ -338,7 +338,7 @@ impl MssqlSource {
             server_counters: None,
             catalog_hints: HashMap::new(),
         };
-        src.query_scalar("SELECT 1")?;
+        src.scalar_read("SELECT 1")?;
         let (rt, client) = src.session()?;
         let kind = detect_mssql_proxy_kind(rt, client);
         warn_proxy_kind(kind);
@@ -489,6 +489,11 @@ impl MssqlSource {
         }
     }
 
+    /// The first value `sql` answers with, as text.
+    fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
+        self.answer_within(0, async |client| scalar_on(client, sql).await)
+    }
+
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
     fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
         let table = self.table_catalog_hints(query);
@@ -587,7 +592,7 @@ impl MssqlSource {
                 std::collections::HashSet::new()
             }
         };
-        let fine_times = match self.query_scalar(&finer_time_sql(TableName::written(&table))) {
+        let fine_times = match self.scalar_read(&finer_time_sql(TableName::written(&table))) {
             Ok(v) => v
                 .map(|s| split_char31(&s))
                 .unwrap_or_default()
@@ -776,7 +781,7 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
 impl Catalog for MssqlSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
@@ -814,7 +819,7 @@ impl Catalog for MssqlSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -829,7 +834,7 @@ impl Catalog for MssqlSource {
              WHERE i.is_primary_key = 1 AND i.object_id = {}",
             object_id(table)
         );
-        Ok(crate::source::split_key_list(self.query_scalar(&sql)?))
+        Ok(crate::source::split_key_list(self.scalar_read(&sql)?))
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
@@ -838,7 +843,11 @@ impl Catalog for MssqlSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Option<bool>> {
         self.described_nullable(query, column)
     }
 
@@ -849,17 +858,20 @@ impl Catalog for MssqlSource {
             .collect())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
-        describe_refusal(self.query_scalar(&describe_error_sql(query))?)?;
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
+        describe_refusal(self.scalar_read(&describe_error_sql(query))?)?;
         Ok(self
-            .query_scalar(&finer_than_microsecond_in_query_sql(query))?
+            .scalar_read(&finer_than_microsecond_in_query_sql(query))?
             .map(|s| split_char31(&s))
             .unwrap_or_default())
     }
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        _query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         Ok(())
@@ -899,7 +911,7 @@ impl Catalog for MssqlSource {
         let Some(sql) = schemas_of_sql(relations) else {
             return Ok(Vec::new());
         };
-        let found = self.query_scalar(&sql)?.unwrap_or_default();
+        let found = self.scalar_read(&sql)?.unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
     }
 
@@ -1097,13 +1109,13 @@ impl Source for MssqlSource {
         Ok(())
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.scalar_read(sql)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.answer_within(statement_timeout_s, async |client| {
@@ -1134,7 +1146,7 @@ impl Source for MssqlSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let told = self.query_scalar(SERVER_CONTEXT_SQL).unwrap_or_default();
+        let told = self.scalar_read(SERVER_CONTEXT_SQL).unwrap_or_default();
         Some(settings_told(told.as_deref().unwrap_or_default()).to_string())
     }
 }
@@ -1187,7 +1199,7 @@ impl MssqlSource {
             return known;
         }
         let readable = self
-            .query_scalar(SERVER_COUNTERS_GRANTED)
+            .scalar_read(SERVER_COUNTERS_GRANTED)
             .ok()
             .flatten()
             .is_some_and(|v| {
@@ -1749,7 +1761,7 @@ pub fn finer_than_microsecond_columns(
     table: TableName<'_>,
 ) -> Result<Vec<(String, crate::source::keyset_key::Wider)>> {
     Ok(src
-        .query_scalar(&finer_than_microsecond_sql(table))?
+        .scalar_read(&finer_than_microsecond_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default()
         .into_iter()
@@ -1851,18 +1863,18 @@ fn row_count_sql(table: TableName<'_>) -> String {
 /// Probe `sys.*` for the stats chunked-mode planning needs (ADR-0015 seam).
 fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<TableIntrospection> {
     let row_estimate = src
-        .query_scalar(&row_count_sql(table))?
+        .scalar_read(&row_count_sql(table))?
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
 
     let keyset_keys: Vec<String> = src
-        .query_scalar(&keyset_keys_sql(table))?
+        .scalar_read(&keyset_keys_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default();
 
     let finer_than_microsecond = finer_than_microsecond_columns(src, table)?;
 
-    let single_int_pk = src.query_scalar(&single_int_pk_sql(table))?;
+    let single_int_pk = src.scalar_read(&single_int_pk_sql(table))?;
 
     let int_sql = format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), c.name), CHAR(31)) FROM sys.columns c \
@@ -1872,7 +1884,7 @@ fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<Ta
         object_id(table)
     );
     let int_columns: Vec<String> = src
-        .query_scalar(&int_sql)?
+        .scalar_read(&int_sql)?
         .map(|s| {
             s.split('\u{1f}')
                 .filter(|c| !c.is_empty())

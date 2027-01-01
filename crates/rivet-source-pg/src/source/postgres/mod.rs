@@ -959,7 +959,7 @@ fn pg_run_export(
 impl Catalog for PostgresSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.within_limits(|client| type_mappings_on(client, query, column_overrides))
@@ -967,7 +967,7 @@ impl Catalog for PostgresSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -986,7 +986,11 @@ impl Catalog for PostgresSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Option<bool>> {
         let Some(relation) = whole_relation(query) else {
             return self.within_limits(|client| column_nullable_on(client, query, column));
         };
@@ -998,13 +1002,16 @@ impl Catalog for PostgresSource {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         self.within_limits(|client| explain_read(client, query))
@@ -1182,13 +1189,13 @@ impl crate::source::Source for PostgresSource {
         cdc::slot::slot_exists_on(&mut self.client, slot)
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.scalar_within(sql, 0)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
@@ -1603,7 +1610,7 @@ mod tests {
                 &mut client,
                 "SELECT id FROM t",
                 &crate::source::ExportRequest::unwrapped(
-                    "SELECT id FROM t",
+                    &crate::sql::Statement::in_test("SELECT id FROM t"),
                     &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                     &crate::types::ColumnOverrides::new(),
                 ),
@@ -1754,7 +1761,7 @@ mod tests {
             &mut client,
             "SELECT id FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT id FROM t",
+                &crate::sql::Statement::in_test("SELECT id FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(tuning)),
                 &crate::types::ColumnOverrides::new(),
             ),
@@ -1839,7 +1846,7 @@ mod tests {
             &mut client,
             "SELECT t FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT t FROM t",
+                &crate::sql::Statement::in_test("SELECT t FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                 &crate::types::ColumnOverrides::new(),
             ),

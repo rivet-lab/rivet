@@ -149,12 +149,7 @@ fn reconcile_source_count(
     }
 
     let engine = crate::sql::dialect::spelled_dialect(plan.source.source_type);
-    let count_sql = crate::sql::select_over(
-        engine,
-        &crate::sql::count_expr(engine, None),
-        &plan.base_query,
-        "_rivet_reconcile",
-    );
+    let count_sql = crate::sql::reconcile_count_sql(engine, &plan.base_query);
     log::info!(target: "rivet_pipeline::pipeline::job",
         "reconcile: running source count query for '{}'",
         plan.export_name
