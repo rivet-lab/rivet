@@ -10,7 +10,7 @@ use crate::pipeline::manifest_writer;
 use crate::pipeline::open_columns;
 use crate::pipeline::planning;
 use crate::scalar::to_u32;
-use anyhow::OrCode as _;
+use anyhow::{Context as _, OrCode as _};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -101,9 +101,18 @@ pub fn run_repair_command(
         return Ok(());
     }
 
-    let report = execute_repair(engines, &mut plan, &state, repair_plan, config_path)?;
+    let (report, every_chunk) =
+        execute_repair(engines, &mut plan, &state, repair_plan, config_path)?;
     emit_report(&report, &format)?;
-    Ok(())
+    if seeded!("repair-of-a-failed-chunk-exits-0", true, false) {
+        return Ok(());
+    }
+    every_chunk.with_context(|| {
+        format!(
+            "repair: {} of {} chunks of '{export_name}' could not be exported again, and `rivet repair --execute` still owes them; the first error",
+            report.summary.failed, report.summary.planned
+        )
+    })
 }
 
 /// Refuse an export whose latest chunk run is unfinished (as a plain run does), then one whose prefix has no manifest.
@@ -199,13 +208,14 @@ fn carry_chunk_index(
     }
 }
 
+/// Export the chunks of `repair_plan` again and record them: the report, and the first error of a chunk that failed while the others were repaired.
 pub fn execute_repair(
     engines: crate::source::engine_interface::Engines,
     plan: &mut ResolvedRunPlan,
     state: &StateStore,
     repair_plan: RepairPlan,
     config_path: &str,
-) -> Result<RepairReport> {
+) -> Result<(RepairReport, Result<()>)> {
     let _run_lease = if seeded!("repair-rewrites-chunks-beside-a-live-run", false, true) {
         Some(chunked::claim_export_progress(
             state,
@@ -229,13 +239,14 @@ pub fn execute_repair(
 
     let mut src = engines.create_source(&plan.source)?;
     let mut results = Vec::with_capacity(repair_plan.actions.len());
+    let mut every_chunk = Ok(());
     job::metrics::recorded(state, plan, REPAIR_MODE, |summary| {
         let repaired = export_chunks_again(
             (plan, state, &*dest),
             (engines, &mut src),
             &repair_plan.actions,
             summary,
-            &mut results,
+            (&mut results, &mut every_chunk),
         )?;
         if repaired.is_empty() {
             if let Some((_, RepairOutcome::Skipped { reason })) = results.last()
@@ -256,17 +267,18 @@ pub fn execute_repair(
         )
     })?;
 
-    Ok(RepairReport::new(
+    let report = RepairReport::new(
         repair_plan,
         format!("repair-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S")),
         results,
-    ))
+    );
+    Ok((report, every_chunk))
 }
 
 /// The parts of one chunk a repair exported again, under the index of that chunk.
 type RepairedChunk = (i64, Vec<ManifestPart>);
 
-/// Export the chunk range of every action again; `results` takes how each ended, and `summary` fails with the last one that failed.
+/// Export the chunk range of every action again; `results` takes how each ended, `every_chunk` and `summary` the first error.
 fn export_chunks_again(
     (plan, state, dest): (
         &ResolvedRunPlan,
@@ -279,7 +291,7 @@ fn export_chunks_again(
     ),
     actions: &[RepairAction],
     summary: &mut RunSummary,
-    results: &mut Vec<(RepairAction, RepairOutcome)>,
+    (results, every_chunk): (&mut Vec<(RepairAction, RepairOutcome)>, &mut Result<()>),
 ) -> Result<Vec<RepairedChunk>> {
     let mut repaired = Vec::new();
     for a in actions {
@@ -303,10 +315,13 @@ fn export_chunks_again(
             ChunkSource::Precomputed(vec![(start, end)]),
         );
         if let Err(e) = outcome {
-            summary.status = "failed".into();
-            summary.stopped_by(&e);
             let error = crate::redact::redact_error(&e);
             results.push((a.clone(), RepairOutcome::Failed { error }));
+            if every_chunk.is_ok() {
+                summary.status = "failed".into();
+                summary.stopped_by(&e);
+                *every_chunk = Err(e);
+            }
             continue;
         }
         let rows_written = summary.total_rows - rows_before;

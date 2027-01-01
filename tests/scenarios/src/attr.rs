@@ -5811,6 +5811,18 @@ define_scenarios! {
             stem: "a_repair_is_recorded_as_it_ended",
         }),
     };
+    ContractRepairFailedChunk => {
+        matrix: OperatorContract,
+        id: "repair_failed_chunk",
+        what: "`repair --execute` whose chunk failed ends with that chunk's error, alone or beside a chunk it repaired: the report names both, `reconcile` still flags the failed one, and the repair run again brings the listed parts to the source; MongoDB has no range chunks to repair",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_repair_with_a_failed_chunk_is_a_failure",
+            stem: "a_repair_with_a_failed_chunk_is_a_failure",
+        }),
+    };
     ContractQualityContinued => {
         matrix: OperatorContract,
         id: "quality_continued",

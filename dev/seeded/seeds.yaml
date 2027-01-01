@@ -1448,6 +1448,27 @@ seeds:
         cells:
           - "lib:recorded_work_closes_its_row_however_it_ends"
 
+  - name: repair-of-a-failed-chunk-exits-0
+    class: "a command that goes on after a part of its work failed reports the failure in its text and ends with exit 0, so a pipeline takes it for done"
+    history: "2027-01-01 - a `rivet repair --execute` whose every chunk failed printed `failed 1` and exited 0; also in 0.35.0"
+    scope: source
+    switch: repair-of-a-failed-chunk-exits-0
+    engines:
+      postgres:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_postgres
+      mysql:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_mysql
+      mssql:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_mssql
+      oracle:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+
   - name: repair-counted-as-a-whole-run
     class: "the metrics row of a repair, which reads a few chunks, is taken for a run of the whole export: its rows and duration predict the next run, and its failure reads as the failure of the last run"
     history: "2027-01-01 - written with the fix that gives a repair its final row"

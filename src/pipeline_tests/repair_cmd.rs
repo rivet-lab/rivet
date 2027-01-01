@@ -16,7 +16,9 @@ fn a_repair_that_re_exports_nothing_leaves_the_manifest_untouched() {
     plan.source.url = Some(crate::source::mysql::fake_server::answering_counts("1").into());
     let manifest = std::fs::read(prefix.join(MANIFEST_FILENAME)).unwrap();
     let actions = one_action(&plan, "x");
-    let report = execute_repair(crate::engines::ENGINES, &mut plan, &state, actions, "").unwrap();
+    let (report, every_chunk) =
+        execute_repair(crate::engines::ENGINES, &mut plan, &state, actions, "").unwrap();
+    every_chunk.unwrap();
     assert!(matches!(report.results[0].1, RepairOutcome::Skipped { .. }));
     assert_eq!(
         std::fs::read(prefix.join(MANIFEST_FILENAME)).unwrap(),
