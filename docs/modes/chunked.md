@@ -303,8 +303,9 @@ single-column, NOT NULL, `UNIQUE`/`PRIMARY` key rather than emit such a query.
 second row with that key would be skipped. These keys are refused, alone and in a list: one the
 server has switched off (Oracle `DISABLE`, SQL Server `ALTER INDEX ... DISABLE`), one it never
 checked over the rows it already held (Oracle `NOVALIDATE`, a PostgreSQL index that is not
-valid), and the key of a PostgreSQL parent table with `INHERITS` children, which the children do
-not share (a declaratively partitioned table is not one of these). Switch the key on with its
+valid, a column whose `NOT NULL` is `NOT VALID`), the key of a PostgreSQL parent table with
+`INHERITS` children, which the children do not share (a declaratively partitioned table and a
+TimescaleDB hypertable are not among these), and the key of a MySQL `ENGINE=MERGE` table. Switch the key on with its
 check, export each child as its own table, read by ranges of an integer `chunk_column:`, or use
 `mode: full`.
 

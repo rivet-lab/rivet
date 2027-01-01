@@ -118,7 +118,9 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
                 "SELECT a.attname
          FROM pg_index i
          JOIN pg_attribute a ON a.attrelid = i.indrelid
-             AND a.attnum = ANY(i.indkey)
+             AND a.attnum = ANY(",
+                crate::source::postgres::key_columns!("i"),
+                ")
          WHERE i.indrelid = to_regclass(quote_ident($1) || '.' || quote_ident($2))
            AND i.indrelid IS NOT NULL
            AND i.indisprimary AND ",

@@ -8,6 +8,8 @@ rivet_core::enum_with_all! {
 pub enum TableShape {
     /// A primary key the server enforces.
     Keyed,
+    /// A primary key whose index also carries a column it is not unique over.
+    KeyCarriesAnother,
     /// A key enforced in each of the tables one read returns the rows of, not across them.
     KeyOfOnePart,
     /// A key that is declared and switched off.
@@ -32,7 +34,7 @@ pub enum TableShape {
 /// A table whose key column is `k`, and the table whose rows it gives beside its own, which is dropped first.
 pub struct Shaped {
     pub table: String,
-    _part: Option<Box<dyn std::any::Any>>,
+    _parts: Vec<Box<dyn std::any::Any>>,
     _table: Box<dyn std::any::Any>,
 }
 
@@ -41,8 +43,10 @@ pub struct Shaped {
 struct Recipe {
     key: &'static str,
     beside: &'static str,
-    /// The statement that makes `{p}`, a table of the same columns, a part of `{t}`.
-    part: Option<&'static str>,
+    /// For each part of `{t}`, a table `{p}` of the same columns, the statement that makes it one.
+    parts: &'static [&'static str],
+    /// The statement that makes `{t}` read its parts `{parts}`.
+    gathers: &'static [&'static str],
     first: &'static [&'static str],
     rows: &'static [(Option<i64>, i64)],
     then: &'static [&'static str],
@@ -103,7 +107,7 @@ fn unproven(engine: SqlEngine) -> Option<Recipe> {
         SqlEngine::Pg => Some(Recipe {
             key: "{int} NOT NULL",
             beside: ") PARTITION BY RANGE (k",
-            part: Some("ALTER TABLE {t} ATTACH PARTITION {p} DEFAULT"),
+            parts: &["ALTER TABLE {t} ATTACH PARTITION {p} DEFAULT"],
             rows: REPEATED,
             then: &["ALTER TABLE ONLY {t} ADD PRIMARY KEY (k)"],
             ..Recipe::default()
@@ -132,16 +136,35 @@ fn recipe(engine: SqlEngine, shape: TableShape) -> Option<Recipe> {
     };
     match shape {
         TableShape::Keyed => whole("{int} PRIMARY KEY", "", APART),
+        TableShape::KeyCarriesAnother => match engine {
+            SqlEngine::Pg => whole("{int}", ", PRIMARY KEY (k) INCLUDE (v)", APART),
+            SqlEngine::Mysql | SqlEngine::Mssql => None,
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => None,
+        },
         TableShape::UniqueWithNulls => whole("{int} UNIQUE", "", WITH_NULL),
         TableShape::UniqueWithAnother => whole("{int} NOT NULL", ", UNIQUE (k, v)", REPEATED),
         TableShape::KeyOff => switched_off(engine),
         TableShape::KeyUnproven => unproven(engine),
-        TableShape::KeyOfOnePart => matches!(engine, SqlEngine::Pg).then(|| Recipe {
-            key: "{int} PRIMARY KEY",
-            part: Some("ALTER TABLE {p} INHERIT {t}"),
-            rows: APART,
-            ..Recipe::default()
-        }),
+        TableShape::KeyOfOnePart => {
+            let (parts, gathers): (&[&str], &[&str]) = match engine {
+                SqlEngine::Pg => (&["ALTER TABLE {p} INHERIT {t}"], &[]),
+                SqlEngine::Mysql => (
+                    &["ALTER TABLE {p} ENGINE=MyISAM"; 2],
+                    &["ALTER TABLE {t} ENGINE=MERGE UNION=({parts}) INSERT_METHOD=LAST"],
+                ),
+                SqlEngine::Mssql => return None,
+                #[cfg(feature = "oracle")]
+                SqlEngine::Oracle => return None,
+            };
+            Some(Recipe {
+                key: "{int} PRIMARY KEY",
+                parts,
+                gathers,
+                rows: APART,
+                ..Recipe::default()
+            })
+        }
         TableShape::UniqueOverSomeRows => match engine {
             SqlEngine::Pg | SqlEngine::Mssql => {
                 indexed(&["CREATE UNIQUE INDEX {t}_i ON {t} (k) WHERE v > 1"])
@@ -168,7 +191,15 @@ fn recipe(engine: SqlEngine, shape: TableShape) -> Option<Recipe> {
             SqlEngine::Oracle => indexed(&["CREATE UNIQUE INDEX {t}_i ON {t} (k + v)"]),
         },
         TableShape::NotNullUnproven => match engine {
-            SqlEngine::Pg => None,
+            SqlEngine::Pg => {
+                let version = crate::common::server_version(&mut crate::common::pg_connect());
+                (version >= 180_000).then(|| Recipe {
+                    key: "{int} UNIQUE",
+                    rows: WITH_NULL,
+                    then: &["ALTER TABLE {t} ADD CONSTRAINT {t}_n NOT NULL k NOT VALID"],
+                    ..Recipe::default()
+                })
+            }
             SqlEngine::Mysql | SqlEngine::Mssql => None,
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => Some(Recipe {
@@ -190,16 +221,21 @@ impl SqlEngine {
         let columns = format!("k {key}, v {int} NOT NULL");
         let (table, guard) = self.create("shape", &format!("{columns}{}", made.beside));
         let of = |sql: &str| sql.replace("{t}", &table);
-        let part = made.part.map(|attach| {
+        let made_part = |attach: &&str| {
             let (part, guard) = self.create("shape", &columns);
             self.exec(&of(attach).replace("{p}", &part));
             (part, guard)
-        });
+        };
+        let (parts, guards): (Vec<_>, Vec<_>) = made.parts.iter().map(made_part).unzip();
+        let gathered = |sql: &&str| of(sql).replace("{parts}", &parts.join(", "));
+        made.gathers
+            .iter()
+            .for_each(|sql| self.exec(&gathered(sql)));
         made.first.iter().for_each(|sql| self.exec(&of(sql)));
         for (k, v) in made.rows {
             self.add_shaped(&table, *k, *v);
         }
-        if let (Some((part, _)), TableShape::KeyOfOnePart) = (&part, shape) {
+        if let (Some(part), TableShape::KeyOfOnePart) = (parts.first(), shape) {
             for (k, v) in made.rows {
                 self.add_shaped(part, *k, v + 10);
             }
@@ -212,7 +248,7 @@ impl SqlEngine {
         }
         Some(Shaped {
             table,
-            _part: part.map(|(_, guard)| guard),
+            _parts: guards,
             _table: guard,
         })
     }

@@ -18,6 +18,11 @@ fn key_of(engine: SqlEngine) -> &'static str {
     if engine.folds_upper() { "K" } else { "k" }
 }
 
+/// Whether the server holds the key `k` of a table of `shape` over every row, so that it is named and nothing stops.
+fn holds(shape: TableShape) -> bool {
+    matches!(shape, TableShape::Keyed | TableShape::KeyCarriesAnother)
+}
+
 /// Every shaped table the engine can hold, with its shape.
 fn shaped(engine: SqlEngine) -> Vec<(TableShape, Shaped)> {
     let tables: Vec<_> = TableShape::ALL
@@ -48,7 +53,7 @@ pub fn named_keys_hold(s: &mut dyn Source, engine: SqlEngine) {
                 ));
             }
         }
-        if shape == TableShape::Keyed {
+        if holds(shape) {
             assert_eq!(said.keyset_keys, [key_of(engine)], "a proven key is named");
             assert_eq!(said.single_int_pk.as_deref(), Some(key_of(engine)));
         }
@@ -56,7 +61,7 @@ pub fn named_keys_hold(s: &mut dyn Source, engine: SqlEngine) {
     assert!(lies.is_empty(), "{engine:?}: {lies:#?}");
 }
 
-/// The primary key tells every row of its table from the others.
+/// The primary key tells every row of its table from the others; a UNION counts its values, as MySQL drops a DISTINCT over a key it takes at its word.
 pub fn the_primary_key_tells_rows_apart(s: &mut dyn Source, engine: SqlEngine) {
     let mut lies = Vec::new();
     for (shape, t) in shaped(engine) {
@@ -65,14 +70,14 @@ pub fn the_primary_key_tells_rows_apart(s: &mut dyn Source, engine: SqlEngine) {
             .catalog()
             .primary_key(TableName::written(table))
             .expect("primary_key");
-        if shape == TableShape::Keyed {
+        if holds(shape) {
             assert_eq!(key, Some(vec![key_of(engine).to_string()]));
         }
         let Some(key) = key else { continue };
         let key = key.join(", ");
         let rows = engine.count(&format!("SELECT COUNT(*) FROM {table}"));
         let apart = engine.count(&format!(
-            "SELECT COUNT(*) FROM (SELECT DISTINCT {key} FROM {table}) d"
+            "SELECT COUNT(*) FROM (SELECT {key} FROM {table} UNION SELECT {key} FROM {table}) d"
         ));
         if apart != rows {
             lies.push(format!(
@@ -81,6 +86,28 @@ pub fn the_primary_key_tells_rows_apart(s: &mut dyn Source, engine: SqlEngine) {
         }
     }
     assert!(lies.is_empty(), "{engine:?}: {lies:#?}");
+}
+
+/// The key of a TimescaleDB hypertable holds over its chunks, which its catalog beside the parent tells from other child tables.
+pub fn a_hypertable_keeps_its_key() {
+    let db = SqlEngine::Pg.scratch_database("cut");
+    db.table_with("cut", 1..=3);
+    db.table_with("chunk", 4..=6);
+    let mut client = postgres::Client::connect(&db.url(), postgres::NoTls).expect("connect");
+    let mut run = |sql: &str| client.batch_execute(sql).expect(sql);
+    run("ALTER TABLE chunk INHERIT cut");
+    run(&SqlEngine::Pg.create_schema_sql("_timescaledb_catalog"));
+    run(
+        "SELECT 'public'::name AS schema_name, 'chunk'::name AS table_name \
+           INTO _timescaledb_catalog.hypertable",
+    );
+    let key = || {
+        let mut s = rivet::engines::connect(SourceType::Postgres, &db.url(), None, None).unwrap();
+        s.catalog().primary_key(TableName::written("cut")).unwrap()
+    };
+    assert_eq!(key(), None, "a parent the extension does not cut");
+    run("UPDATE _timescaledb_catalog.hypertable SET table_name = 'cut'");
+    assert_eq!(key(), Some(vec!["id".to_string()]));
 }
 
 /// The engine of `kind`, which has tables.
@@ -130,7 +157,7 @@ fn a_key_the_server_does_not_hold_stops_the_pages(kind: SourceType) {
         all(&rig);
         stopped.push(shape);
     }
-    assert!(!stopped.contains(&TableShape::Keyed), "a proven key pages");
+    assert!(!stopped.into_iter().any(holds), "a proven key pages");
 }
 
 /// An incremental load over every shaped table with no `pk:` serves every row after two cycles, or it stops with the code and `pk:` naming the columns that tell the rows apart serves them.
@@ -166,6 +193,9 @@ fn a_key_the_server_does_not_hold_stops_the_load(kind: SourceType) {
         rig.run_ok();
         let first = rig.load_args_env(&[], &w.load_envs());
         engine.add_shaped(&t.table, Some(900), 100);
+        if holds(shape) {
+            engine.exec(&format!("UPDATE {} SET v = 200 WHERE v = 1", t.table));
+        }
         rig.run_ok();
         if first.status.success() {
             w.load(&rig);
@@ -194,7 +224,7 @@ fn a_key_the_server_does_not_hold_stops_the_load(kind: SourceType) {
         all();
         stopped.push(shape);
     }
-    assert!(!stopped.contains(&TableShape::Keyed), "a proven key merges");
+    assert!(!stopped.into_iter().any(holds), "a proven key merges");
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix

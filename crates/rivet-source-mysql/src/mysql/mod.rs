@@ -414,6 +414,20 @@ fn single_int_key(
     })
 }
 
+/// Whether the table that the row `of` of `information_schema` is about is a MERGE table: each of the tables it reads holds its keys alone.
+macro_rules! key_of_each_part {
+    ($of:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM information_schema.TABLES m WHERE m.TABLE_SCHEMA = ",
+            $of,
+            ".TABLE_SCHEMA AND m.TABLE_NAME = ",
+            $of,
+            ".TABLE_NAME AND m.ENGINE = 'MRG_MYISAM')"
+        )
+    };
+}
+pub(crate) use key_of_each_part;
+
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
@@ -452,7 +466,8 @@ fn introspect_mysql_on(
 
     let keyset_rows: Vec<(String, String, String)> = conn
         .exec(
-            "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
+            concat!(
+                "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
          FROM information_schema.STATISTICS s \
          JOIN information_schema.COLUMNS c \
            ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME \
@@ -462,7 +477,10 @@ fn introspect_mysql_on(
            AND NOT EXISTS ( \
              SELECT 1 FROM information_schema.STATISTICS s2 \
              WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME \
-               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2)",
+               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2) \
+           AND NOT ",
+                key_of_each_part!("s")
+            ),
             (&schema, &table),
         )
         .my()?;
@@ -1122,9 +1140,18 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
-        let sql = "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+        let sql = concat!(
+            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k \
              WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
-             AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
+             AND TABLE_NAME = ? AND NOT ",
+            key_of_each_part!("k"),
+            " ORDER BY ORDINAL_POSITION"
+        );
+        let sql = &seeded!(
+            "unheld-key-told-as-a-key",
+            sql.replace("MRG_MYISAM", "-"),
+            sql.to_string()
+        );
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;

@@ -11,7 +11,9 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
-use crate::server_truth::{named_keys_hold, the_primary_key_tells_rows_apart};
+use crate::server_truth::{
+    a_hypertable_keeps_its_key, named_keys_hold, the_primary_key_tells_rows_apart,
+};
 use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled};
 use rivet::source::cdc::ReadableColumns;
@@ -382,6 +384,9 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::PrimaryKey => {
             answers_the_key_in_key_order(s, engine, table);
             the_primary_key_tells_rows_apart(s, engine);
+            if matches!(engine, SqlEngine::Pg) {
+                a_hypertable_keeps_its_key();
+            }
         }
         SourceMethod::ReadableColumns => reads_every_column(s, engine, table),
         SourceMethod::ColumnNullable => tells_nullable_columns(s, engine, table),

@@ -18,11 +18,14 @@ const LIST_TABLES_SQL: &str = "SELECT TABLE_NAME FROM information_schema.TABLES 
 const TABLE_STATS_SQL: &str = "SELECT TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH FROM information_schema.TABLES \
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?";
 
-const COLUMNS_SQL: &str = "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_KEY, IS_NULLABLE, \
-            NUMERIC_PRECISION, NUMERIC_SCALE \
-     FROM information_schema.COLUMNS \
+const COLUMNS_SQL: &str = concat!(
+    "SELECT COLUMN_NAME, DATA_TYPE, IF(",
+    crate::mysql::key_of_each_part!("c"),
+    ", '', COLUMN_KEY), IS_NULLABLE, NUMERIC_PRECISION, NUMERIC_SCALE \
+     FROM information_schema.COLUMNS c \
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
-     ORDER BY ORDINAL_POSITION";
+     ORDER BY ORDINAL_POSITION"
+);
 
 /// Database to list tables from: `--schema` if set, else non-empty path segment in the URL.
 fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<String> {

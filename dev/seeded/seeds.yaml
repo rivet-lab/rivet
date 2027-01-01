@@ -36,7 +36,7 @@ seeds:
         na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
 
   - name: unheld-key-told-as-a-key
-    class: "the catalog names a primary key the server does not hold over every row the table gives: switched off, never validated, or enforced in a parent table alone; the load merges rows by it and a composite keyset reads past them, exit 0"
+    class: "the catalog names a primary key the server does not hold over every row the table gives: switched off, never validated, or enforced in each of the tables a read gathers alone; the load merges rows by it and a composite keyset reads past them, exit 0"
     history: "2027-01-01 - each engine's answers held against the server's rows: an incremental load into ClickHouse left 12 of 24 rows (PostgreSQL inheritance parent) and 6 of 24 (SQL Server and Oracle, a disabled key), a composite chunk_by_key delivered 15 of 20, on main c7134d49c and on 0.35.0"
     scope: source
     switch: unheld-key-told-as-a-key
@@ -48,9 +48,9 @@ seeds:
       oracle:
         cells: [source_primary_key_oracle, a_key_the_server_does_not_hold_stops_the_load_oracle]
       mysql:
-        na: "MySQL enforces a primary key over every row: it cannot be switched off, added unvalidated or inherited"
+        cells: [source_primary_key_mysql, a_key_the_server_does_not_hold_stops_the_load_mysql]
       mongo:
-        na: "the key of a collection is `_id`, whose unique index cannot be dropped or switched off"
+        na: "the unique index of a collection's `_id` cannot be dropped or switched off"
 
   - name: bare-table-name-read-in-a-fixed-schema
     class: "the planner reads the catalog of `public.<table>` / `dbo.<table>` for a `table:` written without a schema, while the login's own SELECT reads another schema's table: a chunk key that is no key there is accepted and rows are lost at exit 0"
