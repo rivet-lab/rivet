@@ -2434,7 +2434,8 @@ mod tests {
                 &p.user,
                 &p.password,
                 None,
-            );
+            )
+            .unwrap();
             let mut c = crate::mssql::dial(config, CDC_URL).await.unwrap();
             for batch in sql.split(";\n") {
                 if !batch.trim().is_empty() {
@@ -2981,9 +2982,30 @@ mod engine_interface_tests {
         assert_names_refused_port(asked, MSSQL_CDC_HINT);
     }
 
+    /// A CA file is read only where the certificate is verified with it.
+    #[test]
+    fn a_ca_file_the_login_does_not_use_is_not_read() {
+        use crate::config::{TlsConfig, TlsMode};
+        let under = |mode, accept_invalid_certs| {
+            let ca_file = Some("/nope/ca.pem".to_string());
+            let tls = TlsConfig {
+                mode,
+                ca_file,
+                accept_invalid_certs,
+                ..Default::default()
+            };
+            crate::mssql::tiberius_config("h", 1433, "d", "u", &"p".into(), Some(&tls)).map(drop)
+        };
+        assert!(under(TlsMode::Require, false).is_ok());
+        assert!(under(TlsMode::VerifyFull, true).is_ok());
+        let refused = under(TlsMode::VerifyFull, false).unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_CONFIG_TLS_CA_INVALID", 1);
+    }
+
     #[test]
     fn tiberius_config_dials_the_host_and_port_it_was_given() {
-        let c = crate::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None);
+        let c = crate::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None)
+            .unwrap();
         assert_eq!(c.get_addr(), "db.example:14330");
     }
 

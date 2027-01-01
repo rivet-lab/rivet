@@ -1210,7 +1210,7 @@ pub(crate) mod tests {
     #[test]
     fn a_lost_part_refusal_prints_only_the_remedy_of_its_mode() {
         let new = vec![keyed("base/manifest-r1.json", "r1", "gone.parquet")];
-        let again = "Remedy: run `rivet run` again, then load";
+        let again = "Remedy: run `rivet run` again";
         let reset = "`rivet state reset -c <config> --export <name>`";
         let snapshot = "`cdc.initial: snapshot`";
         for (mode, prints) in [

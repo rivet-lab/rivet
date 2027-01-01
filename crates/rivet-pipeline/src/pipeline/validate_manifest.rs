@@ -333,7 +333,8 @@ fn partition_absent(prefix: &str, export: &str) -> String {
     format!(
         "no manifest at {prefix}: the source holds this partition of `{export}` but the \
          destination holds none of it — it was never delivered or its directory was \
-         removed. Re-deliver it with `rivet run -c <config> --export {export}`"
+         removed. If these rows are newer than the last run, `rivet run -c <config> --export \
+         {export}` delivers them"
     )
 }
 
@@ -2319,7 +2320,8 @@ mod tests {
             v.failures[0].to_string(),
             "no manifest at out/created_at=2026-03-02: the source holds this partition of \
              `events` but the destination holds none of it — it was never delivered or its \
-             directory was removed. Re-deliver it with `rivet run -c <config> --export events`"
+             directory was removed. If these rows are newer than the last run, `rivet run -c <config> \
+             --export events` delivers them"
         );
         assert!(v.has_verified_wrong_failure());
     }

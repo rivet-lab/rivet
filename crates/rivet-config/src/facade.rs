@@ -36,8 +36,8 @@ pub mod config {
     }
     pub mod dial {
         pub use crate::config::dial::{
-            LOGIN_WAIT, TCP_WAIT, TlsRequiredError, driver_runtime, require_tls_or_loopback,
-            require_url_has_host, source_answered, source_dial_failed,
+            LOGIN_WAIT, TCP_WAIT, TlsRequiredError, driver_runtime, require_readable_ca,
+            require_tls_or_loopback, require_url_has_host, source_answered, source_dial_failed,
         };
         pub mod silence {
             pub use crate::config::dial::silence::socket::{watch, watch_connections_to};

@@ -2052,7 +2052,7 @@ pub(crate) mod codes {
         pub const STATE_FILE_CORRUPT: Code = environment(
             "RIVET_STATE_FILE_CORRUPT",
             Retry::Never,
-            "restore the state file from a backup, or move it aside and run again: rivet rebuilds it, and an export that reads past a stored cursor then stops and says how to go on",
+            "restore the state file from a backup, or move it aside and run again: rivet rebuilds it, and an export that reads past a stored cursor then stops and says how to go on (one with `{date}` in its destination reads the whole table again)",
         );
         /// `rivet state copy` found no state in the SQLite file it reads.
         pub const STATE_COPY_SOURCE_EMPTY: Code = usage(
@@ -2243,9 +2243,9 @@ pub mod findings {
         "RIVET_VERIFY_MANIFEST_REQUIRED",
         "run the export, or drop `--prefix` to validate the destination the config names",
     );
-    pub const PARTITION_NOT_DELIVERED: Finding = Finding::new(
+    pub const PARTITION_NOT_DELIVERED: Finding = Finding::lost(
         "RIVET_VERIFY_PARTITION_NOT_DELIVERED",
-        "run the export: the source holds rows for this partition",
+        "the source holds rows for this partition: run the export if they are newer than its last run, else deliver them again as `rivet validate` prints for the export's mode",
     );
     pub const DELIVERY_ABSENT: Finding = Finding::lost(
         "RIVET_VERIFY_DELIVERY_ABSENT",

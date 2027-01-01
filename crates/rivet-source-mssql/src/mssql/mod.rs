@@ -192,7 +192,7 @@ pub(crate) fn tiberius_config(
     user: &str,
     password: &crate::secret::Secret,
     tls: Option<&TlsConfig>,
-) -> Config {
+) -> Result<Config> {
     let mut config = Config::new();
     config.host(host);
     config.port(port);
@@ -204,6 +204,7 @@ pub(crate) fn tiberius_config(
     match tls {
         Some(cfg) if mssql_trusts_cert_without_verify(cfg) => config.trust_cert(),
         Some(cfg) => {
+            crate::source::require_readable_ca(Some(cfg))?;
             if let Some(ca) = cfg.ca_file.as_deref() {
                 config.trust_cert_ca(ca);
             }
@@ -222,7 +223,7 @@ pub(crate) fn tiberius_config(
             config.trust_cert();
         }
     }
-    config
+    Ok(config)
 }
 
 /// Does this TLS posture mean "encrypt, but do NOT verify the certificate"?
@@ -315,7 +316,7 @@ impl MssqlSource {
             &parts.user,
             &parts.password,
             tls,
-        );
+        )?;
 
         let rt = crate::source::driver_runtime(
             "mssql",

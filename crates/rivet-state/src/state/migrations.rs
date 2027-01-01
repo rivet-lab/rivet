@@ -1491,7 +1491,9 @@ fn write_lock_not_taken(db: Option<&str>, e: rusqlite::Error) -> anyhow::Error {
                 "state: {msg} — the state DB file is CORRUPT (or not a SQLite file at \
              all), not locked. Restore it from a backup, or move it aside and re-run: rivet \
              rebuilds the state, and an export that reads past a stored cursor then stops and \
-             says how to keep its progress or start it over."
+             says how to keep its progress or start it over. One with `{{date}}` in its destination \
+             does not find the files of an earlier day: it reads the whole table again and delivers \
+             it beside them."
             ),
         );
     }

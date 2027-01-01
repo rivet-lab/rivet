@@ -253,7 +253,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_PLAN_ARTIFACT_INVALID` | usage | 1 | pass a plan file `rivet plan` wrote, unedited; run `rivet plan` again to regenerate it |
 | `RIVET_PLAN_CHUNK_KEY_UNUSABLE` | usage | 1 | set `chunk_column:` (integer) or `chunk_by_key:` (a NOT NULL unique column of a supported type, or the primary key's columns in order), add such an index, or use `mode: full` |
 | `RIVET_STATE_BACKEND_FAILED` | environment | 2 if its cause is transient, else 1 | check the state database (the SQLite file, or the `RIVET_STATE_URL` server and the role's rights), then run again |
-| `RIVET_STATE_FILE_CORRUPT` | environment | 1 | restore the state file from a backup, or move it aside and run again: rivet rebuilds it, and an export that reads past a stored cursor then stops and says how to go on |
+| `RIVET_STATE_FILE_CORRUPT` | environment | 1 | restore the state file from a backup, or move it aside and run again: rivet rebuilds it, and an export that reads past a stored cursor then stops and says how to go on (one with `{date}` in its destination reads the whole table again) |
 | `RIVET_STATE_COPY_SOURCE_EMPTY` | usage | 1 | name the config whose `.rivet_state.db` holds the state, or its `RIVET_STATE_URL=sqlite:<path>` |
 | `RIVET_STATE_ACCEPT_PARTITIONED` | usage | 1 | `rivet state reset -c <config> --export <export>` starts every partition of the export over with a full pass; `state accept` keeps the progress of an export that is not partitioned, and of a partitioned one only moves what another spelling of the source holds |
 | `RIVET_STATE_COPY_TARGET_MISSING` | usage | 1 | pass `--to postgresql://…`, or set RIVET_STATE_URL to the PostgreSQL state |
@@ -288,7 +288,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_VERIFY_UNTRACKED_OBJECT` | a warning: no manifest names the file, so no load reads it; delete it once no run is writing to the prefix |
 | `RIVET_VERIFY_CONTENT_UNMET` | raise `destination.oneshot_budget_mb` above the size of the parts uploading at once and run the export again, or set `verify: size` |
 | `RIVET_VERIFY_MANIFEST_REQUIRED` | run the export, or drop `--prefix` to validate the destination the config names |
-| `RIVET_VERIFY_PARTITION_NOT_DELIVERED` | run the export: the source holds rows for this partition |
+| `RIVET_VERIFY_PARTITION_NOT_DELIVERED` | the source holds rows for this partition: run the export if they are newer than its last run, else deliver them again as `rivet validate` prints for the export's mode |
 | `RIVET_VERIFY_DELIVERY_ABSENT` | the files of a recorded run are gone: restore them, else deliver its rows again as `rivet validate` prints for the export's mode |
 | `RIVET_VERIFY_DELIVERY_UNFINISHED` | the run that began at the prefix did not finish and left no manifest: run the export again, then validate |
 | `RIVET_VERIFY_MANIFEST_MISSING` | `manifest.json` is gone while `_SUCCESS` stands: restore it, else deliver its rows again as `rivet validate` prints for the export's mode |

@@ -20,6 +20,9 @@ pub const TCP_WAIT: Duration = Duration::from_secs(15);
 /// The longest a dial waits for a server that accepted the connection to finish the login; a serverless database wakes up within it.
 pub const LOGIN_WAIT: Duration = Duration::from_secs(60);
 
+/// The first byte of a DER certificate.
+const DER_SEQUENCE: u8 = 0x30;
+
 /// What `dial` answers within `longest`, else the failure of a dial of `url` by `from` that got no answer; the driver's own wait has no end, so an unanswered dial keeps its thread until its socket closes.
 pub(crate) fn answered<T: Send + 'static>(
     from: Surface,
@@ -120,6 +123,38 @@ impl crate::error::Coded for TlsRequiredError {
     }
 }
 
+/// Refuse a `tls.ca_file` a driver would only report as a failed connection: one that cannot be read, or holds neither a PEM nor a DER certificate.
+pub fn require_readable_ca(tls: Option<&TlsConfig>) -> Result<()> {
+    let refused = |why: String| {
+        let said = format!("source: `tls.ca_file` {why}");
+        Err(crate::error::coded(
+            crate::error::codes::CONFIG_TLS_CA_INVALID,
+            said,
+        ))
+    };
+    let path = tls
+        .filter(|t| {
+            seeded!(
+                "source-ca-file-unread-before-the-dial",
+                false,
+                t.mode.is_enforced()
+            )
+        })
+        .and_then(|t| t.ca_file.as_deref());
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return refused(format!("{path} cannot be read: {e}")),
+    };
+    let pem = String::from_utf8_lossy(&bytes).contains("CERTIFICATE-----");
+    if !pem && bytes.first() != Some(&DER_SEQUENCE) {
+        return refused(format!("{path} holds no PEM certificate"));
+    }
+    Ok(())
+}
+
 /// Refuse a plaintext or trust-any-cert dial of a non-loopback host that has no `tls:` block, before any network I/O (CWE-319 / CWE-295); an explicit `tls:` block, `mode: disable` included, is never refused.
 pub fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
     if tls.is_none() {
@@ -163,10 +198,39 @@ pub fn driver_runtime(
 #[cfg(test)]
 mod tls_gate_tests {
     use crate::config::dial;
-    use crate::config::dial::require_tls_or_loopback;
+    use crate::config::dial::{require_readable_ca, require_tls_or_loopback};
     use crate::config::{TlsConfig, TlsMode};
 
     /// The marker is found on the chain by downcast and its own text names the policy.
+    /// PEM and DER pass; a missing file and one that holds neither are refused, and a mode without TLS reads nothing.
+    #[test]
+    fn a_ca_file_is_readable_and_holds_a_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str, bytes: Option<&[u8]>, mode: TlsMode| {
+            let path = dir.path().join(name);
+            if let Some(bytes) = bytes {
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let ca_file = Some(path.display().to_string());
+            let tls = TlsConfig {
+                mode,
+                ca_file,
+                ..Default::default()
+            };
+            require_readable_ca(Some(&tls))
+        };
+        let pem = b"# the CA\n-----BEGIN CERTIFICATE-----\n";
+        assert!(at("pem", Some(pem), TlsMode::VerifyFull).is_ok());
+        assert!(at("der", Some(&[0x30, 0x82]), TlsMode::VerifyCa).is_ok());
+        assert!(at("gone", None, TlsMode::Disable).is_ok());
+        assert!(require_readable_ca(None).is_ok());
+        for (name, bytes) in [("gone", None), ("text", Some(&b"x"[..]))] {
+            let refused = at(name, bytes, TlsMode::Require).unwrap_err();
+            crate::error::assert_coded(&refused, "RIVET_CONFIG_TLS_CA_INVALID", 1);
+            assert!(refused.to_string().contains(name), "{refused}");
+        }
+    }
+
     #[test]
     fn tls_required_error_is_downcastable_and_self_describing() {
         let err = require_tls_or_loopback("mysql://u:p@203.0.113.9/db", None)

@@ -63,6 +63,8 @@ pub(super) struct TailPolicy<'a> {
 /// What only `rivet run` does around the read.
 #[derive(Default)]
 pub(super) struct RunTail<'a> {
+    /// The name the config gives the export, where a partition or a key window runs under its own.
+    configured_as: Option<String>,
     /// Whether `--reconcile` counts the source ([`reconcile_counts`]).
     allow_reconcile: bool,
     notifications: Option<&'a crate::config::NotificationsConfig>,
@@ -87,6 +89,7 @@ impl<'a> RunTail<'a> {
         opts: &RunOptions<'a>,
     ) -> Self {
         Self {
+            configured_as: Some(export.configured_as().to_string()),
             allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             plan_warnings: plan_warnings(diags),
@@ -145,7 +148,7 @@ fn run_batch_runner(
     progress: &AdmittedProgress<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    (config_path, chunk_source): (&str, chunked::ChunkSource),
+    ((config_path, configured_as), chunk_source): ((&str, &str), chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
     let sessions = meta.sessions;
@@ -183,7 +186,7 @@ fn run_batch_runner(
             progress,
             plan,
             summary,
-            config_path,
+            (config_path, configured_as),
             chunk_source,
         ),
     }
@@ -350,7 +353,7 @@ fn read_the_source(
     plan: &ResolvedRunPlan,
     (progress, lease): (&AdmittedProgress<'_>, &crate::state::LoadLease<'_>),
     summary: &mut RunSummary,
-    source: (&str, chunked::ChunkSource),
+    source: ((&str, &str), chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> (Result<()>, bool) {
     let result = gate
@@ -396,7 +399,8 @@ pub(super) fn execute_resolved_plan(
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
     let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
-    let source = (tail.runner_config_path, tail.chunk_source);
+    let configured_as = run.configured_as.as_deref().unwrap_or(&plan.export_name);
+    let source = ((tail.runner_config_path, configured_as), tail.chunk_source);
     let claimed = (&progress, &run_lease);
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);

@@ -358,7 +358,6 @@ pub(super) fn parse_pair(tsv: &str) -> Option<(u64, u64)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
-/// The head of a ClickHouse error, without its stack trace.
 /// `TOO_MANY_PARTS` in `X-ClickHouse-Exception-Code`.
 const TOO_MANY_PARTS: u32 = 252;
 
@@ -368,12 +367,15 @@ fn way_out(exception: Option<u32>) -> &'static str {
         Some(TOO_MANY_PARTS) => {
             "\n  Hint: one insert touched too many partitions, or the table has too many unmerged \
              parts. Set a coarser `granularity:` under the export's `load.partition:` (`month` for \
-             `day`), or let the merges finish, then load again"
+             `day`) before the first load; for a table already loaded, whose partitions stay as \
+             they are, raise `max_partitions_per_insert_block` for the load's user. Or let the \
+             merges finish. Then load again"
         }
         _ => "",
     }
 }
 
+/// The head of a ClickHouse error, without its stack trace.
 fn trim_ch_error(text: &str) -> String {
     text.lines()
         .take(6)

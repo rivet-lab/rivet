@@ -7162,6 +7162,18 @@ define_scenarios! {
             stem: "validate_says_how_an_incremental_export_delivers_lost_rows_again",
         }),
     };
+    ContractWayOutValidateWindow => {
+        matrix: OperatorContract,
+        id: "way_out_validate_window",
+        what: "`rivet validate` finds a part of a `time_window` export gone after the window moved past its rows: it prints that `days_window` must first reach them; done as printed, the run delivers every row of the source and `validate` passes",
+        codes: &[codes::VALIDATE_FAILED],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "validate_says_how_a_window_delivers_lost_rows_again",
+            stem: "validate_says_how_a_window_delivers_lost_rows_again",
+        }),
+    };
     ContractWayOutValidateCdc => {
         matrix: OperatorContract,
         id: "way_out_validate_cdc",
@@ -7201,7 +7213,7 @@ define_scenarios! {
     ContractWayOutCaFileMissing => {
         matrix: OperatorContract,
         id: "way_out_ca_file_missing",
-        what: "RIVET_CONFIG_TLS_CA_INVALID: `source.tls.ca_file` names a file that is not there: the run stops before any dial with the same code on every engine and names the file, and the source is delivered once the `tls:` block is right",
+        what: "RIVET_CONFIG_TLS_CA_INVALID: `source.tls.ca_file` names a file that is not there: the run stops before any dial and names the setting (Oracle, which takes no `ca_file`, by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), and the source is delivered once the `tls:` block is right",
         codes: &[codes::CONFIG_TLS_CA_INVALID],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7258,7 +7270,7 @@ define_scenarios! {
     ContractWayOutTooManyPartitions => {
         matrix: OperatorContract,
         id: "way_out_too_many_partitions",
-        what: "RIVET_LOAD_WAREHOUSE_REJECTED: ClickHouse refuses a first load over more days than one insert takes: the stop names a coarser `granularity:`, which loads every row",
+        what: "RIVET_LOAD_WAREHOUSE_REJECTED: ClickHouse refuses a first load over more days than one insert takes: the stop names a coarser `granularity:` for a first load and the user's `max_partitions_per_insert_block` for a table already loaded, and each loads every row",
         codes: &[codes::LOAD_WAREHOUSE_REJECTED],
         needs: &[],
         body: Body::External(External {

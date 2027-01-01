@@ -2,8 +2,8 @@
 
 pub mod source {
     pub use crate::config::dial::{
-        LOGIN_WAIT, TCP_WAIT, TlsRequiredError, driver_runtime, require_tls_or_loopback, silence,
-        source_answered, source_dial_failed,
+        LOGIN_WAIT, TCP_WAIT, TlsRequiredError, driver_runtime, require_readable_ca,
+        require_tls_or_loopback, silence, source_answered, source_dial_failed,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;

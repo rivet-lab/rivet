@@ -3,7 +3,6 @@ use crate::config::destination;
 use crate::config::tests::*;
 
 const SNOWFLAKE: &str = "load: { target: snowflake, account: acct, user: U, private_key_path: ./k.p8, warehouse: w, database: d, schema: s, storage_integration: si }";
-const CA: &str = include_str!("../../../../../dev/clickhouse/tls/ca.pem");
 const CLICKHOUSE: &str = "load: { target: clickhouse, url: \"https://h:8443\", database: d, user: u, password_env: PW, ca_file: ./ca.pem }";
 
 fn config_with(dir: &std::path::Path, source_extra: &str, load: &str) -> String {
@@ -101,7 +100,7 @@ fn every_path_field_is_anchored_beside_the_config() {
     let conf = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
     for file in ["ca.pem", "k.p8"] {
-        std::fs::write(conf.path().join(file), CA).unwrap();
+        std::fs::write(conf.path().join(file), "x").unwrap();
         std::fs::write(cwd.path().join(file), "y").unwrap();
     }
     let at = |src: &str, load: &str| {

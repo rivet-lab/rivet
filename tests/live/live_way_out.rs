@@ -50,6 +50,9 @@ impl Lost {
     }
 }
 
+/// The stand's ClickHouse user whose inserts may touch a thousand partitions (dev/clickhouse/rivet_user.xml).
+const WIDE_INSERT_USER: &str = "rivet_wide_insert";
+
 /// The `validate` stop that found lost rows.
 const LOST_ROWS: Refused<'_> = Refused::by_code("RIVET_VALIDATE_FAILED", 3);
 
@@ -61,7 +64,12 @@ fn at_a_new_prefix(rig: &mut Rig) {
 
 /// The sorted integer keys `column` of the parts the success manifests of `rig` declare.
 fn keys(rig: &Rig, column: &str) -> Vec<i64> {
-    let mut ids: Vec<i64> = Warehouse::declared_pairs(&rig.out_dir(), column, column, false)
+    keys_in(&rig.out_dir(), column)
+}
+
+/// The sorted integer keys `column` of the parts the success manifests in `dir` declare.
+fn keys_in(dir: &std::path::Path, column: &str) -> Vec<i64> {
+    let mut ids: Vec<i64> = Warehouse::declared_pairs(dir, column, column, false)
         .into_iter()
         .map(|(id, _)| id)
         .collect();
@@ -94,7 +102,7 @@ fn validate_says_how_an_incremental_export_delivers_lost_rows_again(kind: Source
             &[],
             LOST_ROWS,
             vec![Remedy::new(
-                "set a new `destination.prefix` (the lost run can stay selected under the old one), run `rivet state reset -c <config> --export <name>`, then `rivet run`",
+                "set a new `destination.prefix` (`path` for a local one; the lost run can stay selected under the old one), run `rivet state reset -c <config> --export <name>`, then `rivet run`",
                 Then::DeliversTheSource,
                 |rig| {
                     at_a_new_prefix(rig);
@@ -111,6 +119,73 @@ fn validate_says_how_an_incremental_export_delivers_lost_rows_again(kind: Source
             "{lost:?}: every row of the source, once"
         );
     }
+    a_lost_partition_is_delivered_again(engine);
+}
+
+/// An incremental `partition_by` export whose first partition is gone: done as `validate` prints, both partitions are delivered, every row once.
+fn a_lost_partition_is_delivered_again(engine: SqlEngine) {
+    let (table, _guard) = engine.range_table("waybucket");
+    engine.insert(&table, 1..=FIRST, 3 * 24 * 60, Some(10));
+    let root = tempfile::tempdir().expect("a destination");
+    let (old, new) = (root.path().join("old"), root.path().join("new"));
+    let bucket = match engine.folds_upper() {
+        true => "partition_by: SERVER_TIME",
+        false => "partition_by: server_time",
+    };
+    let keyed = ["cursor_column: id", bucket];
+    let rig = engine.rig(&table).dest_path(old.join("{partition}"));
+    let mut rig = engine.staged(rig, "incremental", &keyed);
+    rig.run_ok();
+    std::fs::remove_dir_all(&old).expect("remove the delivered partition");
+    engine.insert(&table, FIRST + 1..=FIRST + LATER, 60, Some(10));
+    let out = rig.cli(&["validate"]);
+    assert_refused(&out, LOST_ROWS);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("[RIVET_VERIFY_PARTITION_NOT_DELIVERED]")
+            && said
+                .contains("run `rivet state reset -c <config> --export <name>`, then `rivet run`"),
+        "{said}"
+    );
+    rig.rebuilt(|r| r.dest_path(new.join("{partition}")));
+    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+    assert!(reset.status.success(), "state reset: {reset:?}");
+    rig.run_ok();
+    let mut ids: Vec<i64> = std::fs::read_dir(&new)
+        .expect("the partitions")
+        .flat_map(|d| keys_in(&d.expect("a partition").path(), key_of(engine)))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=FIRST + LATER).collect::<Vec<_>>());
+    assert!(rig.cli(&["validate"]).status.success());
+}
+
+/// The matrix row `way_out_validate_window` on the source `kind`: the window moved on past the rows a lost part held.
+fn validate_says_how_a_window_delivers_lost_rows_again(kind: SourceType) {
+    needs_source::<()>(kind);
+    let engine = sql(kind);
+    let (table, _guard) = engine.range_table("waywin");
+    engine.insert(&table, 1..=FIRST, 3 * 24 * 60, Some(10));
+    let (wide, passed) = ("days_window: 7", "days_window: 1");
+    let window = ["time_column: server_time", wide];
+    let mut rig = engine.staged(engine.rig(&table), "time_window", &window);
+    rig.run_ok();
+    Lost::Part.take(&rig);
+    engine.insert(&table, FIRST + 1..=FIRST + LATER, 60, Some(10));
+    rig.replace_export_line("days_window:", passed);
+    rig.refuses_twice_then(
+        &["validate"],
+        &[],
+        LOST_ROWS,
+        vec![Remedy::new(
+            "first set `days_window` wide enough to reach the lost rows",
+            Then::DeliversTheSource,
+            |rig| {
+                rig.replace_export_line("days_window:", wide);
+                rig.run_ok();
+            },
+        )],
+    );
 }
 
 /// The matrix row `way_out_validate_cdc` on the source `kind`.
@@ -129,7 +204,7 @@ fn validate_says_how_a_stream_delivers_lost_rows_again(kind: SourceType) {
         &[],
         LOST_ROWS,
         vec![Remedy::new(
-            "take a new baseline: set a new `destination.prefix` for this export",
+            "take a new baseline: set a new `destination.prefix` (`path` for a local one) for this export",
             Then::DeliversTheSource,
             |rig| {
                 at_a_new_prefix(rig);
@@ -142,14 +217,13 @@ fn validate_says_how_a_stream_delivers_lost_rows_again(kind: SourceType) {
         "{said}"
     );
     let out = scn.rig.out_dir();
-    let mut ids = delivered(kind, &out.join("snapshot"));
-    ids.extend(delivered(kind, &out));
-    ids.sort_unstable();
-    ids.dedup();
+    let mut baseline = delivered(kind, &out.join("snapshot"));
+    baseline.sort_unstable();
+    assert_eq!(baseline, [1, 2, 3, 4], "the baseline holds every row, once");
     assert_eq!(
-        ids,
-        [1, 2, 3, 4],
-        "the baseline and the stream hold every row"
+        delivered(kind, &out),
+        [4],
+        "the stream goes on with the one change after the last read"
     );
 }
 
@@ -159,21 +233,35 @@ fn a_break_after_written_parts_names_the_run_that_delivers(kind: SourceType) {
     let engine = sql(kind);
     let (table, _guard) = engine.create(
         "wayretry",
-        &format!("id {} PRIMARY KEY, v VARCHAR(200)", engine.range_int()),
+        &format!(
+            "id {} PRIMARY KEY, v VARCHAR(200), at {}",
+            engine.range_int(),
+            engine.timestamp()
+        ),
     );
-    engine.insert_rows(&table, "id, v", 1..=WIDE, |i| {
-        format!("({i}, '{i}{FILLER}')")
+    let at_column = if engine.folds_upper() { "AT" } else { "at" };
+    let at = engine.timestamp_literal("2026-01-01 00:00:00.000000");
+    engine.insert_rows(&table, "id, v, at", 1..=WIDE, |i| {
+        format!("({i}, '{i}{FILLER}', {at})")
     });
-    for checkpoint in [false, true] {
+    for (checkpoint, partitioned) in [(false, false), (true, false), (false, true)] {
         let (line, url) = respelled_source(engine.url());
         let kept = format!("chunk_checkpoint: {checkpoint}");
-        let chunks = [
+        let bucket = format!("partition_by: {at_column}");
+        let mut chunks = vec![
             "chunk_column: id",
             "chunk_size: 400",
             kept.as_str(),
             "tuning: { max_retries: 1 }",
         ];
-        let rig = engine.rig(&table).source_url(&url);
+        if partitioned {
+            chunks.push(&bucket);
+        }
+        let out = tempfile::tempdir().expect("a destination");
+        let mut rig = engine.rig(&table).source_url(&url);
+        if partitioned {
+            rig = rig.dest_path(out.path().join("{partition}"));
+        }
         let rig = engine
             .staged(rig, "chunked", &chunks)
             .a_failed_run_may_leave(
@@ -203,8 +291,12 @@ fn a_break_after_written_parts_names_the_run_that_delivers(kind: SourceType) {
         line.heal();
         let after = rig.cli(argv);
         assert!(after.status.success(), "{sentence}: {after:?}");
+        let delivered_to = match partitioned {
+            true => out.path().join(format!("{at_column}=2026-01-01")),
+            false => rig.out_dir(),
+        };
         assert_eq!(
-            keys(&rig, key_of(engine)),
+            keys_in(&delivered_to, key_of(engine)),
             (1..=WIDE).collect::<Vec<_>>(),
             "{sentence}: every row of the source, once"
         );
@@ -264,15 +356,24 @@ fn a_ca_file_that_is_not_there_is_named_before_the_dial(kind: SourceType) {
     };
     let mut rig = rig;
     let own = rig.swap_tls_lines(vec!["tls: { mode: verify-full, ca_file: nope.pem }".into()]);
+    let shown = rig.cli(&["state", "show"]);
+    assert!(
+        shown.status.success(),
+        "a command that reads no source needs no CA: {shown:?}"
+    );
+    let code = match kind == SourceType::Oracle {
+        true => "RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED",
+        false => "RIVET_CONFIG_TLS_CA_INVALID",
+    };
     let said = rig.refuses_twice_then(
         &["run"],
         &[],
-        Refused::by_code("RIVET_CONFIG_TLS_CA_INVALID", 1),
+        Refused::by_code(code, 1),
         vec![Remedy::new("tls.ca_file", Then::DeliversTheSource, |rig| {
             rig.swap_tls_lines(own);
         })],
     );
-    assert!(said.contains("nope.pem"), "the file is named: {said}");
+    assert!(said.contains("ca_file"), "the setting is named: {said}");
     drop(guard);
 }
 
@@ -412,11 +513,8 @@ fn a_stream_over_a_bfile_is_exported_in_batch_without_it() {
     assert_eq!(keys(&batch, "ID"), [1]);
 }
 
-/// A first load over more days than one ClickHouse insert takes is refused with the `granularity:` that loads it.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_load_over_too_many_partitions_names_the_coarser_granularity() {
-    let (_pg, _clickhouse, _gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
+/// An incremental load by day over more days than one ClickHouse insert takes, `loaded` when its first rows are in the table already: the stop names what delivers it, for a first load a coarser `granularity:`, for a loaded table the user's limit.
+fn a_load_over_too_many_partitions_is_led_out(loaded: bool) {
     let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "wayparts") else {
         return;
     };
@@ -426,9 +524,11 @@ fn a_load_over_too_many_partitions_names_the_coarser_granularity() {
         "id BIGINT PRIMARY KEY, v BIGINT NOT NULL, at TIMESTAMP NOT NULL",
     );
     w.adopt(&table);
-    e.insert_rows(&table, "id, v, at", 1..=150, |i| {
-        format!("({i}, {i}, TIMESTAMP '2026-01-01' + INTERVAL '{i} days')")
-    });
+    let days = |ids| {
+        e.insert_rows(&table, "id, v, at", ids, |i| {
+            format!("({i}, {i}, TIMESTAMP '2026-01-01' + INTERVAL '{i} days')")
+        });
+    };
     let by = |granularity: &str| {
         format!("load: {{ partition: {{ column: at, granularity: {granularity} }} }}")
     };
@@ -441,23 +541,44 @@ fn a_load_over_too_many_partitions_names_the_coarser_granularity() {
         &[Leftover::LoadAttempt],
         "a load the warehouse refuses records its attempt",
     );
+    days(1..=10);
+    if loaded {
+        rig.run_ok();
+        rig.load_ok(&[], &w.load_envs());
+    }
+    days(11..=150);
     rig.run_ok();
+    let coarser = Remedy::new(
+        "Set a coarser `granularity:` under the export's `load.partition:`",
+        Then::DeliversTheSource,
+        |rig| {
+            rig.replace_export_line("load:", &by("month"));
+        },
+    );
+    let raised = Remedy::new(
+        "raise `max_partitions_per_insert_block` for the load's user",
+        Then::DeliversTheSource,
+        |rig| w.load_as_clickhouse_user(rig, "id", WIDE_INSERT_USER),
+    );
     rig.refuses_twice_then(
         &["load"],
         &w.load_envs(),
         Refused::by_code("RIVET_LOAD_WAREHOUSE_REJECTED", 1),
-        vec![Remedy::new(
-            "Set a coarser `granularity:` under the export's `load.partition:`",
-            Then::DeliversTheSource,
-            |rig| {
-                rig.replace_export_line("load:", &by("month"));
-            },
-        )],
+        vec![if loaded { raised } else { coarser }],
     );
     assert_eq!(
         w.pairs(&rig, &table, "id", "v", false, false),
         (1..=150).map(|i| (i, i)).collect::<Vec<_>>()
     );
+}
+
+/// The matrix row `way_out_too_many_partitions`.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_over_too_many_partitions_names_the_coarser_granularity() {
+    let (_pg, _clickhouse, _gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
+    a_load_over_too_many_partitions_is_led_out(false);
+    a_load_over_too_many_partitions_is_led_out(true);
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
@@ -489,6 +610,35 @@ fn validate_says_how_an_incremental_export_delivers_lost_rows_again_mssql() {
 fn validate_says_how_an_incremental_export_delivers_lost_rows_again_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     validate_says_how_an_incremental_export_delivers_lost_rows_again(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_says_how_a_window_delivers_lost_rows_again_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    validate_says_how_a_window_delivers_lost_rows_again(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_says_how_a_window_delivers_lost_rows_again_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    validate_says_how_a_window_delivers_lost_rows_again(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_says_how_a_window_delivers_lost_rows_again_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    validate_says_how_a_window_delivers_lost_rows_again(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn validate_says_how_a_window_delivers_lost_rows_again_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    validate_says_how_a_window_delivers_lost_rows_again(SourceType::Oracle)
 }
 
 #[test]

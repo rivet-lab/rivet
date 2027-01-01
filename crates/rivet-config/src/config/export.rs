@@ -505,6 +505,13 @@ impl ExportConfig {
             .map_or(&self.name, |w| &w.parent)
     }
 
+    /// The name the config file gives the export this one was made from: a partition's or a key window's parent, else its own.
+    pub fn configured_as(&self) -> &str {
+        let window = self.split.as_ref().map(|s| s.parent.as_str());
+        let bucket = self.partition_window.as_ref().map(|p| p.parent.as_str());
+        window.or(bucket).unwrap_or(&self.name)
+    }
+
     /// The export FAMILY this export's runs belong to.
     pub fn family(&self) -> String {
         if let Some(s) = &self.split {
