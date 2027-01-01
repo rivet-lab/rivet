@@ -902,12 +902,7 @@ pub(crate) fn stands_on_a_later_day(
     run: &crate::state::PromisedRun,
     on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
 ) -> Result<Option<(String, String)>> {
-    let day = |at: &str| -> Result<chrono::NaiveDate> {
-        let at =
-            chrono::DateTime::parse_from_rfc3339(at).or_code(&codes::STATE_RECORD_UNREADABLE)?;
-        Ok(at.to_utc().date_naive())
-    };
-    let (began, ended) = (day(&run.started_at)?, day(&run.finished_at)?);
+    let (began, ended) = (day_of(&run.started_at)?, day_of(&run.finished_at)?);
     if began >= ended {
         return Ok(None);
     }
@@ -944,6 +939,56 @@ pub(crate) fn stands_on_a_later_day(
     Ok(stands)
 }
 
+/// Warn of files lost from the runs of `export` whose rows nobody can tell to be elsewhere; `on` names the folder of a day.
+pub(crate) fn warn_of_untold_runs(
+    export: &str,
+    due: &crate::state::Due,
+    on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
+) -> Result<()> {
+    let mut held = std::collections::BTreeMap::new();
+    let mut gone = std::collections::BTreeSet::new();
+    for (run, _) in &due.not_told {
+        let folders = folders_between(run, &on)?;
+        if !folders.iter().any(|(uri, _)| run.is_at(uri)) {
+            continue;
+        }
+        let mut left: Vec<&str> = run.files.iter().map(|f| f.file_name.as_str()).collect();
+        for (uri, dest) in folders {
+            if !held.contains_key(&uri) {
+                held.insert(uri.clone(), crate::pipeline::prefix_gate::keys_at(&dest)?);
+            }
+            left.retain(|file| !held.get(&uri).is_some_and(|keys| keys.contains(*file)));
+        }
+        if !left.is_empty() {
+            gone.insert(run.run_id.as_str());
+        }
+    }
+    for warning in due.lost_untold(export, |run| gone.contains(run.run_id.as_str())) {
+        log::warn!("{warning}");
+    }
+    Ok(())
+}
+
+/// The folders, by URI, `on` names for the day before `run` began to the day it ended.
+fn folders_between(
+    run: &crate::state::PromisedRun,
+    on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
+) -> Result<std::collections::BTreeMap<String, crate::config::DestinationConfig>> {
+    let (began, ended) = (day_of(&run.started_at)?, day_of(&run.finished_at)?);
+    let days = began.pred_opt().unwrap_or(began).iter_days();
+    Ok(days
+        .take_while(|day| *day <= ended)
+        .map(&on)
+        .map(|dest| (destination_uri_for_manifest(&dest), dest))
+        .collect())
+}
+
+/// The UTC day of a time the state recorded.
+fn day_of(at: &str) -> Result<chrono::NaiveDate> {
+    let at = chrono::DateTime::parse_from_rfc3339(at).or_code(&codes::STATE_RECORD_UNREADABLE)?;
+    Ok(at.to_utc().date_naive())
+}
+
 /// Record every due run of the export that stands in the folder of a later day than its record says where it stands.
 fn record_where_runs_stand(
     plan: &ResolvedRunPlan,
@@ -961,7 +1006,7 @@ fn record_where_runs_stand(
     let on = |day| expand_destination(written.clone(), &PlaceholderContext::for_date(day, &family));
     let source = plan.source.state_key();
     let history = state.history(crate::state::RunScope::new(&export.name, &source));
-    for run in history.promise()?.due() {
+    for run in history.promise()?.due().stands {
         if let Some((uri, at)) = stands_on_a_later_day(&run, on)? {
             log::info!(
                 "export '{}': run {} stands at {uri}, where it was finished",
@@ -972,6 +1017,29 @@ fn record_where_runs_stand(
         }
     }
     Ok(())
+}
+
+/// [`warn_of_untold_runs`] for the export of `plan`; a folder that cannot be read is told and stops nothing.
+fn look_for_untold_runs(
+    plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
+    state: &StateStore,
+) {
+    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let as_written = plan.destination_written.as_deref();
+    let written = match as_written {
+        Some(_) => plan.destination.written_as(as_written),
+        None => plan.destination.clone(),
+    };
+    let family = export.family();
+    let on = |day| expand_destination(written.clone(), &PlaceholderContext::for_date(day, &family));
+    let source = plan.source.state_key();
+    let scope = crate::state::RunScope::new(&export.name, &source);
+    let promised = state.history(scope).promise();
+    crate::error::best_effort(
+        "looking for lost files of runs before a break in the cursors",
+        promised.and_then(|p| warn_of_untold_runs(&export.name, &p.due(), on)),
+    );
 }
 
 /// The other folders of the destination of `plan` that runs of its export have to be whole in, oldest first: those of earlier days, where the destination is written with `{date}`.
@@ -988,7 +1056,7 @@ fn earlier_folders(
     let scope = crate::state::RunScope::new(&export.name, &source);
     let mut seen = vec![destination_uri_for_manifest(&plan.destination)];
     let mut folders = Vec::new();
-    for run in state.history(scope).promise()?.due() {
+    for run in state.history(scope).promise()?.due().stands {
         if seen.iter().any(|uri| run.is_at(uri)) {
             continue;
         }
@@ -1017,6 +1085,7 @@ pub(super) fn check_success_gate_for_resume(
     let of_cursor = mode_class(config, export) == ModeClass::Cursor;
     if of_cursor {
         record_where_runs_stand(plan, export, state)?;
+        look_for_untold_runs(plan, export, state);
     }
     let here = check_folder_for_resume(config, plan, export, state, force)?;
     let mut restores = Vec::new();
@@ -2583,7 +2652,7 @@ pub(crate) mod tests {
         }
         let scope = RunScope::new("orders", &source);
         assert_eq!(
-            state.history(scope).promise().unwrap().due().len(),
+            state.history(scope).promise().unwrap().due().stands.len(),
             ran.len()
         );
         let folders = |plan: &crate::plan::ResolvedRunPlan| -> Vec<String> {

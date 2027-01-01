@@ -175,7 +175,7 @@ fn read_evidence(
 fn due_here(promise: Promise, uri: &str) -> Option<Vec<PromisedRun>> {
     let newest = promise.newest_at(uri);
     let told = newest.is_none_or(|run| run.standing == Standing::Own);
-    let mut due = promise.due();
+    let mut due = promise.due().stands;
     due.retain(|run| run.is_at(uri));
     told.then_some(due)
 }
@@ -374,10 +374,15 @@ pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
     Ok(listing.is_empty())
 }
 
+/// The keys of all that lies at `dest`.
+pub(crate) fn keys_at(dest: &DestinationConfig) -> Result<std::collections::HashSet<String>> {
+    let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
+    Ok(listing.into_iter().map(|o| o.key).collect())
+}
+
 /// How many of the files `run` recorded lie at `dest`.
 pub(crate) fn recorded_files_at(dest: &DestinationConfig, run: &PromisedRun) -> Result<usize> {
-    let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
-    let keys: std::collections::HashSet<&str> = listing.iter().map(|o| o.key.as_str()).collect();
+    let keys = keys_at(dest)?;
     let there = |file: &&crate::state::FileRecord| keys.contains(file.file_name.as_str());
     Ok(run.files.iter().filter(there).count())
 }
@@ -676,7 +681,8 @@ mod tests {
                 .history(RunScope::new("orders", "s"))
                 .promise()
                 .unwrap()
-                .due();
+                .due()
+                .stands;
             due.into_iter().find(|d| d.run_id == run).unwrap()
         };
         let due = [

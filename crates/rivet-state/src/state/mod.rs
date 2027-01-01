@@ -68,7 +68,7 @@ pub use metrics::{Metrics, ReadRange};
 pub use progression::Progression;
 #[allow(unused_imports)]
 pub use progression::{Boundary, ExportProgression};
-pub use promise::{History, Promise, PromisedRun, Standing};
+pub use promise::{Break, Due, History, Promise, PromisedRun, Standing};
 #[allow(unused_imports)]
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};

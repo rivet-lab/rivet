@@ -166,6 +166,15 @@ pub(crate) fn fresh_run_id(export_name: &str) -> String {
     )
 }
 
+/// The export name a run began under, which its id from [`fresh_run_id`] keeps when the export is renamed.
+pub(crate) fn export_at_start(run_id: &str) -> Option<&str> {
+    let (begun, _pid) = run_id.rsplit_once('_')?;
+    let (export, stamp) = begun.rsplit_once('_')?;
+    chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%S%.3f")
+        .is_ok()
+        .then_some(export)
+}
+
 /// `s` as one part-name segment: anything outside `[A-Za-z0-9_-]` becomes `_`.
 fn sanitize_run_id(s: &str) -> String {
     s.chars()

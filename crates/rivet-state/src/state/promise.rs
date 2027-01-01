@@ -8,14 +8,54 @@ use crate::state::run_status_store::{is_at, own_runs};
 use crate::state::{FileRecord, RunScope, StateStore, TargetTable};
 
 /// Where the rows of a delivered run have to be found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
     /// In the files of this run: no later run delivers them again.
     Own,
     /// In what came after: the next run read these rows again, since this one failed its checks.
     ReadAgain,
-    /// Elsewhere, or nobody tells: a later read from the first key, a newer split or a later baseline holds them, or the chain of cursors breaks after this run.
+    /// Elsewhere: a later read from the first key, a newer split or a later baseline holds them.
     Replaced,
+    /// Nobody tells: the chain of cursors breaks after this run or a later one, and no read from the first key came after.
+    NotTold(Break),
+}
+
+/// Where the chain of cursors breaks: a run started at another key than the run before it ended at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Break {
+    pub before: String,
+    /// The key the run before ended at, when its record tells one.
+    pub ended: Option<String>,
+    pub after: String,
+    pub started: String,
+}
+
+impl Break {
+    /// The warning that files of the `gone` runs of `export` are lost and nobody tells whether their rows are elsewhere.
+    fn warning(&self, export: &str, gone: &[&str]) -> String {
+        let named: Vec<&str> = gone.iter().take(5).copied().collect();
+        let ended = match &self.ended {
+            Some(key) => format!("ended at `{key}`"),
+            None => "does not tell where it ended".to_string(),
+        };
+        format!(
+            "export '{export}': files of {} run(s) that no load took are gone ({}{}), and rivet \
+             cannot tell whether a later run delivered their rows: run {} {ended}, and the next one, \
+             {}, started at `{}`, as after `rivet state accept` moved the cursor. They are not read \
+             again. If the destination has to hold them: empty it, `rivet state reset -c <config> \
+             --export {export}`, then `rivet run`",
+            gone.len(),
+            named.join(", "),
+            if gone.len() > named.len() {
+                ", ..."
+            } else {
+                ""
+            },
+            self.before,
+            self.after,
+            self.started,
+        )
+    }
 }
 
 /// A run that delivered files, told from the state alone.
@@ -45,15 +85,48 @@ pub struct Promise {
     runs: Vec<PromisedRun>,
 }
 
+/// The runs no load took, by what the state tells of their rows; oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// Those whose files have to be at the destination still.
+    pub stands: Vec<PromisedRun>,
+    /// Those whose rows may be elsewhere, each with the break that hides them.
+    pub not_told: Vec<(PromisedRun, Break)>,
+}
+
+impl Due {
+    /// A warning for each break in the chain that hides a run of `export` whose files are `gone`.
+    pub fn lost_untold(&self, export: &str, gone: impl Fn(&PromisedRun) -> bool) -> Vec<String> {
+        let mut lost: Vec<(&Break, Vec<&str>)> = Vec::new();
+        for (run, gap) in self.not_told.iter().filter(|(run, _)| gone(run)) {
+            match lost.iter_mut().find(|(known, _)| *known == gap) {
+                Some((_, runs)) => runs.push(&run.run_id),
+                None => lost.push((gap, vec![&run.run_id])),
+            }
+        }
+        lost.iter()
+            .map(|(gap, runs)| gap.warning(export, runs))
+            .collect()
+    }
+}
+
 impl Promise {
-    /// The runs whose files have to be at the destination still: those that stand and no load took.
-    pub fn due(self) -> Vec<PromisedRun> {
-        let due = self.runs.into_iter().filter(PromisedRun::is_due);
-        seeded!(
+    /// The runs no load took whose files have to be at the destination, and those nobody can tell it of.
+    pub fn due(self) -> Due {
+        let (mut stands, mut not_told) = (Vec::new(), Vec::new());
+        for run in self.runs.into_iter().filter(|r| r.loaded_into.is_empty()) {
+            match run.standing.clone() {
+                Standing::Own => stands.push(run),
+                Standing::NotTold(gap) => not_told.push((run, gap)),
+                Standing::ReadAgain | Standing::Replaced => {}
+            }
+        }
+        let stands = seeded!(
             "lost-file-of-an-earlier-run-untold",
-            due.rev().take(1).collect(),
-            due.collect()
-        )
+            stands.into_iter().rev().take(1).collect(),
+            stands
+        );
+        Due { stands, not_told }
     }
 
     /// The newest run that delivered to `uri` itself, unless a load took it: `cleanup_source` may have removed its files.
@@ -159,16 +232,15 @@ impl Recorded {
 
     /// The run with the standing its own record and the `baselines` of its stream leave it.
     fn settled(mut self, baselines: &[Baseline]) -> PromisedRun {
-        if self.run.standing == Standing::Own {
-            if self.read_again() {
-                self.run.standing = Standing::ReadAgain;
-            } else if self.start() == Start::Stream {
-                let all = self.run.files.clone();
-                drop_rebased(&mut self.run, baselines);
-                if self.run.files.is_empty() {
-                    self.run.standing = Standing::Replaced;
-                    self.run.files = all;
-                }
+        if self.run.standing != Standing::Replaced && self.read_again() {
+            self.run.standing = Standing::ReadAgain;
+        }
+        if self.run.standing == Standing::Own && self.start() == Start::Stream {
+            let all = self.run.files.clone();
+            drop_rebased(&mut self.run, baselines);
+            if self.run.files.is_empty() {
+                self.run.standing = Standing::Replaced;
+                self.run.files = all;
             }
         }
         self.run
@@ -183,27 +255,33 @@ impl Recorded {
     }
 }
 
-/// Mark as replaced the runs of `newest_first` before the one that read from the first key, and give each run after it the key it read past.
+/// Mark as replaced the runs of `newest_first` before the one that read from the first key, as not told those before a break in the chain, and give each run the key it read past.
 fn mark_chain(newest_first: &mut [Recorded]) {
     let mut later: Option<&mut Recorded> = None;
     let mut next = None;
-    let mut over = false;
+    let mut gap: Option<Break> = None;
     for recorded in newest_first {
-        over = over
-            || match &next {
-                Some(Start::FirstKey) => true,
-                Some(Start::Past(low)) => !recorded.ends_at(low),
-                Some(Start::OwnPage | Start::Unknown) => {
-                    if let Some(later) = later.take() {
-                        later.reads_past(recorded.run.cursor_high.clone());
-                    }
-                    false
-                }
-                Some(Start::Stream) | None => false,
-            };
-        if over {
-            recorded.run.standing = Standing::Replaced;
-            continue;
+        match (&next, later.take()) {
+            (Some(Start::FirstKey), at) => {
+                recorded.run.standing = Standing::Replaced;
+                later = at;
+                continue;
+            }
+            (Some(Start::Past(low)), Some(at)) if !recorded.ends_at(low) => {
+                gap = Some(Break {
+                    before: recorded.run.run_id.clone(),
+                    ended: recorded.run.cursor_high.clone(),
+                    after: at.run.run_id.clone(),
+                    started: low.clone(),
+                });
+            }
+            (Some(Start::OwnPage | Start::Unknown), Some(at)) => {
+                at.reads_past(recorded.run.cursor_high.clone());
+            }
+            (Some(Start::Past(_) | Start::OwnPage | Start::Unknown | Start::Stream) | None, _) => {}
+        }
+        if let Some(gap) = &gap {
+            recorded.run.standing = Standing::NotTold(gap.clone());
         }
         let start = recorded.start();
         if start == Start::FirstKey {
@@ -241,11 +319,6 @@ fn newest_standing(runs: &[Recorded]) -> Option<String> {
 }
 
 impl PromisedRun {
-    /// Whether its files have to be at the destination still.
-    fn is_due(&self) -> bool {
-        self.standing == Standing::Own && self.loaded_into.is_empty()
-    }
-
     /// Whether the run delivered to `uri` itself.
     pub fn is_at(&self, uri: &str) -> bool {
         is_at(&self.prefix, uri)
@@ -534,6 +607,7 @@ mod tests {
             .promise()
             .unwrap()
             .due()
+            .stands
             .into_iter()
             .map(|d| (d.run_id, d.cursor_low))
             .collect()
@@ -577,7 +651,8 @@ mod tests {
             .history(RunScope::new("orders", SOURCE))
             .promise()
             .unwrap()
-            .due();
+            .due()
+            .stands;
         let places = ["file:///out/", "file:///", "file:///ou", "file:///out/a"];
         let at = |d: &PromisedRun| places.map(|uri| (d.is_at(uri), d.is_within(uri)));
         let (here, above, neither) = ((true, true), (false, true), (false, false));
@@ -598,7 +673,8 @@ mod tests {
                 .history(RunScope::new("orders", SOURCE))
                 .promise()
                 .unwrap()
-                .due();
+                .due()
+                .stands;
             let high = runs.get(1).and_then(|r| r.cursor_high.as_deref());
             assert_eq!(high, Some("9"), "range stored: {told}");
         }
@@ -625,25 +701,44 @@ mod tests {
             .history(RunScope::new("orders", SOURCE))
             .promise()
             .unwrap()
-            .due();
+            .due()
+            .stands;
         let told: Vec<_> = runs.iter().map(|r| r.strategy.as_deref()).collect();
         assert_eq!(told, [Some("incremental"), Some("incremental"), None]);
     }
 
-    /// A break in the cursor chain and a full read each end the walk.
+    /// A break in the cursor chain and a full read each end the walk; only the break leaves the runs before it not told.
     #[test]
     fn the_walk_ends_at_a_break_and_at_a_full_read() {
         let s = StateStore::open_in_memory().unwrap();
         record(&s, &inc(1, None, "5"));
         record(&s, &inc(2, Some("7"), "9"));
-        assert_eq!(due(&s), named(&[("r2", Some("7"))]));
+        record(&s, &inc(3, Some("9"), "11"));
+        assert_eq!(due(&s), named(&[("r2", Some("7")), ("r3", Some("9"))]));
+        let untold = |s: &StateStore| {
+            let history = s.history(RunScope::new("orders", SOURCE));
+            let due = history.promise().unwrap().due();
+            let lost = |run: &str| due.lost_untold("orders", |r| r.run_id == run);
+            [lost("r1"), lost("r2")].map(|said| said.join("\n"))
+        };
+        let [said, other] = untold(&s);
+        for want in [
+            "(r1)",
+            "r1 ended at `5`",
+            "r2, started at `7`",
+            "state reset",
+        ] {
+            assert!(said.contains(want), "{want}: {said}");
+        }
+        assert_eq!(other, "", "a run after the break is due, not untold");
         let full = Ran {
             mode: "chunked",
             range: [Some("9"), Some("20")],
-            ..inc(3, None, "20")
+            ..inc(4, None, "20")
         };
         record(&s, &full);
-        assert_eq!(due(&s), named(&[("r3", None)]));
+        assert_eq!(due(&s), named(&[("r4", None)]));
+        assert_eq!(untold(&s), ["", ""], "the full read replaced them");
     }
 
     /// A resumed keyset run reads past the run before it, and its first page names a read from the first key.
@@ -697,7 +792,8 @@ mod tests {
                 .history(RunScope::new("orders", SOURCE))
                 .promise()
                 .unwrap()
-                .due();
+                .due()
+                .stands;
             due.iter()
                 .flat_map(|d| {
                     d.files
@@ -791,7 +887,7 @@ mod tests {
         let standing: Vec<_> = told
             .runs
             .iter()
-            .map(|r| (r.run_id.as_str(), r.standing))
+            .map(|r| (r.run_id.as_str(), r.standing.clone()))
             .collect();
         assert_eq!(
             standing,
@@ -812,7 +908,11 @@ mod tests {
         assert_eq!(newest(&told, "file:///out/").as_deref(), Some("r4"));
         assert_eq!(newest(&told, "file:///elsewhere"), None);
         assert_eq!(
-            told.due().into_iter().map(|r| r.run_id).collect::<Vec<_>>(),
+            told.due()
+                .stands
+                .into_iter()
+                .map(|r| r.run_id)
+                .collect::<Vec<_>>(),
             ["r4"]
         );
         assert!(promise("postgres://h:5432/other").runs.is_empty());

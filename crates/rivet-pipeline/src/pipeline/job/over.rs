@@ -424,7 +424,7 @@ mod tests {
             close_a_delivered_run(TEST_WAREHOUSES, &st, &plan, "orders", &claimed(&st, &plan))
                 .unwrap();
             let scope = crate::state::RunScope::new("orders", &source);
-            let due = st.history(scope).promise().unwrap().due().pop();
+            let due = st.history(scope).promise().unwrap().due().stands.pop();
             due.map(|run| [run.cursor_low, run.cursor_high])
         };
         let of = |low: Option<&str>, high: Option<&str>| {

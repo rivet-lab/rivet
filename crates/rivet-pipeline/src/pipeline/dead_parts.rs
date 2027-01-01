@@ -214,13 +214,17 @@ fn gather_evidence(dest: &dyn Destination, listed: &BTreeSet<&str>, runs: &[&Str
     evidence
 }
 
-/// Whether the part `name` was written by `run_id` of `export`, by the run its name carries.
+/// Whether the part `name` was written by `run_id` of `export`, by the run its name carries, under this name of the export or the one the run began with.
 pub(super) fn written_by(name: &str, export: &str, run_id: &str) -> bool {
     use crate::pipeline::commit::{chunk_part_of_run, run_mark};
-    use crate::pipeline::summary::{run_part_prefix, run_scoped_tag};
-    name.starts_with(&run_part_prefix(run_id, export))
-        || name.starts_with(&format!("{export}_{}_", run_scoped_tag(run_id, export)))
-        || chunk_part_of_run(name, export, run_mark(run_id))
+    use crate::pipeline::summary::{export_at_start, run_part_prefix, run_scoped_tag};
+    std::iter::once(export)
+        .chain(export_at_start(run_id))
+        .any(|export| {
+            name.starts_with(&run_part_prefix(run_id, export))
+                || name.starts_with(&format!("{export}_{}_", run_scoped_tag(run_id, export)))
+                || chunk_part_of_run(name, export, run_mark(run_id))
+        })
 }
 
 /// The parts of `runs` listed at the destination.
@@ -801,6 +805,19 @@ mod tests {
                 summary::run_part_prefix(run_id, "orders")
             ),
         ]
+    }
+
+    /// Every runner's part is known by its run after the export is renamed, and no part of another run is.
+    #[test]
+    fn a_renamed_exports_run_still_owns_the_parts_it_began_with() {
+        let dead = "orders_20260101T000000.123_4242";
+        let owns = |export: &str, of: &str| part_names(of).map(|n| written_by(&n, export, dead));
+        assert_eq!(owns("renamed", dead), [true; 3]);
+        assert_eq!(owns("orders", dead), [true; 3]);
+        for other in ["orders_20260101T000000.123_4343", "r-1"] {
+            assert_eq!(owns("renamed", other), [false; 3], "{other}");
+        }
+        assert!(!written_by(&part_names("r-1")[2], "renamed", "r-1"));
     }
 
     #[test]

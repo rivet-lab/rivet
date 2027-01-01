@@ -9,7 +9,7 @@ use crate::destination::ObjectMeta;
 use crate::manifest::census::ManifestCensus;
 use crate::manifest::{ManifestPart, PartStatus, RunManifest, join_key, run_unique_manifest_name};
 use crate::pipeline::commit;
-use crate::pipeline::finalize::stands_on_a_later_day;
+use crate::pipeline::finalize::{stands_on_a_later_day, warn_of_untold_runs};
 use crate::pipeline::manifest_reconcile::{PartPresence, outside_quarantine, presence_of};
 use crate::pipeline::prefix_gate::mode_class;
 use crate::pipeline::prefix_verdict::ModeClass;
@@ -145,6 +145,13 @@ impl DueLedger {
         let Ok(Some(state)) = &self.state else {
             return Ok(());
         };
+        let history = state.history(RunScope::new(export, &self.source));
+        crate::error::best_effort(
+            "looking for lost files of runs before a break in the cursors",
+            history
+                .promise()
+                .and_then(|p| warn_of_untold_runs(export, &p.due(), &on)),
+        );
         if on(one).uri() == on(one + chrono::Days::new(400)).uri() {
             return Ok(());
         }
@@ -158,7 +165,7 @@ impl DueLedger {
     /// The due runs of `export`, each at the folder it stands in.
     fn due_of(&self, state: &StateStore, export: &str) -> Told<Vec<PromisedRun>> {
         let history = state.history(RunScope::new(export, &self.source));
-        let mut due = history.promise().map_err(|e| coded_line(&e))?.due();
+        let mut due = history.promise().map_err(|e| coded_line(&e))?.due().stands;
         for run in &mut due {
             if let Some((uri, at)) = self.moved.get(&run.run_id) {
                 run.prefix.clone_from(uri);

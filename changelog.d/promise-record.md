@@ -10,3 +10,12 @@
   runs made under the server's or the export's earlier name are missed by `rivet validate` and read
   again by `run --resume` too. **What to do:** nothing. After a move accepted by an earlier release,
   the runs before it are not looked at.
+- **A run killed after its file was written, before the export was renamed and the move accepted,
+  was delivered twice**: the next run looked for the dead run's file under the new name only. **Now**
+  it finds it under the name that run began with. **What to do:** nothing.
+- **A cursor moved by hand or by `rivet state accept` is no longer passed over in silence.** Nobody
+  can tell whether the runs before the move still have to be there, so `rivet validate`, `run
+  --resume` and `rivet load` did not look at them. **Now** they print a WARN naming such a run when
+  its file is gone; the exit code stays. **What to do:** when the destination has to hold those rows,
+  do what the WARN says: empty the destination, `rivet state reset -c <config> --export <name>`, then
+  `rivet run`.
