@@ -2,45 +2,14 @@
 
 use chrono::{Datelike, Months, NaiveDate};
 
+pub use crate::config::unit_name::{NULL_BUCKET_LABEL, is_child_label};
+
 use crate::config::PartitionGranularity;
 use crate::sql::dialect::{SqlEngine, date_literal};
 use crate::sql::strip_select_star_from;
 
 /// Hive's conventional partition label for rows whose partition key is NULL.
 pub const HIVE_NULL_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
-
-/// The child-name suffix of the NULL bucket (`<parent>__null`).
-pub const NULL_BUCKET_LABEL: &str = "null";
-
-/// Whether `value` is a bucket label of `granularity`.
-fn is_label_at(value: &str, granularity: PartitionGranularity) -> bool {
-    let (tail, format) = match granularity {
-        PartitionGranularity::Day => ("", "%Y-%m-%d"),
-        PartitionGranularity::Month => ("-01", "%Y-%m"),
-        PartitionGranularity::Year => ("-01-01", "%Y"),
-    };
-    NaiveDate::parse_from_str(&format!("{value}{tail}"), "%Y-%m-%d")
-        .is_ok_and(|day| day.format(format).to_string() == value)
-}
-
-/// Whether `value` is a name suffix `partition_by` gave a child at any granularity.
-pub fn is_child_label(value: &str) -> bool {
-    value == NULL_BUCKET_LABEL
-        || [
-            PartitionGranularity::Day,
-            PartitionGranularity::Month,
-            PartitionGranularity::Year,
-        ]
-        .into_iter()
-        .filter(|_g| {
-            seeded!(
-                "state-reset-takes-only-the-current-granularity",
-                matches!(_g, PartitionGranularity::Day),
-                true
-            )
-        })
-        .any(|g| is_label_at(value, g))
-}
 
 /// One partition bucket: a Hive `col=value` value label and its half-open `[lo, hi)` date bounds (inclusive `lo`, exclusive `hi`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,7 +235,7 @@ mod tests {
     use crate::config::PartitionGranularity;
     use crate::plan::partition::{
         PartitionRange, build_chunk_query_sql, build_null_count_query, build_null_query,
-        build_range_query, generate_ranges, is_child_label, is_label_at,
+        build_range_query, generate_ranges, is_child_label,
     };
     use crate::sql::dialect::SqlEngine;
     use chrono::NaiveDate;
@@ -512,14 +481,6 @@ mod tests {
         ] {
             assert!(!is_child_label(v), "{v:?}");
         }
-    }
-
-    #[test]
-    fn each_granularity_accepts_only_its_own_label_width() {
-        use PartitionGranularity::{Day, Month, Year};
-        assert!(is_label_at("2026-01-01", Day) && !is_label_at("2026-01", Day));
-        assert!(is_label_at("2026-01", Month) && !is_label_at("2026-01-01", Month));
-        assert!(is_label_at("2026", Year) && !is_label_at("2026-01", Year));
     }
 
     #[test]

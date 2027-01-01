@@ -214,26 +214,56 @@ fn a_relative_destination_path_follows_the_config() {
 #[test]
 #[ignore = "live: requires docker compose postgres and RIVET_PREV_RELEASE_BIN"]
 fn a_relative_destination_path_moved_by_the_upgrade_is_refused_until_the_files_follow() {
-    relative_path_moved_from(Rig::as_previous_release, false);
+    relative_path_moved_from(
+        Rig::as_previous_release,
+        false,
+        "./out",
+        &["cursor_column: id"],
+    );
 }
 
 /// The same upgrade from the pinned release before 0.32 (`RIVET_MIGRATION_CARRIER_BIN`), so the move and its refusal are graded every gate.
 #[test]
 #[ignore = "live: requires docker compose postgres and RIVET_MIGRATION_CARRIER_BIN"]
 fn a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow() {
-    relative_path_moved_from(Rig::as_migration_carrier, true);
+    relative_path_moved_from(
+        Rig::as_migration_carrier,
+        true,
+        "./out",
+        &["cursor_column: id"],
+    );
+}
+
+/// The same upgrade of a `partition_by` export, whose files name the partition they are of and lie a directory deeper under `{date}`. Fix cell of #NNNN.
+#[test]
+#[ignore = "live: requires docker compose postgres and RIVET_MIGRATION_CARRIER_BIN"]
+fn a_relative_path_of_a_partitioned_export_moved_by_the_upgrade_is_refused_until_the_files_follow()
+{
+    let by_month = [
+        "cursor_column: id",
+        "partition_by: server_time",
+        "partition_granularity: month",
+    ];
+    for path in ["./out/{partition}", "./out/{date}/{partition}"] {
+        relative_path_moved_from(Rig::as_migration_carrier, true, path, &by_month);
+    }
 }
 
 /// The P-27 walk from the release `as_old` resolves; one that already anchors the path skips, or fails when it is the `pinned` carrier.
-fn relative_path_moved_from(as_old: fn(&Rig) -> Option<Rig>, pinned: bool) {
+fn relative_path_moved_from(
+    as_old: fn(&Rig) -> Option<Rig>,
+    pinned: bool,
+    path: &str,
+    lines: &[&str],
+) {
     let e = SqlEngine::Pg;
     e.alive();
     let (table, _guard) = e.table("dest_rel_upgrade");
     e.insert(&table, 1..=10, 180, Some(10));
     let rig = e
         .rig(&table)
-        .restage("incremental", &["cursor_column: id"])
-        .unwritable_dest_path(std::path::PathBuf::from("./out"));
+        .restage("incremental", lines)
+        .unwritable_dest_path(std::path::PathBuf::from(path));
     let beside = rig.config_path().parent().unwrap().join("out");
     // Directory A under the rig's own, so the remedy's move is one rename.
     let a = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();

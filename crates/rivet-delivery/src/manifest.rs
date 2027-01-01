@@ -42,6 +42,7 @@ pub fn run_unique_manifest_name(run_id: &str) -> String {
     format!("manifest-{}.json", file_token(run_id))
 }
 
+pub use crate::config::unit_name::{SNAPSHOT_LEG_INFIX, snapshot_family};
 pub use crate::state::file_token;
 
 /// True if `name` (a final path segment) is a [`run_unique_manifest_name`] copy, not the canonical `manifest.json`.
@@ -56,9 +57,6 @@ pub fn manifest_keys(dest: &dyn crate::destination::Destination) -> anyhow::Resu
     keys.retain(|key| key == MANIFEST_FILENAME || is_run_unique_manifest_name(key));
     Ok(keys)
 }
-
-/// Infix of the export name of the CDC `initial: snapshot` leg: `{parent}__snapshot_{table}`.
-pub const SNAPSHOT_LEG_INFIX: &str = "__snapshot_";
 
 /// The export name of `parent`'s `initial: snapshot` leg for the captured table `label`.
 pub fn snapshot_leg_name(parent: &str, label: &str) -> String {
@@ -83,14 +81,6 @@ pub fn identity_source(m: &RunManifest) -> String {
         (Some(s), Some(t)) => format!("{}:{s}.{t}", m.source.engine),
         (None, Some(t)) => format!("{}:{t}", m.source.engine),
         _ => m.source.engine.clone(),
-    }
-}
-
-/// Fold a CDC snapshot-leg export name back to its parent export, for manifests written before `export_family` existed.
-pub fn snapshot_family(name: &str) -> &str {
-    match name.split_once(SNAPSHOT_LEG_INFIX) {
-        Some((parent, _)) if !parent.is_empty() => parent,
-        _ => name,
     }
 }
 

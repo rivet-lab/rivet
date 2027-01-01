@@ -4894,6 +4894,44 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
     );
 }
 
+/// A stream whose destination names `{date}` goes on after its baseline, and what the state keeps of it is under the destination as written, so the next day finds it. Fix cell of #NNNN.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
+    let postgres_cdc = needs::<PostgresCdc>();
+    let (tbl, slot) = (unique_name("cdc_dated"), unique_name("rivet_dated_slot"));
+    let _slot = Slot::new(slot.clone());
+    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("pg");
+    let mut sql = |q: &str| c.batch_execute(&q.replace("$T", &tbl)).expect("sql");
+    sql("CREATE TABLE $T (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO $T VALUES (1, 1)");
+    let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    let out = tempfile::tempdir().unwrap();
+    let rig = Rig::pg_cdc(&tbl, &slot)
+        .cdc_line("initial: snapshot")
+        .dest_path(out.path().join("{date}"));
+    rig.run_ok();
+    for id in 2..=3 {
+        sql(&format!("INSERT INTO $T VALUES ({id}, {id})"));
+        rig.run_ok();
+    }
+    let today = out
+        .path()
+        .join(chrono::Utc::now().format("%Y-%m-%d").to_string());
+    assert_eq!(dir_parquet_id_set(&today.join("snapshot")), [1].into());
+    let streamed = read_cdc_changes(&today);
+    assert_eq!(streamed.iter().map(|ch| ch.id).collect::<Vec<_>>(), [2, 3]);
+    let state = rig.state_db(&[]);
+    for (table, column) in [
+        ("cdc_slot_position", "destination"),
+        ("export_schema", "export_name"),
+    ] {
+        let day = format!("%{}%", today.display());
+        let sql = format!("SELECT {column} FROM {table} WHERE {column} LIKE ?1");
+        let of_the_day = state.rows(&sql, &[&day]);
+        assert!(of_the_day.is_empty(), "{table} keeps a record of one day");
+    }
+}
+
 /// The binlog-compression guard, live.
 #[test]
 #[ignore = "live+exclusive: flips a :3306 GLOBAL every new session inherits — set RIVET_TEST_EXCLUSIVE=1"]
