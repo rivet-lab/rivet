@@ -362,6 +362,11 @@ scenarios:
     varies: none
     cell: { test: a_unix_time_column_takes_the_rows_of_the_window }
 
+  - id: ExportConfig.upload_parallelism
+    what: "`exports[].upload_parallelism`: How many finished files of one read are uploaded at once (default 1, at most 16). A read whose rows make several files (`max_file_size`) writes all of them on this machine's disk first and then uploads them one after another; `4` uploads four at a time, which shortens the run when the store answers slowly. With `parallel` above 1 every worker uploads its own files this way, so up to `parallel` x `upload_parallelism` uploads are on their way. A read that makes one file is not changed. A change stream (`mode: cdc`) does not read it; its `initial: snapshot` does."
+    varies: none
+    cell: { test: several_files_of_one_read_are_uploaded_at_once }
+
   - id: ExportConfig.verify
     what: "`exports[].verify`: Integrity depth `--validate` requires: `size` (default), or `content` (every part's MD5 as the store lists it; validation is refused on `local` and `s3`)."
     varies: none
