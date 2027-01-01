@@ -170,7 +170,7 @@ impl UnitColumns {
         Ok(())
     }
 
-    /// The columns of the parts a rivet that kept none left in `run_id`: those the last finished run of the export recorded. Empty for a run without such parts.
+    /// The columns of the parts a rivet that kept none left in `run_id`: those the last finished run of the export, or of the export a split unit belongs to, recorded. Empty for a run without such parts.
     fn of_an_older_rivet(plan: &ResolvedRunPlan, state: &StateStore, run_id: &str) -> Result<Self> {
         let export = &plan.export_name;
         if state.parts().list_files_for_run(run_id)?.is_empty()
@@ -179,7 +179,18 @@ impl UnitColumns {
             return Ok(Self::default());
         }
         let specs = state.load_specs();
-        let last = specs.load_spec(export, None, &plan.source.state_key())?;
+        let parent = export.rsplit_once('#').filter(|_| plan.is_split_unit);
+        let names = [Some(export.as_str()), parent.map(|(parent, _)| parent)];
+        let recorded = |name| specs.load_spec(name, None, &plan.source.state_key());
+        let finished: Vec<_> = names
+            .into_iter()
+            .flatten()
+            .map(recorded)
+            .collect::<Result<_>>()?;
+        let last = finished
+            .into_iter()
+            .flatten()
+            .max_by_key(|spec| spec.captured_at.clone());
         let columns = last.map_or_else(Vec::new, |spec| spec.columns);
         if columns.is_empty() {
             log::warn!(
@@ -639,6 +650,50 @@ mod tests {
         none.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
         let back = UnitColumns::from_json(&kept().unwrap()).unwrap();
         assert_eq!(back.read[0].refusal.as_deref(), Some("cast it"));
+    }
+
+    /// A split unit an older rivet left is judged by the newer of its own record and its parent's; the name alone makes no unit.
+    #[test]
+    fn a_split_unit_of_an_older_rivet_is_judged_by_its_parent_too() {
+        let (mut plan, state) = continued_plan();
+        plan.export_name = "orders#0".into();
+        state.progress().forget_run_shape("r1").unwrap();
+        state
+            .parts()
+            .record_file(crate::state::FilePart {
+                run_id: "r1",
+                export_name: &plan.export_name,
+                file_name: "p",
+                rows: 3,
+                bytes: 5,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
+        let key = plan.source.state_key();
+        let finished = |name: &str, of: RivetType| {
+            let columns = [LoadSpecColumn::from_mapping(&column("n", of, true))];
+            let specs = state.load_specs();
+            specs.record_load_spec(name, None, &key, &columns, None, name)
+        };
+        let judged_by = |split: bool| {
+            let mut plan = plan.clone();
+            plan.is_split_unit = split;
+            let read = UnitColumns::of_an_older_rivet(&plan, &state, "r1").unwrap();
+            read.read.into_iter().map(|m| m.rivet_type).next()
+        };
+        finished("orders", RivetType::Date).unwrap();
+        assert_eq!(judged_by(true), Some(RivetType::Date));
+        assert_eq!(judged_by(false), None, "another export");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        finished("orders#0", RivetType::Int32).unwrap();
+        assert_eq!(judged_by(true), Some(RivetType::Int32));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        finished("orders", RivetType::Int64).unwrap();
+        assert_eq!(judged_by(true), Some(RivetType::Int64));
     }
 
     /// Workers of one run keep the columns of each unit, and a unit that repeats them writes nothing.
