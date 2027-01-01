@@ -506,9 +506,9 @@ fn a_stored_cursor_the_config_no_longer_matches_is_refused(engine: SqlEngine, dr
     assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
 }
 
-/// A view over a nullable column is refused by code on every command, as the table itself is.
+/// A view over a nullable column is refused by code on every command, as the table itself is, before any row holds NULL: no row can tell it, only the catalog.
 fn a_view_over_a_nullable_cursor_is_refused(engine: SqlEngine) {
-    let (table, _guard) = seeded(engine, timestamp(engine), "NULL", true);
+    let (table, _guard) = seeded(engine, timestamp(engine), "NULL", false);
     let view = format!("{table}_v");
     engine.exec(&format!("CREATE VIEW {view} AS SELECT * FROM {table}"));
     let _view = DropView(engine, view.clone());
