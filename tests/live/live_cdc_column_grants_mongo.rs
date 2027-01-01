@@ -604,7 +604,9 @@ fn doctor_notes_the_right_that_harm_metrics_need() {
         let rig = Rig::mongo_batch("people")
             .source_url(&url)
             .dest_path(out.path().to_path_buf());
-        let said = rig.cli(&["doctor"]);
+        let said = rig
+            .run_after(&["doctor"], &[], Pairing::GreenOnly)
+            .preflight;
         let stdout = String::from_utf8_lossy(&said.stdout);
         assert!(said.status.success(), "{stdout}");
         assert_eq!(
