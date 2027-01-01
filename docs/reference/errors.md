@@ -132,6 +132,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_SOURCES_SHARED` | refusal | 5 | give each export and each source its own destination prefix and its own target table |
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |
 | `RIVET_LOAD_COLUMN_UNIT_CHANGED` | refusal | 5 | declare the columns the message names under the export's `columns:` with the type it prints for each; nothing was written |
+| `RIVET_LOAD_COLUMN_TYPE_CHANGED` | refusal | 5 | drop the tables the message names where they exist and deliver the whole table again under a new `destination.prefix`, as the message describes; nothing was written |
 | `RIVET_LOAD_TARGET_OBJECT_CONFLICT` | refusal | 5 | drop or rename the warehouse object the message names, or align the config with it; nothing was written |
 | `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes |
 | `RIVET_LOAD_CHANGELOG_PARTITION_CHANGED` | refusal | 5 | keep the change log's partitioning in the config, or rebuild it as the message names (`rivet load --rebuild-changelog`, or by hand where policies must be kept) |
@@ -248,7 +249,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_INIT_NO_TABLES` | usage | 1 | point `--schema` at a schema the user can read, and loosen `--include` / `--exclude` |
 | `RIVET_INIT_NOTHING_EXPORTABLE` | refusal | 5 | fix what each skip reason names (an Oracle CDC skip clears with a batch `--mode`), or init the schema with `--include` naming a table it can export |
 | `RIVET_LOAD_SPLIT_GENERATIONS_MIXED` | refusal | 5 | load from a fresh destination prefix, or clear the stale split generation, and run again |
-| `RIVET_LOAD_SPEC_MISSING` | refusal | 5 | run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first |
+| `RIVET_LOAD_SPEC_MISSING` | refusal | 5 | run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first; when `rivet apply --pool --split` wrote the export's destination prefix, empty the prefix before the run |
 | `RIVET_MCP_REQUEST_INVALID` | usage | 1 | send a method and tool name `tools/list` advertises, with `params` |
 | `RIVET_PLAN_ARTIFACT_INVALID` | usage | 1 | pass a plan file `rivet plan` wrote, unedited; run `rivet plan` again to regenerate it |
 | `RIVET_PLAN_CHUNK_KEY_UNUSABLE` | usage | 1 | set `chunk_column:` (integer) or `chunk_by_key:` (a NOT NULL unique column of a supported type, or the primary key's columns in order), add such an index, or use `mode: full` |

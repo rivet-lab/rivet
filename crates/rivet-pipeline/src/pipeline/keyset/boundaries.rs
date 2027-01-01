@@ -381,7 +381,8 @@ pub(super) fn ceiling_past(
     anchor: Option<&str>,
 ) -> Result<Option<String>> {
     if let Some(sampler) = src.key_sampler() {
-        return sampler.key_ceiling(sampled_relation(plan)?, anchor);
+        let limit_s = plan.tuning.statement_timeout_s;
+        return sampler.key_ceiling(sampled_relation(plan)?, anchor, limit_s);
     }
     let st = plan.sql_engine()?;
     let key_q = crate::sql::quote_ident(st, key);

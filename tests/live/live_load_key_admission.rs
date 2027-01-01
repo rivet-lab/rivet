@@ -56,18 +56,6 @@ fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
         &w.load_envs(),
         INEXACT,
         vec![
-            Remedy::new(
-                "Declare `VER` under the export's `columns:` with a numeric type",
-                Then::DeliversTheSource,
-                |rig| {
-                    rebaseline(rig);
-                    rig.amend_export_lines(&["columns: { VER: int64 }"]);
-                    SqlEngine::Oracle.exec(&format!(
-                        "UPDATE {table} SET ver = 100, v = 'new2' WHERE id = 2"
-                    ));
-                    rig.run_ok();
-                },
-            ),
             Remedy::wrong(
                 "declared the column and reloaded without running the export again",
                 Then::Refuses(INEXACT),
@@ -75,8 +63,21 @@ fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
                     rig.amend_export_lines(&["columns: { VER: int64 }"]);
                 },
             ),
+            Remedy::new(
+                "Declare `VER` under the export's `columns:` with a numeric type",
+                Then::DeliversTheSource,
+                |rig| {
+                    rebaseline(rig);
+                    SqlEngine::Oracle.exec(&format!(
+                        "UPDATE {table} SET ver = 100, v = 'new2' WHERE id = 2"
+                    ));
+                    rig.run_ok();
+                },
+            )
+            .in_place(),
         ],
     );
+    assert!(text.every_remedy_applied(), "a remedy was not walked");
     assert!(
         text.contains("orders `99` after `100`")
             && text.contains("a `number` in the source that lands as text"),

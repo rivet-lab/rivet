@@ -13,9 +13,11 @@ fn a_state_copy_beside_a_live_run_is_refused_and_walked_out(kind: SourceType) {
     if not_sqlite_state("the SQLite state `state copy` reads") {
         return;
     }
-    let (_, mut rig, _guard) = live_export(kind, "copy_live");
+    let (_, rig, _guard) = live_export(kind, "copy_live");
+    let (mut rig, front) = rig.behind_a_forward();
     let twin = rig.twin();
-    let mut run = twin.spawn_mid_run(&[], Rig::has_a_part);
+    let held = front.hold_reads_once(twin.parts_counter());
+    let mut run = twin.spawn_mid_run(&[], |_| held.reached());
     let (one, other) = (
         ScratchStateSchema::new("copy_live"),
         ScratchStateSchema::new("copy_live_other"),
@@ -32,7 +34,10 @@ fn a_state_copy_beside_a_live_run_is_refused_and_walked_out(kind: SourceType) {
             Remedy::new(
                 "Wait for it or stop it, then copy again",
                 Then::DeliversTheSource,
-                |_| assert!(run.wait().expect("reap").success(), "the live run finishes"),
+                |_| {
+                    front.let_answers_through();
+                    assert!(run.wait().expect("reap").success(), "the live run finishes");
+                },
             )
             .in_place(),
         ],
