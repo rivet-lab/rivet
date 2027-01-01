@@ -5,11 +5,14 @@ mod cdc;
 mod clickhouse;
 mod compact;
 pub(crate) mod driver;
+mod move_target;
 mod orchestrate;
 mod partition;
+mod partition_budget;
 mod plan;
 mod renamed;
 mod target_range;
+mod warehouses;
 
 pub(crate) use driver::*;
 

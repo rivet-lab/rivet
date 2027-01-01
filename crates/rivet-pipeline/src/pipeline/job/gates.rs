@@ -30,6 +30,7 @@ pub(super) fn resolve_final_result<const N: usize>(
 
 /// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
 pub(super) fn validate_then_publish_marker(
+    warehouses: crate::load::target::Warehouses,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     delivery: Delivery,
@@ -38,7 +39,7 @@ pub(super) fn validate_then_publish_marker(
     if !plan.validate {
         return delivery;
     }
-    finalize_validate_manifest(plan, summary, kind);
+    finalize_validate_manifest(warehouses, plan, summary, kind);
     let pass = validate_run_gate(summary).is_ok();
     finalize::release_held_marker(plan, summary, delivery, pass, kind)
 }
@@ -252,6 +253,7 @@ mod tests {
     };
     use crate::pipeline::manifest_writer::Delivery;
     use crate::pipeline::summary::RunSummary;
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::test_support::test_plan;
     use crate::state::StateStore;
 
@@ -269,8 +271,13 @@ mod tests {
             crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
         let marker = dir.path().join("_SUCCESS");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
-        let after =
-            job::gates::validate_then_publish_marker(&plan, &mut summary, done.delivery, "export");
+        let after = job::gates::validate_then_publish_marker(
+            TEST_WAREHOUSES,
+            &plan,
+            &mut summary,
+            done.delivery,
+            "export",
+        );
         assert_eq!(
             after,
             Delivery::Delivered {
