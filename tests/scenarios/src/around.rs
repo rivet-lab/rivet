@@ -32,6 +32,8 @@ pub enum Moment {
     BeforeRun,
     /// With the run held at this pause point.
     DuringRun(&'static str),
+    /// With the run's manifest and `_SUCCESS` in the store and its end not in the state yet: the store keeps its answer back.
+    BeforeRunEnds,
     /// Between the run and its load.
     BeforeLoad,
     /// With the load held after the first part it read.
@@ -81,7 +83,11 @@ impl Change {
         match self {
             Change::RowWritten => {
                 let during = run_holds(class).into_iter().map(Moment::DuringRun);
-                let ends = [Moment::BeforeLoad, Moment::DuringLoad];
+                let ends = [
+                    Moment::BeforeRunEnds,
+                    Moment::BeforeLoad,
+                    Moment::DuringLoad,
+                ];
                 [Moment::BeforeRun]
                     .into_iter()
                     .chain(during)
@@ -125,7 +131,7 @@ impl Change {
         let (change, moments) = match self {
             Change::RowWritten => (
                 "one row added at the source and nothing after it",
-                "before a run, at each phase of it, before its load and during it",
+                "before a run, at each phase of it, between its manifest and its end, before its load and during it",
             ),
             Change::PartGone => ("a part deleted", "between a run and its load and during it"),
             Change::PartCut => (

@@ -123,6 +123,29 @@ impl Cycle {
         met.answered_while_alive().0
     }
 
+    /// The next run, with the change made once the store has its `_SUCCESS` and keeps the answer back.
+    fn run_held_by_the_store(&mut self) -> Output {
+        self.scn.settle();
+        let (bucket, prefix) = self.scn.rig.fake_gcs_destination();
+        let (bucket, prefix) = (bucket.to_string(), prefix);
+        let (above, _) = prefix
+            .trim_end_matches('/')
+            .rsplit_once('/')
+            .expect("a prefix above the export's");
+        let (front, endpoint) = respelled_source(FAKE_GCS_ENDPOINT);
+        let rig = self.met().dest_gcs(&bucket, above, &endpoint);
+        let forget = || std::fs::remove_file(rig.config_path()).expect("the written config");
+        let before = marker(&bucket, &prefix);
+        let held = front.hold_reads_once(move || usize::from(marker(&bucket, &prefix) != before));
+        forget();
+        let change = || {
+            forget();
+            self.make()
+        };
+        let met = rig.beside_a_live_run(&[], |_| held.reached(), |_| held.during(change));
+        met.answered_while_alive().0
+    }
+
     /// The next load, with the change made while it is held after its first part.
     fn load_held(&mut self) -> Output {
         let rig = self.met();
@@ -187,9 +210,10 @@ impl Cycle {
         }
         let ran = match moment {
             Moment::DuringRun(point) => self.run_held_at(point),
+            Moment::BeforeRunEnds => self.run_held_by_the_store(),
             Moment::BeforeRun | Moment::BeforeLoad | Moment::DuringLoad => self.run(&rig),
         };
-        let held = matches!(moment, Moment::DuringRun(_));
+        let held = matches!(moment, Moment::DuringRun(_) | Moment::BeforeRunEnds);
         if !self.met_by(&what, ran, held, || self.run(&rig)) {
             return false;
         }
@@ -198,7 +222,10 @@ impl Cycle {
         }
         let loaded = match moment {
             Moment::DuringLoad => self.load_held(),
-            Moment::BeforeRun | Moment::BeforeLoad | Moment::DuringRun(_) => self.load(&rig),
+            Moment::BeforeRun
+            | Moment::DuringRun(_)
+            | Moment::BeforeRunEnds
+            | Moment::BeforeLoad => self.load(&rig),
         };
         let held = moment == Moment::DuringLoad;
         self.met_by(&what, loaded, held, || self.load(&rig))
@@ -224,6 +251,13 @@ impl Cycle {
             "{class:?} {change:?} {what}: ClickHouse must hold the source"
         );
     }
+}
+
+/// The generation the store gave the `_SUCCESS` under `prefix`, if it is there.
+fn marker(bucket: &str, prefix: &str) -> Option<String> {
+    let named = format!("{prefix}_SUCCESS");
+    let listed = fake_gcs_list_json(bucket, &named);
+    Some(listed["items"][0]["generation"].as_str()?.to_string())
 }
 
 /// `change` at each of its moments, over every class `kind` runs: ClickHouse holds the source, or rivet stops by a code where the change allows it.
