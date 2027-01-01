@@ -66,10 +66,8 @@ pub struct MssqlSource {
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
     lock_timeout_applied: bool,
-    /// The limit on the statements that describe an export's query (0 = none), from [`Source::limit_statements`].
-    statement_timeout_s: u64,
-    /// The limit of a question about the rows (0 = no limit).
-    question_timeout_s: u64,
+    /// The limits [`Source::limit_statements`] put on the statements outside an export.
+    limits: crate::tuning::StatementLimits,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
     /// Whether the locking-read warning was already emitted on this connection.
@@ -334,8 +332,7 @@ impl MssqlSource {
             config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
-            statement_timeout_s: 0,
-            question_timeout_s: 0,
+            limits: Default::default(),
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
@@ -785,7 +782,7 @@ impl Catalog for MssqlSource {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
-        self.answer_within(self.statement_timeout_s, async |client| {
+        self.answer_within(self.limits.statement_timeout_s, async |client| {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
@@ -1009,8 +1006,7 @@ impl Source for MssqlSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
-        self.statement_timeout_s = 0;
-        self.question_timeout_s = 0;
+        self.limits = Default::default();
         self.catalog_hints.clear();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
@@ -1102,7 +1098,7 @@ impl Source for MssqlSource {
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.query_scalar_within(sql, self.question_timeout_s)
+        self.query_scalar_within(sql, self.limits.question_timeout_s)
     }
 
     fn query_scalar_within(
@@ -1116,8 +1112,7 @@ impl Source for MssqlSource {
     }
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
-        self.statement_timeout_s = limits.statement_timeout_s;
-        self.question_timeout_s = limits.question_timeout_s;
+        self.limits = limits;
         self.apply_lock_timeout(limits.lock_timeout_s)
     }
 
