@@ -186,15 +186,14 @@ exports:
     format: parquet
     cdc:
       initial: snapshot            # first run: anchor → full snapshot → drain stream
-      checkpoint: {{CKPT_DIR}}/{{NAME}}.ckpt   # required for a baseline (initial:/backfill:) on every engine but PostgreSQL; MySQL/MongoDB/Oracle need it for any mode: cdc
       until_current: true          # default: drain to the log end as of open, then exit
       {{CDC_PARAM}}
       # rollover: 100000           # rows per part (≈ drain memory)
     destination: {{CDC_DEST}}
 ```
 
-> With several `mode: cdc` exports, each one needs its own `slot`, `server_id`
-> and `checkpoint`. The defaults collide, and config validation rejects them.
+> With several `mode: cdc` exports, each one needs its own `slot` or
+> `server_id`. The defaults collide, and config validation rejects them.
 
 ### 1.3 One config for the whole cycle: extract → load → compact
 
@@ -318,12 +317,12 @@ rivet journal            -c rivet.yaml -e {{NAME}}   # events, retries, quality 
 Config-driven (recommended: cloud destinations, TLS, recorded runs):
 
 ```bash
-rivet run -c cdc.yaml                            # bounded: drain, write parts, checkpoint, exit
+rivet run -c cdc.yaml                            # bounded: drain, write parts, store the position, exit
 rivet run -c cdc.yaml --parallel-export-processes   # SQL Server per-table exports in parallel
 rivet metrics -c cdc.yaml                        # CDC runs appear with mode=cdc
 ```
 
-Schedule `rivet run` on an interval. Each run resumes from the checkpoint or slot.
+Schedule `rivet run` on an interval. Each run resumes from the position in the state DB or the slot.
 `cdc.until_current: false` streams continuously, but only MySQL and MongoDB stay
 up that way. PostgreSQL and SQL Server still exit on catch-up, and Oracle refuses it
 at config load (bounded drain only).
@@ -355,9 +354,9 @@ Recovery:
 
 | Symptom | Action |
 |---|---|
-| Run failed | Re-run. The checkpoint did not advance, so the data is re-read, not lost |
-| PG slot invalidated/dropped, MySQL binlog purged (ERROR 1236), MSSQL below retention, Oracle archived logs gone, a TRUNCATE | Re-baseline in ONE run (the run anchors first, then re-reads every table): delete the checkpoint file if there is one, AND move every file out of the export's destination (old parts still hold removed rows; every `snapshot/_SUCCESS` goes with them), AND delete the export's `cdc_snapshot` rows, AND give the export `cdc.initial: snapshot` if it has none, AND truncate `<table>__changes` before the next load; then re-run. A separate `mode: full` export does not re-baseline the stream (it is refused into the stream's destination) |
-| MySQL checkpoint used against another server | Refused on purpose. Re-baseline on the new host, same steps |
+| Run failed | Re-run. The position did not advance, so the data is re-read, not lost |
+| PG slot invalidated/dropped, MySQL binlog purged (ERROR 1236), MSSQL below retention, Oracle archived logs gone, a TRUNCATE | Re-baseline in ONE run (the run anchors first, then re-reads every table): run `rivet state reset -c rivet.yaml -e <export>`, AND move every file out of the export's destination (old parts still hold removed rows; every `snapshot/_SUCCESS` goes with them), AND delete the export's `cdc_snapshot` rows, AND give the export `cdc.initial: snapshot` if it has none, AND truncate `<table>__changes` before the next load; then re-run. A separate `mode: full` export does not re-baseline the stream (it is refused into the stream's destination) |
+| MySQL position used against another server | Refused on purpose. Re-baseline on the new host, same steps |
 
 ---
 

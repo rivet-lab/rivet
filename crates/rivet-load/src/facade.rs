@@ -1,5 +1,9 @@
 //! The public surface of rivet-load: every item named outside the crate, by module path.
 
+pub mod cdc_position {
+    pub use crate::cdc_position::{StreamPosition, stream_of};
+}
+
 pub mod load {
     pub use crate::load::{
         Append, Ask, COMPACTED_PREFIX, CdcLoadReport, ChangelogDrift, ChangelogTarget,

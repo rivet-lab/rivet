@@ -1,13 +1,12 @@
 //! The MongoDB answers to `rivet doctor`: source auth and the change-stream health of a source.
 
-use std::path::Path;
-
 use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
 use crate::source::engine_interface::EngineInterface;
 use crate::source::mongo;
 use crate::source::mongo::cdc;
 use crate::source::mongo::id_types;
+use crate::source::preflight::PositionOf;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
 impl EngineDoctor for mongo::MongoEngine {
@@ -29,7 +28,7 @@ impl EngineDoctor for mongo::MongoEngine {
         config: &Config,
         url: &str,
         exports: &[&ExportConfig],
-        config_dir: &Path,
+        position_of: PositionOf<'_>,
         checks: &mut Vec<DoctorCheck>,
     ) -> Result<()> {
         mongo_checks(
@@ -37,7 +36,7 @@ impl EngineDoctor for mongo::MongoEngine {
             url,
             config.source.tls.as_ref(),
             exports,
-            config_dir,
+            position_of,
             checks,
         )
     }
@@ -80,18 +79,14 @@ fn mongo_checks(
     url: &str,
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
-    config_dir: &Path,
+    position_of: PositionOf<'_>,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
     let cap = cdc::probe_capability(url, tls)?;
 
     for e in exports {
-        let Some(raw) = e.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) else {
-            continue;
-        };
-        let path = &crate::source::cdc::resolve_checkpoint(raw, config_dir);
         let name = format!("CDC checkpoint (export '{}')", e.name);
-        match crate::source::cdc::Position::load(path) {
+        match position_of(e).load() {
             Ok(None) => checks.push(DoctorCheck::new(
                 name,
                 true,
@@ -122,7 +117,7 @@ fn mongo_checks(
                 Err(why) => checks.push(DoctorCheck::new(
                     name,
                     false,
-                    Some(format!("{why} — the run refuses this file")),
+                    Some(format!("{why} — the run refuses this position")),
                     Some(restore_or_recover()),
                 )),
             },

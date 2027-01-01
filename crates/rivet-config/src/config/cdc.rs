@@ -6,7 +6,7 @@ use crate::config::quantity::Knob;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::capability::{Capability, Refusal, TableNames, cdc_resources, table_names};
+use crate::config::capability::{Capability, TableNames, cdc_resources, table_names};
 use crate::config::{Config, DestinationType, ExportConfig, ExportMode, overlapping_table_pair};
 
 /// `until_current` defaults to `true` — the OSS model is the BOUNDED, scheduler- driven drain ("read to the log end and exit").
@@ -61,8 +61,8 @@ impl CdcResource {
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CdcInitialMode {
-    /// Anchor-then-snapshot: create the resume anchor (PostgreSQL slot /
-    /// MySQL binlog checkpoint / SQL Server LSN checkpoint) FIRST, then run a
+    /// Anchor-then-snapshot: pin the resume anchor (the PostgreSQL slot, the
+    /// log position of every other engine in the state DB) FIRST, then run a
     /// full batch snapshot of each table into `<destination>[/<table>]/snapshot/`,
     /// then drain CDC. Because the anchor predates the snapshot read, anything
     /// changed during the snapshot also appears in the change stream — an
@@ -81,10 +81,6 @@ pub struct CdcExportConfig {
     /// [`CdcInitialMode`]). Omitted ⇒ capture changes only, with no anchor step
     /// (the default; the operator owns the initial load).
     ///
-    /// `snapshot` anchors, and on engines with no server-side anchor (MySQL, SQL
-    /// Server) that makes `checkpoint:` mandatory — the checkpoint file IS the
-    /// anchor there.
-    ///
     /// This doc line is what the generated config reference renders, so every
     /// accepted value must be explained HERE: the reference lists the variants
     /// from the enum but describes only this sentence, so an explanation left on
@@ -92,10 +88,11 @@ pub struct CdcExportConfig {
     /// the meaning of.
     #[serde(default)]
     pub initial: Option<CdcInitialMode>,
-    /// Persist/resume the source log position to this file. Omit to tail from the
-    /// current position without checkpointing. PostgreSQL resumes from its slot
-    /// either way; without the file the state DB holds the last position rivet
-    /// confirmed, and a slot another reader moved past it is refused.
+    /// The file releases before 0.36 kept the stream's log position in. The
+    /// position is kept in the state DB now, with or without this key: when the
+    /// file is there, the first run reads the position from it and renames it to
+    /// `<file>.moved-to-state`. Omit it in a new config. While it is set, the
+    /// files a large transaction spills to go beside it.
     pub checkpoint: Option<String>,
     /// Catch up to the source's current end and exit (a bounded run), instead of
     /// streaming indefinitely — ideal for a scheduler. For MySQL this is a
@@ -256,31 +253,6 @@ impl CdcExportConfig {
     pub fn captures_changes_only(&self) -> bool {
         !self.has_baseline()
     }
-}
-
-/// Why a baseline on this engine needs `cdc.checkpoint:`, or `None` when it does not.
-pub(crate) fn baseline_checkpoint_refusal(
-    export: &ExportConfig,
-    source_type: crate::config::SourceType,
-) -> Option<Refusal> {
-    let cdc = export.cdc.as_ref()?;
-    let declared = if cdc.backfill.is_some() {
-        "`cdc.backfill:`"
-    } else if cdc.initial.is_some() {
-        "`cdc.initial:`"
-    } else {
-        return None;
-    };
-    if cdc.checkpoint.is_some() {
-        return None;
-    }
-    source_type
-        .refusal(Capability::BaselineWithoutCheckpoint)
-        .map(|r| {
-            r.prefixed(&format!(
-                "{declared} on {source_type:?} requires `cdc.checkpoint:` — "
-            ))
-        })
 }
 
 /// The `columns:` a `mode: cdc` export resolves types with.
@@ -852,10 +824,6 @@ impl Config {
             }
         }
 
-        if let Some(r) = baseline_checkpoint_refusal(export, self.source.source_type) {
-            return Err(r.raise_in_export(&export.name));
-        }
-
         if export.cdc.as_ref().is_some_and(|c| c.runs_until_stopped())
             && let Some(r) = self.source.source_type.refusal(Capability::ContinuousCdc)
         {
@@ -880,25 +848,6 @@ impl Config {
             self.validate_backfill(export)?;
         }
 
-        if export.mode == ExportMode::Cdc
-            && export
-                .cdc
-                .as_ref()
-                .and_then(|c| c.checkpoint.as_ref())
-                .is_none()
-            && let Some(r) = self
-                .source
-                .source_type
-                .refusal(Capability::CdcResumeWithoutCheckpoint)
-        {
-            let engine = self.source.source_type;
-            return Err(r
-                .prefixed(&format!(
-                    "{engine:?} `mode: cdc` requires `cdc.checkpoint:` — "
-                ))
-                .raise_in_export(&export.name));
-        }
-
         Ok(())
     }
 }
@@ -907,8 +856,8 @@ impl Config {
 mod tests {
     use crate::config::cdc::{
         AutoWord, CdcBackfill, CdcExportConfig, CdcInitialMode, any_declares_columns,
-        backfill_recipe_for, backfill_recipe_names, baseline_checkpoint_refusal,
-        batch_plan_skip_reason, effective_columns, resolve_backfill, without_backfill_recipes,
+        backfill_recipe_for, backfill_recipe_names, batch_plan_skip_reason, effective_columns,
+        resolve_backfill, without_backfill_recipes,
     };
     use crate::config::export::sample_export;
     use crate::config::{ExportConfig, ExportMode};
@@ -1309,62 +1258,6 @@ mod tests {
                 Some("decimal(12,4)")
             );
         }
-    }
-
-    /// One predicate for "a baseline on this engine needs a checkpoint".
-    #[test]
-    fn baseline_checkpoint_refusal_is_one_rule_for_both_baselines() {
-        use crate::config::{CdcInitialMode, SourceType};
-        let with = |initial: Option<CdcInitialMode>, backfill: Option<CdcBackfill>, ckpt: bool| {
-            let mut e = stream(&["orders"], CdcBackfill::Auto(AutoWord::Auto));
-            e.cdc = Some(CdcExportConfig {
-                initial,
-                backfill,
-                checkpoint: ckpt.then(|| "/tmp/ck".to_string()),
-                ..Default::default()
-            });
-            e
-        };
-        let snap = Some(CdcInitialMode::Snapshot);
-        let auto = Some(CdcBackfill::Auto(AutoWord::Auto));
-
-        for (e, engine) in [
-            (with(snap, None, false), SourceType::Mysql),
-            (with(None, auto.clone(), false), SourceType::Mysql),
-            (with(snap, None, false), SourceType::Mssql),
-            (with(None, auto.clone(), false), SourceType::Mongo),
-        ] {
-            let why = baseline_checkpoint_refusal(&e, engine)
-                .expect("must refuse")
-                .why;
-            assert!(why.contains("cdc.checkpoint"), "{why}");
-        }
-        let lead = |e: &ExportConfig, engine| {
-            baseline_checkpoint_refusal(e, engine)
-                .expect("must refuse")
-                .why
-                .split(" — ")
-                .next()
-                .map(str::to_string)
-        };
-        assert_eq!(
-            lead(&with(snap, None, false), SourceType::Mysql).as_deref(),
-            Some("`cdc.initial:` on Mysql requires `cdc.checkpoint:`")
-        );
-        assert_eq!(
-            lead(&with(None, auto.clone(), false), SourceType::Oracle).as_deref(),
-            Some("`cdc.backfill:` on Oracle requires `cdc.checkpoint:`")
-        );
-        assert!(
-            baseline_checkpoint_refusal(&with(snap, None, false), SourceType::Postgres).is_none()
-        );
-        assert!(
-            baseline_checkpoint_refusal(&with(None, auto.clone(), false), SourceType::Postgres)
-                .is_none()
-        );
-        assert!(baseline_checkpoint_refusal(&with(snap, None, true), SourceType::Mysql).is_none());
-        assert!(baseline_checkpoint_refusal(&with(None, auto, true), SourceType::Mssql).is_none());
-        assert!(baseline_checkpoint_refusal(&with(None, None, false), SourceType::Mysql).is_none());
     }
 
     /// The run loop asks this to avoid reading one table twice in one invocation.

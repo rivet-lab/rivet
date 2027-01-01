@@ -1,7 +1,7 @@
 # State database
 
 rivet keeps its progress (incremental cursors, chunk checkpoints, the ledger of parts and loads,
-CDC checkpoints) in a state database: the SQLite file `.rivet_state.db` beside the config, or the
+the positions of CDC streams) in a state database: the SQLite file `.rivet_state.db` beside the config, or the
 PostgreSQL database `RIVET_STATE_URL` names. The state has a schema version that moves with
 releases. A newer rivet migrates an older state the first time it opens it; an older rivet refuses
 a newer state with `RIVET_STATE_SCHEMA_NEWER` (exit 5) and never rewrites it.
@@ -31,7 +31,7 @@ rivet state copy -c rivet.yaml --to 'postgresql://rivet@db:5432/rivet_app?sslmod
 With every run of the config stopped, `rivet state copy` reads the config's SQLite state (the
 file beside the config, or the `sqlite:` path `RIVET_STATE_URL` names) and writes every table of it
 into the PostgreSQL state `--to` names (or a PostgreSQL `RIVET_STATE_URL`): cursors, chunk
-checkpoints, the CDC snapshot records, the load journal and load specs, metrics and run history.
+checkpoints, the positions and snapshot records of the CDC streams, the load journal and load specs, metrics and run history.
 
 - A state of an older release is brought to this release's schema on an in-memory copy; the file
   itself is only read, and keeps its schema version. It is the way back: unset `RIVET_STATE_URL`
@@ -51,10 +51,10 @@ checkpoints, the CDC snapshot records, the load journal and load specs, metrics 
   state. The next run continues each cursor and each CDC stream; `rivet load` and `rivet compact`
   find the tables earlier loads wrote in the journal they now read, so they do not refuse them as
   someone else's.
-- **A CDC checkpoint is a file, not a state row.** `cdc.checkpoint` stays where the config names
-  it (resolved from the config's directory), and the copy prints that path. The runs keep reading
-  and writing it there, so it must stay on a disk the scheduler keeps (not an ephemeral pod
-  volume). A PostgreSQL slot's position is the server's and needs nothing.
+- **The position of a CDC stream is a state row** and is copied with the rest, so a worker needs no
+  disk of its own for it. A stream that has not run since 0.35 still has its position in the file
+  `cdc.checkpoint` names: its next run, on either state, moves it into the state
+  ([below](#the-position-of-a-cdc-stream-v45)).
 
 ## Load specs on a shared state (v38)
 
@@ -126,13 +126,34 @@ one the next load writes to. `rivet state loads` shows the server, and `rivet st
 that a server has a new address. The copy the migration leaves behind restores v41, and the previous release
 refuses a v42 state until that copy is put back ("Rolling back an upgrade").
 
-## The slot position rivet confirmed (v43)
+## The position of a CDC stream (v45)
 
-`cdc_slot_position` holds, per export and stream, the last position of a PostgreSQL CDC slot that rivet
-confirmed. A stream without a `checkpoint:` whose slot stands past that position is refused with
-`RIVET_SOURCE_CDC_LOG_GAP`: another reader took the changes between. `rivet state reset` for the export
-accepts the loss. The v43 migration only adds the table, empty. The copy it leaves behind restores v42, and
-the previous release refuses a v43 state until that copy is put back ("Rolling back an upgrade").
+`cdc_position` holds the position each change stream goes on from, one row per export, source and
+destination. It is the only record of it: rivet writes no checkpoint file for a `mode: cdc` export.
+(`rivet cdc`, which has no config and no state, keeps the file `--checkpoint` names.) The state must
+therefore outlive the run, as it must for an incremental cursor: on a worker whose disk does not, use
+`RIVET_STATE_URL`. A volume that held only the checkpoint file is not enough any more.
+
+- **The upgrade.** The first run of a stream after the upgrade reads the file `cdc.checkpoint` names,
+  writes its position into the state and renames the file to `<file>.moved-to-state`. Nothing is to be
+  done. The `checkpoint:` line can stay in the config or go; when it goes before that first run, the
+  position in the file is not found. `check`, `doctor` and `plan` read the file and move nothing.
+- **A changed name, source or destination.** The stream goes on from the position it had before the
+  change, when no other config still reads that one. On PostgreSQL that is what a missing slot is
+  refused by, so a failover to a server without the slot stops instead of losing the changes between.
+- **A position that is gone.** When the state shows that the stream ran before and the position is not
+  there, the run is refused, `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), and reads nothing. Put the
+  state back, [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream, or accept the
+  gap with `rivet state reset -c <config> -e <export>`: the next run starts at the current position.
+  On PostgreSQL the slot still holds the position, so the stream goes on.
+- **Two configs on one stream.** Two configs that give one export name, source and destination to other
+  tables are refused, `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5).
+
+On PostgreSQL the row is what the slot is compared with: a slot that stands past it is refused with
+`RIVET_SOURCE_CDC_LOG_GAP`, as another reader took the changes between. The v45 migration moves the rows
+of `cdc_slot_position` (v43, PostgreSQL slots only) into the new table. The copy it leaves behind restores
+the state before it, and the previous release refuses a v45 state until that copy is put back ("Rolling
+back an upgrade").
 
 ## An upgrade beside a live run of the older release
 
@@ -276,16 +297,20 @@ upgrade and the rollback are delivered again: at least once, never lost. Per mod
 - **full**, **chunked**: a run that finished after the upgrade is forgotten and the next run is a
   full pass again. A checkpointed run the newer release left unfinished is not resumed by the
   previous release: it starts over.
-- **cdc**: the restore puts back the state's CDC rows (which tables' snapshots are done), not the
-  stream's position. Per engine:
+- **cdc**: the restore puts back the state's CDC rows (which tables' snapshots are done). The
+  previous release reads the stream's position from elsewhere. Per engine:
   - **PostgreSQL**: the position is the replication slot's, on the server; it does not move back,
-    and nothing is captured twice.
-  - **MySQL, SQL Server, MongoDB, Oracle**: the position is the file `cdc.checkpoint` names, which
-    the restore does not touch: it stays where the newer release left it. To return the stream to
-    where it was before the upgrade, copy each `cdc.checkpoint` file aside before upgrading and put
-    it back with the state; the previous release then captures again the changes made since, as
-    long as the server still holds them (a purged position is refused as a log gap, see
-    [Failure modes & recovery](cdc-failure-modes.md)).
+    and nothing is captured twice. The restored state says an older one, so the previous release refuses
+    the slot (`RIVET_SOURCE_CDC_LOG_GAP`, "another reader consumed the changes"): the newer release was
+    that reader and delivered them. Leave `<file>.moved-to-state` as it is and run
+    `rivet state reset -c <config> -e <export>` with the previous release once; the stream goes on from
+    the slot.
+  - **MySQL, SQL Server, MongoDB, Oracle**: 0.35 and older read the file `cdc.checkpoint` names.
+    The upgrade renamed it, so name it back: `mv <file>.moved-to-state <file>`. It holds the position
+    of the last run before the upgrade, and the previous release captures again the changes made since,
+    as long as the server still holds them (a purged position is refused as a log gap, see
+    [Failure modes & recovery](cdc-failure-modes.md)). A stream that first ran after the upgrade has no
+    such file: re-baseline it under the previous release.
 - **`rivet load`**: the parts loaded after the upgrade are no longer in the load ledger, and the next
   load loads them again. A table the newer release created is unknown to the restored ledger and
   is refused until step 5 drops it. Into a table rivet appends to (an incremental or continued-key export)

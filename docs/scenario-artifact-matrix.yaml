@@ -45,7 +45,7 @@ artifact_classes:
   - id: canonical_manifest
     what: "manifest.json — the last-writer-wins pointer."
   - id: checkpoint_file
-    what: "the CDC checkpoint sidecar (1 or 0)."
+    what: "the CDC checkpoint file (1 or 0). A config's stream keeps its position in the state, so none is left."
 
 scenarios:
   - id: clean_full
@@ -151,7 +151,7 @@ scenarios:
       mongo: "the runner has no change-stream driver for this engine"
     expect:
       run_status_running: []
-      checkpoint_file: 1
+      checkpoint_file: []
       manifests_success: ">=2"
       manifests_non_success: []
 
@@ -163,7 +163,7 @@ scenarios:
       mongo: "the runner has no change-stream driver for this engine"
     expect:
       run_status_running: []
-      checkpoint_file: 1
+      checkpoint_file: []
       manifests_success: ">=2"
 
   - id: load_full_replace

@@ -12,15 +12,15 @@ The same sequence runs unattended as
 
 ## 0. Prerequisites per engine
 
-| engine | what the log needs | anchor model | `cdc.checkpoint:` |
-|---|---|---|---|
-| MySQL | `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` (MINIMAL is refused), a user with `REPLICATION SLAVE, REPLICATION CLIENT`; on RDS/Aurora: automated backups ON (retention > 0, else `log_bin=0`, ERROR 1381) and `CALL mysql.rds_set_configuration('binlog retention hours', N)` (ERROR 1236 otherwise) | client-side file — `{file, pos, server_uuid, gtid_executed}` | **required** for any `mode: cdc` |
-| PostgreSQL | `wal_level=logical`, `max_replication_slots ≥ 1`, a role with `REPLICATION`; on 14 and newer a publication of the captured tables (rivet creates it when its account may, else prints the statement) | server-side slot | not needed (the slot is the anchor) |
-| SQL Server | SQL Server Agent running, `sys.sp_cdc_enable_db`, `sys.sp_cdc_enable_table` per table (one `cdc:` export per table — `tables:` is refused) | from-LSN floored at `fn_cdc_get_min_lsn` | required for a baseline |
-| MongoDB | a replica set (change streams), `directConnection` if port-mapped | resume token | **required** for any `mode: cdc` |
+| engine | what the log needs | anchor model |
+|---|---|---|
+| MySQL | `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` (MINIMAL is refused), a user with `REPLICATION SLAVE, REPLICATION CLIENT`; on RDS/Aurora: automated backups ON (retention > 0, else `log_bin=0`, ERROR 1381) and `CALL mysql.rds_set_configuration('binlog retention hours', N)` (ERROR 1236 otherwise) | the state DB — `{file, pos, server_uuid, gtid_executed}` |
+| PostgreSQL | `wal_level=logical`, `max_replication_slots ≥ 1`, a role with `REPLICATION`; on 14 and newer a publication of the captured tables (rivet creates it when its account may, else prints the statement) | server-side slot |
+| SQL Server | SQL Server Agent running, `sys.sp_cdc_enable_db`, `sys.sp_cdc_enable_table` per table (one `cdc:` export per table — `tables:` is refused) | the state DB — from-LSN floored at `fn_cdc_get_min_lsn` |
+| MongoDB | a replica set (change streams), `directConnection` if port-mapped | the state DB — resume token |
 
 `rivet doctor --config cfg.yaml` checks the log-side state it can read (PostgreSQL: the slot;
-MySQL: binlog mode and whether the checkpoint is still retained; SQL Server: the Agent and
+MySQL: binlog mode and whether the stored position is still retained; SQL Server: the Agent and
 retention; MongoDB: the replica set) and prints the fix per line. Grants, `wal_level`,
 `max_replication_slots` and RDS retention are not probed — check them by hand.
 
@@ -42,7 +42,6 @@ exports:
     tables: [orders]
     mode: cdc
     cdc:
-      checkpoint: ./cdc/stream.ckpt
       backfill: auto                   # baseline through the recipe, after the anchor
       until_current: true
     destination: { type: gcs, bucket: my-bucket, prefix: "exports/stream/" }
@@ -98,7 +97,7 @@ rivet run  --config cfg.yaml
 rivet load --config cfg.yaml
 ```
 
-Order inside the run: **anchor first** (checkpoint pinned / slot created), then
+Order inside the run: **anchor first** (position stored / slot created), then
 the baseline read through the recipe, then the drain of whatever changed during
 the baseline. A change landing mid-baseline is therefore in both — a duplicate,
 which the dedup view absorbs — never in neither.
@@ -191,7 +190,7 @@ rivet compact --config cfg.yaml   # base + buffer; a `log_view` stream skips thi
 
 Check: live state (`WHERE NOT __is_deleted`) equals the source, one row per key.
 `orders__changes` may hold a change twice if the kill landed after the part was
-flushed but before the checkpoint advanced — that is at-least-once, and `compact`
+flushed but before the position advanced — that is at-least-once, and `compact`
 (or the view, under `log_view`) collapses it. What must never happen is a change
 in neither.
 
@@ -209,21 +208,19 @@ did not grow); live state still equals the source.
 
 - **Log gone** (slot invalidated, binlog purged — ERROR 1236, MSSQL below
   retention): re-baseline in ONE run, in the product's own order — the run pins
-  the anchor first, then re-reads the baseline. To make it do that: delete the
-  checkpoint file if there is one, AND move every file out of the export's
+  the anchor first, then re-reads the baseline. To make it do that: run
+  `rivet state reset -c <config> -e <export>`, AND move every file out of the export's
   destination (old parts still hold removed rows; every `snapshot/_SUCCESS`
   goes with them), AND delete the export's `cdc_snapshot` rows, AND give the
   export `cdc.initial: snapshot` if it has none, AND truncate
   `<table>__changes` before the next load (a key deleted during the gap has no
   baseline row to supersede its older changes; the load refuses without the
   truncate); then re-run. The full list:
-  [re-baseline](reference/cdc-failure-modes.md#the-shape-of-every-recovery). Deleting the checkpoint alone is refused once a baseline completed
-  (prior-run evidence exists), and on an export without a baseline once the state
-  DB records that the export wrote the checkpoint on an earlier run
-  (`RIVET_SOURCE_CDC_CHECKPOINT_INVALID`, exit 5): restore the file, or accept the gap with
-  `rivet state reset -c <config> -e <export>`. Only an export the state DB has never seen
-  anchors at the current position, with a warning.
-- **MySQL checkpoint used against another server**: refused on purpose; same
+  [re-baseline](reference/cdc-failure-modes.md#the-shape-of-every-recovery). The reset alone accepts the gap: the next
+  run anchors at the current position. A position that is gone without a reset (a
+  state DB lost or replaced) is refused (`RIVET_SOURCE_CDC_CHECKPOINT_INVALID`,
+  exit 5) while the state or the destination shows that the stream ran before.
+- **MySQL position used against another server**: refused on purpose; same
   order on the new host.
 - **`rivet validate --config cfg.yaml`** certifies both legs — the baseline under
   `snapshot/` and the change parts — and never reports the baseline as stray.

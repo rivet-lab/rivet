@@ -21,7 +21,7 @@ use crate::pipeline::run;
 use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
 use crate::scalar::{to_i64, to_usize};
-use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
+use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode, PositionStore};
 use crate::state::StateStore;
 
 /// The mode a change-stream run is recorded with.
@@ -333,71 +333,19 @@ fn expanded(export: &ExportConfig) -> ExportConfig {
     expanded
 }
 
-/// The export's `cdc.checkpoint` and the stream it belongs to under the config at `config_path`, `None` without one.
-pub(super) fn checkpoint_of(
-    config_path: &str,
-    export: &ExportConfig,
-) -> Option<(
-    std::path::PathBuf,
-    crate::source::cdc::checkpoint_identity::CheckpointOwner,
-)> {
-    let raw = export.cdc.as_ref()?.checkpoint.as_deref()?;
-    let ckpt = crate::source::cdc::resolve_checkpoint(raw, dir_of(config_path));
-    let config = std::path::Path::new(config_path);
-    let me = crate::source::cdc::checkpoint_identity::CheckpointOwner::export(config, &export.name);
-    Some((ckpt, me))
-}
-
-/// Claim the export's `cdc.checkpoint` for the config at `config_path` (none: nothing to claim).
-pub(super) fn claim_checkpoint(config_path: &str, export: &ExportConfig) -> Result<()> {
-    checkpoint_of(config_path, export).map_or(Ok(()), |(ckpt, me)| {
-        crate::source::cdc::checkpoint_identity::claim_checkpoint(&ckpt, &me)
-    })
-}
-
-/// The checkpoint path and state keys of a file-anchored stream, or `None`.
-fn file_anchor_of(
-    config: &Config,
-    export: &ExportConfig,
-    config_path: &str,
-) -> Option<(std::path::PathBuf, crate::state::ProgressKey, String)> {
-    if config.source.source_type.pins_log_for_reader() {
-        return None;
-    }
-    let raw = export.cdc.as_ref()?.checkpoint.as_deref()?;
-    let dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let key = crate::state::ProgressKey::cdc(
-        &export.name,
-        &config.source.state_key(),
-        &crate::config::cdc_captured_tables(export),
-    );
-    Some((
-        crate::source::cdc::resolve_checkpoint(raw, dir),
-        key,
-        export.destination.state_key(),
-    ))
-}
-
 /// Refuse a run whose keyed tables already mix key types, before any snapshot writes.
 pub fn refuse_mixed_id_types(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
-    config_dir: &std::path::Path,
+    position: &dyn PositionStore,
 ) -> Result<()> {
     let engine = (engines.of)(config.source.source_type);
     let keyed = engine.cdc_keyed_tables(config, export);
     if keyed.is_empty() {
         return Ok(());
     }
-    let checkpoint = export
-        .cdc
-        .as_ref()
-        .and_then(|c| c.checkpoint.as_deref())
-        .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir));
-    let known = engine.recorded_cdc_key_types(checkpoint.as_deref(), &keyed)?;
+    let known = engine.recorded_cdc_key_types(position, &keyed)?;
     known.refuse_mixed_on_source(
         config.source.resolve_url()?.expose(),
         config.source.tls.as_ref(),
@@ -408,58 +356,6 @@ pub fn refuse_mixed_id_types(
 pub(super) fn captures_changes_only(export: &ExportConfig) -> bool {
     let cdc = export.cdc.as_ref();
     cdc.is_none_or(|cdc| cdc.captures_changes_only())
-}
-
-/// Refuse a changes-only run whose recorded checkpoint file is gone, as a stream with a baseline is judged by that baseline; writes nothing.
-pub(super) fn refuse_lost_file_anchor(
-    config: &Config,
-    export: &ExportConfig,
-    state: &StateStore,
-    config_path: &str,
-) -> Result<()> {
-    if !captures_changes_only(export) {
-        return Ok(());
-    }
-    let Some((ckpt, key, dest)) = file_anchor_of(config, export, config_path) else {
-        return Ok(());
-    };
-    match crate::source::cdc::Position::load(&ckpt) {
-        Ok(None)
-            if seeded!("cdc-lost-file-anchor-reanchors", false, true)
-                && state.baselines().captured_tables(&key, &dest)?.is_some() =>
-        {
-            Err(crate::source::cdc::checkpoint_identity::lost_file_anchor(
-                config.source.source_type.label(),
-                &ckpt,
-                config_path,
-                &export.name,
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Record after a run that delivered that the stream's checkpoint file exists.
-pub(super) fn record_file_anchor(
-    config: &Config,
-    export: &ExportConfig,
-    state: &StateStore,
-    config_path: &str,
-    outcome: &Result<()>,
-) {
-    let Some((ckpt, key, dest)) =
-        file_anchor_of(config, export, config_path).filter(|_| manifest_writer::landed(outcome))
-    else {
-        return;
-    };
-    if matches!(crate::source::cdc::Position::load(&ckpt), Ok(Some(_)))
-        && let Err(e) = state.baselines().record_captured_tables(&key, &dest)
-    {
-        log::warn!(
-            "cdc: could not record the anchor of export '{}' in the state DB: {e:#}",
-            export.name
-        );
-    }
 }
 
 /// The grants every part of a `columns_from: grants` run takes, read once before the anchor.
@@ -660,7 +556,7 @@ fn link<'a>(
 pub(super) fn at_the_anchor(
     stream: cdc_admission::Stream<'_>,
     prior: crate::source::cdc::PriorRun,
-    position: Option<&dyn crate::source::engine_interface::SlotPosition>,
+    position: &dyn PositionStore,
     what: impl FnOnce(
         &dyn crate::source::engine_interface::EngineInterface,
         &crate::source::engine_interface::CdcAnchor<'_>,
@@ -676,7 +572,6 @@ pub(super) fn at_the_anchor(
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
     let url = config.source.resolve_url()?;
-    let checkpoint = checkpoint_of(config_path, export).map(|(ckpt, _)| ckpt);
     what(
         (engines.of)(config.source.source_type),
         &crate::source::engine_interface::CdcAnchor {
@@ -685,8 +580,7 @@ pub(super) fn at_the_anchor(
             publication: cdc.publication.as_deref(),
             tables: &tables,
             capture_instance: cdc.capture_instance.as_deref(),
-            checkpoint: checkpoint.as_deref(),
-            position,
+            checkpoint: Some(position),
             prior,
             anew: false,
             export_args: Some(&export_args(config_path, &export.name)),
@@ -837,7 +731,6 @@ fn cdc_opts(
         engine: defaults.engine,
         configured_tables: defaults.configured_tables,
         export_args: defaults.export_args,
-        position: defaults.position,
     }
 }
 
@@ -929,7 +822,7 @@ fn run_cdc_inner(
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let config_dir = dir_of(config_path);
-    let kept = cdc_position::kept_by_a_stream(engines, config, export, state);
+    let kept = cdc_position::kept_by_a_stream(admitted.stream(), state);
     let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
         Ok(kept) => kept,
         Err(e) => return (Vec::new(), Err(e)),
@@ -965,13 +858,13 @@ fn run_cdc_inner(
             config,
             relation,
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
-            alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
+            alters: &|| crate::pipeline::cdc_added::logged_alters(stream, state, relation),
             types: (engines.of)(config.source.source_type).types(),
             marks,
         };
         asked
             .judge((state, &mut held), (export, table, &at), cols, catalog)
-            .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, later))
+            .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, state, later))
     };
     let captured = run_capture(
         engines,
@@ -980,7 +873,8 @@ fn run_cdc_inner(
             cdc_cfg: CdcConfig {
                 config_dir: config_dir.to_path_buf(),
                 url,
-                checkpoint: cdc
+                checkpoint: Some(position),
+                checkpoint_file: cdc
                     .checkpoint
                     .as_deref()
                     .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir)),
@@ -995,8 +889,7 @@ fn run_cdc_inner(
                     admitted.grants(),
                     &all_overrides,
                 )
-                .of_export(export_args(config_path, &export.name))
-                .keeping(position),
+                .of_export(export_args(config_path, &export.name)),
             },
             outputs,
             format: export.format,
@@ -1273,52 +1166,6 @@ mod tests {
         }
     }
 
-    /// A first run anchors; the loss of a recorded checkpoint is refused on every later run.
-    #[test]
-    fn a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, config, export) = anchored(dir.path(), "mysql", "./out");
-        let state = StateStore::open_in_memory().unwrap();
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
-        for _ in 0..2 {
-            let err =
-                cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap_err();
-            crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
-            let text = format!("{err:#}");
-            assert!(
-                text.contains("is missing, but the state DB records that export 'o'")
-                    && text.contains(&format!("`rivet state reset -c {path} -e o`"))
-                    && text.contains(crate::source::cdc::checkpoint_identity::RECOVER),
-                "{text}"
-            );
-        }
-        state
-            .cursors()
-            .reset("o", &config.source.state_key())
-            .unwrap();
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-    }
-
-    /// A stream made to take its baseline again anchors anew: its lost file is not refused.
-    #[test]
-    fn a_stream_with_a_baseline_is_not_held_to_its_lost_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, config, mut export) = anchored(dir.path(), "mysql", "./out");
-        let state = StateStore::open_in_memory().unwrap();
-        write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
-        assert!(cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).is_err());
-        export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-    }
-
     /// A run of a stream with no baseline to take leaves the server's questions to the open; a rehearsal asks them, and a later refusal of the run gives way to theirs.
     #[test]
     fn a_run_that_opens_at_once_asks_the_server_only_when_it_is_refused() {
@@ -1344,8 +1191,8 @@ mod tests {
             format!("{:#}", asked(export, asker).unwrap_err())
         };
         assert!(refused(&export, Asker::Rehearsal).contains(of_the_server));
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
+        let moved = dir.path().join("cdc/o.ckpt.moved-to-state");
+        std::fs::rename(dir.path().join("cdc/o.ckpt"), moved).unwrap();
         assert!(refused(&export, run).contains(of_the_server));
         export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
         assert!(refused(&export, run).contains(of_the_server));
@@ -1412,94 +1259,6 @@ mod tests {
                 .error_message
                 .is_some_and(|why| why.contains("gone"))
         );
-    }
-
-    /// A run records its checkpoint only when the file exists.
-    #[test]
-    fn a_run_records_its_anchor_only_when_the_checkpoint_exists() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, config, export) = anchored(dir.path(), "mongo", "./out");
-        let state = StateStore::open_in_memory().unwrap();
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
-        let err = cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap_err();
-        assert!(
-            format!("{err:#}").starts_with("mongo cdc: checkpoint"),
-            "{err:#}"
-        );
-    }
-
-    /// The record is keyed per destination; an unparsable checkpoint is left to the run.
-    #[test]
-    fn the_record_binds_to_the_destination_and_leaves_a_corrupt_file_to_the_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, config, export) = anchored(dir.path(), "mysql", "./out");
-        let state = StateStore::open_in_memory().unwrap();
-        write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        let mut moved = export.clone();
-        moved.destination = anchored(dir.path(), "mysql", "./elsewhere").2.destination;
-        std::fs::write(dir.path().join("cdc/o.ckpt"), "{not json").unwrap();
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
-        cdc_job::refuse_lost_file_anchor(&config, &moved, &state, &path).unwrap();
-        assert!(cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).is_err());
-    }
-
-    /// Postgres records nothing: its anchor is the slot.
-    #[test]
-    fn postgres_has_no_file_anchor_to_lose() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, config, export) = anchored(dir.path(), "postgres", "./out");
-        let state = StateStore::open_in_memory().unwrap();
-        write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
-        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-    }
-
-    /// Only a successful run, and never the check itself, records the anchor.
-    #[test]
-    fn a_failed_run_and_the_check_record_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, config, export) = anchored(dir.path(), "mysql", "./out");
-        let state = StateStore::open_in_memory().unwrap();
-        write_checkpoint(dir.path());
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Err(test_anyhow!("x")));
-        std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
-        cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-    }
-
-    /// A second config naming the same checkpoint file is refused by code.
-    #[test]
-    fn a_run_claims_the_checkpoint_its_export_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let yaml = |out: &str| {
-            format!(
-                "source:\n  type: mysql\n  url: \"mysql://u:p@localhost/app\"\nexports:\n  - name: o\n    \
-                 table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n      checkpoint: ./cdc/o.ckpt\n    \
-                 destination: {{ type: local, path: {out} }}\n"
-            )
-        };
-        for (file, out) in [("a.yaml", "./a"), ("b.yaml", "./b")] {
-            std::fs::write(dir.path().join(file), yaml(out)).unwrap();
-        }
-        let at = |f: &str| dir.path().join(f).display().to_string();
-        let export = |f: &str| {
-            crate::config::Config::load(&at(f))
-                .unwrap()
-                .exports
-                .remove(0)
-        };
-        cdc_job::claim_checkpoint(&at("a.yaml"), &export("a.yaml")).unwrap();
-        assert!(dir.path().join("cdc/o.ckpt.owner").exists());
-        let err = cdc_job::claim_checkpoint(&at("b.yaml"), &export("b.yaml")).unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
     }
 
     /// The arguments printed with a rivet command survive a shell: a path or a name with a space stays one argument.

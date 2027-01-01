@@ -1,0 +1,26 @@
+- **The position of a CDC stream is kept in the state database, no longer in a checkpoint file.** Since CDC
+  exists, a `mode: cdc` export kept its position in the file `cdc.checkpoint` names, beside a state
+  database that held everything else, so a worker that lost its disk lost the stream, and two records
+  of one stream could disagree. **Now** the position is one row of the state database (SQLite or
+  PostgreSQL) on all five sources, and no file is written. `cdc.checkpoint` is optional, also for
+  `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. A changed export
+  name, destination or source address finds the position the stream had before. `rivet state reset`
+  clears it. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
+  run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
+  back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
+  every stream ran once. **Check one thing:** the state database must outlive the run. A pod whose
+  only volume held the checkpoint file needs the state there too, or `RIVET_STATE_URL`.
+- **A CDC stream that lost the whole state database stops instead of starting again at the current
+  position.** The state now holds the position, so a MySQL, SQL Server, Oracle or MongoDB stream without
+  a baseline would skip every change since the lost one. **Now** the run is refused with
+  `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), as it was for a lost checkpoint file, also when only
+  the manifests at the destination or the renamed checkpoint file show that the stream ran before.
+  **What to do:** put the state back, take a new baseline as the message says, or accept the gap with
+  `rivet state reset -c <config> -e <export>`.
+- **A PostgreSQL CDC stream without a checkpoint file stops when its slot is gone.** With no
+  `cdc.checkpoint` a dropped slot, another `slot:` in the config or a failover to a server without the
+  slot made a new slot at the current position with one warning, and the changes between were never
+  delivered. **Now** the position in the state shows that the stream ran before, and the run is refused
+  with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5), as it was for a stream with a checkpoint file. **What to do:**
+  put the slot back, re-baseline as the message says, or accept the gap with
+  `rivet state reset -c <config> -e <export>`.

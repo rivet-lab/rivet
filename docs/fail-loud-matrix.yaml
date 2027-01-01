@@ -571,11 +571,11 @@ scenarios:
     varies: none
     cell: { test: a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes }
 
-  - id: refusal_init_cdc_name_taken__a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused
+  - id: refusal_init_cdc_name_taken__a_scaffold_naming_another_streams_destination_is_refused
     what: "the condition of row `refusal_init_cdc_name_taken`, graded by this body."
     code: [RIVET_INIT_CDC_NAME_TAKEN]
     varies: none
-    cell: { test: a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused }
+    cell: { test: a_scaffold_naming_another_streams_destination_is_refused }
 
   - id: refusal_init_nothing_exportable
     what: "RIVET_INIT_NOTHING_EXPORTABLE: `rivet init` whose scaffold leaves out every table it found (a CDC init of tables whose names fail the `table:` identifier gate on any engine, an Oracle CDC init of tables LogMiner cannot mine, or a MongoDB init of collections that fail the gate, one table or a schema); refused writing nothing, naming each table and its reason, and another `--mode` (or `--include` of a table it can export) writes a scaffold that runs"
@@ -709,11 +709,11 @@ scenarios:
     varies: none
     cell: { test: an_unrecognised_resume_token_checkpoint_is_refused_by_code }
 
-  - id: a_corrupt_cdc_checkpoint_is_refused_by_code__a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not
+  - id: a_corrupt_cdc_checkpoint_is_refused_by_code__a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left
     what: "the condition of row `a_corrupt_cdc_checkpoint_is_refused_by_code`, graded by this body."
     code: [RIVET_SOURCE_CDC_CHECKPOINT_INVALID]
     varies: none
-    cell: { test: a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not }
+    cell: { test: a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left }
 
   - id: a_planner_probe_that_cannot_be_read_is_refused
     what: "a planner probe bound that cannot be rendered on a non-empty table is refused by code"

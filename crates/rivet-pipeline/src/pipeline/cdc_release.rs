@@ -3,14 +3,14 @@
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::cdc::Position;
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove, SourceLink,
 };
-use crate::state::{ProgressKey, RunScope, SlotStream, StateStore};
+use crate::state::{ProgressKey, RunScope, StateStore};
 
-use crate::pipeline::cdc_position;
 use crate::pipeline::summary::RunSummary;
+use crate::source::cdc::PositionStore as _;
+use rivet_load::facade::cdc_position::StreamPosition;
 
 /// How to ask a server whether a slot exists.
 pub(super) trait SlotProbe {
@@ -89,7 +89,6 @@ impl<'a> EngineSlots<'a> {
             tables,
             capture_instance: None,
             checkpoint: None,
-            position: None,
             prior: Default::default(),
             anew: false,
             export_args: None,
@@ -126,22 +125,21 @@ impl NewSlot {
 }
 
 /// A stream's anchors proven absent from the stored record and the server before its first run.
-pub(super) struct FirstRun {
+pub(super) struct FirstRun<'a> {
     slot: Option<NewSlot>,
-    checkpoint: Option<std::path::PathBuf>,
     key: ProgressKey,
     destination: String,
-    position: SlotStream,
+    position: StreamPosition<&'a StateStore>,
     export: String,
 }
 
-impl FirstRun {
-    /// The proof that `export` has never run: no record, no delivery, no checkpoint file, no slot.
+impl<'a> FirstRun<'a> {
+    /// The proof that `export` has never run: no record, no delivery, no position, no slot.
     pub(super) fn of(
         engines: Engines,
         config: &Config,
         export: &ExportConfig,
-        state: &StateStore,
+        state: &'a StateStore,
         config_path: &str,
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
@@ -163,11 +161,11 @@ impl FirstRun {
     fn proven(
         config: &Config,
         export: &ExportConfig,
-        state: &StateStore,
+        state: &'a StateStore,
         config_path: &str,
         server: Option<(&'static dyn CdcSlots, &dyn SlotProbe)>,
     ) -> Option<Self> {
-        let cdc = export.cdc.as_ref()?;
+        export.cdc.as_ref()?;
         let key = ProgressKey::cdc(
             &export.name,
             &config.source.state_key(),
@@ -186,19 +184,10 @@ impl FirstRun {
         {
             return None;
         }
-        let checkpoint = match cdc.checkpoint.as_deref() {
-            Some(raw) => {
-                let dir = std::path::Path::new(config_path)
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."));
-                let path = crate::source::cdc::resolve_checkpoint(raw, dir);
-                if Position::load(&path).ok()?.is_some() {
-                    return None;
-                }
-                Some(path)
-            }
-            None => None,
-        };
+        let position = StreamPosition::of(config, export, config_path, Some(state));
+        if position.load().ok()?.is_some() {
+            return None;
+        }
         let slot = match server {
             Some((slots, server)) => {
                 let name = crate::config::cdc_slot(export).to_string();
@@ -211,10 +200,9 @@ impl FirstRun {
         };
         Some(Self {
             slot,
-            checkpoint,
             key,
             destination,
-            position: cdc_position::stream_of(config, export),
+            position,
             export: export.name.clone(),
         })
     }
@@ -241,16 +229,12 @@ impl FirstRun {
 
     /// What a stop that keeps the anchor says: what stays, why, and how to give the export up.
     fn kept_message(&self) -> String {
-        let (what, remedy) = match (&self.slot, &self.checkpoint) {
-            (Some(slot), _) => (
+        let (what, remedy) = match &self.slot {
+            Some(slot) => (
                 format!("replication slot '{}'", slot.name),
                 slot.drop_by_hand(),
             ),
-            (None, Some(path)) => (
-                format!("checkpoint '{}'", path.display()),
-                delete_file(path),
-            ),
-            (None, None) => ("anchor".to_string(), "delete the export".to_string()),
+            None => ("position in the state DB".to_string(), RESET.to_string()),
         };
         format!(
             "cdc: export '{}' stopped on its first run after its baseline wrote parts, so its {what} stays: the next run continues from it and captures every change made since. To give this export up instead, {remedy}",
@@ -258,7 +242,7 @@ impl FirstRun {
         )
     }
 
-    /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created.
+    /// When `outcome` is a stop and the run delivered nothing, drop the slot, and forget the position and the capture this run recorded.
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
         let slot = self.slot.as_ref();
         let server = slot.and_then(|slot| EngineSlots::at(slot.slots, config).ok());
@@ -311,16 +295,6 @@ impl FirstRun {
                 &slot.drop_by_hand(),
             );
         }
-        if let Some(path) = &self.checkpoint
-            && let Err(e) = remove_file(path)
-        {
-            not_released(
-                &self.export,
-                &format!("checkpoint '{}'", path.display()),
-                &e,
-                &delete_file(path),
-            );
-        }
         if let Err(e) = state
             .baselines()
             .forget_captured_tables(&self.key, &self.destination)
@@ -331,31 +305,14 @@ impl FirstRun {
             );
             not_released(&self.export, "capture record", &e, &remedy);
         }
-        if let Err(e) = state.slot_positions().forget(&self.position) {
-            let remedy = format!(
-                "delete the `cdc_slot_position` row of export '{}' from the state DB",
-                self.export
-            );
-            not_released(&self.export, "slot position", &e, &remedy);
+        if let Err(e) = self.position.forget_the_anchor() {
+            not_released(&self.export, "position", &e, RESET);
         }
     }
 }
 
-/// The remedy that removes the checkpoint by hand.
-fn delete_file(path: &std::path::Path) -> String {
-    format!("delete the file '{}'", path.display())
-}
-
-/// Remove `path`; an absent file is released already.
-fn remove_file(path: &std::path::Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(anyhow::Error::surfaced(
-            &crate::error::codes::SOURCE_CDC_ANCHOR_NOT_RELEASED,
-            e,
-        )),
-        _ => Ok(()),
-    }
-}
+/// The remedy that forgets the position by hand.
+const RESET: &str = "run `rivet state reset` for the export";
 
 /// The warning for a part of a first run's anchor that stayed, with the remedy that removes it by hand.
 fn not_released(export: &str, what: &str, cause: &anyhow::Error, remedy: &str) {
@@ -374,14 +331,15 @@ fn not_released_message(export: &str, what: &str, cause: &anyhow::Error, remedy:
 mod tests {
     use crate::config::{Config, ExportConfig, SourceType};
     use crate::error::Result;
+    use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::cdc_release::{
-        EngineSlots, FirstRun, NewSlot, SlotProbe, SlotServer, not_released_message, remove_file,
+        EngineSlots, FirstRun, NewSlot, SlotProbe, SlotServer, not_released_message,
     };
     use crate::pipeline::summary::RunSummary;
-    use crate::pipeline::{TEST_ENGINES as ENGINES, cdc_position};
-    use crate::source::cdc::Position;
+    use crate::source::cdc::{Position, PositionStore as _};
     use crate::source::engine_interface::CdcSlots;
     use crate::state::{ProgressKey, StateStore};
+    use rivet_load::facade::cdc_position::StreamPosition;
     use std::cell::RefCell;
 
     struct FakeSlots {
@@ -456,10 +414,14 @@ mod tests {
         (path, config, export)
     }
 
-    fn write_checkpoint(dir: &std::path::Path) {
+    /// The position a first run anchors at.
+    fn anchor() -> Position {
         Position::new(serde_json::json!({"file": "bin.000001", "pos": 4}))
-            .save(&dir.join("cdc/o.ckpt"))
-            .unwrap();
+    }
+
+    /// Write the checkpoint file an earlier release left.
+    fn write_checkpoint(dir: &std::path::Path) {
+        anchor().save(&dir.join("cdc/o.ckpt")).unwrap();
     }
 
     fn key_of(config: &Config, export: &ExportConfig) -> ProgressKey {
@@ -474,7 +436,7 @@ mod tests {
         Err(test_anyhow!("refused"))
     }
 
-    /// An export nothing has touched is proven a first run, with its slot and checkpoint path.
+    /// An export nothing has touched is proven a first run, with its slot and no position.
     #[test]
     fn an_untouched_export_is_proven_a_first_run() {
         let dir = tempfile::tempdir().unwrap();
@@ -487,7 +449,7 @@ mod tests {
             first.slot.as_ref().map(|slot| slot.name.as_str()),
             Some("s_o")
         );
-        assert_eq!(first.checkpoint, Some(dir.path().join("./cdc/o.ckpt")));
+        assert_eq!(first.position.load().unwrap(), None);
         assert_eq!(first.export, "o");
     }
 
@@ -558,7 +520,7 @@ mod tests {
         );
     }
 
-    /// A stop on a first run drops the slot, deletes the checkpoint and forgets the capture.
+    /// A stop on a first run drops the slot, forgets the position and forgets the capture.
     #[test]
     fn a_stop_on_a_first_run_releases_what_the_run_created_and_a_success_keeps_it() {
         for outcome_is_stop in [true, false] {
@@ -570,23 +532,19 @@ mod tests {
                 FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots)))
                     .unwrap();
             slots.held.borrow_mut().push("s_o".into());
-            write_checkpoint(dir.path());
+            let position = StreamPosition::of(&config, &export, &path, Some(&state));
+            position.save(&anchor()).unwrap();
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();
             state
                 .baselines()
                 .record_captured_tables(&key, &dest)
                 .unwrap();
-            let position = cdc_position::stream_of(&config, &export);
-            let slot_positions = state.slot_positions();
-            slot_positions.record(&position, "s_o", "0/10").unwrap();
             let outcome = if outcome_is_stop { stopped() } else { Ok(()) };
             first.release(&state, &outcome, Some(&slots));
             let kept = !outcome_is_stop;
             assert_eq!(slots.exists("s_o").unwrap(), kept);
-            let recorded = slot_positions.confirmed(&position, "s_o").unwrap();
-            assert_eq!(recorded.is_some(), kept);
-            assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
+            assert_eq!(position.load().unwrap().is_some(), kept);
             assert_eq!(
                 state
                     .baselines()
@@ -608,14 +566,15 @@ mod tests {
         let first =
             FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots))).unwrap();
         slots.held.borrow_mut().push("s_o".into());
-        write_checkpoint(dir.path());
+        let position = StreamPosition::of(&config, &export, &path, Some(&state));
+        position.save(&anchor()).unwrap();
         state
             .baselines()
             .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
             .unwrap();
         first.release(&state, &stopped(), Some(&slots));
         assert!(slots.exists("s_o").unwrap());
-        assert!(dir.path().join("cdc/o.ckpt").exists());
+        assert_eq!(position.load().unwrap(), Some(anchor()));
         assert!(slots.drops.borrow().is_empty());
     }
 
@@ -637,13 +596,14 @@ mod tests {
         let first = FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots)))
             .expect("this source has delivered nothing");
         slots.held.borrow_mut().push("s_o".into());
-        write_checkpoint(dir.path());
+        let position = StreamPosition::of(&config, &export, &path, Some(&state));
+        position.save(&anchor()).unwrap();
         first.release(&state, &stopped(), Some(&slots));
         assert!(!slots.exists("s_o").unwrap());
-        assert!(!dir.path().join("cdc/o.ckpt").exists());
+        assert_eq!(position.load().unwrap(), None);
     }
 
-    /// A slot that cannot be dropped does not stop the checkpoint and the capture record from being released.
+    /// A slot that cannot be dropped does not stop the position and the capture record from being released.
     #[test]
     fn a_slot_that_cannot_be_dropped_leaves_the_rest_released() {
         let dir = tempfile::tempdir().unwrap();
@@ -657,7 +617,8 @@ mod tests {
             Some((pg_slots(), &FakeSlots::holding(&[]))),
         )
         .unwrap();
-        write_checkpoint(dir.path());
+        let position = StreamPosition::of(&config, &export, &path, Some(&state));
+        position.save(&anchor()).unwrap();
         let key = key_of(&config, &export);
         let dest = export.destination.state_key();
         state
@@ -669,7 +630,7 @@ mod tests {
             ..FakeSlots::holding(&["s_o"])
         };
         first.release(&state, &stopped(), Some(&broken));
-        assert!(!dir.path().join("cdc/o.ckpt").exists());
+        assert_eq!(position.load().unwrap(), None);
         assert!(
             state
                 .baselines()
@@ -722,12 +683,11 @@ mod tests {
                 && said[0].contains("run `DROP SLOT s_o` on the source"),
             "{said:?}"
         );
-        let (released, said) = after("kept_file", MYSQL_SOURCE, &[(false, 1)]);
+        let (released, said) = after("kept_position", MYSQL_SOURCE, &[(false, 1)]);
         assert_eq!((released, said.len()), (false, 1), "{said:?}");
-        let ckpt = dir.path().join("cdc/o.ckpt").display().to_string();
         assert!(
-            said[0].contains(&format!("so its checkpoint '{ckpt}' stays"))
-                && said[0].contains(&format!("delete the file '{ckpt}'")),
+            said[0].contains("so its position in the state DB stays")
+                && said[0].contains("run `rivet state reset` for the export"),
             "{said:?}"
         );
     }
@@ -746,18 +706,6 @@ mod tests {
         );
     }
 
-    /// A checkpoint that is already gone counts as released.
-    #[test]
-    fn removing_an_absent_file_is_released_already() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(remove_file(&dir.path().join("none")).is_ok());
-        assert!(remove_file(dir.path()).is_err());
-        let there = dir.path().join("there");
-        std::fs::write(&there, b"x").unwrap();
-        remove_file(&there).unwrap();
-        assert!(!there.exists());
-    }
-
     /// An engine with no slot to probe is still proven a first run, and its slot stays absent from the proof.
     #[test]
     fn an_engine_without_slots_is_proven_a_first_run_by_the_real_entry() {
@@ -766,7 +714,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
         assert!(first.slot.is_none());
-        assert_eq!(first.checkpoint, Some(dir.path().join("./cdc/o.ckpt")));
+        assert_eq!(first.position.load().unwrap(), None);
         assert_eq!(first.export, "o");
         write_checkpoint(dir.path());
         assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, None).is_none());
@@ -863,7 +811,7 @@ mod tests {
         assert!(server.drop_slot("s_o").is_err());
     }
 
-    /// The real release on an engine with no slot deletes the checkpoint and forgets the capture on a stop, and keeps both on `Ok`.
+    /// The real release on an engine with no slot forgets the position and forgets the capture on a stop, and keeps both on `Ok`.
     #[test]
     fn the_real_release_on_an_engine_without_slots_follows_the_outcome() {
         for outcome_is_stop in [true, false] {
@@ -871,7 +819,8 @@ mod tests {
             let (path, config, export) = config_with(dir.path(), "o", MYSQL_SOURCE);
             let state = StateStore::open_in_memory().unwrap();
             let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
-            write_checkpoint(dir.path());
+            let position = StreamPosition::of(&config, &export, &path, Some(&state));
+            position.save(&anchor()).unwrap();
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();
             state
@@ -881,7 +830,7 @@ mod tests {
             let outcome = if outcome_is_stop { stopped() } else { Ok(()) };
             first.release_after(&config, &state, &outcome);
             let kept = !outcome_is_stop;
-            assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
+            assert_eq!(position.load().unwrap().is_some(), kept);
             assert_eq!(
                 state
                     .baselines()
@@ -899,20 +848,19 @@ mod tests {
         use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let dir = tempfile::tempdir().unwrap();
-        let (_, config, export) = config_with(dir.path(), "anchor_release_warn", PG_DOWN_SOURCE);
+        let (path, config, export) = config_with(dir.path(), "anchor_release_warn", PG_DOWN_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
         let first = FirstRun {
             slot: Some(NewSlot {
                 name: "s_o".to_string(),
                 slots: pg_slots(),
             }),
-            checkpoint: Some(dir.path().join("cdc/o.ckpt")),
             key: key_of(&config, &export),
             destination: export.destination.state_key(),
-            position: cdc_position::stream_of(&config, &export),
+            position: StreamPosition::of(&config, &export, &path, Some(&state)),
             export: export.name.clone(),
         };
-        write_checkpoint(dir.path());
+        first.position.save(&anchor()).unwrap();
         let key = key_of(&config, &export);
         let dest = export.destination.state_key();
         state
@@ -931,7 +879,8 @@ mod tests {
             "{said:?}"
         );
         assert!(said[0].contains("DROP SLOT s_o"), "{said:?}");
-        assert!(!dir.path().join("cdc/o.ckpt").exists());
+        let position = StreamPosition::of(&config, &export, &path, Some(&state));
+        assert_eq!(position.load().unwrap(), None);
         assert!(
             state
                 .baselines()

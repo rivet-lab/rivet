@@ -262,16 +262,6 @@ fn rust_duckdb_helper_call_sites_never_grow() {
 const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
     // ratchet-pin: oracle-known-defects (review 2027-02-01) strings
     (
-        "a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch",
-        "undelivered rows",
-        "known defect: a PostgreSQL CDC failover without `cdc.checkpoint` creates a new slot",
-    ),
-    (
-        "the_rebaseline_remedy_delivers_what_was_lost",
-        "undelivered rows",
-        "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline",
-    ),
-    (
         "pg_duplicate_run",
         "a failed run left: resume-point",
         "known defect: a checkpointed run its quality gate fails is recorded in export_progression",
@@ -281,7 +271,6 @@ const KNOWN_DEFECTS: &[(&str, &str, &str)] = &[
 /// `(enclosing fn, class, reason)` of every known-defect call site in `text`.
 fn known_defect_sites(text: &str) -> Vec<(String, String, String)> {
     text.match_indices(".oracle_known_defect(")
-        .chain(text.match_indices(".run_ok_capture_known_defect("))
         .map(|(i, _)| {
             let before = &text[..i];
             let f = before

@@ -304,9 +304,9 @@ scenarios:
     cell: { gap: "cannot run on this stand, it needs an Oracle Data Guard standby, an Enterprise Edition feature the stand's Oracle Database Free image does not include (a licence, not a harness leg; measured 2026-10-08 on the stand: v$option reports `Oracle Data Guard = FALSE` and `Managed Standby = FALSE`). Whether a bounded drain pointed at an Oracle standby fails loud or mines is unknown" }
 
   - id: cdc_failover_to_another_member_postgres
-    what: "PostgreSQL failover, the SAME config pointed at another member of the cluster: with `cdc.checkpoint` the missing slot is refused and no part is written. Two strict known defects beside it: without a checkpoint a new slot is created with only a warning and the rows written during the switch are not captured (a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch); following the failover is not implemented (pg_cdc_follows_a_failover_to_the_standby)."
+    what: "PostgreSQL failover, the SAME config pointed at another member of the cluster: the missing slot is refused and no part is written. A strict known defect beside it: following the failover is not implemented (pg_cdc_follows_a_failover_to_the_standby)."
     varies: none
-    cell: { test: a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot }
+    cell: { test: a_pg_failover_to_the_standby_is_refused_not_resumed_on_a_new_slot }
 
   - id: cdc_failover_to_another_member_oracle
     what: "Oracle Data Guard failover: the SAME config pointed at another member after the switch."

@@ -281,7 +281,7 @@ pub fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// A refused CDC run with `initial: snapshot` wrote nothing: no part, no manifest, no marker, no checkpoint.
+/// A refused CDC run with `initial: snapshot` wrote nothing: no part, no manifest, no marker, no position.
 pub fn assert_refused_before_any_write(out: &std::path::Path, ckpt: &std::path::Path) {
     let written = files_under(out);
     assert!(
@@ -289,8 +289,8 @@ pub fn assert_refused_before_any_write(out: &std::path::Path, ckpt: &std::path::
         "a refused run must write no snapshot part, manifest or marker: {written:?}"
     );
     assert!(
-        !ckpt.exists(),
-        "a refused run must write no checkpoint: {}",
+        crate::common::position::kept(ckpt).is_none(),
+        "a refused run must keep no position: {}",
         ckpt.display()
     );
 }

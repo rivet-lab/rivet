@@ -3,7 +3,7 @@
 use crate::config::dial::postgres::Pg as _;
 use crate::source::postgres;
 use crate::source::postgres::cdc;
-use std::path::Path;
+use crate::source::preflight::PositionOf;
 
 use crate::config::{Config, DEFAULT_PG_SLOT, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
@@ -33,10 +33,16 @@ impl EngineDoctor for postgres::PostgresEngine {
         config: &Config,
         url: &str,
         exports: &[&ExportConfig],
-        config_dir: &Path,
+        position_of: PositionOf<'_>,
         checks: &mut Vec<DoctorCheck>,
     ) -> Result<()> {
-        pg_checks(url, config.source.tls.as_ref(), exports, config_dir, checks)
+        pg_checks(
+            url,
+            config.source.tls.as_ref(),
+            exports,
+            position_of,
+            checks,
+        )
     }
 }
 
@@ -45,7 +51,7 @@ struct PgSlot {
     retained_bytes: i64,
 }
 
-/// `resume_ckpt`: a checkpoint file exists AND carries a position.
+/// `resume_ckpt`: a position of the stream is kept.
 fn pg_slot_verdict(
     export: &str,
     slot: &str,
@@ -128,7 +134,7 @@ fn pg_checks(
     url: &str,
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
-    config_dir: &Path,
+    position_of: PositionOf<'_>,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
     let mut client = postgres::connect_client(url, tls)?;
@@ -148,13 +154,7 @@ fn pg_checks(
             active: r.get(0),
             retained_bytes: r.get(1),
         });
-        let resume_ckpt = match e.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) {
-            None => false,
-            Some(raw) => {
-                let p = &crate::source::cdc::resolve_checkpoint(raw, config_dir);
-                crate::source::cdc::Position::load(p)?.is_some()
-            }
-        };
+        let resume_ckpt = position_of(e).load()?.is_some();
         checks.push(pg_slot_verdict(&e.name, &slot, state, resume_ckpt));
         ours.push(slot);
     }
@@ -175,13 +175,13 @@ fn pg_checks(
 #[cfg(test)]
 mod tests {
     use crate::config::{Config, ExportConfig};
+    use crate::source::cdc::{CheckpointFile, PositionStore};
     use crate::source::postgres::doctor::{
         PgSlot, pg_checks, pg_foreign_slots_verdict, pg_slot_verdict,
     };
     use crate::source::postgres::slot_retention::{
         PG_RETAINED_WAL_FAIL_BYTES, pg_foreign_slots_warning,
     };
-    use std::path::Path;
 
     #[test]
     fn pg_absent_slot_with_no_checkpoint_is_healthy_created_on_first_run() {
@@ -201,9 +201,11 @@ mod tests {
         assert_eq!(
             c.detail,
             Some(format!(
-                "pg cdc: slot 'rivet_orders' is missing but the checkpoint file holds a position \
-                 from a prior run — the slot was dropped or invalidated, and the changes since \
-                 then are no longer in the log. {}",
+                "pg cdc: slot 'rivet_orders' is missing but a position from a prior run is on \
+                 record — the slot was dropped or invalidated, and the changes since \
+                 then are no longer in the log. To accept the loss of those changes and \
+                 capture from now on, run `rivet state reset` for the export (for `rivet cdc`, \
+                 delete its checkpoint file); or: {}",
                 crate::source::cdc::checkpoint_identity::RECOVER
             )),
             "doctor checks the checkpoint only, so it must name the checkpoint and nothing else"
@@ -360,7 +362,9 @@ mod tests {
             "postgresql://u:p@127.0.0.1:1/db",
             None,
             &exports,
-            Path::new("."),
+            &|_: &ExportConfig| -> Box<dyn PositionStore> {
+                Box::new(CheckpointFile("./t.ckpt".into()))
+            },
             &mut checks,
         );
         let why = format!("{:#}", out.expect_err("a dead port must be an error"));

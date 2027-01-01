@@ -548,6 +548,23 @@ const MIGRATIONS: &[(i64, &str)] = &[
             FROM export_progression_v43;
         DROP TABLE export_progression_v43;",
     ),
+    (
+        45,
+        r#"CREATE TABLE cdc_position (
+            export_name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            config TEXT,
+            position TEXT,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (export_name, source, destination)
+        );
+        INSERT INTO cdc_position (export_name, source, destination, position)
+            SELECT export_name, source, destination,
+                   '{"lsn":"' || lsn || '","confirmed_first":true}'
+            FROM cdc_slot_position;
+        DROP TABLE cdc_slot_position;"#,
+    ),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -1024,6 +1041,25 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         ALTER TABLE export_progression DROP CONSTRAINT IF EXISTS export_progression_pkey;
         ALTER TABLE export_progression ADD PRIMARY KEY (export_name, source);",
     ),
+    (
+        45,
+        r#"CREATE TABLE IF NOT EXISTS cdc_position (
+            export_name TEXT NOT NULL,
+            source TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            config TEXT,
+            position TEXT,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (export_name, source, destination)
+        );
+        DO $$ BEGIN IF to_regclass('cdc_slot_position') IS NOT NULL THEN
+        INSERT INTO cdc_position (export_name, source, destination, position)
+            SELECT export_name, source, destination,
+                   '{"lsn":"' || lsn || '","confirmed_first":true}'
+            FROM cdc_slot_position;
+        DROP TABLE cdc_slot_position;
+        END IF; END $$;"#,
+    ),
 ];
 
 /// What the rows of one state table record.
@@ -1039,7 +1075,7 @@ pub enum TableRole {
     ObservedSchema,
     /// The chunk or range plan a checkpointed run resumes from.
     ChunkCheckpoint,
-    /// The log position a CDC stream confirmed, as its checkpoint file holds it.
+    /// The log position a CDC stream goes on from.
     CdcCheckpoint,
     /// Where the next run of an export or load starts.
     ResumePoint,
@@ -1068,7 +1104,7 @@ pub const TABLE_ROLES: &[(&str, TableRole)] = &[
     ("export_progression", TableRole::ResumePoint),
     ("loaded_source_run", TableRole::ResumePoint),
     ("cdc_snapshot", TableRole::ResumePoint),
-    ("cdc_slot_position", TableRole::CdcCheckpoint),
+    ("cdc_position", TableRole::CdcCheckpoint),
     ("export_load_spec", TableRole::ResumePoint),
     ("export_load_spec_run", TableRole::ResumePoint),
     ("load_spec_version", TableRole::ResumePoint),
@@ -2273,6 +2309,76 @@ mod tests {
                 ))
                 .unwrap();
         }
+    }
+
+    /// The row 0.35 kept for a slot, and the query that reads the one v45 makes of it.
+    const SLOT_ROW: &str = "INSERT INTO cdc_slot_position (export_name, source, destination, slot, lsn) \
+         VALUES ('orders', 'postgres://h:5432/app', 'file:///out', 's', '0/16B3748');";
+    const POSITION_ROW: &str = "SELECT export_name || ' ' || source || ' ' || destination || ' ' || \
+         COALESCE(config, 'no config') || ' ' || position FROM cdc_position";
+    const KEPT_ROW: &str = r#"orders postgres://h:5432/app file:///out no config {"lsn":"0/16B3748","confirmed_first":true}"#;
+
+    /// v45 keeps the slot position of a v44 state as the stream's position, without a config, and drops the old table.
+    #[test]
+    fn v45_keeps_the_slot_position_as_the_position_of_the_stream() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_schema_version_table(&conn).unwrap();
+        for &(ver, sql) in MIGRATIONS.iter().filter(|(ver, _)| *ver <= 44) {
+            conn.execute_batch(&format!(
+                "BEGIN;\n{sql}\nINSERT INTO schema_version (version) VALUES ({ver});\nCOMMIT;"
+            ))
+            .unwrap();
+        }
+        conn.execute_batch(SLOT_ROW).unwrap();
+        migrate(&conn).unwrap();
+        let kept: String = conn.query_row(POSITION_ROW, [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, KEPT_ROW);
+        assert!(conn.prepare("SELECT 1 FROM cdc_slot_position").is_err());
+    }
+
+    /// The Postgres ladder's v45 keeps the same row, and runs again over its own result.
+    #[test]
+    fn pg_v45_keeps_the_slot_position_as_the_position_of_the_stream() {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
+        };
+        if !url.starts_with("postgres") {
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+        }
+        let mut client = connect_pg(&url).expect("connect pg state");
+        let schema = "rivet_v45_from_v44_test";
+        client
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; \
+                 SET search_path TO {schema}; \
+                 CREATE TABLE rivet_schema_version (version BIGINT NOT NULL);"
+            ))
+            .unwrap();
+        for &(ver, sql) in PG_MIGRATIONS.iter().filter(|(ver, _)| *ver <= 44) {
+            client
+                .batch_execute(&format!(
+                    "BEGIN; {sql} INSERT INTO rivet_schema_version (version) VALUES ({ver}); COMMIT;"
+                ))
+                .unwrap();
+        }
+        client.batch_execute(SLOT_ROW).unwrap();
+        migrate_pg(&mut client).unwrap();
+        let (_, v45) = PG_MIGRATIONS.iter().find(|(ver, _)| *ver == 45).unwrap();
+        client.batch_execute(v45).expect("v45 again");
+        let rows = client.query(POSITION_ROW, &[]).unwrap();
+        let rows: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+        assert_eq!(rows, [KEPT_ROW]);
+        let gone: bool = client
+            .query_one("SELECT to_regclass('cdc_slot_position') IS NULL", &[])
+            .unwrap()
+            .get(0);
+        assert!(gone);
+        let copy = pg_backup_schema(&mut client, 44).unwrap();
+        client
+            .batch_execute(&format!(
+                "DROP SCHEMA {schema} CASCADE; DROP SCHEMA IF EXISTS {copy} CASCADE;"
+            ))
+            .unwrap();
     }
 
     /// v40 adds `run_status.stops_on_lost_lease`: a row of a populated v39 state reads NULL, a fresh row keeps what it is written with.

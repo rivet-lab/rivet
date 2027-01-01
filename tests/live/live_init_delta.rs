@@ -21,6 +21,7 @@
 //! baseline, and its first `rivet compact` refused a base never loaded.
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use crate::live_init_refusals;
 
@@ -1021,23 +1022,9 @@ fn rebaseline_keeps_the_base(
          (101, 'h101', FALSE), (102, 'h102', FALSE), (103, 'h103', TRUE)"
     ));
     let before = bq.read_bq_count(table);
-    // The remedy, in its order: the checkpoint, the destination, the snapshot rows.
-    if let Some(ckpt) = generated
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("checkpoint:"))
-    {
-        let path = dir.join(
-            ckpt.split('#')
-                .next()
-                .unwrap_or(ckpt)
-                .trim()
-                .trim_matches('"'),
-        );
-        if path.exists() {
-            std::fs::remove_file(&path).expect("delete the checkpoint, as the remedy says");
-        }
-    }
+    // The remedy, in its order: the position, the destination, the snapshot rows.
     let export = scaffolded_export(generated);
+    rivet_ok_in(dir, &["state", "reset", "-c", cfg, "--export", &export], db);
     ConfigGcsPrefixes::of(generated).wipe();
     let state =
         rusqlite::Connection::open(dir.join(".rivet_state.db")).expect("the config's state");
@@ -1515,10 +1502,10 @@ fn two_configs_oracle() -> TwoConfigSource {
     (src, Box::new(t), &["--schema", "RIVET"])
 }
 
-/// Two configs that already share one checkpoint (the 0.32.1 `init -o` pair: own destination and
-/// stream objects, one `./cdc/<table>.ckpt`), the checkpoint written before 0.32.2 so it has no
-/// owner record: the first run on this binary claims it, the other config is refused by code on
-/// every run before it reads a change, and the first keeps delivering.
+/// Two configs of an older release that name one checkpoint file, each with its own destination and
+/// stream objects: while the file is there the config that does not own it is refused by code before it
+/// reads a change; the owner's run takes the position into the state, and from then on each config is a
+/// stream of its own that delivers the source whole.
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
     (src, _guard, extra): TwoConfigSource,
 ) {
@@ -1547,11 +1534,19 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
             rivet_ok_in(dir.path(), &args, &[]);
         }
     }
-    let a = std::fs::read_to_string(dir.path().join("a.yaml")).unwrap();
+    let mut a = std::fs::read_to_string(dir.path().join("a.yaml")).unwrap();
+    if !a.contains("      checkpoint:") {
+        a = a.replacen(
+            "\n    cdc:\n",
+            "\n    cdc:\n      checkpoint: ./a.ckpt\n",
+            1,
+        );
+        std::fs::write(dir.path().join("a.yaml"), &a).unwrap();
+    }
     let ckpt_line = a
         .lines()
         .find(|l| l.trim().starts_with("checkpoint:"))
-        .expect("a CDC scaffold names its checkpoint")
+        .expect("the config of an older release names its checkpoint")
         .to_string();
     let mut b = a.replace("path: ./output/", "path: ./prod-output/");
     let slots: Vec<Slot> = match a.split("slot: ").nth(1) {
@@ -1591,21 +1586,19 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
         }
         _ => {
             eprintln!(
-                "RIVET_PREV_RELEASE_BIN unset: the checkpoint is written by this binary and its \
-                 owner record removed, the shape a 0.32.1 run leaves"
+                "RIVET_PREV_RELEASE_BIN unset: this binary wrote the position, and the test puts it \
+                 into the file as an older release leaves it"
             );
             rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
-            let owners: Vec<_> = files_under(dir.path())
-                .into_iter()
-                .filter(|f| f.to_string_lossy().ends_with(".ckpt.owner"))
-                .collect();
-            for owner in owners {
-                std::fs::remove_file(owner).unwrap();
-            }
+            let file = dir.path().join("a.ckpt");
+            position::back_to_a_file_of(
+                &file,
+                std::path::Path::new(&a_cfg),
+                &scaffolded_export(&a),
+            );
         }
     }
     (src.apply)(&[Op::Ins(3)]);
-    rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
     for attempt in 1..=2 {
         let out = run_rivet_in_dir(dir.path(), &["run", "-c", "b.yaml"], &db);
         let said = String::from_utf8_lossy(&out.stderr);
@@ -1615,30 +1608,40 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
             "attempt {attempt}:\n{said}"
         );
     }
-    (src.apply)(&[Op::Ins(4)]);
-    rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
     assert!(
         !dir.path().join("prod-output").exists(),
         "the refused config wrote nothing"
     );
-    let place = scaffolded_path(dir.path(), &a);
-    let dirs: std::collections::BTreeSet<std::path::PathBuf> = files_under(&place)
+    for config in ["a.yaml", "b.yaml"] {
+        rivet_ok_in(dir.path(), &["run", "-c", config], &db);
+    }
+    (src.apply)(&[Op::Ins(4)]);
+    for (config, text) in [("a.yaml", &a), ("b.yaml", &b)] {
+        rivet_ok_in(dir.path(), &["run", "-c", config], &db);
+        let place = scaffolded_path(dir.path(), text);
+        let dirs: std::collections::BTreeSet<std::path::PathBuf> = files_under(&place)
+            .into_iter()
+            .filter(|f| f.extension().is_some_and(|x| x == "parquet"))
+            .filter_map(|f| f.parent().map(std::path::Path::to_path_buf))
+            .collect();
+        let ids: std::collections::BTreeSet<i64> = dirs.iter().flat_map(|d| ids_in(d)).collect();
+        assert_eq!(ids, (1..=4).collect(), "{config} delivers the source whole");
+    }
+    let left: Vec<_> = files_under(dir.path())
         .into_iter()
-        .filter(|f| f.extension().is_some_and(|x| x == "parquet"))
-        .filter_map(|f| f.parent().map(std::path::Path::to_path_buf))
+        .filter(|f| f.extension().is_some_and(|x| x == "ckpt" || x == "owner"))
         .collect();
-    let ids: std::collections::BTreeSet<i64> = dirs.iter().flat_map(|d| ids_in(d)).collect();
     assert_eq!(
-        ids,
-        (1..=4).collect(),
-        "the claiming config kept delivering"
+        left,
+        Vec::<std::path::PathBuf>::new(),
+        "no position file is left"
     );
     drop(slots);
 }
 
-/// `rivet init -o a.yaml` again after the first `a.yaml` was moved aside, its stream's checkpoint
-/// still in `./cdc/`: refused by code on both attempts writing nothing; another `-o` name writes a
-/// scaffold that runs.
+/// `rivet init -o a.yaml` again after the first `a.yaml` was moved aside and still names the stream's
+/// destination: refused by code on both attempts writing nothing; another `-o` name writes a scaffold
+/// that runs, and with the old config gone the scaffold goes on with its stream.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql() {
@@ -1663,16 +1666,19 @@ fn init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let old = config.with_file_name("a-old.yaml");
+    let (old, older) = (
+        config.with_file_name("a-old.yaml"),
+        config.with_file_name("a-older.yaml"),
+    );
     std::fs::rename(&config, &old).unwrap();
     let said = rig.refuses_twice_and_walks_out(
         &init("a.yaml"),
         &db,
         TAKEN,
         vec![
-            Remedy::wrong("deletes the old config", Then::Refuses(TAKEN), |_| {
+            Remedy::wrong("renames the old config again", Then::Refuses(TAKEN), |_| {
                 assert!(!config.exists(), "a refused init wrote a config");
-                std::fs::remove_file(&old).unwrap();
+                std::fs::rename(&old, &older).unwrap();
             }),
             live_init_refusals::scaffolded(
                 "Write the config under another `-o` name",
@@ -1686,22 +1692,30 @@ fn init_over_a_taken_cdc_checkpoint_is_refused_twice_and_another_name_runs_mysql
     );
     assert!(
         said.contains("a-old.yaml"),
-        "names the checkpoint's config: {}",
+        "names the config that writes there: {}",
         &*said
     );
-    let c = std::fs::read_to_string(config.with_file_name("c.yaml")).unwrap();
-    let place = scaffolded_path(config.parent().unwrap(), &c);
-    let dirs: std::collections::BTreeSet<std::path::PathBuf> = files_under(&place)
-        .into_iter()
-        .filter(|f| f.extension().is_some_and(|x| x == "parquet"))
-        .filter_map(|f| f.parent().map(std::path::Path::to_path_buf))
-        .collect();
-    let ids: std::collections::BTreeSet<i64> = dirs.iter().flat_map(|d| ids_in(d)).collect();
-    assert_eq!(
-        ids,
-        (1..=3).collect(),
-        "the new config baselines and streams on its own checkpoint"
-    );
+    std::fs::remove_file(&old).unwrap();
+    live_init_refusals::init_ok(&rig, &init("a.yaml"));
+    let again = rig.cli_env(&["run", "--config", "a.yaml"], &db);
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success(), "{said}");
+    for config in [config.with_file_name("c.yaml"), config] {
+        let text = std::fs::read_to_string(&config).unwrap();
+        let place = scaffolded_path(config.parent().unwrap(), &text);
+        let dirs: std::collections::BTreeSet<std::path::PathBuf> = files_under(&place)
+            .into_iter()
+            .filter(|f| f.extension().is_some_and(|x| x == "parquet"))
+            .filter_map(|f| f.parent().map(std::path::Path::to_path_buf))
+            .collect();
+        let ids: std::collections::BTreeSet<i64> = dirs.iter().flat_map(|d| ids_in(d)).collect();
+        assert_eq!(
+            ids,
+            (1..=3).collect(),
+            "{} baselines and streams",
+            config.display()
+        );
+    }
 }
 
 #[test]

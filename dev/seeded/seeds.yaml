@@ -3389,14 +3389,14 @@ seeds:
       mssql:
         na: "a SQL Server stream is named by its capture instance, which init reads from the catalog (one per table, shared by design)"
       mongo:
-        na: "a MongoDB change stream has no server-side slot or replica id; its position is the config's own checkpoint"
+        na: "a MongoDB change stream has no server-side slot or replica id; its position is a row of the state database per export"
       oracle:
-        na: "LogMiner keeps no server-side object per reader; the position is the config's own checkpoint"
-  - name: init-cdc-checkpoint-shared-by-name
-    class: "two CDC configs `rivet init -o` writes for one table into one directory name one checkpoint, so each stream resumes where the other stopped and skips what it read, exit 0"
+        na: "LogMiner keeps no server-side object per reader; the position is a row of the state database per export"
+  - name: init-cdc-stream-shared-by-name
+    class: "two CDC configs `rivet init -o` writes for one table into one directory name one destination, so the two streams deliver into one place, exit 0"
     history: "0.32.2, owner decision 2026-10-21: `-o a.yaml` and `-o b.yaml` both wrote `checkpoint: ./cdc/<table>.ckpt` and `./output/<table>_cdc/`; fixed by stem-derived names and RIVET_INIT_CDC_NAME_TAKEN"
     scope: source
-    switch: init-cdc-checkpoint-shared-by-name
+    switch: init-cdc-stream-shared-by-name
     engines:
       postgres:
         cells: [two_init_configs_in_one_dir_keep_their_streams_apart_postgres]
@@ -3405,7 +3405,7 @@ seeds:
       mssql:
         cells: [two_init_configs_in_one_dir_keep_their_streams_apart_mssql]
       mongo:
-        cells: ["lib:a_cdc_scaffold_names_its_checkpoint_and_destination_after_the_output_file"]
+        cells: ["lib:a_cdc_scaffold_names_its_destination_after_the_output_file"]
       oracle:
         cells: [two_init_configs_in_one_dir_keep_their_streams_apart_oracle]
   - name: cdc-checkpoint-read-by-two-configs
@@ -3485,15 +3485,15 @@ seeds:
         cells:
           - a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined
           - two_postgres_streams_on_one_slot_reach_clickhouse_whole_once_each_has_its_own
-          - "lib:a_slot_past_the_position_in_the_state_is_refused_where_no_checkpoint_file_answers"
+          - "lib:a_slot_past_the_kept_position_is_refused_with_the_way_on"
       mysql:
-        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+        na: "the MySQL binlog is not consumed by a reader: a second config reads the same events from its own position"
       mssql:
-        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+        na: "SQL Server change tables are not consumed by a reader: a second config reads the same rows from its own position"
       mongo:
-        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+        na: "a MongoDB change stream is not consumed by a reader: a second config reads the same events from its own position"
       oracle:
-        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+        na: "LogMiner reads archived logs no reader consumes: a second config reads the same changes from its own position"
 
   - name: pg-slot-advanced-before-its-record
     class: "rivet advances a PostgreSQL slot before it records the position, so a stop in between leaves its own advance looking like another reader's and the stream is refused"
@@ -3505,13 +3505,13 @@ seeds:
         cells:
           - "lib:a_slot_is_recorded_before_it_is_advanced"
       mysql:
-        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+        na: "the MySQL binlog is not consumed by a reader: a second config reads the same events from its own position"
       mssql:
-        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+        na: "SQL Server change tables are not consumed by a reader: a second config reads the same rows from its own position"
       mongo:
-        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+        na: "a MongoDB change stream is not consumed by a reader: a second config reads the same events from its own position"
       oracle:
-        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+        na: "LogMiner reads archived logs no reader consumes: a second config reads the same changes from its own position"
 
   - name: pg-rebaseline-refused-for-the-old-position
     class: "a run that takes every baseline anew is refused for the position the state DB kept, so the printed remedy never ends the refusal"
@@ -3523,13 +3523,13 @@ seeds:
         cells:
           - a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined
       mysql:
-        na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+        na: "the MySQL binlog is not consumed by a reader: a second config reads the same events from its own position"
       mssql:
-        na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint"
+        na: "SQL Server change tables are not consumed by a reader: a second config reads the same rows from its own position"
       mongo:
-        na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load"
+        na: "a MongoDB change stream is not consumed by a reader: a second config reads the same events from its own position"
       oracle:
-        na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load"
+        na: "LogMiner reads archived logs no reader consumes: a second config reads the same changes from its own position"
 
   - name: pg-changes-before-the-baseline-replayed
     class: "the changes a PostgreSQL slot held from before a new baseline are replayed after it and put older values back"
@@ -3775,7 +3775,7 @@ seeds:
         na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on oracle; the engine count stays graded by oracle_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)"
 
   - name: cdc-lost-file-anchor-reanchors
-    class: a file-anchored CDC stream whose checkpoint file is gone anchors at the current position with a warning and exit 0, skipping every change committed since the lost position
+    class: a CDC stream whose server holds no position for it, and whose own position is gone (the state DB lost its row, or the checkpoint file of an earlier release is gone), anchors at the current position with a warning and exit 0, skipping every change committed since the lost position
     history: "2026-10-30 client report: MySQL binlog CDC with a Postgres state DB under Airflow, the checkpoint file lost when a task landed on another worker; `initial: none` re-anchored and the rows between the old and the new position were never delivered (rig oracle: source 2, delivered 1); on main and on v0.32.2"
     scope: source
     switch: cdc-lost-file-anchor-reanchors
@@ -3786,7 +3786,7 @@ seeds:
         cells:
           - mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored
           - mysql_state_reset_lifts_a_lost_checkpoint_refusal
-          - "lib:a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not"
+          - "lib:a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left"
       mssql:
         cells: [mssql_lost_checkpoint_is_refused_not_reanchored]
       mongo:

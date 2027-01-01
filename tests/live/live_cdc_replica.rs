@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -359,14 +360,14 @@ fn failover(tag: &str) -> Failover {
 fn a_failover_to_another_cluster_member_is_refused_not_resumed_at_foreign_coordinates() {
     let (_mysql_primary, _mysql_replica) = needs::<(Alone<MysqlPrimary>, MysqlReplica)>();
     let f = failover("rep_failover_safe");
-    let ckpt_before = std::fs::read(&f.ckpt).unwrap();
+    let ckpt_before = position::kept(&f.ckpt).unwrap();
     let said = f.on_primary.run_expect_fail();
     assert!(
         said.contains("RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT"),
         "the switch to another server is refused by name: {said}"
     );
     assert_eq!(
-        std::fs::read(&f.ckpt).unwrap(),
+        position::kept(&f.ckpt).unwrap(),
         ckpt_before,
         "the checkpoint did not move"
     );

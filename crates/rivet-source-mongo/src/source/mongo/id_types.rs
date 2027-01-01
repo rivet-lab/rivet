@@ -1,12 +1,12 @@
 //! The `_id` BSON types a keyed MongoDB CDC collection has delivered, persisted in the checkpoint.
 
+use crate::source::cdc::PositionStore;
 use crate::source::mongo::errors::Mongo as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mongodb::bson::{Bson, Document, doc};
 
 use crate::error::Result;
-use crate::source::cdc::Position;
 use crate::source::mongo::{MongoSession, id_bracket};
 use crate::types::TypeFidelity;
 
@@ -156,7 +156,7 @@ fn mixed_refusal(collection: &str, brackets: &BTreeSet<u8>) -> anyhow::Error {
              both become \"1\"): the view would merge distinct documents and a delete of one \
              would remove the other. This run wrote no change of a second type. Load the \
              collection with `mode: full`, or make its `_id` values one BSON type, drop the \
-             change-log table, delete the CDC checkpoint and re-run for a fresh snapshot \
+             change-log table, run `rivet state reset` for the export and re-run for a fresh snapshot \
              (loading mixed-type `_id` under a keyed load is tracked in #926)"
         ),
     ))
@@ -212,14 +212,12 @@ pub(crate) fn id_span_on(
     })
 }
 
-/// The persisted set of a checkpoint file; an absent file holds none.
-pub fn persisted(checkpoint: Option<&std::path::Path>) -> Result<IdTypes> {
-    Ok(match checkpoint {
-        Some(p) => Position::load(p)?
-            .map(|pos| IdTypes::from_checkpoint(pos.json()))
-            .unwrap_or_default(),
-        None => IdTypes::default(),
-    })
+/// The persisted set of the position in `checkpoint`; a stream without one has seen none.
+pub fn persisted(checkpoint: &dyn PositionStore) -> Result<IdTypes> {
+    let position = checkpoint.load()?;
+    Ok(position
+        .map(|pos| IdTypes::from_checkpoint(pos.json()))
+        .unwrap_or_default())
 }
 
 /// Admit one change's `_id` into `types` when its collection is keyed; other collections and keyless events pass.
@@ -329,7 +327,7 @@ mod tests {
              (int 1 and string \"1\" both become \"1\"): the view would merge distinct \
              documents and a delete of one would remove the other. This run wrote no change of \
              a second type. Load the collection with `mode: full`, or make its `_id` values one \
-             BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a \
+             BSON type, drop the change-log table, run `rivet state reset` for the export and re-run for a \
              fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926)"
         );
     }

@@ -922,7 +922,7 @@ const ROLE_BY_HOW_ROWS_ARE_WRITTEN: &[(TableRole, &[&str])] = &[
     ),
     (TableRole::FileLog, &["file_log"]),
     (TableRole::ObservedSchema, &["export_schema"]),
-    (TableRole::CdcCheckpoint, &["cdc_slot_position"]),
+    (TableRole::CdcCheckpoint, &["cdc_position"]),
     (
         TableRole::ChunkCheckpoint,
         &["chunk_run", "chunk_task", "keyset_range", "run_shape"],

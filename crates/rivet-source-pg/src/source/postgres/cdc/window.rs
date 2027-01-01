@@ -2,7 +2,8 @@
 
 use crate::config::dial::postgres::Pg;
 use crate::error::Result;
-use crate::source::cdc::{DrainMode, Position};
+use crate::source::cdc::{DrainMode, PositionStore};
+use crate::source::postgres::cdc::checkpoint::confirmed_at;
 use crate::source::postgres::pgoutput::BARRIER_PREFIX;
 use crate::source::postgres::td_line;
 use postgres::Client;
@@ -198,11 +199,11 @@ fn visible_log_end(client: &mut Client) -> Result<String> {
 /// Move the slot of `stream` past every change committed so far, once a new snapshot sees them all.
 pub(in crate::source::postgres) fn skip_to_now(
     stream: &mut crate::source::postgres::cdc::PgChangeStream,
-    position: Option<&dyn crate::source::engine_interface::SlotPosition>,
+    kept: Option<&dyn PositionStore>,
 ) -> Result<()> {
     let now = visible_log_end(&mut stream.client)?;
-    if let Some(position) = position {
-        position.record(&Position::of_text(now.as_str()))?;
+    if let Some(kept) = kept {
+        kept.save(&confirmed_at(&now))?;
     }
     stream.advance_slot(&now)
 }

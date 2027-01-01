@@ -61,12 +61,11 @@ pub fn connect(
 
 /// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its answers.
 pub mod without_oracle {
-    use crate::source::cdc::ReadableColumns;
+    use crate::source::cdc::{PositionStore, ReadableColumns};
     use crate::source::preflight::{
-        DoctorCheck, EngineDoctor, ExportProbe, HarmNote, ProbedSource,
+        DoctorCheck, EngineDoctor, ExportProbe, HarmNote, PositionOf, ProbedSource,
     };
     use std::collections::HashMap;
-    use std::path::Path;
 
     use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
     use crate::error::Result;
@@ -105,7 +104,7 @@ pub mod without_oracle {
             _config: &Config,
             _url: &str,
             _exports: &[&ExportConfig],
-            _config_dir: &Path,
+            _position_of: PositionOf<'_>,
             _checks: &mut Vec<DoctorCheck>,
         ) -> Result<()> {
             Err(oracle_feature_missing())
@@ -200,8 +199,7 @@ pub mod without_oracle {
 
         fn refuse_unloadable_checkpoint_keys(
             &self,
-            _checkpoint: Option<&str>,
-            _config_dir: &Path,
+            _checkpoint: &dyn PositionStore,
             _collection: &str,
         ) -> Result<()> {
             Ok(())
@@ -226,7 +224,7 @@ pub mod without_oracle {
         }
         fn recorded_cdc_key_types(
             &self,
-            _checkpoint: Option<&Path>,
+            _checkpoint: &dyn PositionStore,
             _keyed: &[String],
         ) -> Result<Box<dyn RecordedKeyTypes>> {
             Ok(Box::new(NoKeyTypes))
@@ -278,7 +276,6 @@ pub mod without_oracle {
 mod without_oracle_tests {
     use crate::engines::without_oracle::OracleFeatureMissing;
     use crate::source::engine_interface::{EngineInterface as _, SourceLink};
-    use std::path::Path;
 
     const URL: &str = "oracle://u@127.0.0.1:1/app";
 
@@ -307,7 +304,10 @@ mod without_oracle_tests {
                 .is_empty()
         );
         OracleFeatureMissing
-            .recorded_cdc_key_types(None, &tables)
+            .recorded_cdc_key_types(
+                &crate::source::cdc::CheckpointFile("./e.ckpt".into()),
+                &tables,
+            )
             .expect("key types")
             .refuse_mixed_on_source(URL, None)
             .expect("nothing to refuse");
@@ -318,7 +318,10 @@ mod without_oracle_tests {
             None
         );
         OracleFeatureMissing
-            .refuse_unloadable_checkpoint_keys(None, Path::new("."), "t")
+            .refuse_unloadable_checkpoint_keys(
+                &crate::source::cdc::CheckpointFile("./e.ckpt".into()),
+                "t",
+            )
             .expect("no checkpoint keys");
     }
 
@@ -364,7 +367,6 @@ mod without_oracle_tests {
             tables: &[],
             capture_instance: None,
             checkpoint: None,
-            position: None,
             prior: crate::source::cdc::PriorRun::default(),
             anew: false,
             export_args: None,
@@ -396,8 +398,13 @@ mod without_oracle_tests {
 mod doctor_answers_tests {
     use crate::config::{Config, ExportConfig, SourceType};
     use crate::engines::without_oracle;
+    use crate::source::cdc::{CheckpointFile, PositionStore};
     use crate::source::preflight::EngineDoctor;
-    use std::path::Path;
+
+    /// The position of a stream that never ran.
+    fn no_position(_: &ExportConfig) -> Box<dyn PositionStore> {
+        Box::new(CheckpointFile("./e.ckpt".into()))
+    }
 
     fn config(engine: &str, url: &str) -> Config {
         Config::from_yaml(&format!(
@@ -417,7 +424,7 @@ mod doctor_answers_tests {
             .expect_err("an unreachable source refuses auth");
         let mut checks = Vec::new();
         let health = engine
-            .cdc_health_checks(&config, url, &exports, Path::new("."), &mut checks)
+            .cdc_health_checks(&config, url, &exports, &no_position, &mut checks)
             .expect_err("an unreachable source refuses the health checks");
         let pushed = checks.into_iter().map(|c| c.name).collect();
         (format!("{auth:#}"), format!("{health:#}"), pushed)
@@ -501,7 +508,7 @@ mod doctor_answers_tests {
                 &config("oracle", url),
                 url,
                 &[],
-                Path::new("."),
+                &no_position,
                 &mut Vec::new(),
             )
             .err();
@@ -808,7 +815,6 @@ mod pipeline_answer_tests {
                     tables: &tables,
                     capture_instance: None,
                     checkpoint: None,
-                    position: None,
                     prior: Default::default(),
                     anew: false,
                     export_args: None,
@@ -823,7 +829,12 @@ mod pipeline_answer_tests {
             if !collections {
                 assert_eq!(incarnation.unwrap(), None, "{engine:?}");
             }
-            let known = e.recorded_cdc_key_types(None, &tables).unwrap();
+            let known = e
+                .recorded_cdc_key_types(
+                    &crate::source::cdc::CheckpointFile("./e.ckpt".into()),
+                    &tables,
+                )
+                .unwrap();
             assert_eq!(
                 known.refuse_mixed_on_source(url, None).is_err(),
                 collections,
@@ -863,7 +874,6 @@ mod pipeline_answer_tests {
                 tables: &tables,
                 capture_instance: None,
                 checkpoint: None,
-                position: None,
                 prior: Default::default(),
                 anew: false,
                 export_args: None,
@@ -872,8 +882,8 @@ mod pipeline_answer_tests {
             let alters = e.logged_alters(&at, table);
             assert!(alters.is_ok_and(|a| a.is_empty()), "{engine:?}");
             let dir = tempfile::tempdir().unwrap();
-            let saved = dir.path().join("o.ckpt");
-            std::fs::write(&saved, r#"{"file":"binlog.000001","pos":4}"#).unwrap();
+            let saved = crate::source::cdc::CheckpointFile(dir.path().join("o.ckpt"));
+            std::fs::write(&saved.0, r#"{"file":"binlog.000001","pos":4}"#).unwrap();
             let at = crate::source::engine_interface::CdcAnchor {
                 checkpoint: Some(&saved),
                 ..at
@@ -904,7 +914,7 @@ mod pipeline_answer_tests {
             );
             assert!(refused.is_err(), "{engine:?}");
             let dir = tempfile::tempdir().unwrap();
-            let checkpoint = dir.path().join("o.ckpt");
+            let checkpoint = crate::source::cdc::CheckpointFile(dir.path().join("o.ckpt"));
             let anchored = e.ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
                 source,
                 slot: "s",
@@ -912,7 +922,6 @@ mod pipeline_answer_tests {
                 tables: &tables,
                 capture_instance: Some("dbo_orders"),
                 checkpoint: Some(&checkpoint),
-                position: None,
                 prior: Default::default(),
                 anew: false,
                 export_args: None,

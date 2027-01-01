@@ -2,8 +2,8 @@
 
 use crate::error::Result;
 use crate::source::cdc::Position;
+use crate::source::cdc::PositionStore;
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
-use std::path::Path;
 
 /// The database a checkpoint belongs to; the container fields are empty on a non-CDB.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,7 +135,7 @@ impl Scns {
                 format!(
                     "oracle cdc: checkpoint '{path}' parses but carries no valid `low_water` / \
                  `commit_scn` pair — refusing to treat it as absent, which would re-anchor at \
-                 the current SCN and skip everything since. Restore the file, or: {}",
+                 the current SCN and skip everything since. Restore it, or: {}",
                     crate::source::cdc::checkpoint_identity::RECOVER
                 ),
             )),
@@ -178,12 +178,16 @@ pub(crate) fn frontier_is_due(
 }
 
 /// Where the checkpoint `pos` of `path` resumes, refused when it is of another database.
-pub(super) fn resumed_from(pos: &Position, path: &Path, identity: &OraIdentity) -> Result<Scns> {
+pub(super) fn resumed_from(
+    pos: &Position,
+    kept: &dyn PositionStore,
+    identity: &OraIdentity,
+) -> Result<Scns> {
     identity_verdict(OraIdentity::from_position(pos).as_ref(), identity).enforce()?;
-    Scns::from_position(pos, &path.display().to_string())
+    Scns::from_position(pos, &kept.place())
 }
 
-/// Whether a checkpoint file carries a usable resume position (doctor's check).
+/// Whether a kept position is a usable resume position (doctor's check).
 pub(crate) fn checkpoint_problem(pos: &Position, path: &str) -> Option<String> {
     Scns::from_position(pos, path).err().map(|e| e.to_string())
 }
@@ -272,7 +276,7 @@ mod tests {
         let err = Scns::from_position(&hollow, "ck").unwrap_err().to_string();
         assert!(
             err.ends_with(&format!(
-                "Restore the file, or: {}",
+                "Restore it, or: {}",
                 crate::source::cdc::checkpoint_identity::RECOVER
             )),
             "the remedy must be anchor FIRST, then re-snapshot: {err}"

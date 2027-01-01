@@ -117,7 +117,7 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
         Test("fn oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
     ),
     (
-        // #99: distinct from vanished_anchor_loud — the checkpoint FILE itself is
+        // #99: distinct from vanished_anchor_loud — the stored position itself is
         // corrupt/truncated (not valid JSON), not a valid checkpoint whose
         // server-side anchor vanished. `.ok().flatten()` swallowed it into "no
         // checkpoint" → re-anchor at 'current' → silent gap. Every engine loads
@@ -239,14 +239,11 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
     ),
     (
         "gremlin_checkpoint_write_failure",
-        Test("fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless"),
-        NA(
-            "checkpoint save is the shared Position::save path; PG's primary \
-            anchor is the slot (server-side)",
-        ),
-        NA("same shared Position::save path; pinned once on MySQL"),
-        NA("same shared Position::save path (Mongo persists the token there too)"),
-        NA("same shared Position::save path; pinned once on MySQL"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
     ),
     (
         "concurrent_writers_mbt",
@@ -453,8 +450,6 @@ fn derived_capture_marker_set_is_pinned() {
         "run_nudged(",
         "run_ok(",
         "run_ok_capture(",
-        // `Rig::run_ok_capture_known_defect` — one run with a known defect excused.
-        "run_ok_capture_known_defect(",
         "run_rivet(",
         "run_rivet_args_bounded(",
         "run_rivet_args_bounded_env(",

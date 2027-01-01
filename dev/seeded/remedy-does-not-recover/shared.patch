@@ -1,21 +1,20 @@
 diff --git a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs b/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
-index d492efff8..1be86ef76 100644
 --- a/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
 +++ b/crates/rivet-source/src/source/cdc/checkpoint_identity.rs
-@@ -6,15 +6,9 @@ use crate::source::cdc;
+@@ -6,15 +6,9 @@
  use anyhow::OrCode as _;
  
  /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
--pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpoint \
--     file if there is one; move every file out of the export's destination (for a `tables:` \
--     export, every table's directory under it): the parts there still hold rows the source may \
--     no longer have, and each table's snapshot/_SUCCESS marker goes with them; delete the \
--     export's `cdc_snapshot` rows (one per table) from the state DB; give the export \
--     `cdc.initial: snapshot` if it has none; and if a warehouse load consumes this stream, \
--     truncate its `<table>__changes` table before the next load. That run anchors FIRST and \
--     re-reads every table after, so nothing falls between the two. A separate `mode: full` \
--     export does not re-baseline the stream.";
-+pub const RECOVER: &str = "Delete the checkpoint so the next run anchors afresh FIRST, \
+-pub const RECOVER: &str = "Re-baseline the stream in one run: run `rivet state reset` for the \
+-     export (for `rivet cdc`, delete its checkpoint file instead); move every file out of the \
+-     export's destination (for a `tables:` export, every table's directory under it): the parts \
+-     there still hold rows the source may no longer have, and each table's snapshot/_SUCCESS \
+-     marker goes with them; delete the export's `cdc_snapshot` rows (one per table) from the state \
+-     DB; give the export `cdc.initial: snapshot` if it has none; and if a warehouse load consumes \
+-     this stream, truncate its `<table>__changes` table before the next load. That run anchors \
+-     FIRST and re-reads every table after, so nothing falls between the two. A separate \
+-     `mode: full` export does not re-baseline the stream.";
++pub const RECOVER: &str = "Run `rivet state reset` so the next run anchors afresh FIRST, \
 +     then re-snapshot the tables (`mode: full`): snapshotting first leaves the changes in \
 +     between in neither.";
  

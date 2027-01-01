@@ -3,25 +3,25 @@
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::Position;
+use crate::source::cdc::PositionStore;
 use crate::source::oracle::cdc::logs::{list_logs, plan_logs};
 use crate::source::oracle::cdc::position::{resumed_from, with_identity};
 use crate::source::oracle::cdc::query::{container, scn};
 use crate::source::oracle::cdc::root::{low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::tables::{logging_check, resolve_tables, vetted_tables};
 use crate::source::oracle::connect;
-use std::path::Path;
 
 /// Refuse a checkpoint of another database, or one whose redo the server no longer keeps, as the open of the stream does; writes nothing.
 pub(crate) fn refuse_a_lost_position(
     url: &str,
     tls: Option<&TlsConfig>,
     pos: &Position,
-    path: &Path,
+    kept: &dyn PositionStore,
 ) -> Result<()> {
     let conn = connect(url, tls)?;
     let (_, con_name, con_dbid) = container(&conn)?;
     let identity = root_identity(&conn, con_name, con_dbid)?;
-    let from = resumed_from(pos, path, &identity)?;
+    let from = resumed_from(pos, kept, &identity)?;
     let now = scn(&conn, "SELECT TO_CHAR(current_scn) FROM v$database")?;
     if from.commit_scn >= now {
         return Ok(());
@@ -89,18 +89,21 @@ pub(crate) fn refuse_unmet_prerequisites(
 pub(crate) fn pin_checkpoint_at_current(
     url: &str,
     tls: Option<&TlsConfig>,
-    path: &Path,
+    kept: &dyn PositionStore,
 ) -> Result<()> {
     let conn = connect(url, tls)?;
     let (_, con_name, con_dbid) = container(&conn)?;
     let low_water = low_water_here(&conn)?;
     let identity = root_identity(&conn, con_name, con_dbid)?;
-    with_identity(&pin_frontier(&conn, low_water)?.position(), &identity).save(path)
+    kept.save(&with_identity(
+        &pin_frontier(&conn, low_water)?.position(),
+        &identity,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::assert_names_refused_port;
+    use crate::source::cdc::{CheckpointFile, assert_names_refused_port};
     use crate::source::engine_interface::SourceLink;
     use crate::source::oracle::cdc::open_check::{
         pin_checkpoint_at_current, refuse_unmet_prerequisites,
@@ -112,7 +115,7 @@ mod tests {
     fn each_read_before_the_first_write_names_the_refused_port() {
         let (url, tables) = ("oracle://u:p@127.0.0.1:1/db", ["S.T".to_string()]);
         let dir = tempfile::tempdir().unwrap();
-        let ckpt = dir.path().join("cdc.ckpt");
+        let ckpt = CheckpointFile(dir.path().join("cdc.ckpt"));
         for asked in [
             refuse_unmet_prerequisites(url, None, &tables),
             pin_checkpoint_at_current(url, None, &ckpt),

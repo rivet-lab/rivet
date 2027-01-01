@@ -95,7 +95,7 @@ code does not count.
   - M6 (`clickhouse_load` gate cells for CDC per engine, full, incremental, the crash re-runs, the range refusal pushed and pulled, the retries, and the loader's three live lib tests);
   - M7 (the loader's HTTP methods are excluded in `.cargo/mutants.toml`, each exclusion naming the live test that kills it, all of which the gate runs);
   - `partition:` by column and granularity in every mode, the change log's view pinned to a cross-partition `FINAL` (CH8; live cells for full, CDC with a moving partition value, incremental, and a changed partition refused);
-  - version order across a MySQL binlog renumbering: a checkpoint into a binlog `RESET MASTER` renumbered, or on another server, is refused with a remedy that empties the change log (#729); a changes-only stream whose checkpoint file is gone is refused (#730);
+  - version order across a MySQL binlog renumbering: a position in a binlog `RESET MASTER` renumbered, or on another server, is refused with a remedy that empties the change log (#729); a changes-only stream whose stored position is gone is refused (#730);
   - server versions: 24.8, 25.8, 26.3, 26.8 and 26.10 (2026-12-25, on commit a25f4b3d). On each, the gate's ClickHouse
     cells (40), the type matrix of M1, 76 load cells from the five sources (three load cycles of every mode, dropped and
     emptied tables, equal parts, a changed column type), and 23 cells on two replicas of a `Replicated` database, read back from both.

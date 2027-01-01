@@ -21,7 +21,6 @@ use crate::mysql::folded_name::{Spelling, lossless_text};
 use crate::mysql::harmless_ddl::specs;
 use crate::mysql::statement::{SqlMode, Tok};
 use crate::source::catalog::{ColumnAlter, ColumnMark};
-use crate::source::cdc::Position;
 use crate::source::engine_interface::CdcAnchor;
 use crate::sql::TableName;
 use anyhow::OrCode as _;
@@ -403,9 +402,9 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
     let Some(checkpoint) = at.checkpoint else {
         return Ok(Vec::new());
     };
-    let saved = Position::load(checkpoint)?;
-    let path = checkpoint.display().to_string();
-    let Some((file, pos)) = MysqlChangeStream::resume_from_checkpoint(saved.as_ref(), &path)?
+    let saved = checkpoint.load()?;
+    let Some((file, pos)) =
+        MysqlChangeStream::resume_from_checkpoint(saved.as_ref(), &checkpoint.place())?
     else {
         return Ok(Vec::new());
     };

@@ -712,22 +712,14 @@ fn no_tables_error(filter: &TableFilter) -> anyhow::Error {
     }
 }
 
-/// Where a CDC export of `cfg` (a config in `dir`) keeps its stream: its checkpoint file and its destination.
-fn cdc_places(
-    cfg: &crate::config::Config,
-    dir: &std::path::Path,
-) -> Vec<(String, Option<std::path::PathBuf>, String)> {
+/// Where a CDC export of `cfg` (a config in `dir`) delivers its stream.
+fn cdc_places(cfg: &crate::config::Config, dir: &std::path::Path) -> Vec<(String, String)> {
     let canon =
         |p: std::path::PathBuf| crate::source::cdc::checkpoint_identity::canonical_place(&p);
     cfg.exports
         .iter()
         .filter(|e| e.cdc.is_some())
         .map(|e| {
-            let ckpt = e
-                .cdc
-                .as_ref()
-                .and_then(|c| c.checkpoint.as_deref())
-                .map(|raw| canon(crate::source::cdc::resolve_checkpoint(raw, dir)));
             let d = &e.destination;
             let place = match &d.path {
                 Some(p) => canon(dir.join(p)).display().to_string(),
@@ -738,12 +730,12 @@ fn cdc_places(
                     d.prefix.as_deref().unwrap_or("").trim_end_matches('/')
                 ),
             };
-            (e.name.clone(), ckpt, place)
+            (e.name.clone(), place)
         })
         .collect()
 }
 
-/// Refuse a scaffold whose CDC checkpoint already exists, or whose checkpoint or destination another config in the same directory names.
+/// Refuse a scaffold whose CDC destination another config in the same directory names.
 fn refuse_cdc_names_taken(path: &str, text: &str) -> Result<()> {
     let Ok(mine) = crate::config::Config::from_yaml(text) else {
         return Ok(());
@@ -758,7 +750,7 @@ fn refuse_cdc_names_taken(path: &str, text: &str) -> Result<()> {
             crate::error::codes::INIT_CDC_NAME_TAKEN,
             format!(
                 "init: {what}. Nothing was written. Write the config under another `-o` name: \
-                 `-o <other>.yaml` names its checkpoint and destination after the file"
+                 `-o <other>.yaml` names its destination after the file"
             ),
         )
     };
@@ -773,15 +765,8 @@ fn refuse_cdc_names_taken(path: &str, text: &str) -> Result<()> {
         let Ok(cfg) = crate::config::Config::load(&other.display().to_string()) else {
             continue;
         };
-        for (theirs, ckpt, place) in cdc_places(&cfg, dir) {
-            for (export, my_ckpt, my_place) in &ours {
-                if my_ckpt.is_some() && my_ckpt == &ckpt {
-                    return Err(taken(format!(
-                        "export '{export}' would share its CDC checkpoint with export '{theirs}' \
-                         of '{}'",
-                        other.display()
-                    )));
-                }
+        for (theirs, place) in cdc_places(&cfg, dir) {
+            for (export, my_place) in &ours {
                 if my_place == &place {
                     return Err(taken(format!(
                         "export '{export}' would share its CDC destination `{place}` with export \
@@ -790,25 +775,6 @@ fn refuse_cdc_names_taken(path: &str, text: &str) -> Result<()> {
                     )));
                 }
             }
-        }
-    }
-    for (export, ckpt, _) in &ours {
-        if let Some(c) = ckpt.as_ref().filter(|c| c.exists()) {
-            let owner = crate::source::cdc::checkpoint_identity::owner_of(c).map_or_else(
-                || "a stream of an earlier config".to_string(),
-                |o| {
-                    let gone = match std::path::Path::new(&o.config).exists() {
-                        true => "",
-                        false => ", moved or deleted since",
-                    };
-                    format!("export '{}' of '{}'{gone}", o.export, o.config)
-                },
-            );
-            return Err(taken(format!(
-                "export '{export}' would keep its CDC position in '{}', which already exists: \
-                 the checkpoint of {owner}",
-                c.display()
-            )));
         }
     }
     Ok(())
@@ -3568,46 +3534,37 @@ mod explicit_state_tests {
 
 #[cfg(test)]
 mod cdc_names_taken_tests {
-    /// A one-table MySQL CDC config whose checkpoint is `ckpt` and whose destination is `out`.
-    fn cdc_yaml(ckpt: &str, out: &str) -> String {
+    /// A one-table MySQL CDC config whose destination is `out`.
+    fn cdc_yaml(out: &str) -> String {
         format!(
             "source:\n  type: mysql\n  url: \"mysql://u:p@localhost/app\"\nexports:\n  - name: orders_cdc\n    \
-             table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n      checkpoint: {ckpt}\n      \
+             table: orders\n    mode: cdc\n    format: parquet\n    cdc:\n      \
              server_id: 4300\n    destination: {{ type: local, path: {out} }}\n"
         )
     }
 
-    /// A scaffold is refused, writing nothing, when its checkpoint exists or a sibling config names its checkpoint or its destination.
+    /// A scaffold is refused, writing nothing, when a sibling config delivers a stream to its destination.
     #[test]
-    fn a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused() {
+    fn a_scaffold_naming_another_streams_destination_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let at = |f: &str| dir.path().join(f).display().to_string();
-        let mine = cdc_yaml("./cdc/b.ckpt", "./output/b/");
-        assert!(crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
-        std::fs::write(at("a.yaml"), cdc_yaml("./cdc/b.ckpt", "./output/a/")).unwrap();
-        let shared_ckpt = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
-        std::fs::write(at("a.yaml"), cdc_yaml("./cdc/a.ckpt", "./output/b/")).unwrap();
-        let shared_dest = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
-        std::fs::write(at("a.yaml"), cdc_yaml("./cdc/a.ckpt", "./output/a/")).unwrap();
-        assert!(crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
-        std::fs::write(at("c.yml"), cdc_yaml("./cdc/b.ckpt", "./output/c/")).unwrap();
-        let yml = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
-        assert!(format!("{yml:#}").contains("c.yml"), "{yml:#}");
-        std::fs::remove_file(at("c.yml")).unwrap();
-        std::fs::write(at("c.txt"), cdc_yaml("./cdc/b.ckpt", "./output/c/")).unwrap();
-        std::fs::write(at("b.yaml"), &mine).unwrap();
-        assert!(crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).is_ok());
-        std::fs::remove_file(at("b.yaml")).unwrap();
-        std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
-        std::fs::write(dir.path().join("cdc/b.ckpt"), "{}").unwrap();
-        let exists = crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine).unwrap_err();
-        for (err, says) in [
-            (shared_ckpt, "share its CDC checkpoint"),
-            (shared_dest, "share its CDC destination"),
-            (exists, "already exists"),
-        ] {
-            crate::error::assert_coded(&err, "RIVET_INIT_CDC_NAME_TAKEN", 5);
-            assert!(format!("{err:#}").contains(says), "{err:#}");
+        let mine = cdc_yaml("./output/b/");
+        let asked = || crate::init::refuse_cdc_names_taken(&at("b.yaml"), &mine);
+        asked().unwrap();
+        for sibling in ["a.yaml", "c.yml"] {
+            std::fs::write(at(sibling), cdc_yaml("./output/b/")).unwrap();
+            let taken = asked().unwrap_err();
+            crate::error::assert_coded(&taken, "RIVET_INIT_CDC_NAME_TAKEN", 5);
+            let said = format!("{taken:#}");
+            assert!(
+                said.contains("share its CDC destination") && said.contains(sibling),
+                "{said}"
+            );
+            std::fs::write(at(sibling), cdc_yaml("./output/a/")).unwrap();
+            asked().unwrap();
         }
+        std::fs::write(at("c.txt"), cdc_yaml("./output/b/")).unwrap();
+        std::fs::write(at("b.yaml"), &mine).unwrap();
+        asked().unwrap();
     }
 }

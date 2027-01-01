@@ -1,0 +1,412 @@
+//! Where a CDC stream goes on from: the position its state keeps, over an upgrade and back, a stop while it is moved, an edited config, a state that is lost and a state that takes no position.
+
+use crate::common::need::*;
+use crate::common::position;
+use crate::common::*;
+use crate::live_cdc_axis::delivered;
+use crate::live_sabotage::not_sqlite_state;
+use rivet::config::SourceType;
+use std::path::{Path, PathBuf};
+
+/// A stream of `kind` whose config names a checkpoint file beside it, as one written for an older release does, on the state `url` names.
+fn naming_a_file(kind: SourceType, label: &str, url: Option<String>) -> CdcScenario {
+    CdcScenario::seeded(kind, label, 0, &|rig, _| {
+        let rig = rig.relative_checkpoint("cdc.ckpt");
+        match &url {
+            Some(url) => rig.on_state(url.clone()),
+            None => rig,
+        }
+    })
+}
+
+/// The states every body here runs on: SQLite beside the config, and a PostgreSQL database of its own.
+fn each_state(mut body: impl FnMut(Option<String>)) {
+    body(None);
+    let scratch = ScratchStateDb::new("cdcpos");
+    body(Some(scratch.url()));
+}
+
+/// Write row `id` and run the stream.
+fn deliver(scn: &mut CdcScenario, id: i64) {
+    scn.insert(id);
+    scn.settle();
+    scn.rig.run_ok();
+}
+
+/// `file` with `end` after its name.
+fn beside(file: &Path, end: &str) -> PathBuf {
+    PathBuf::from(format!("{}{end}", file.display()))
+}
+
+/// Release 0.35's checkpoint file is moved into the state by the first run, which misses nothing and repeats nothing; with the copy of the state put back 0.35 goes on from the file named back, and on PostgreSQL from its slot once its older position is reset.
+fn a_position_survives_the_upgrade_and_the_way_back(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let on_sqlite = url.is_none() && state_url_under_test().is_none();
+        let mut scn = naming_a_file(kind, "pos_upgrade", url);
+        let Some(old) = scn.rig.as_previous_release() else {
+            return;
+        };
+        let config = scn.rig.config_path();
+        let (out, file) = (scn.rig.out_dir(), scn.rig.checkpoint());
+        old.run_ok();
+        scn.insert(1);
+        scn.settle();
+        old.run_ok();
+        let before = std::fs::read_to_string(&file).expect("0.35 keeps a file");
+        for id in [2, 3] {
+            deliver(&mut scn, id);
+            assert!(!file.exists() && !beside(&file, ".owner").exists());
+        }
+        assert_eq!(delivered(kind, &out), [1, 2, 3]);
+        let moved = beside(&file, ".moved-to-state");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), before);
+        if !on_sqlite {
+            return;
+        }
+        let state = config.with_file_name(".rivet_state.db");
+        let copies = files_with_extension(config.parent().unwrap(), "bak");
+        let [copy] = copies.as_slice() else {
+            panic!("one copy of the state before the upgrade: {copies:?}")
+        };
+        std::fs::copy(copy, &state).expect("put the state back");
+        for side in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(beside(&state, side));
+        }
+        scn.insert(4);
+        scn.settle();
+        if kind == SourceType::Postgres {
+            let reset = old.cli(&["state", "reset", "--export", old.export_name()]);
+            assert!(reset.status.success(), "{reset:?}");
+        } else {
+            std::fs::rename(&moved, &file).expect("name the file back");
+        }
+        let old = old.twin().no_oracle(
+            "what the newer release delivered is delivered again, which the ids below show",
+        );
+        old.run_ok();
+        let again: &[i64] = if kind == SourceType::Postgres {
+            &[1, 2, 3, 4]
+        } else {
+            &[1, 2, 2, 3, 3, 4]
+        };
+        let mut ids = delivered(kind, &out);
+        ids.sort_unstable();
+        assert_eq!(ids, again, "0.35 goes on from its own position");
+    });
+}
+
+/// A run stopped after it wrote the position into the state and before it renamed the file leaves both: the state's decides, and the file is moved by the next run.
+fn a_stop_while_the_position_is_moved_costs_nothing(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_halfway", url);
+        scn.rig.run_ok();
+        deliver(&mut scn, 1);
+        let file = scn.rig.checkpoint();
+        let earlier = position::kept(&file).expect("a kept position");
+        deliver(&mut scn, 2);
+        std::fs::write(&file, earlier).expect("the file the stopped run left");
+        deliver(&mut scn, 3);
+        assert_eq!(delivered(kind, &scn.rig.out_dir()), [1, 2, 3]);
+        assert!(!file.exists() && beside(&file, ".moved-to-state").exists());
+    });
+}
+
+/// A stream whose export name, destination or server address is edited in its config goes on from the position it had.
+fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_edited", url);
+        scn.rig.rebuilt(|rig| {
+            rig.no_oracle(
+                "the oracle names a stream by what this cell edits; the ids are read below",
+            )
+        });
+        scn.rig.run_ok();
+        deliver(&mut scn, 1);
+        let first = scn.rig.out_dir();
+        scn.insert(2);
+        scn.rig.rebuilt(|rig| rig.export_named("renamed"));
+        deliver(&mut scn, 3);
+        assert_eq!(delivered(kind, &first), [1, 2, 3], "renamed");
+        let second = first.with_file_name("second");
+        scn.insert(4);
+        scn.rig.rebuilt(|rig| rig.dest_path(second.clone()));
+        deliver(&mut scn, 5);
+        assert_eq!(delivered(kind, &second), [4, 5], "another destination");
+        scn.insert(6);
+        let url = scn.rig.cdc_source_url().replace("127.0.0.1", "localhost");
+        scn.rig.rebuilt(|rig| rig.source_url(&url));
+        deliver(&mut scn, 7);
+        assert_eq!(delivered(kind, &second), [4, 5, 6, 7], "another address");
+        assert_eq!(delivered(kind, &first), [1, 2, 3]);
+    });
+}
+
+/// A state that takes no position fails the run that has parts to account for, and the run after it delivers them.
+fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_refused", url);
+        scn.rig.rebuilt(|rig| {
+            rig.a_failed_run_may_leave(
+                &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+                "the parts are committed before the position is stored, so they stay and are read again",
+            )
+        });
+        scn.rig.run_ok();
+        deliver(&mut scn, 1);
+        let state = scn.rig.state_db(&[]);
+        state.refuse_positions();
+        scn.insert(2);
+        scn.insert(3);
+        scn.settle();
+        let refused = scn.rig.run();
+        state.take_positions();
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success() && said.contains("injected cdc_position insert failure"),
+            "{said}"
+        );
+        scn.rig.run_ok();
+        let mut ids = delivered(kind, &scn.rig.out_dir());
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids, [1, 2, 3]);
+    });
+}
+
+/// With the whole state gone the manifests say the stream was read: a changes-only stream stops until it is told to start over, and PostgreSQL goes on from its slot.
+fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(kind: SourceType) {
+    needs_stream::<()>(kind);
+    if not_sqlite_state("the file of a SQLite state") {
+        return;
+    }
+    let mut scn = naming_a_file(kind, "pos_state_gone", None);
+    scn.rig.rebuilt(|rig| {
+        rig.export_named("a_stream_not_named_like_its_table")
+            .no_oracle("the gap is accepted below, and the ids are read there")
+    });
+    scn.rig.run_ok();
+    deliver(&mut scn, 1);
+    let state = scn.rig.config_path().with_file_name(".rivet_state.db");
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(beside(&state, end));
+    }
+    scn.insert(2);
+    scn.settle();
+    let out = scn.rig.out_dir();
+    if kind == SourceType::Postgres {
+        scn.rig.run_ok();
+        assert_eq!(delivered(kind, &out), [1, 2], "the slot held it");
+        return;
+    }
+    for _ in 0..2 {
+        let want = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+        assert_refused(&scn.rig.run(), want);
+        assert_eq!(delivered(kind, &out), [1]);
+    }
+    let reset = scn
+        .rig
+        .cli(&["state", "reset", "--export", scn.rig.export_name()]);
+    assert!(
+        reset.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reset.stderr)
+    );
+    scn.rig.run_ok();
+    deliver(&mut scn, 3);
+    let after = if kind == SourceType::Mssql {
+        vec![1, 1, 2, 3]
+    } else {
+        vec![1, 3]
+    };
+    let mut ids = delivered(kind, &out);
+    ids.sort_unstable();
+    assert_eq!(ids, after, "what starts over starts where its server says");
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_survives_the_upgrade_and_the_way_back_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_position_survives_the_upgrade_and_the_way_back(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_survives_the_upgrade_and_the_way_back_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_position_survives_the_upgrade_and_the_way_back(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_survives_the_upgrade_and_the_way_back_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_position_survives_the_upgrade_and_the_way_back(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_survives_the_upgrade_and_the_way_back_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_position_survives_the_upgrade_and_the_way_back(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_survives_the_upgrade_and_the_way_back_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_position_survives_the_upgrade_and_the_way_back(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_while_the_position_is_moved_costs_nothing_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stop_while_the_position_is_moved_costs_nothing(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_while_the_position_is_moved_costs_nothing_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stop_while_the_position_is_moved_costs_nothing(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_while_the_position_is_moved_costs_nothing_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stop_while_the_position_is_moved_costs_nothing(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_while_the_position_is_moved_costs_nothing_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stop_while_the_position_is_moved_costs_nothing(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stop_while_the_position_is_moved_costs_nothing_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stop_while_the_position_is_moved_costs_nothing(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_stream_goes_on_from_its_position_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_edited_stream_goes_on_from_its_position(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_stream_goes_on_from_its_position_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_edited_stream_goes_on_from_its_position(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_stream_goes_on_from_its_position_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_edited_stream_goes_on_from_its_position(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_stream_goes_on_from_its_position_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_edited_stream_goes_on_from_its_position(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_edited_stream_goes_on_from_its_position_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    an_edited_stream_goes_on_from_its_position(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_position_that_is_not_stored_fails_the_run_and_loses_nothing(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_position_that_is_not_stored_fails_the_run_and_loses_nothing(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_position_that_is_not_stored_fails_the_run_and_loses_nothing(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_position_that_is_not_stored_fails_the_run_and_loses_nothing(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_position_that_is_not_stored_fails_the_run_and_loses_nothing(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(SourceType::Mongo)
+}
+
+// @generated end

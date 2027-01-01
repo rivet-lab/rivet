@@ -39,6 +39,7 @@ use crate::mysql::cdc_server::{
     row_image_on, server_identity,
 };
 use crate::mysql::errors::{MYSQL, My};
+use crate::source::cdc::PositionStore;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, Waiting};
 use crate::source::column_grants as grants;
@@ -50,7 +51,6 @@ use mysql::prelude::Queryable;
 use mysql::{BinlogDumpFlags, BinlogRequest, BinlogStream};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
-use std::path::Path;
 
 /// How a MySQL transaction buffer is named to the operator.
 pub(crate) const TX_TERMS: crate::source::cdc::tx_buffer::TxTerms =
@@ -151,14 +151,14 @@ impl MysqlChangeStream {
                     "checkpoint '{path}' parses as JSON but carries no 'file' — refusing to \
                          treat it as absent, which would re-anchor at the CURRENT binlog \
                          position and silently skip every change since it was written. Restore \
-                         the file, or: {}",
+                         it, or: {}",
                     crate::source::cdc::checkpoint_identity::RECOVER
                 ))
             })?
             .to_string();
         let p = pos.0.get("pos").and_then(Json::as_u64).ok_or_else(|| {
             crate::source::cdc::checkpoint_identity::checkpoint_invalid(format!(
-                "checkpoint '{path}' parses as JSON but carries no 'pos'. Restore the file, \
+                "checkpoint '{path}' parses as JSON but carries no 'pos'. Restore it, \
                      or: {}",
                 crate::source::cdc::checkpoint_identity::RECOVER
             ))
@@ -295,9 +295,9 @@ impl MysqlChangeStream {
     pub(crate) fn refuse_a_lost_position(
         source: SourceLink<'_>,
         pos: &Position,
-        ckpt: &Path,
+        ckpt: &dyn PositionStore,
     ) -> Result<()> {
-        match Self::resume_from_checkpoint(Some(pos), &ckpt.display().to_string())? {
+        match Self::resume_from_checkpoint(Some(pos), &ckpt.place())? {
             Some((file, p)) => MysqlSource::asked(source, |conn| {
                 Self::refuse_a_foreign_position(conn, pos, (&file, p)).map(drop)
             }),
@@ -309,13 +309,11 @@ impl MysqlChangeStream {
     pub(crate) fn refuse_a_removed_capture(
         url: &str,
         tls: Option<&TlsConfig>,
-        ckpt: &Path,
+        ckpt: &dyn PositionStore,
         tables: &[String],
     ) -> Result<()> {
-        let saved = Position::load(ckpt)?;
-        let Some((file, pos)) =
-            Self::resume_from_checkpoint(saved.as_ref(), &ckpt.display().to_string())?
-        else {
+        let saved = ckpt.load()?;
+        let Some((file, pos)) = Self::resume_from_checkpoint(saved.as_ref(), &ckpt.place())? else {
             return Ok(());
         };
         let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS").my()?;
@@ -343,7 +341,10 @@ impl MysqlChangeStream {
     }
 
     /// Persist the source's CURRENT position to `ckpt`.
-    pub(crate) fn pin_checkpoint_at_current(source: SourceLink<'_>, ckpt: &Path) -> Result<()> {
+    pub(crate) fn pin_checkpoint_at_current(
+        source: SourceLink<'_>,
+        ckpt: &dyn PositionStore,
+    ) -> Result<()> {
         MysqlSource::asked(source, |conn| {
             let (file, pos) = current_coordinates(conn)?;
             Self::write_anchor(ckpt, &file, pos, &server_identity(conn))
@@ -352,7 +353,7 @@ impl MysqlChangeStream {
 
     /// Persist `file:pos` with the server's identity, refusing to write an anchor it cannot verify later.
     fn write_anchor(
-        ckpt: &Path,
+        ckpt: &dyn PositionStore,
         file: &str,
         pos: u64,
         identity: &Result<(String, String)>,
@@ -369,10 +370,9 @@ impl MysqlChangeStream {
                 ),
             )
         })?;
-        Position::new(serde_json::json!({
+        ckpt.save(&Position::new(serde_json::json!({
             "file": file, "pos": pos, "server_uuid": uuid, "gtid_executed": gtid, "commit": null
-        }))
-        .save(ckpt)
+        })))
     }
 
     /// Open a stream from the source's *current* position (`SHOW MASTER STATUS`).
@@ -394,7 +394,7 @@ impl MysqlChangeStream {
     pub(crate) fn open_or_resume(
         url: &str,
         server_id: u32,
-        ckpt: Option<&Path>,
+        ckpt: Option<&dyn PositionStore>,
         mode: DrainMode,
         tls: Option<&TlsConfig>,
         configured_tables: Vec<String>,
@@ -415,10 +415,9 @@ impl MysqlChangeStream {
             s.grants.readable = readable;
             s
         };
-        if let Some(path) = ckpt
-            && let Some(pos) = Position::load(path)?
-            && let Some((file, p)) =
-                Self::resume_from_checkpoint(Some(&pos), &path.display().to_string())?
+        if let Some(kept) = ckpt
+            && let Some(pos) = kept.load()?
+            && let Some((file, p)) = Self::resume_from_checkpoint(Some(&pos), &kept.place())?
         {
             let identity = Self::refuse_a_foreign_position(&mut conn, &pos, (&file, p))?;
             let mut stream = Self::open_on(
@@ -439,19 +438,17 @@ impl MysqlChangeStream {
         }
         let (file, pos) = current_coordinates(&mut conn)?;
         let identity = server_identity(&mut conn);
-        if let Some(path) = ckpt {
+        if let Some(kept) = ckpt {
             log::warn!(target: "rivet::source::mysql::cdc",
-                "mysql cdc: no checkpoint at `{}` — anchoring at the CURRENT binlog \
+                "mysql cdc: {} holds no position yet — anchoring at the CURRENT binlog \
                  position ({file}:{pos}), so anything written before now is NOT \
-                 captured. On a first run that is expected. If this checkpoint existed \
-                 before, it was deleted or the config moved: a RELATIVE \
-                 `cdc.checkpoint:` is resolved against the CONFIG FILE's directory, so \
-                 the path above is where rivet looked — and the changes since it was \
-                 written are gone from this stream. {}",
-                path.display(),
+                 captured. On a first run that is expected. If this stream ran before, \
+                 its position was lost, and the changes since it was written are gone \
+                 from this stream. {}",
+                kept.place(),
                 crate::source::cdc::checkpoint_identity::RECOVER
             );
-            Self::write_anchor(path, &file, pos, &identity)?;
+            Self::write_anchor(kept, &file, pos, &identity)?;
         }
         if seeded!("cdc-anchor-written-before-the-refusal", true, false) {
             refuse_unmet_prerequisites_on(&mut conn, &configured_tables, mode)?;
@@ -855,6 +852,7 @@ mod tests {
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::*;
     use crate::source::cdc::{ChangeOp, DrainMode, Position};
+    use crate::source::cdc::{CheckpointFile, KeptPosition};
     use mysql::prelude::Queryable;
     use mysql::{Conn, Opts};
     use serde_json::Value as Json;
@@ -1174,7 +1172,7 @@ mod tests {
         let mut s = MysqlChangeStream::open_or_resume(
             URL,
             4245,
-            Some(&ckpt),
+            Some(&CheckpointFile(ckpt.clone())),
             DrainMode::BoundedAtOpen,
             None,
             vec!["cdc_idle_first".to_string()],
@@ -1201,7 +1199,7 @@ mod tests {
         let mut s2 = MysqlChangeStream::open_or_resume(
             URL,
             4245,
-            Some(&ckpt),
+            Some(&CheckpointFile(ckpt.clone())),
             DrainMode::BoundedAtOpen,
             None,
             vec!["cdc_idle_first".to_string()],
@@ -1256,7 +1254,7 @@ mod tests {
         let mut s2 = MysqlChangeStream::open_or_resume(
             URL,
             4244,
-            Some(&ckpt),
+            Some(&CheckpointFile(ckpt.clone())),
             DrainMode::Continuous,
             None,
             vec!["cdc_resume".to_string()],
@@ -1323,7 +1321,7 @@ mod tests {
             );
             assert!(
                 err.to_string().ends_with(&format!(
-                    "Restore the file, or: {}",
+                    "Restore it, or: {}",
                     crate::source::cdc::checkpoint_identity::RECOVER
                 )),
                 "the remedy must be anchor FIRST, then re-snapshot: {err}"
@@ -1359,7 +1357,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("c.ckpt");
         let err = MysqlChangeStream::write_anchor(
-            &ckpt,
+            &CheckpointFile(ckpt.clone()),
             "binlog.000001",
             4,
             &Err(anyhow::Error::uncoded(std::io::Error::other("boom"))),
@@ -1367,8 +1365,13 @@ mod tests {
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let inner = crate::error::coded(crate::error::codes::SOURCE_CDC_PREREQUISITE, "x");
-        let err =
-            MysqlChangeStream::write_anchor(&ckpt, "binlog.000001", 4, &Err(inner)).unwrap_err();
+        let err = MysqlChangeStream::write_anchor(
+            &CheckpointFile(ckpt.clone()),
+            "binlog.000001",
+            4,
+            &Err(inner),
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
         assert!(!ckpt.exists(), "a refused anchor writes nothing");
         let err = binlog_disabled("binlog status empty");
@@ -1606,7 +1609,8 @@ mod tests {
         let cfg = CdcConfig {
             config_dir: std::path::PathBuf::from("."),
             url: "mysql://rivet:rivet@127.0.0.1:1/rivet".into(),
-            checkpoint: Some(ckpt),
+            checkpoint: Some(KeptPosition::in_file(ckpt)),
+            checkpoint_file: None,
             drain: DrainMode::BoundedAtOpen,
             tls: None,
             opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),
@@ -1639,7 +1643,8 @@ mod tests {
             let cfg = CdcConfig {
                 config_dir: std::path::PathBuf::from("."),
                 url: "mysql://rivet:rivet@127.0.0.1:1/rivet".into(),
-                checkpoint: Some(ckpt.clone()),
+                checkpoint: Some(KeptPosition::in_file(ckpt.clone())),
+                checkpoint_file: None,
                 drain: DrainMode::BoundedAtOpen,
                 tls: None,
                 opts: CdcOpts::of(crate::config::SourceType::Mysql, Vec::new()),

@@ -5690,6 +5690,7 @@ mod address_tests {
 
 mod checkpoint_keys_tests {
     use crate::load;
+    use crate::source::cdc::PositionStore;
     use rivet_load::facade::load::orchestrate::refuse_unloadable_checkpoint_keys;
 
     /// A config with one CDC export `orders` of `source_type`, its checkpoint `./o.ckpt` holding `idt`.
@@ -5719,7 +5720,7 @@ mod checkpoint_keys_tests {
         plan
     }
 
-    /// A MongoDB CDC load whose checkpoint records two `_id` types is refused by code before any append.
+    /// A MongoDB CDC load whose position records two `_id` types is refused by code before any append, kept in the state or still in a file.
     #[test]
     fn a_mongo_load_over_a_mixed_checkpoint_is_refused_by_code() {
         let dir = tempfile::tempdir().unwrap();
@@ -5729,9 +5730,39 @@ mod checkpoint_keys_tests {
             &cfg,
             &plan("orders", None),
             &path,
+            None,
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
+
+        let state = crate::state::StateStore::open(&path).unwrap();
+        let kept = rivet_load::facade::cdc_position::StreamPosition::of(
+            &cfg,
+            &cfg.exports[0],
+            &path,
+            Some(&state),
+        );
+        PositionStore::save(
+            &kept,
+            &crate::source::cdc::Position::new(serde_json::json!({"idt": {"orders": [0, 2]}})),
+        )
+        .unwrap();
+        std::fs::remove_file(dir.path().join("o.ckpt")).unwrap();
+        let asked = |state| {
+            refuse_unloadable_checkpoint_keys(
+                crate::engines::of,
+                &cfg,
+                &plan("orders", None),
+                &path,
+                state,
+            )
+        };
+        asked(None).unwrap();
+        crate::error::assert_coded(
+            &asked(Some(&state)).unwrap_err(),
+            "RIVET_SOURCE_ID_TYPES_MIXED",
+            5,
+        );
     }
 
     /// A uniform checkpoint, another source, an unknown export and another unit's collection all load.
@@ -5739,8 +5770,14 @@ mod checkpoint_keys_tests {
     fn a_uniform_foreign_or_unmatched_load_is_not_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (mongo, path) = cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0]}));
-        refuse_unloadable_checkpoint_keys(crate::engines::of, &mongo, &plan("orders", None), &path)
-            .unwrap();
+        refuse_unloadable_checkpoint_keys(
+            crate::engines::of,
+            &mongo,
+            &plan("orders", None),
+            &path,
+            None,
+        )
+        .unwrap();
 
         let (mixed, path) =
             cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0, 2]}));
@@ -5749,6 +5786,7 @@ mod checkpoint_keys_tests {
             &mixed,
             &plan("elsewhere", None),
             &path,
+            None,
         )
         .unwrap();
         refuse_unloadable_checkpoint_keys(
@@ -5756,6 +5794,7 @@ mod checkpoint_keys_tests {
             &mixed,
             &plan("orders", Some("other")),
             &path,
+            None,
         )
         .unwrap();
         let err = refuse_unloadable_checkpoint_keys(
@@ -5763,14 +5802,21 @@ mod checkpoint_keys_tests {
             &mixed,
             &plan("orders", Some("orders")),
             &path,
+            None,
         )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
 
         let (mysql, path) =
             cfg_with_ckpt(dir.path(), "mysql", serde_json::json!({"orders": [0, 2]}));
-        refuse_unloadable_checkpoint_keys(crate::engines::of, &mysql, &plan("orders", None), &path)
-            .unwrap();
+        refuse_unloadable_checkpoint_keys(
+            crate::engines::of,
+            &mysql,
+            &plan("orders", None),
+            &path,
+            None,
+        )
+        .unwrap();
     }
 }
 

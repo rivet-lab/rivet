@@ -80,7 +80,7 @@ pub(super) fn per_cluster_note(dest: &InitYamlDestination) -> String {
 /// The comment beside a slot or `server_id` the scaffold wrote without an `-o` stem.
 const ONE_PER_CLUSTER: &str = "one per cluster: a second config on this server needs its own";
 
-/// Sanitise a table name into a plain identifier for a checkpoint filename / PostgreSQL slot name (`[A-Za-z0-9_]`).
+/// Sanitise a table name into a plain identifier for a PostgreSQL slot name (`[A-Za-z0-9_]`).
 pub(super) fn cdc_ident(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -105,51 +105,45 @@ mod tests {
 
     /// Per-table CDC scaffolds whose names sanitise to one identifier still load.
     #[test]
-    fn per_table_cdc_scaffold_gives_colliding_names_distinct_slots_and_checkpoints() {
+    fn per_table_cdc_scaffold_gives_colliding_names_distinct_slots() {
         let names = ["Orders", "orders", "ORDERS", "order_items", "plain"];
-        for (url, key) in [
-            ("postgresql://u:p@localhost/db", "slot: "),
-            ("sqlserver://u:p@localhost/db", "checkpoint: "),
-        ] {
-            let infos: Vec<TableInfo> = names
-                .iter()
-                .map(|n| TableInfo {
-                    cdc_capture_instance: None,
-                    hidden: false,
-                    cdc_unmineable: None,
-                    schema: "sales".into(),
-                    table: (*n).into(),
-                    ..make_table(vec![col("id", "bigint")])
-                })
-                .collect();
-            let yaml = generate_schema_config(
-                &infos,
-                url,
-                &crate::init::SourceProvenance::Inline,
-                "db",
-                &InitYamlDestination::default(),
-                Some("cdc"),
-                None,
-            )
-            .unwrap();
-            crate::config::Config::from_yaml(&yaml)
-                .unwrap_or_else(|e| panic!("{url}: generated config refused: {e:#}\n{yaml}"));
-            let values = |k: &str| -> Vec<String> {
-                yaml.lines()
-                    .filter_map(|l| l.trim_start().strip_prefix(k))
-                    .map(|v| v.split_whitespace().next().unwrap().to_lowercase())
-                    .collect()
-            };
-            for k in ["checkpoint: ", key] {
-                let v = values(k);
-                let distinct: std::collections::HashSet<_> = v.iter().collect();
-                assert_eq!(v.len(), names.len(), "{k}\n{yaml}");
-                assert_eq!(distinct.len(), v.len(), "{k} collides: {v:?}");
-            }
-            assert!(yaml.contains("checkpoint: ./cdc/plain.ckpt "), "{yaml}");
-            let flat: Vec<&str> = yaml.split_whitespace().filter(|w| *w != "#").collect();
-            assert!(!flat.join(" ").contains("omit to stream"), "{yaml}");
-        }
+        let (url, key) = ("postgresql://u:p@localhost/db", "slot: ");
+        let infos: Vec<TableInfo> = names
+            .iter()
+            .map(|n| TableInfo {
+                cdc_capture_instance: None,
+                hidden: false,
+                cdc_unmineable: None,
+                schema: "sales".into(),
+                table: (*n).into(),
+                ..make_table(vec![col("id", "bigint")])
+            })
+            .collect();
+        let yaml = generate_schema_config(
+            &infos,
+            url,
+            &crate::init::SourceProvenance::Inline,
+            "db",
+            &InitYamlDestination::default(),
+            Some("cdc"),
+            None,
+        )
+        .unwrap();
+        crate::config::Config::from_yaml(&yaml)
+            .unwrap_or_else(|e| panic!("{url}: generated config refused: {e:#}\n{yaml}"));
+        let values = |k: &str| -> Vec<String> {
+            yaml.lines()
+                .filter_map(|l| l.trim_start().strip_prefix(k))
+                .map(|v| v.split_whitespace().next().unwrap().to_lowercase())
+                .collect()
+        };
+        let v = values(key);
+        let distinct: std::collections::HashSet<_> = v.iter().collect();
+        assert_eq!(v.len(), names.len(), "{key}\n{yaml}");
+        assert_eq!(distinct.len(), v.len(), "{key} collides: {v:?}");
+        assert!(!yaml.contains("checkpoint:"), "{yaml}");
+        let flat: Vec<&str> = yaml.split_whitespace().filter(|w| *w != "#").collect();
+        assert!(!flat.join(" ").contains("omit to stream"), "{yaml}");
         let cdc: crate::config::CdcExportConfig = serde_yaml_ng::from_str("{}").unwrap();
         assert!(
             cdc.until_current,

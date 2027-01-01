@@ -6,6 +6,7 @@
 
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -4936,12 +4937,11 @@ fn a_mongo_checkpoint_from_before_the_ordinal_is_adopted_and_loads_in_source_ord
     load(&rig);
 
     let ckpt = rig.checkpoint();
-    let mut doc: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).expect("checkpoint")).expect("json");
+    let mut doc: serde_json::Value = position::kept_json(&ckpt);
     strip_ordinal(&mut doc);
     let stripped = doc.to_string();
     assert!(!stripped.contains("\"ord\""), "{stripped}");
-    std::fs::write(&ckpt, stripped).expect("rewrite checkpoint");
+    position::keep(&ckpt, &stripped);
 
     m.txn_updates("t", &[(1, "v", "a1"), (1, "v", "a2"), (1, "v", "a3")]);
     rig.run_ok();
@@ -5001,7 +5001,7 @@ fn a_mongo_stream_staged_by_an_older_rivet_is_refused_before_any_write_and_the_r
         "the refusal comes before any table is created"
     );
 
-    let _ = std::fs::remove_file(rig.checkpoint());
+    position::discard(&rig.checkpoint());
     assert!(fake_gcs_delete_prefix(BUCKET, &prefix) > 0);
     assert!(clear_cdc_snapshot(&rig.config_path(), rig.export_name(), &prefix) > 0);
     rig.run_ok();
@@ -5043,7 +5043,7 @@ fn a_mongo_re_snapshot_over_a_log_holding_the_stream_is_refused_until_truncated(
     let streamed = clickhouse_rows_mongo_state(&db);
     assert_eq!(streamed[&1], "stream");
     m.upsert_set("t", 1, "v", "resnap");
-    std::fs::remove_file(rig.checkpoint()).expect("the checkpoint the first run wrote");
+    position::lose(&rig.checkpoint());
     fake_gcs_delete_prefix(BUCKET, &prefix);
     assert!(
         clear_cdc_snapshot(
@@ -5123,7 +5123,7 @@ fn a_re_baseline_after_a_lost_log_loads_only_after_the_printed_truncate(
     (src.exec)(&format!("DELETE FROM {t} WHERE id = 2"));
     (src.exec)(&format!("INSERT INTO {t} (id, v) VALUES (4, 4)"));
     (src.settle)(9);
-    let _ = std::fs::remove_file(src.rig.checkpoint());
+    position::discard(&src.rig.checkpoint());
     assert!(fake_gcs_delete_prefix(BUCKET, prefix) > 0);
     assert!(
         clear_cdc_snapshot(
@@ -5341,10 +5341,10 @@ fn an_unresolved_label_remedy_loads_after_the_changes_truncate(
     pg().execute("SELECT pg_drop_replication_slot($1)", &[&slot])
         .expect("remedy 1: drop the slot");
     assert!(
-        said.contains("delete the checkpoint file if there is one"),
+        said.contains("run `rivet state reset` for the export"),
         "the refusal names the checkpoint file: {said}"
     );
-    std::fs::remove_file(&ckpt).expect("the checkpoint file");
+    position::lose(&ckpt);
     assert!(
         rig.empty_fake_gcs_destination() > 0,
         "remedy 2: the destination files"
@@ -5712,16 +5712,6 @@ fn load_raw(rig: &Rig) -> std::process::Output {
     rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())])
 }
 
-/// Rewrite the rig's checkpoint file through `edit`.
-fn edit_checkpoint(rig: &Rig, edit: impl FnOnce(&mut serde_json::Value)) {
-    let path = rig.checkpoint();
-    let mut v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).expect("read checkpoint"))
-            .expect("checkpoint json");
-    edit(&mut v);
-    std::fs::write(&path, serde_json::to_vec(&v).expect("encode")).expect("write checkpoint");
-}
-
 /// A keyed export of ids that differ only by BSON type is refused before the snapshot writes, and the warehouse holds nothing.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -5787,12 +5777,12 @@ fn a_stream_of_two_id_types_is_refused_and_walked_out() {
             MIXED_IDS,
             vec![
                 Remedy::wrong("deletes the checkpoint alone", Then::Refuses(MIXED_IDS), |r| {
-                    let _ = std::fs::remove_file(r.checkpoint());
+                    position::discard(&r.checkpoint());
                 }),
                 Remedy::new(
                     match full {
                         true => "Load the collection with `mode: full`",
-                        false => "make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot",
+                        false => "make its `_id` values one BSON type, drop the change-log table, run `rivet state reset` for the export and re-run for a fresh snapshot",
                     },
                     Then::DeliversTheSource,
                     |r| {
@@ -5803,7 +5793,7 @@ fn a_stream_of_two_id_types_is_refused_and_walked_out() {
                         m.delete_bson_id("t", Bson::String("1".to_string()));
                         m.append_one("t", 3i32, "str-1");
                         clickhouse_drop(&format!("{}.t__changes", db.0));
-                        let _ = std::fs::remove_file(r.checkpoint());
+                        position::discard(&r.checkpoint());
                     },
                 )
                 .in_place(),
@@ -5883,7 +5873,7 @@ fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     rig.run_ok();
     m.append_one("t", 2i32, "int-2");
     rig.run_ok();
-    edit_checkpoint(&rig, |v| {
+    position::edit(&rig.checkpoint(), |v| {
         assert_eq!(v["idt"], serde_json::json!({ "t": [0] }), "{v}");
         v.as_object_mut().expect("object").remove("idt");
     });
@@ -5892,7 +5882,7 @@ fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     rig.run_ok();
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
-    edit_checkpoint(&rig, |v| {
+    position::edit(&rig.checkpoint(), |v| {
         assert_eq!(v["idt"], serde_json::json!({ "t": [0] }), "{v}");
         v["idt"] = serde_json::json!({ "t": [0, 2] });
     });
@@ -6023,7 +6013,7 @@ fn assert_cdc_null_list_refusal(out: &std::process::Output, when: &str) {
 /// The re-baseline recipe as printed, against ClickHouse: destination emptied, checkpoint and `cdc_snapshot` rows gone, `__changes` truncated when it exists.
 fn rebaseline_into_clickhouse(rig: &Rig, db: &Db, tbl: &str, changes_exist: bool) {
     rig.empty_fake_gcs_destination();
-    let _ = std::fs::remove_file(rig.checkpoint());
+    position::discard(&rig.checkpoint());
     let cleared = clear_cdc_snapshot(&rig.config_path(), rig.export_name(), "");
     assert!(cleared > 0, "the export has a baseline to clear");
     if changes_exist {

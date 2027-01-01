@@ -91,7 +91,9 @@ def main() -> int:
         """Remove the two containers, what the run left on the source and rivet's position."""
         sh("docker", "rm", "-f", sink, srv, check=False)
         server.clean(names)
-        subprocess.run(["rm", "-f", ckpt, ckpt + ".owner"], check=False)
+        state = os.path.join(work, ".rivet_state.db")
+        moved = ckpt + ".moved-to-state"
+        subprocess.run(["rm", "-f", ckpt, ckpt + ".owner", moved, state, state + "-wal", state + "-shm"], check=False)
 
     cleanup()
     # AFTER the stale-state cleanup, never before: cleanup() also removes the

@@ -1,12 +1,11 @@
 //! The SQL Server answers to `rivet doctor`: source auth, the `VIEW SERVER STATE` advisory and the capture-instance health of a change stream.
 
-use std::path::Path;
-
 use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
 use crate::mssql::InstanceState;
 use crate::mssql::cdc;
 use crate::source::engine_interface::EngineInterface;
+use crate::source::preflight::PositionOf;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
 impl EngineDoctor for crate::mssql::MssqlEngine {
@@ -33,10 +32,16 @@ impl EngineDoctor for crate::mssql::MssqlEngine {
         config: &Config,
         url: &str,
         exports: &[&ExportConfig],
-        config_dir: &Path,
+        position_of: PositionOf<'_>,
         checks: &mut Vec<DoctorCheck>,
     ) -> Result<()> {
-        mssql_checks(url, config.source.tls.as_ref(), exports, config_dir, checks)
+        mssql_checks(
+            url,
+            config.source.tls.as_ref(),
+            exports,
+            position_of,
+            checks,
+        )
     }
 }
 
@@ -81,25 +86,18 @@ impl From<crate::mssql::MssqlCdcProbe> for MssqlHealth {
 }
 
 /// Whether the stored LSN is still inside what the capture instance retains.
-fn checkpoint_check(export: &str, min: &str, ckpt_lsn: Option<Option<String>>) -> DoctorCheck {
+fn checkpoint_check(export: &str, min: &str, ckpt_lsn: Option<String>) -> DoctorCheck {
     let named = |ok, detail: String, hint: Option<String>| {
         let name = format!("CDC checkpoint (export '{export}')");
         DoctorCheck::new(name, ok, Some(detail), hint)
     };
     match ckpt_lsn {
         None => named(
-            false,
-            "no `cdc.checkpoint` configured — every run re-reads the full retained change window \
-             (duplicates on every cycle, no resume)"
-                .into(),
-            Some("set cdc.checkpoint to a persistent path".into()),
-        ),
-        Some(None) => named(
             true,
             "no checkpoint yet — the first run starts at the retained minimum".into(),
             None,
         ),
-        Some(Some(ckpt)) if resumes_below(&ckpt, min) => named(
+        Some(ckpt) if resumes_below(&ckpt, min) => named(
             false,
             format!(
                 "checkpoint LSN {ckpt} is below the retained minimum {min} — the cleanup job \
@@ -107,7 +105,7 @@ fn checkpoint_check(export: &str, min: &str, ckpt_lsn: Option<Option<String>>) -
             ),
             Some(crate::source::cdc::checkpoint_identity::RECOVER.into()),
         ),
-        Some(Some(ckpt)) => named(true, format!("LSN {ckpt} within retention"), None),
+        Some(ckpt) => named(true, format!("LSN {ckpt} within retention"), None),
     }
 }
 
@@ -141,7 +139,7 @@ fn mssql_verdicts(
     export: &str,
     ci: Option<&str>,
     health: &MssqlHealth,
-    ckpt_lsn: Option<Option<String>>,
+    ckpt_lsn: Option<String>,
 ) -> Vec<DoctorCheck> {
     let mut out = Vec::new();
     if !health.cdc_enabled {
@@ -233,7 +231,7 @@ fn mssql_checks(
     url: &str,
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
-    config_dir: &Path,
+    position_of: PositionOf<'_>,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
     let mut src = crate::mssql::MssqlSource::connect_with_tls(url, tls)?;
@@ -241,18 +239,12 @@ fn mssql_checks(
         let ci = e.cdc.as_ref().and_then(|c| c.capture_instance.as_deref());
         let health = src.cdc_health(ci)?;
         let mut ckpt_error: Option<String> = None;
-        let ckpt_state = match e.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) {
-            None => None,
-            Some(raw) => {
-                let p = &crate::source::cdc::resolve_checkpoint(raw, config_dir);
-                let pos = crate::source::cdc::Position::load(p)?;
-                match cdc::resume_from_checkpoint(pos.as_ref(), &p.display().to_string()) {
-                    Ok(r) => Some(r.from_lsn),
-                    Err(e) => {
-                        ckpt_error = Some(e.to_string());
-                        Some(None)
-                    }
-                }
+        let kept = position_of(e);
+        let ckpt_state = match cdc::resume_from_checkpoint(kept.load()?.as_ref(), &kept.place()) {
+            Ok(r) => r.from_lsn,
+            Err(e) => {
+                ckpt_error = Some(e.to_string());
+                None
             }
         };
         let mssql_health = MssqlHealth::from(health);
@@ -276,6 +268,7 @@ mod tests {
     use crate::mssql::doctor::{
         MssqlHealth, lsn_number, mssql_checks, mssql_verdicts, resumes_below,
     };
+    use crate::source::cdc::{CheckpointFile, PositionStore};
 
     fn healthy() -> MssqlHealth {
         MssqlHealth {
@@ -305,14 +298,14 @@ mod tests {
     fn mssql_an_unscanned_log_is_pending_and_not_called_disabled() {
         let mut h = healthy();
         h.log_scanned = false;
-        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, Some(None));
+        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
         assert!(out.iter().all(|c| c.ok), "{out:?}");
         let said = out[0].detail.as_ref().expect("a detail");
         assert!(said.contains("has not scanned the log yet"), "{said}");
         assert!(!said.contains("not enabled"), "{said}");
         assert_eq!(
             out.len(),
-            1 + mssql_verdicts("orders", Some("dbo_orders"), &healthy(), Some(None)).len()
+            1 + mssql_verdicts("orders", Some("dbo_orders"), &healthy(), None).len()
         );
     }
 
@@ -385,7 +378,7 @@ mod tests {
             "orders",
             Some("dbo_orders"),
             &h,
-            Some(Some("0x00000010000000010001".into())),
+            Some("0x00000010000000010001".into()),
         );
         let ckpt = below
             .iter()
@@ -397,7 +390,7 @@ mod tests {
             "orders",
             Some("dbo_orders"),
             &h,
-            Some(Some("0x00000030000000010001".into())),
+            Some("0x00000030000000010001".into()),
         );
         let ckpt = above
             .iter()
@@ -409,7 +402,7 @@ mod tests {
             "orders",
             Some("dbo_orders"),
             &h,
-            Some(Some("0x00000028000009F00005".into())),
+            Some("0x00000028000009F00005".into()),
         );
         let ckpt = at.iter().find(|c| c.name.contains("checkpoint")).unwrap();
         assert!(ckpt.ok, "LSN equal to the retained minimum is healthy");
@@ -419,12 +412,12 @@ mod tests {
     fn mssql_agent_stopped_fails_unknown_is_a_note() {
         let mut h = healthy();
         h.agent_running = Some(false);
-        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, Some(None));
+        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
         let agent = out.iter().find(|c| c.name.contains("Agent")).unwrap();
         assert!(!agent.ok);
 
         h.agent_running = None;
-        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, Some(None));
+        let out = mssql_verdicts("orders", Some("dbo_orders"), &h, None);
         let agent = out.iter().find(|c| c.name.contains("Agent")).unwrap();
         assert!(agent.ok, "unverifiable Agent is a note, not a failure");
         assert!(agent.detail.as_ref().unwrap().contains("VIEW SERVER STATE"));
@@ -445,7 +438,9 @@ mod tests {
             "sqlserver://sa:pw@127.0.0.1:1/db",
             None,
             &exports,
-            std::path::Path::new("."),
+            &|_: &ExportConfig| -> Box<dyn PositionStore> {
+                Box::new(CheckpointFile("./t.ckpt".into()))
+            },
             &mut checks,
         );
         let why = format!("{:#}", out.expect_err("a dead port must be an error"));

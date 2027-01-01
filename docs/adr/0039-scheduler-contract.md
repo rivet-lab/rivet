@@ -211,6 +211,15 @@ What is allowed depends on what the worker is:
 
 *Rejected: a `--state-dir` flag.* It would have to be forwarded to every child process and carried by a process-global to the 44 `StateStore::open(` occurrences under `src/`. *Rejected: a `state locate` subcommand.* The caller SET the directory; it has nothing to ask.
 
+**Amended 2027-01-01 (owner): the position of a CDC stream is in the state database, on both backends.** The planned change above is done, for SQLite as for PostgreSQL. `cdc_position` (state schema v45) holds one row per export, source and destination, and rivet writes no checkpoint file for a `mode: cdc` export. The file `cdc.checkpoint` names is read once, moved into the state and renamed to `<file>.moved-to-state`; the key stays accepted and is optional on every engine. What follows for this section:
+- The warning for a relative `cdc.checkpoint` under PostgreSQL state is not built: no file is left to warn about.
+- The reason the integration refuses every CDC export on a pod is gone. A pod needs PostgreSQL state, as for an incremental export, and no volume.
+- A position that is gone is refused (`RIVET_SOURCE_CDC_CHECKPOINT_INVALID`, exit 5) wherever the state or the destination shows that the stream ran before. A state lost together with every trace of the stream still reads as a first run, which is why D5 requires a state that outlives the worker.
+- The order of a commit is unchanged: parts, their records, the manifest, the position, the acknowledgement to the source.
+- `rivet cdc`, which reads no config and opens no state, keeps the file `--checkpoint` names.
+
+*Rejected: writing the file and the row both.* Two records of one position can disagree after a stop between the two writes, and nothing says which one is right.
+
 ### D6 — State identity and the `RIVET_STATE_FOREIGN` refusal
 
 Two derivations in the tree answer "which source", and they are not the same thing:

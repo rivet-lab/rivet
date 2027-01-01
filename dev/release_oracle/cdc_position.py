@@ -1,11 +1,11 @@
-"""The CDC leg of the default oracle: rivet's stored checkpoint graded against the server's own position.
+"""The CDC leg of the default oracle: rivet's stored position graded against the server's own position.
 
 One body, `position_findings`, runs after every graded exit-0 CDC run. Each engine supplies a
 `Reader` (the server's head, and what else it can say about a stored position); the order of
 two positions is the oracle's own `pos_order` expression, so a checkpoint is compared the way
 the delivered `__pos` values are folded. Graded, and no more:
 
-  * the checkpoint file exists and parses when the run delivered events,
+  * a position is kept and parses when the run delivered events,
   * it is not behind an event this run delivered,
   * it is not ahead of the server's head,
   * the engine's own acknowledgement of it (`Reader.refusals`).
@@ -17,7 +17,6 @@ the head while idle) or MySQL (a checkpoint advances at commit boundaries), so i
 from __future__ import annotations
 
 import json
-import os
 from typing import Protocol
 
 
@@ -122,8 +121,8 @@ READERS["mssql"] = MssqlReader()
 def position_findings(ora, spec: dict, new_events: str | None, order_sql: str, partial: list[str], readers: dict[str, Reader] = READERS) -> list[str]:
     """The disagreements between the stored checkpoint and the server; `new_events` is a relation of this run's change rows carrying `__ord`."""
     reader = readers.get(spec["engine"])
-    ckpt_path = spec.get("checkpoint")
-    if reader is None or not ckpt_path:
+    place, text = spec.get("checkpoint"), spec.get("position")
+    if reader is None or not place:
         return []
 
     def order(pos: dict) -> str:
@@ -131,13 +130,12 @@ def position_findings(ora, spec: dict, new_events: str | None, order_sql: str, p
         return ora.db.execute(f"SELECT {order_sql} FROM (SELECT ?::VARCHAR AS __pos)", [json.dumps(pos)]).fetchone()[0]
 
     delivered = ora.scalar(f"SELECT max(__ord) FROM {new_events}") if new_events else None
-    if not os.path.isfile(ckpt_path):
-        return [f"CHECKPOINT: the run delivered events but {ckpt_path} does not exist"] if delivered else []
+    if text is None:
+        return [f"CHECKPOINT: the run delivered events but {place} holds no position"] if delivered else []
     try:
-        with open(ckpt_path) as f:
-            ckpt = json.load(f)
+        ckpt = json.loads(text)
     except ValueError as e:
-        return [f"CHECKPOINT: {ckpt_path} does not parse: {e}"]
+        return [f"CHECKPOINT: {place} does not parse: {e}"]
     head = reader.head(ora, spec)
     found = []
     if delivered and order(ckpt) < delivered:

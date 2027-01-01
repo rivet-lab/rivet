@@ -4,6 +4,7 @@ use crate::common::need::{
     Azurite, FakeGcs, Minio, Mongo, Scope, between_steps, needs, needs_scoped, source_entry,
     stream_entry,
 };
+use crate::common::position;
 use crate::common::*;
 use crate::live_cdc::cdc_trio;
 use crate::live_operator_contract::{
@@ -1701,7 +1702,7 @@ fn lose_checkpoint(e: SourceType, rig: &Rig) {
         c.execute("SELECT pg_drop_replication_slot($1)", &[&slot_of(rig)])
             .expect("drop the slot");
     } else {
-        std::fs::remove_file(rig.checkpoint()).expect("remove the checkpoint");
+        position::lose(&rig.checkpoint());
     }
 }
 

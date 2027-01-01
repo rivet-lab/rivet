@@ -1,12 +1,12 @@
 //! The drain of a change stream: the one reader both CDC outputs share.
 
-use std::path::Path;
 use std::time::Instant;
 
 use crate::config::{CDC_SILENT_STOP, SourceType};
 use crate::error::Result;
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal,
+    ChangeEvent, ChangeStream, Position, PositionStore, RowImage, TxnSeq,
+    open_partial_image_refusal,
 };
 
 /// What a drain's read found.
@@ -82,7 +82,7 @@ pub struct Drain<'s> {
     stream: &'s mut dyn ChangeStream,
     /// The configured tables; none configured means every table.
     tables: &'s [String],
-    checkpoint: Option<&'s Path>,
+    checkpoint: Option<&'s dyn PositionStore>,
     seq: TxnSeq,
     silence: Silence,
     /// Whether the pass under way handed out a change.
@@ -97,7 +97,7 @@ impl<'s> Drain<'s> {
     pub fn new(
         stream: &'s mut dyn ChangeStream,
         tables: &'s [String],
-        checkpoint: Option<&'s Path>,
+        checkpoint: Option<&'s dyn PositionStore>,
         max_events: Option<usize>,
     ) -> Self {
         Self {
@@ -188,13 +188,13 @@ impl<'s> Drain<'s> {
         self.unacked
     }
 
-    /// Write the commit at `position` to the checkpoint file, when the drain has one.
+    /// Write the commit at `position` where the drain keeps its position, when it keeps one.
     pub fn save(&self, position: &Position) -> Result<()> {
         self.checkpoint
-            .map_or(Ok(()), |at| self.stream.checkpoint_of(position).save(at))
+            .map_or(Ok(()), |at| at.save(&self.stream.checkpoint_of(position)))
     }
 
-    /// Write the last commit taken to the checkpoint file.
+    /// Keep the last commit taken.
     pub fn save_last(&self) -> Result<()> {
         self.last_commit.as_ref().map_or(Ok(()), |p| self.save(p))
     }
@@ -230,12 +230,12 @@ impl<'s> Drain<'s> {
 mod tests {
     use crate::config::SourceType;
     use crate::error::Result;
+    use crate::source::cdc::CheckpointFile;
     use crate::source::cdc::drain::{Drain, DrainEnd, Read, Silence};
     use crate::source::cdc::{
         ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, RowImage, Waiting,
     };
     use std::collections::VecDeque;
-    use std::path::Path;
     use std::time::Instant;
 
     /// A stream that hands out its script, `None` being a pause, and remembers what it was told.
@@ -333,8 +333,8 @@ mod tests {
     }
 
     /// The position a checkpoint file holds, `None` without a file.
-    fn saved(at: &Path) -> Option<i64> {
-        let text = std::fs::read_to_string(at).ok()?;
+    fn saved(at: &CheckpointFile) -> Option<i64> {
+        let text = std::fs::read_to_string(&at.0).ok()?;
         serde_json::from_str::<serde_json::Value>(&text).unwrap()["lsn"].as_i64()
     }
 
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn the_last_commit_taken_is_saved_and_acknowledged() {
         let dir = tempfile::tempdir().unwrap();
-        let ck = dir.path().join("ck");
+        let ck = CheckpointFile(dir.path().join("ck"));
         let mut s = stream(&[]);
         let mut drain = Drain::new(&mut s, &[], Some(&ck), None);
         assert!(!drain.owes_an_ack());
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole() {
         let dir = tempfile::tempdir().unwrap();
-        let ck = dir.path().join("ck");
+        let ck = CheckpointFile(dir.path().join("ck"));
         let mut s = stream(&[]);
         let mut owing = Drain::new(&mut s, &[], Some(&ck), None);
         owing.commit(at(1));
@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn a_waiting_stream_is_read_on_and_ends_once_it_was_silent_for_too_long() {
         let dir = tempfile::tempdir().unwrap();
-        let ck = dir.path().join("ck");
+        let ck = CheckpointFile(dir.path().join("ck"));
         let own = ["s.other".to_string()];
         let mut s = stream(&[None, Some((1, true)), None, Some((2, true)), None]);
         s.up = Some(false);

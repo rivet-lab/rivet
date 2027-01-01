@@ -16,13 +16,15 @@ use crate::config::TlsConfig;
 use crate::config::dial::postgres::{POSTGRES, Pg};
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
+use crate::source::cdc::KeptPosition;
+use crate::source::cdc::PositionStore;
 use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
-use crate::source::engine_interface::{KeptSlotPosition, SourceLink};
+use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::cdc::checkpoint::{
-    Confirmed, confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
+    confirmed_at, confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
     settle_the_position,
 };
 use crate::source::postgres::cdc::decode::decode_line;
@@ -103,10 +105,8 @@ pub(crate) struct PgChangeStream {
 /// The slot a stream reads and how much of it one batch takes.
 pub(super) struct SlotReads {
     pub(super) name: String,
-    /// The export's checkpoint file, kept at the slot's position before every advance rivet makes.
-    checkpoint: Option<std::path::PathBuf>,
-    /// The state's record of that position, written before every advance too.
-    position: Option<KeptSlotPosition>,
+    /// Where the stream keeps its position, written before every advance rivet makes.
+    checkpoint: Option<KeptPosition>,
     /// Wire budget per `peek` — the memory bound of the drain (O(batch), not O(total backlog)).
     pub(super) batch_limit: i32,
 }
@@ -319,9 +319,9 @@ impl PgChangeStream {
         self
     }
 
-    /// This stream with every advance of its slot recorded in `position` first.
-    pub(crate) fn recording_in(mut self, position: Option<KeptSlotPosition>) -> Self {
-        self.slot.position = position;
+    /// This stream with every advance of its slot kept in `checkpoint` first.
+    pub(crate) fn recording_in(mut self, checkpoint: Option<KeptPosition>) -> Self {
+        self.slot.checkpoint = checkpoint;
         self
     }
 
@@ -346,11 +346,9 @@ impl PgChangeStream {
         mode: DrainMode,
         configured_tables: &[String],
         spill_dir: Option<&std::path::Path>,
-        kept: impl Into<Confirmed<'a>>,
+        kept: Option<&dyn PositionStore>,
         readable: Option<std::sync::Arc<HashMap<String, ReadableColumns>>>,
     ) -> Result<Self> {
-        let kept: Confirmed<'a> = kept.into();
-        let checkpoint = kept.checkpoint;
         let at: SlotRef<'a> = at.into();
         let at = SlotRef {
             tables: if at.tables.is_empty() {
@@ -381,7 +379,7 @@ impl PgChangeStream {
         let bare_schema = search_path_schemas(&mut client, &mut names, configured_tables)?;
         let resumed = resumed_slot(&mut client, at, prior, kept)?;
         if let Some(found) = &resumed {
-            settle_the_checkpoint(slot, found.confirmed.as_deref(), checkpoint)?;
+            settle_the_checkpoint(at, found.confirmed.as_deref(), kept)?;
         }
         let created = resumed.is_none();
         let plugin = match &resumed {
@@ -400,7 +398,7 @@ impl PgChangeStream {
                 Probe::of(readable.as_deref()),
             )?;
         }
-        settle_the_position(&mut client, slot, resumed.as_ref(), kept.position)?;
+        settle_the_position(&mut client, slot, resumed.as_ref(), kept)?;
         let spill = spill_dir.map(std::path::Path::to_path_buf);
         let assembler = || {
             Assembler::new(spill).draining(mode).keeping(
@@ -425,8 +423,7 @@ impl PgChangeStream {
             wire: Some(wire),
             slot: SlotReads {
                 name: slot.to_string(),
-                checkpoint: checkpoint.map(std::path::Path::to_path_buf),
-                position: None,
+                checkpoint: None,
                 batch_limit: wire_budget(peek),
             },
             scope: Scope {
@@ -868,20 +865,8 @@ impl PgChangeStream {
         let Some(lsn) = self.window.frontier_text.take() else {
             return;
         };
-        if let Err(e) = self.record_confirmed(&lsn) {
-            log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: could not record the empty-transaction span at {lsn}: {e:#}");
-            return;
-        }
         if let Err(e) = self.advance_slot(&lsn) {
             log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: could not release the empty-transaction span at {lsn}: {e:#}");
-        }
-    }
-
-    /// Save `lsn` as the export's checkpoint, the position rivet confirmed, when it has one.
-    fn record_confirmed(&self, lsn: &str) -> Result<()> {
-        match &self.slot.checkpoint {
-            Some(ck) => confirmed_first(&Position::new(json!({ "lsn": lsn }))).save(ck),
-            None => Ok(()),
         }
     }
 
@@ -893,10 +878,10 @@ impl PgChangeStream {
                 "pg cdc: refusing to advance to a malformed LSN {lsn:?}"
             );
         }
-        if let Some(position) = &self.slot.position
+        if let Some(kept) = &self.slot.checkpoint
             && seeded!("pg-slot-advanced-before-its-record", false, true)
         {
-            position.0.record(&Position::of_text(lsn))?;
+            kept.save(&confirmed_at(lsn))?;
         }
         self.client
             .query_typed(
@@ -1030,7 +1015,9 @@ mod tests {
         ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, Position, PriorRun,
         ReadableColumns, assert_names_refused_port, assert_setup_hint,
     };
+    use crate::source::cdc::{KeptPosition, PositionStore as _};
     use crate::source::postgres::cdc::cell::map_pg_value;
+    use crate::source::postgres::cdc::checkpoint::confirmed_at;
     use crate::source::postgres::cdc::decode::parse_test_decoding;
     use crate::source::postgres::cdc::peek::Step;
     use crate::source::postgres::cdc::routing::truncate_targets;
@@ -1571,47 +1558,23 @@ mod tests {
         }
     }
 
-    /// The position rivet confirmed is on disk before the slot moves; an export with no checkpoint keeps none.
-    #[test]
-    fn a_confirmed_position_is_saved_to_the_checkpoint() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("ckpt");
-        let (mut stream, _queries) = one_row_stream(10);
-        stream.record_confirmed("0/10").unwrap();
-        assert!(!file.exists());
-        stream.slot.checkpoint = Some(file.clone());
-        stream.record_confirmed("0/10").unwrap();
-        assert!(std::fs::read_to_string(&file).unwrap().contains("0/10"));
-    }
-
     /// Every advance is recorded before the slot moves, so a run stopped between the two finds its slot at or behind the record.
     #[test]
     fn a_slot_is_recorded_before_it_is_advanced() {
         use crate::connect::postgres::wire_recorder::recording_server;
-        use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
-        struct Last(std::cell::RefCell<Option<Position>>);
-        impl SlotPosition for Last {
-            fn confirmed(&self) -> crate::error::Result<Option<Position>> {
-                Ok(self.0.borrow().clone())
-            }
-            fn record(&self, position: &Position) -> crate::error::Result<()> {
-                self.0.replace(Some(position.clone()));
-                Ok(())
-            }
-        }
         let (url, _queries) = recording_server();
         let stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
-        let last = std::sync::Mutex::new(Last(Default::default()));
-        let kept = KeptSlotPosition(std::sync::Arc::new(last));
-        assert_eq!(format!("{kept:?}"), "KeptSlotPosition");
+        let dir = tempfile::tempdir().unwrap();
+        let kept = KeptPosition::in_file(dir.path().join("c.ckpt"));
         let mut stream = stream.recording_in(Some(kept.clone()));
         assert!(
             stream.advance_slot("0/10").is_err(),
             "the recorder moves no slot"
         );
-        assert_eq!(kept.0.confirmed().unwrap(), Some(Position::of_text("0/10")));
+        let recorded = || kept.load().unwrap();
+        assert_eq!(recorded(), Some(confirmed_at("0/10")));
         assert!(stream.advance_slot("0/1'").is_err());
-        assert_eq!(kept.0.confirmed().unwrap(), Some(Position::of_text("0/10")));
+        assert_eq!(recorded(), Some(confirmed_at("0/10")));
     }
 
     /// A name in doubt is proven by the batch's own spelling of it, with one read of the batch and one of the catalog however many changes bear it.
@@ -1831,7 +1794,7 @@ mod tests {
                 columns: vec![Type::TEXT.oid()],
                 rows: vec![],
             }]);
-            stream.slot.checkpoint = Some(file.clone());
+            stream.slot.checkpoint = Some(KeptPosition::in_file(file.clone()));
             stream.window.owed_through = owed;
             stream.window.frontier_text = Some("0/10".into());
             stream.release_empty_frontier();

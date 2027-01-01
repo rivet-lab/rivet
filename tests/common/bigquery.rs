@@ -338,7 +338,6 @@ exports:
     mode: cdc
     format: parquet
     cdc:
-      checkpoint: ./cdc/rivet_hf_probe_orders.ckpt  # resume position; keep it (semantics of
       initial: snapshot
     destination:
       type: gcs

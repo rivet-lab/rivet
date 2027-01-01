@@ -6,7 +6,7 @@ use crate::init::yaml_scaffold::cdc_names::{cdc_ident, per_cluster_note, server_
 use crate::init::yaml_scaffold::decimals::{cdc_multiplex_column_lines, decimal_override_lines};
 use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
 use crate::init::yaml_scaffold::destination::{
-    CDC_NAME_SUFFIX, cdc_multiplex_destination, destination_scaffold, stemmed,
+    CDC_NAME_SUFFIX, cdc_multiplex_destination, destination_scaffold,
 };
 use crate::init::yaml_scaffold::yaml_text::yaml_quote_if_needed;
 use crate::init::{InitYamlDestination, TableInfo};
@@ -42,11 +42,6 @@ pub(super) fn cdc_export_lines(
         "    mode: cdc".to_string(),
         "    format: parquet".to_string(),
         "    cdc:".to_string(),
-        format!(
-            "      checkpoint: ./cdc/{}.ckpt  # resume position; keep it (semantics of \
-omitting differ per engine — see cdc.md)",
-            stemmed(dest.cdc_name_stem.as_deref(), ident)
-        ),
         BOUNDED_DRAIN_LINE.to_string(),
     ];
     lines.push(
@@ -132,10 +127,6 @@ pub(super) fn cdc_multiplex_export_lines(
     match crate::engines::of(source_type).init().cdc_stream {
         CdcStream::ServerId => {
             lines.push(format!(
-                "      checkpoint: ./cdc/{}.ckpt  # one resume position for the whole stream",
-                stemmed(dest.cdc_name_stem.as_deref(), &name)
-            ));
-            lines.push(format!(
                 "      server_id: {}  # ONE replica id for the stream{}; source needs binlog_format=ROW + REPLICATION SLAVE and REPLICATION CLIENT grants",
                 server_id(dest.cdc_name_stem.as_deref(), 0),
                 per_cluster_note(dest)
@@ -143,19 +134,15 @@ pub(super) fn cdc_multiplex_export_lines(
         }
         CdcStream::Slot => {
             lines.push(format!(
-                "      checkpoint: ./cdc/{}.ckpt  # the last position rivet confirmed on the slot",
-                stemmed(dest.cdc_name_stem.as_deref(), &name)
-            ));
-            lines.push(format!(
                 "      slot: {}  # ONE logical slot for the whole stream{}; source needs wal_level=logical + a REPLICATION role",
                 slot_name(dest.cdc_name_stem.as_deref(), &name),
                 per_cluster_note(dest)
             ));
         }
-        CdcStream::LogMiner => lines.push(format!(
-            "      checkpoint: ./cdc/{}.ckpt  # one resume position for the whole stream; every table needs ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
-            stemmed(dest.cdc_name_stem.as_deref(), &name)
-        )),
+        CdcStream::LogMiner => lines.push(
+            "      # LogMiner: every table needs ALTER TABLE ... ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; the user is a common C## user"
+                .to_string(),
+        ),
         CdcStream::CaptureInstance | CdcStream::ChangeStream => {}
     }
     lines.extend(cdc_multiplex_destination(dest));
@@ -244,9 +231,9 @@ mod tests {
         assert!(pg.contains("    mode: cdc"), "{pg}");
     }
 
-    /// A CDC stream needs both halves to be repeatable.
+    /// A scaffolded stream returns after each run and leaves its position to the state database.
     #[test]
-    fn a_scaffolded_cdc_export_carries_a_resume_position_and_a_bounded_run() {
+    fn a_scaffolded_cdc_export_is_a_bounded_run_without_a_position_file() {
         let cfg = scaffold(
             "cdc",
             &Default::default(),
@@ -261,9 +248,9 @@ mod tests {
             .cdc
             .as_ref()
             .expect("a cdc scaffold must carry a cdc: block");
-        assert!(
-            cdc.checkpoint.is_some(),
-            "no checkpoint: the next run re-anchors instead of resuming"
+        assert_eq!(
+            cdc.checkpoint, None,
+            "the state database keeps the position"
         );
         assert!(
             cdc.until_current,
@@ -335,7 +322,7 @@ mod tests {
         .unwrap();
         assert!(yaml.contains("mode: cdc"), "got:\n{yaml}");
         assert!(yaml.contains("    cdc:"), "cdc block missing:\n{yaml}");
-        assert!(yaml.contains("checkpoint:"), "got:\n{yaml}");
+        assert!(!yaml.contains("checkpoint:"), "got:\n{yaml}");
         assert!(yaml.contains("server_id:"), "got:\n{yaml}");
         assert!(
             !yaml.contains("meta_columns"),
@@ -348,9 +335,9 @@ mod tests {
         assert!(yaml.contains("amount: decimal(18,2)"), "got:\n{yaml}");
     }
 
-    /// A CDC scaffold written to `-o <stem>.yaml` names its checkpoint and its destination after the stem, per table and for a whole schema, so two configs of one source never share either.
+    /// A CDC scaffold written to `-o <stem>.yaml` names its destination after the stem, per table and for a whole schema, so two configs of one source never share it.
     #[test]
-    fn a_cdc_scaffold_names_its_checkpoint_and_destination_after_the_output_file() {
+    fn a_cdc_scaffold_names_its_destination_after_the_output_file() {
         let t = |name: &str| TableInfo {
             cdc_capture_instance: None,
             hidden: false,
@@ -384,10 +371,6 @@ mod tests {
         };
         let named = one(&staging);
         assert!(
-            named.contains("checkpoint: ./cdc/staging_orders.ckpt "),
-            "{named}"
-        );
-        assert!(
             named.contains("path: ./output/staging/orders_cdc/"),
             "{named}"
         );
@@ -397,7 +380,6 @@ mod tests {
             one(&bucket(Some("staging")))
         );
         let plain = one(&InitYamlDestination::default());
-        assert!(plain.contains("checkpoint: ./cdc/orders.ckpt "), "{plain}");
         assert!(plain.contains("path: ./output/orders_cdc/"), "{plain}");
         assert!(one(&bucket(None)).contains("prefix: exports/orders_cdc/"));
         let schema = |dest: &InitYamlDestination| {
@@ -413,31 +395,10 @@ mod tests {
             .unwrap()
         };
         let named = schema(&staging);
-        assert!(
-            named.contains("checkpoint: ./cdc/staging_app_cdc.ckpt "),
-            "{named}"
-        );
         assert!(named.contains("path: ./output/staging/cdc/"), "{named}");
         assert!(schema(&bucket(Some("staging"))).contains("prefix: staging/cdc/"));
         let plain = schema(&InitYamlDestination::default());
-        assert!(plain.contains("checkpoint: ./cdc/app_cdc.ckpt "), "{plain}");
         assert!(plain.contains("path: ./output/cdc/"), "{plain}");
-        let oracle = |dest: &InitYamlDestination| {
-            cdc_multiplex_export_lines(
-                &[t("orders"), t("invoices")],
-                SourceType::Oracle,
-                dest,
-                &mut ScaffoldDecisions::default(),
-            )
-            .join("\n")
-        };
-        let named = oracle(&staging);
-        assert!(
-            named.contains("checkpoint: ./cdc/staging_app_cdc.ckpt "),
-            "{named}"
-        );
-        let plain = oracle(&InitYamlDestination::default());
-        assert!(plain.contains("checkpoint: ./cdc/app_cdc.ckpt "), "{plain}");
         let postgres = |dest: &InitYamlDestination| {
             cdc_multiplex_export_lines(
                 &[t("orders"), t("invoices")],
@@ -452,11 +413,7 @@ mod tests {
             (&InitYamlDestination::default(), "app_cdc"),
         ] {
             let yaml = postgres(dest);
-            assert!(
-                yaml.contains(&format!("checkpoint: ./cdc/{stem}.ckpt "))
-                    && yaml.contains(&format!("slot: rivet_{stem} ")),
-                "{yaml}"
-            );
+            assert!(yaml.contains(&format!("slot: rivet_{stem} ")), "{yaml}");
         }
     }
 

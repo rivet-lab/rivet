@@ -204,7 +204,6 @@ exports:
     mode: cdc
     format: parquet
     cdc:
-      checkpoint: "./orders.ckpt"   # resume anchor (persisted resume token)
       initial: snapshot             # copy pre-existing docs first, then stream
       until_current: true           # bounded: drain the backlog, then exit
     destination:
@@ -243,8 +242,8 @@ $ rivet run -c cdc.yaml
 
 The **snapshot leg** copies the 3 pre-existing documents (they predate the change
 stream, so the stream alone would miss them). The **CDC leg** then drains to
-"now" — 0 changes — and, because `until_current: true`, exits. The checkpoint now
-holds the resume token.
+"now" — 0 changes — and, because `until_current: true`, exits. The state database
+now holds the resume token.
 
 ### 4. Some changes happen
 
@@ -282,7 +281,7 @@ Each change row carries three metadata columns:
 ### Scheduling
 
 Run the same command on an interval (cron, systemd timer, Airflow). Each run
-resumes from the checkpoint and drains to current. Because part files are named
+resumes from the position in the state database and drains to current. Because part files are named
 from the millisecond `run_id`, consecutive runs into the same destination prefix
 **never overwrite** each other.
 
@@ -407,7 +406,7 @@ server, just without topology discovery.
 | `no_cursor_timeout` | `bool` | `true` | keep a slow scan's cursor alive |
 
 Everything else is the shared surface: `parallel` (an `_id`-range fan-out for
-Mongo), `mode: cdc`, `cdc.{checkpoint, initial, until_current, max_events}`, and
+Mongo), `mode: cdc`, `cdc.{initial, until_current, max_events}`, and
 `--target` / `--format` / `--validate` / `--reconcile` on the CLI.
 
 ---
@@ -522,11 +521,11 @@ keys the view, by key columns (`pk: [_id]`) or by leaving `pk` at its default `a
 seen. The snapshot is refused before it writes; a stream keeps what it delivered
 before the change that would add the second type. To go on, load the collection with
 `mode: full` (a whole-table pass runs no merge), or make the `_id` values one type,
-drop the change-log table, delete the CDC checkpoint and run again for a fresh
-snapshot. Loading mixed-type `_id` under a keyed load is tracked in #926.
+drop the change-log table, run `rivet state reset` for the export and run again for a
+fresh snapshot. Loading mixed-type `_id` under a keyed load is tracked in #926.
 
-The checkpoint records the `_id` types delivered per collection (key `idt`); a
-checkpoint without it reads as none and gains it with its next save, and
+The stored position records the `_id` types delivered per collection (key `idt`); a
+position without it reads as none and gains it with its next save, and
 `rivet load` reads the same record and refuses before it appends. An export with
 no `load:` block, or with `pk: none`, is unchanged.
 
@@ -656,12 +655,12 @@ Deliberately **N/A** (not gaps):
   remove). Unlike SQL engines, Mongo gives **every** event a distinct `__pos`
   even inside one transaction, so `__seq` is always `0`.
   A ClickHouse load orders by `(ct, ord)`: the change log's version is
-  `((ct << 64) | ord) << 128` (ADR-0035 CH7). `ord` is kept in the checkpoint
+  `((ct << 64) | ord) << 128` (ADR-0035 CH7). `ord` is kept in the state
   with the resume token, so a run that stops between two events of one
   transaction (`max_events`, a crash) continues the count. A `__pos` written
   before `ct` existed (a part from an older rivet) is refused by the ClickHouse
   load before it writes anything (`RIVET_LOAD_CDC_POSITION_UNORDERABLE`, exit 5):
-  delete the checkpoint, move the export's parts and `cdc_snapshot` rows aside,
+  run `rivet state reset` for the export, move its parts and `cdc_snapshot` rows aside,
   and run again, as the message prints.
 - **A collection dropped, or created again, while a run reads it stops the run.** A read of
   a dropped collection returns no documents and no error, so rivet lists the collections

@@ -247,69 +247,6 @@ fn gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers() {
     );
 }
 
-// ── CG6: checkpoint write failure after a durable flush ──────────────────────
-// The durable order is flush → checkpoint → ack. If the checkpoint WRITE
-// fails (read-only state dir — same error class as ENOSPC), the run must fail
-// loudly, and because the ack never ran, the retry re-reads — never loses.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("gremlin_ckpt");
-    let mut c = conn();
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, pad TEXT)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-
-    let ro_dir = d.path().join("ro");
-    std::fs::create_dir_all(&ro_dir).unwrap();
-    let ckpt = ro_dir.join("cdc.ckpt");
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out).a_failed_run_may_leave(
-        &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
-        "the flush is committed before its checkpoint is written, so a checkpoint that cannot be written leaves the flush for the next run to re-read",
-    );
-
-    // Pin normally (writable), THEN make the checkpoint dir read-only.
-    let st = rig.run_args(&[]).status;
-    assert!(st.success());
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 'x'), (2, 'y')"))
-        .unwrap();
-    let mut perms = std::fs::metadata(&ro_dir).unwrap().permissions();
-    use std::os::unix::fs::PermissionsExt;
-    perms.set_mode(0o555);
-    std::fs::set_permissions(&ro_dir, perms.clone()).unwrap();
-
-    let res = rig.run_args(&[]);
-    // Restore writability FIRST so the guard cleanup and the retry work even
-    // if the asserts below fail.
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&ro_dir, perms).unwrap();
-    assert!(
-        !res.status.success(),
-        "a failed checkpoint write must fail the run loudly:\n{}",
-        String::from_utf8_lossy(&res.stderr)
-    );
-
-    // The ack never ran, so the retry must re-deliver both rows.
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    let rig2 = cdc_rig(&mysql_cdc.url(), &tbl, &ckpt, &out2);
-    let st = rig2.run_args(&[]).status;
-    assert!(st.success());
-    let ids: std::collections::HashSet<i64> = distinct_ids(&out)
-        .union(&distinct_ids(&out2))
-        .copied()
-        .collect();
-    assert!(
-        ids.contains(&1) && ids.contains(&2),
-        "both rows must survive the failed-checkpoint window: {ids:?}"
-    );
-}
-
 // ── CG3: GCS upload cut mid-part ─────────────────────────────────────────────
 // The commit seam under a REAL network fault on the destination side: the
 // upload dies partway (toxiproxy limit_data in front of fake-gcs). The run

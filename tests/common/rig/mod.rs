@@ -163,9 +163,9 @@ pub struct Rig {
     /// Caller-owned config copies produced by [`Rig::config_in`] — a
     /// sanctioned mutation re-renders every one of them (materialize.rs).
     materialized_copies: std::cell::RefCell<Vec<PathBuf>>,
-    /// Every YAML this rig has materialized, so the hand-edit guard can tell
+    /// Every YAML this rig and its twins over the directory have materialized, so the hand-edit guard can tell
     /// "stale rig render" (fine to overwrite) from "foreign edit" (refused).
-    past_renders: std::cell::RefCell<Vec<String>>,
+    past_renders: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     dir: std::sync::Arc<tempfile::TempDir>,
 }
 
@@ -249,7 +249,7 @@ impl Rig {
             dest_prefix_unslashed: false,
             dest_settings: String::new(),
             materialized_copies: std::cell::RefCell::new(Vec::new()),
-            past_renders: std::cell::RefCell::new(Vec::new()),
+            past_renders: std::sync::Arc::default(),
             dir: std::sync::Arc::new(tempfile::tempdir().expect("rig tempdir")),
         }
     }
@@ -826,7 +826,7 @@ impl Rig {
     }
 
     /// A second CDC export over its OWN table, with its own `cdc:` block and its
-    /// own checkpoint file.
+    /// own position.
     ///
     /// Exists because SQL Server cannot express a multi-table capture any other
     /// way: `Config` bails with "`tables:` is not yet supported for SQL Server —
@@ -836,13 +836,9 @@ impl Rig {
     /// multi-table SQL Server CDC surface was untested, including the routing
     /// bug that once dropped 100% of events for 6 of 8 tables (audit 2026-08-17).
     ///
-    /// `cdc` lines are rendered verbatim into the map; `checkpoint:` is supplied
-    /// here rather than by the caller, because two CDC exports sharing one
-    /// checkpoint file would silently overwrite each other's position.
+    /// `cdc` lines are rendered verbatim into the map.
     pub fn also_cdc_export(mut self, name: &str, table: &str, cdc: &[&str]) -> Self {
-        let ckpt = self.dir.path().join(format!("cdc_{name}.ckpt"));
-        let mut cdc_lines: Vec<String> = cdc.iter().map(|l| l.to_string()).collect();
-        cdc_lines.push(format!("checkpoint: \"{}\"", ckpt.display()));
+        let cdc_lines: Vec<String> = cdc.iter().map(|l| l.to_string()).collect();
         self.extra_exports.push(SecondaryExport {
             name: name.to_string(),
             query: String::new(),
@@ -909,6 +905,8 @@ impl Rig {
                 *l = format!("checkpoint: \"{rel}\"");
             }
         }
+        let dir = self.config_dir_override.as_deref();
+        self.ckpt_override = Some(dir.unwrap_or(self.dir.path()).join(rel));
         self
     }
 
@@ -1706,11 +1704,11 @@ impl CdcScenario {
             ScnExec::Pg(_) => {
                 let slot = self.slot();
                 self.sql(&format!("SELECT pg_drop_replication_slot('{slot}')"));
-                "is missing but this export's snapshot is on record"
+                "is missing but a position from a prior run is on record"
             }
             ScnExec::MySql(_) => {
                 let gone = r#"{"file":"binlog.999999","pos":4}"#;
-                std::fs::write(self.rig.checkpoint(), gone).expect("a position that is gone");
+                crate::common::position::keep(&self.rig.checkpoint(), gone);
                 "binlog.999999"
             }
             ScnExec::Mssql { ci, .. } => {
@@ -1724,7 +1722,7 @@ impl CdcScenario {
             ScnExec::Mongo(_) => panic!("only a replica set of the test's own may lose its oplog"),
             #[cfg(feature = "oracle")]
             ScnExec::Oracle => {
-                crate::common::rewrite_checkpoint(&self.rig.checkpoint(), |v| {
+                crate::common::position::edit(&self.rig.checkpoint(), |v| {
                     v["low_water"] = "1".into();
                 });
                 "LOST to this stream"

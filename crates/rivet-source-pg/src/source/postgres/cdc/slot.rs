@@ -17,8 +17,7 @@ pub(crate) fn slot_created_warning(slot: &str) -> String {
         "pg cdc: creating replication slot '{slot}' — capture starts at the CURRENT WAL \
          position, so changes written before now are NOT captured. On a first run this is \
          expected. If this slot existed before, it was dropped or invalidated and the changes \
-         since then are not in this stream. {} Set `cdc.checkpoint:` to turn this case into a \
-         hard error instead of a warning.",
+         since then are not in this stream. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -174,7 +173,7 @@ fn retry_drop<E>(
 
 /// The refusal for a missing slot, naming exactly the prior-run evidence the caller checked.
 pub(crate) fn pg_slot_missing_refusal(slot: &str, prior: PriorRun) -> String {
-    const CKPT: &str = "the checkpoint file holds a position from a prior run";
+    const CKPT: &str = "a position from a prior run is on record";
     const SNAP: &str = "this export's snapshot is on record (the state DB's `cdc_snapshot` row \
                         or the destination's snapshot/_SUCCESS marker)";
     let evidence = match (prior.checkpoint, prior.snapshot) {
@@ -182,9 +181,16 @@ pub(crate) fn pg_slot_missing_refusal(slot: &str, prior: PriorRun) -> String {
         (true, false) => CKPT.to_string(),
         (false, _) => SNAP.to_string(),
     };
+    let accept = match prior.snapshot {
+        true => "",
+        false => {
+            "To accept the loss of those changes and capture from now on, run `rivet state \
+             reset` for the export (for `rivet cdc`, delete its checkpoint file); or: "
+        }
+    };
     format!(
         "pg cdc: slot '{slot}' is missing but {evidence} — the slot was dropped or invalidated, \
-         and the changes since then are no longer in the log. {}",
+         and the changes since then are no longer in the log. {accept}{}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -491,16 +497,15 @@ mod tests {
              WAL position, so changes written before now are NOT captured. On a first run this \
              is expected. If this slot existed before, it was dropped or invalidated and the \
              changes since then are not in this stream. Re-baseline the stream in one run: \
-             delete the checkpoint file if there is one; move every file out of the export's \
-             destination (for a `tables:` export, every table's directory under it): the parts \
+             run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint \
+             file instead); move every file out of the export's destination (for a `tables:` export, every table's directory under it): the parts \
              there still hold rows the source may no longer have, and each table's \
              snapshot/_SUCCESS marker goes with them; delete the export's `cdc_snapshot` rows \
              (one per table) from the state DB; give the export `cdc.initial: snapshot` if it \
              has none; and if a warehouse load consumes this stream, truncate its \
              `<table>__changes` table before the next load. That run anchors FIRST and re-reads \
              every table after, so nothing falls between the two. A separate `mode: full` export \
-             does not re-baseline the stream. Set `cdc.checkpoint:` to turn this case into a \
-             hard error instead of a warning."
+             does not re-baseline the stream."
         );
     }
 
@@ -514,8 +519,8 @@ mod tests {
         assert_eq!(
             pg_slot_missing_refusal("rivet_orders", both),
             format!(
-                "pg cdc: slot 'rivet_orders' is missing but the checkpoint file holds a position from \
-             a prior run and this export's snapshot is on record (the state DB's \
+                "pg cdc: slot 'rivet_orders' is missing but a position from a prior run is on \
+             record and this export's snapshot is on record (the state DB's \
              `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker) — the slot was \
              dropped or invalidated, and the changes since then are no longer in the log. {}",
                 crate::source::cdc::checkpoint_identity::RECOVER
@@ -544,7 +549,7 @@ mod tests {
             (
                 true,
                 false,
-                "pg cdc: slot 's' is missing but the checkpoint file holds a position from a prior run — ",
+                "pg cdc: slot 's' is missing but a position from a prior run is on record — ",
             ),
             (
                 false,
@@ -554,7 +559,7 @@ mod tests {
             (
                 true,
                 true,
-                "pg cdc: slot 's' is missing but the checkpoint file holds a position from a prior run and this export's snapshot is on record",
+                "pg cdc: slot 's' is missing but a position from a prior run is on record and this export's snapshot is on record",
             ),
         ] {
             match slot_action("s", false, prior(c, n)) {

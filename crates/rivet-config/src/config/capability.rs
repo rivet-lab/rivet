@@ -16,8 +16,6 @@ macro_rules! standalone_capabilities {
             RangeSplit,
             PartitionBy,
             ContinuousCdc,
-            CdcResumeWithoutCheckpoint,
-            BaselineWithoutCheckpoint,
             CdcPublication,
             CdcMultiTable,
         }
@@ -166,14 +164,6 @@ impl Refusal {
         }
     }
 
-    /// The same refusal with `lead` before its reason.
-    pub(crate) fn prefixed(self, lead: &str) -> Self {
-        Self {
-            code: self.code,
-            why: format!("{lead}{}", self.why),
-        }
-    }
-
     /// The coded stop carrying the reason as written.
     pub fn raise(&self) -> anyhow::Error {
         crate::error::coded(self.code, self.why.clone())
@@ -204,8 +194,6 @@ impl Capability {
             Capability::PartitionBy => "partition_by".into(),
             Capability::CdcLoad(target) => format!("cdc_load_{}", target.label()),
             Capability::ContinuousCdc => "continuous_cdc".into(),
-            Capability::CdcResumeWithoutCheckpoint => "cdc_resume_without_checkpoint".into(),
-            Capability::BaselineWithoutCheckpoint => "baseline_without_checkpoint".into(),
             Capability::CdcPublication => "cdc_publication".into(),
             Capability::CdcMultiTable => "cdc_multi_table".into(),
         }
@@ -340,12 +328,6 @@ pub trait EngineCapabilities {
     /// Whether the CDC stream may run until stopped (`until_current: false`).
     fn continuous_cdc(self) -> Answer;
 
-    /// Whether a `mode: cdc` export may omit `cdc.checkpoint:` (the engine keeps a resume anchor of its own).
-    fn cdc_resume_without_checkpoint(self) -> Answer;
-
-    /// Whether a CDC baseline (`cdc.initial` / `cdc.backfill`) may omit `cdc.checkpoint:`.
-    fn baseline_without_checkpoint(self) -> Answer;
-
     /// Whether the server retains the change log for a reader, in a slot that also holds its resume position.
     fn pins_log_for_reader(self) -> bool;
 
@@ -396,8 +378,6 @@ impl EngineCapabilities for SourceType {
             Capability::PartitionBy => self.partition_by(),
             Capability::CdcLoad(target) => self.cdc_load(target),
             Capability::ContinuousCdc => self.continuous_cdc(),
-            Capability::CdcResumeWithoutCheckpoint => self.cdc_resume_without_checkpoint(),
-            Capability::BaselineWithoutCheckpoint => self.baseline_without_checkpoint(),
             Capability::CdcPublication => self.cdc_publication(),
             Capability::CdcMultiTable => self.cdc_multi_table(),
         }
@@ -616,35 +596,6 @@ impl EngineCapabilities for SourceType {
                  `until_current: false` (`rivet cdc --stream`) would still exit on catch-up — \
                  omit it (or set `until_current: true`) and run on a schedule",
             )),
-        }
-    }
-
-    fn cdc_resume_without_checkpoint(self) -> Answer {
-        match self {
-            SourceType::Postgres | SourceType::Mssql => Answer::Supported,
-            SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
-                Answer::Refused(Refusal::new(
-                    codes::CONFIG_MODE_SETTING_INVALID,
-                    "this engine has no server-side resume anchor, so without the checkpoint file \
-                     each run re-anchors at the current position and silently loses every change \
-                     between runs.",
-                ))
-            }
-        }
-    }
-
-    fn baseline_without_checkpoint(self) -> Answer {
-        match self {
-            SourceType::Postgres => Answer::Supported,
-            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
-                Answer::Refused(Refusal::new(
-                    codes::CONFIG_MODE_SETTING_INVALID,
-                    "this engine has no server-side anchor, so the checkpoint file is the anchor: \
-                     the baseline is only safe because the anchor precedes it, and without it \
-                     each run re-anchors at the current log position and silently skips every \
-                     change since the last one",
-                ))
-            }
         }
     }
 
@@ -968,8 +919,6 @@ mod tests {
                 "range_split",
                 "partition_by",
                 "continuous_cdc",
-                "cdc_resume_without_checkpoint",
-                "baseline_without_checkpoint",
                 "cdc_publication",
                 "cdc_multi_table",
             ]
@@ -1042,14 +991,6 @@ mod tests {
             assert_eq!(refused_by(Capability::CdcLoad(target)), engines);
         }
         assert_eq!(refused_by(Capability::ContinuousCdc), vec![Oracle]);
-        assert_eq!(
-            refused_by(Capability::CdcResumeWithoutCheckpoint),
-            vec![Mysql, Oracle, Mongo]
-        );
-        assert_eq!(
-            refused_by(Capability::BaselineWithoutCheckpoint),
-            vec![Mysql, Mssql, Oracle, Mongo]
-        );
         assert_eq!(
             refused_by(Capability::CdcPublication),
             vec![Mysql, Mssql, Oracle, Mongo]

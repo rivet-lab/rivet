@@ -17,6 +17,7 @@ use crate::pipeline::renamed;
 use crate::scalar::{count_u64, to_f64};
 use crate::state::StateStore;
 use anyhow::OrCode as _;
+use rivet_load::facade::cdc_position::StreamPosition;
 
 /// Validate the `--config` path BEFORE opening the state store.
 fn require_config(config_path: &str) -> Result<Config> {
@@ -325,7 +326,7 @@ pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
     let state = StateStore::open(config_path)?;
     let stored = state.cursors().stored_export_names(&source)?;
     let mut family = vec![export_name.to_string()];
-    match owner {
+    match &owner {
         Owner::Declared(_) => family.extend(
             stored
                 .iter()
@@ -364,7 +365,14 @@ pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
         }
         Owner::PartitionChild(_) => {}
     }
-    reset_family(&state, &source, &family, config_path, || {})?;
+    let position = match &owner {
+        Owner::Declared(export) if export.mode == crate::config::ExportMode::Cdc => Some(
+            StreamPosition::of(&config, export, config_path, Some(&state)),
+        ),
+        Owner::Declared(_) | Owner::PartitionChild(_) => None,
+    };
+    let start_over = || position.map_or(Ok(()), |position| position.start_over());
+    reset_family(&state, &source, &family, config_path, || {}, start_over)?;
     println!("{}", reset_report(&family));
     Ok(())
 }
@@ -376,6 +384,7 @@ fn reset_family(
     family: &[String],
     config_path: &str,
     between: impl FnOnce(),
+    start_over: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let claim = |n: &String, done: Option<&str>| {
         chunked::claim_export_progress_saying(state, n, source, "reset its state", done)
@@ -419,6 +428,7 @@ fn reset_family(
         cleared += batch.len();
     }
     crate::test_hook::maybe_panic_at("state_reset_after_partitions");
+    start_over()?;
     state.cursors().reset(export, source)
 }
 
@@ -1988,10 +1998,17 @@ exports:
         };
         let last = children.last().unwrap();
         let mut live = None;
-        let err = reset_family(state, &source, &family, config_path, || {
-            live = crate::pipeline::chunked::try_run_lease(run, last, &source).unwrap();
-            assert!(live.is_some(), "the run takes the lease after the probe");
-        })
+        let err = reset_family(
+            state,
+            &source,
+            &family,
+            config_path,
+            || {
+                live = crate::pipeline::chunked::try_run_lease(run, last, &source).unwrap();
+                assert!(live.is_some(), "the run takes the lease after the probe");
+            },
+            || Ok(()),
+        )
         .unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
@@ -2013,7 +2030,7 @@ exports:
             left
         });
         drop(live);
-        reset_family(state, &source, &family, config_path, || {}).unwrap();
+        reset_family(state, &source, &family, config_path, || {}, || Ok(())).unwrap();
         assert_eq!(held(), Vec::<String>::new());
     }
 
@@ -2021,7 +2038,7 @@ exports:
     fn a_reset_that_names_no_export_is_refused_by_code() {
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
-        let err = reset_family(&state, "src", &[], &config_path, || {}).unwrap_err();
+        let err = reset_family(&state, "src", &[], &config_path, || {}, || Ok(())).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
     }
 
@@ -2056,9 +2073,17 @@ exports:
         let family = vec!["a".to_string(), "a__2026-01-01".to_string()];
         let run = StateStore::open(&config_path).unwrap();
         let mut live = None;
-        let err = reset_family(&state, &source, &family, &config_path, || {
-            live = crate::pipeline::chunked::try_run_lease(&run, "a__2026-01-01", &source).unwrap();
-        })
+        let err = reset_family(
+            &state,
+            &source,
+            &family,
+            &config_path,
+            || {
+                live = crate::pipeline::chunked::try_run_lease(&run, "a__2026-01-01", &source)
+                    .unwrap();
+            },
+            || Ok(()),
+        )
         .unwrap_err();
         let said = format!("{err:#}");
         assert!(!said.contains("half done"), "{said}");

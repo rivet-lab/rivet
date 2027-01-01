@@ -93,14 +93,6 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
             "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt, until_current: false }\n",
             "",
         )),
-        Capability::CdcResumeWithoutCheckpoint => {
-            Some(build("cdc", "    cdc: { capture_instance: dbo_t }\n", ""))
-        }
-        Capability::BaselineWithoutCheckpoint => Some(build(
-            "cdc",
-            "    cdc: { capture_instance: dbo_t, initial: snapshot }\n",
-            "",
-        )),
         Capability::CdcPublication => Some(build(
             "cdc",
             "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt, publication: pub }\n",

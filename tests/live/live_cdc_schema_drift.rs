@@ -4,6 +4,7 @@
 //! schema is the fixed document blob, so a field's type cannot drift a column.
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use crate::live_cdc_column_grants::GrantUser;
 use crate::live_clickhouse_load::{
@@ -73,10 +74,10 @@ fn mysql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
     c.query_drop(format!("INSERT INTO {tbl} VALUES (2, 30000000000)"))
         .unwrap();
 
-    let ckpt_before = std::fs::read(rig.checkpoint()).ok();
+    let ckpt_before = position::kept(&rig.checkpoint());
     assert_drift_refusal(&rig.run_expect_fail(), rig.export_name());
     assert_eq!(
-        std::fs::read(rig.checkpoint()).ok(),
+        position::kept(&rig.checkpoint()),
         ckpt_before,
         "a refused run must not advance the checkpoint past changes it never wrote"
     );
@@ -156,10 +157,10 @@ fn mssql_cdc_retyped_column_refuses_under_fail_and_defers_not_drops() {
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2, 20)"));
     wait_for_capture(&ci, 2);
 
-    let ckpt_before = std::fs::read(rig.checkpoint()).ok();
+    let ckpt_before = position::kept(&rig.checkpoint());
     assert_drift_refusal(&rig.run_expect_fail(), rig.export_name());
     assert_eq!(
-        std::fs::read(rig.checkpoint()).ok(),
+        position::kept(&rig.checkpoint()),
         ckpt_before,
         "a refused run must not advance the checkpoint past changes it never wrote"
     );

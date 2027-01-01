@@ -3,7 +3,6 @@
 use crate::error::codes;
 use crate::scalar::{to_i64, to_u32, to_u64};
 use anyhow::OrCode as _;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, StringArray};
@@ -28,8 +27,8 @@ use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::tx_buffer::{TxTerms, check_tx_buffer_caps};
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, Drain, PORTION, Position, Read, ResidentBytes,
-    max_tx_bytes, max_tx_rows, named_image_arity_mismatch, partition_guard,
+    ChangeEvent, ChangeOp, ChangeStream, Drain, KeptPosition, PORTION, Position, PositionStore,
+    Read, ResidentBytes, max_tx_bytes, max_tx_rows, named_image_arity_mismatch, partition_guard,
 };
 use crate::types::{TypeMapping, build_arrow_field};
 
@@ -135,7 +134,7 @@ pub(crate) struct SinkConfig<'a> {
     /// The engine's answers about a captured cell.
     pub cells: &'static value::CellRules,
     pub format: FormatType,
-    pub checkpoint: Option<PathBuf>,
+    pub checkpoint: Option<KeptPosition>,
     pub max_events: Option<usize>,
     pub rollover: usize,
     /// Roll a part once the buffered changes reach this many bytes (estimated), whichever comes first with `rollover`.
@@ -1149,7 +1148,9 @@ pub(crate) fn run_to_files(
     let drained = files.drain(Drain::new(
         stream,
         &tables,
-        cfg.checkpoint.as_deref(),
+        cfg.checkpoint
+            .as_ref()
+            .map(|kept| -> &dyn PositionStore { kept }),
         cfg.max_events,
     ));
 
@@ -1804,6 +1805,7 @@ mod partition_budget_tests {
 mod tests {
     use crate::config::SourceType;
     use crate::pipeline::cdc::sink;
+    use crate::source::cdc::KeptPosition;
     use std::collections::VecDeque;
 
     use crate::config::FormatType;
@@ -2036,7 +2038,7 @@ mod tests {
                 frontier.clone(),
             );
             let mut c = cfg(dest.as_ref(), &cols, FormatType::Parquet, 100);
-            c.checkpoint = Some(ck.clone());
+            c.checkpoint = Some(KeptPosition::in_file(ck.clone()));
             c.max_events = max_events;
             run_to_files(&mut s, c).1.unwrap();
             Position::load(&ck).unwrap().expect("a checkpoint").0
@@ -2113,7 +2115,7 @@ mod tests {
         };
         let cfg = SinkConfig {
             export_name: "t".into(),
-            checkpoint: Some(ckpt.clone()),
+            checkpoint: Some(KeptPosition::in_file(ckpt.clone())),
             ..cfg(dest.as_ref(), &cols, FormatType::Parquet, 10)
         };
         {
@@ -3677,7 +3679,7 @@ mod tests {
             acked: Vec::new(),
         };
         let mut sc = cfg(dest.as_ref(), &cols, FormatType::Parquet, 10);
-        sc.checkpoint = Some(ckpt.clone());
+        sc.checkpoint = Some(KeptPosition::in_file(ckpt.clone()));
         let (m, r) = run_to_files(&mut stream, sc);
         assert!(r.is_err());
         assert!(m[0].parts.is_empty() && stream.acked.is_empty() && !ckpt.exists());
@@ -5359,7 +5361,7 @@ mod tests {
 
         let mut c = cfg(dest.as_ref(), &cols, FormatType::Parquet, 100);
         c.max_events = Some(3);
-        c.checkpoint = Some(ckpt);
+        c.checkpoint = Some(KeptPosition::in_file(ckpt));
         let manifests = {
             let (mm, r) = run_to_files(&mut stream, c);
             r.expect("run");
@@ -5395,7 +5397,7 @@ mod tests {
 
         let mut c = cfg(dest.as_ref(), &cols, FormatType::Parquet, 100);
         c.max_events = Some(3);
-        c.checkpoint = Some(ckpt.clone());
+        c.checkpoint = Some(KeptPosition::in_file(ckpt.clone()));
         let manifests = {
             let (mm, r) = run_to_files(&mut stream, c);
             r.expect("run");
@@ -6112,7 +6114,7 @@ mod tests {
             })
             .collect();
         let mut config = cfg(dest.as_ref(), &cols, FormatType::Parquet, rollover);
-        config.checkpoint = Some(ck.clone());
+        config.checkpoint = Some(KeptPosition::in_file(ck.clone()));
         let grown = grown_columns();
         config.reschema = Some(Box::new(move |_: &str| {
             Ok((grown.clone(), Fills::default()))
@@ -6505,7 +6507,7 @@ mod tests {
         };
         let dest = FailingDestination;
         let mut c = cfg(&dest, &cols, FormatType::Parquet, 10);
-        c.checkpoint = Some(ckpt.clone());
+        c.checkpoint = Some(KeptPosition::in_file(ckpt.clone()));
 
         let res = run_to_files(&mut stream, c);
 

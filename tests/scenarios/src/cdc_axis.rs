@@ -76,7 +76,7 @@ define_rows! {
     CdcField {
         Backfill => "backfill": "the first run reads the baseline through the paired batch export, the next one delivers the later change alone, and an idle run adds nothing";
         Initial => "initial": "`snapshot`: the first run holds the rows that were there before the anchor, the next one delivers the later change alone, and an idle run adds nothing";
-        Checkpoint => "checkpoint": "the run starts where the file says: an earlier file put back delivers the change made since it again (PostgreSQL, where the slot holds the position: with the file present a dropped slot is refused)";
+        Checkpoint => "checkpoint": "the run starts where the file an earlier release left says, and moves it into the state: an earlier position in it delivers the change made since it again (PostgreSQL, where the slot holds the changes: with the file present a dropped slot is refused)";
         UntilCurrent => "until_current": "`false`: the run also delivers what is committed after it opened, up to its cap (Oracle: refused, its drain is always bounded); `true`: it delivers what is pending and ends";
         MaxEvents => "max_events": "a cap reached inside a transaction stops the run after its commit (MongoDB: at the change, each has a resume token), and the next runs deliver the rest once";
         Rollover => "rollover": "one row per part cuts a part at each commit";

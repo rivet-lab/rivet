@@ -146,6 +146,12 @@ MONGO_CONTAINER = "rivet-mongo-rs-1"
 ROLLOVER = 50000  # deliberately small: stresses the part machinery
 
 
+def forget_position(ckpt: Path) -> None:
+    """Remove what the configs beside `ckpt` keep of their streams: the state, and the checkpoint file of an older release."""
+    for name in (ckpt.name, f"{ckpt.name}.moved-to-state", ".rivet_state.db", ".rivet_state.db-wal", ".rivet_state.db-shm"):
+        shell.rm_rf(ckpt.with_name(name))
+
+
 # ── transcript ─────────────────────────────────────────────────────────────────
 class Log:
     """The bash's `say()`: `[HH:MM:SS] [prefix] msg`, on STDOUT, tee'd to a file.
@@ -964,19 +970,19 @@ exports:
 
     def setup_extra(self) -> None:
         # BASH BUG, reported not silently fixed: run.sh recreates the tables (ids
-        # restart at 1) but — unlike run_pg.sh — never removes $WORK/cdc.ckpt or
+        # restart at 1) but — unlike run_pg.sh — never removes $WORK/.rivet_state.db or
         # $WORK/out. A second non-SKIP_SETUP run therefore resumes from a stale
         # checkpoint (no fresh snapshots) and merges the previous run's parts into
         # every verdict. Warn loudly; deleting them here would change what the
         # harness measures.
-        stale = [p for p in (self.ckpt,) if p.exists()]
+        stale = [p for p in (self.ckpt, self.ckpt.with_name(".rivet_state.db")) if p.exists()]
         stale += list(self.out.rglob("cdc-*.parquet"))[:1]
         if stale:
             shell.warn(
-                f"{self.ckpt} / previous parts under {self.out} still exist and "
+                f"the position in {self.ckpt.parent} / previous parts under {self.out} still exist and "
                 "run.sh never cleaned them: this run will resume from the stale "
                 f"checkpoint and merge old parts into its verdicts (rm -rf {self.out} "
-                f"{self.ckpt} for a true fresh start)"
+                f"{self.ckpt} {self.ckpt.with_name('.rivet_state.db')}* for a true fresh start)"
             )
 
 
@@ -1101,7 +1107,7 @@ exports:
         # Start clean: dropping the slot frees the WAL it pinned, and the
         # checkpoint + parts must go with it or the next run resumes into them.
         self.drop_slot()
-        shell.rm_rf(self.ckpt)
+        forget_position(self.ckpt)
         shell.rm_rf(self.out)
         self.out.mkdir(parents=True, exist_ok=True)
 
@@ -1305,7 +1311,7 @@ def baseline_pg(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, lo
         "DROP TABLE IF EXISTS bl; CREATE TABLE bl (id bigint primary key, "
         "v bigint not null, pad varchar(64) not null)"
     ).check("create bl")
-    shell.rm_rf(ckpt)
+    forget_position(ckpt)
     shell.rm_rf(out)
     out.mkdir(parents=True, exist_ok=True)
     shell.atomic_write(
@@ -1380,7 +1386,7 @@ def baseline_mysql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool,
         "SELECT n FROM s",
         timeout=None,
     ).check("fill nums")
-    shell.rm_rf(ckpt)
+    forget_position(ckpt)
     shell.rm_rf(out)
     out.mkdir(parents=True, exist_ok=True)
     shell.atomic_write(
@@ -1458,7 +1464,7 @@ def baseline_mssql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool,
             "EXEC sys.sp_cdc_help_change_data_capture",
         )
 
-    shell.rm_rf(ckpt)
+    forget_position(ckpt)
     shell.rm_rf(out)
     out.mkdir(parents=True, exist_ok=True)
     shell.atomic_write(
@@ -1622,7 +1628,7 @@ class Soak:
     def setup(self) -> None:
         shell.rm_rf(self.out)
         self.out.mkdir(parents=True, exist_ok=True)
-        shell.rm_rf(self.ckpt)
+        forget_position(self.ckpt)
         shell.atomic_write(self.next_file, "1\n")
         if self.engine == "pg":
             self.db.sql(

@@ -1,12 +1,11 @@
 //! The Oracle answers to `rivet doctor`: source auth, the harm-view advisory and the LogMiner prerequisites of a change stream.
 
-use std::path::Path;
-
 use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
 use crate::source::engine_interface::EngineInterface;
 use crate::source::oracle;
 use crate::source::oracle::cdc;
+use crate::source::preflight::PositionOf;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
 impl EngineDoctor for oracle::OracleEngine {
@@ -34,30 +33,33 @@ impl EngineDoctor for oracle::OracleEngine {
         config: &Config,
         url: &str,
         exports: &[&ExportConfig],
-        config_dir: &Path,
+        position_of: PositionOf<'_>,
         checks: &mut Vec<DoctorCheck>,
     ) -> Result<()> {
-        oracle_checks(url, config.source.tls.as_ref(), exports, config_dir, checks)
+        oracle_checks(
+            url,
+            config.source.tls.as_ref(),
+            exports,
+            position_of,
+            checks,
+        )
     }
 }
 
-/// Change-stream health: each configured checkpoint, then what LogMiner needs of the server and the captured tables.
+/// Change-stream health: the position of each export, then what LogMiner needs of the server and the captured tables.
 fn oracle_checks(
     url: &str,
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
-    config_dir: &Path,
+    position_of: PositionOf<'_>,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
     for e in exports {
-        let Some(raw) = e.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) else {
-            continue;
-        };
-        let path = crate::source::cdc::resolve_checkpoint(raw, config_dir);
+        let kept = position_of(e);
         let name = format!("CDC checkpoint (export '{}')", e.name);
-        let problem = match crate::source::cdc::Position::load(&path) {
+        let problem = match kept.load() {
             Ok(None) => None,
-            Ok(Some(pos)) => cdc::position::checkpoint_problem(&pos, &path.display().to_string()),
+            Ok(Some(pos)) => cdc::position::checkpoint_problem(&pos, &kept.place()),
             Err(why) => Some(why.to_string()),
         };
         let ok = problem.is_none();
@@ -93,6 +95,7 @@ fn prerequisite_check(name: &str, verdict: std::result::Result<String, String>) 
 #[cfg(test)]
 mod tests {
     use crate::config::{Config, ExportConfig};
+    use crate::source::cdc::{CheckpointFile, PositionStore};
     use crate::source::oracle::doctor::{oracle_checks, prerequisite_check};
     use crate::source::preflight::restore_or_recover;
 
@@ -115,7 +118,9 @@ mod tests {
             "oracle://u:p@127.0.0.1:1/app",
             None,
             &exports,
-            dir.path(),
+            &|e: &ExportConfig| -> Box<dyn PositionStore> {
+                Box::new(CheckpointFile(dir.path().join(format!("{}.ckpt", e.name))))
+            },
             &mut checks,
         );
         let why = format!("{:#}", out.expect_err("a dead port must be an error"));

@@ -7,13 +7,13 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
-from pathlib import Path
 from typing import Self
 
 from .stand import CLICKHOUSE, GCS, Mongo, Postgres, Rows, parquet_rows
@@ -299,10 +299,8 @@ def cdc_cycle(w: Walk) -> None:
     w.check("the other run was alive", p.poll() is None)
     p.wait(120)
     w.part = "breakage: the checkpoint"
-    kept = glob.glob(f"{w.dir}/cdc/*.ckpt")
-    w.check("the position is in a file or in the slot", kept or isinstance(w.engine, Postgres), kept)
-    if kept:
-        damaged_checkpoint(w, t, w.dir / kept[0], cycle)
+    w.check("no checkpoint file is written", not glob.glob(f"{w.dir}/**/*.ckpt*", recursive=True))
+    damaged_position(w, t, cycle)
     w.cli("validate -c rivet.yaml", why="at the end")
     if w.engine.truncates:
         w.part = "breakage: TRUNCATE"
@@ -315,26 +313,37 @@ def cdc_cycle(w: Walk) -> None:
         w.cli("run -c rivet.yaml", want=5, why="somebody dropped the slot")
 
 
-def damaged_checkpoint(w: Walk, t: str, path: Path, cycle: Callable[[str], None]) -> None:
-    """A checkpoint cut short, then removed: a refusal that repeats, and a stream that goes on once it is back."""
-    whole = path.read_bytes()
+def damaged_position(w: Walk, t: str, cycle: Callable[[str], None]) -> None:
+    """A position cut short in the state, then its row gone: a refusal that repeats, and a stream that goes on once it is back."""
+    def stored(sql: str, *args: object) -> list[tuple]:
+        """The rows `sql` gives on the state of the config."""
+        with closing(sqlite3.connect(w.state)) as c, c:
+            return c.execute(sql, args).fetchall()
+
+    def kept() -> list[tuple]:
+        """Every kept position."""
+        return stored("SELECT rowid, * FROM cdc_position WHERE position IS NOT NULL")
+
+    w.check("the state keeps one position", len(kept()) == 1, kept())
+    [(whole,)] = stored("SELECT position FROM cdc_position WHERE position IS NOT NULL")
     w.engine.change(t, 1090, True)
     w.engine.settle()
-    path.write_bytes(whole[: len(whole) // 2])
-    for why in ("the checkpoint is cut short", "the refusal repeats"):
+    stored("UPDATE cdc_position SET position = ? WHERE position IS NOT NULL", whole[: len(whole) // 2])
+    for why in ("the position is cut short", "the refusal repeats"):
         w.cli("run -c rivet.yaml", want=5, code="RIVET_SOURCE_CDC_CHECKPOINT_INVALID", why=why)
-    path.write_bytes(whole)
-    cycle("the checkpoint is back")
-    whole = path.read_bytes()
+    stored("UPDATE cdc_position SET position = ? WHERE position IS NOT NULL", whole)
+    cycle("the position is back")
+    [row] = kept()
     w.engine.change(t, 1100, True)
     w.engine.settle()
-    path.unlink()
+    stored("DELETE FROM cdc_position")
     if isinstance(w.engine, Postgres):
-        cycle("the checkpoint was removed, the slot holds the position")
+        cycle("the position was removed, the slot holds it")
         return
-    w.cli("run -c rivet.yaml", want=5, code="RIVET_SOURCE_CDC_CHECKPOINT_INVALID", why="the checkpoint was removed")
-    path.write_bytes(whole)
-    cycle("the removed checkpoint is back")
+    w.cli("run -c rivet.yaml", want=5, code="RIVET_SOURCE_CDC_CHECKPOINT_INVALID", why="the position was removed")
+    stored("DELETE FROM cdc_position")
+    stored(f"INSERT INTO cdc_position VALUES ({', '.join('?' * (len(row) - 1))})", *row[1:])
+    cycle("the removed position is back")
 
 
 def cdc_files(w: Walk) -> None:

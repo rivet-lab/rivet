@@ -273,14 +273,16 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
         .as_ref()
         .filter(|_| seeded!("rivet-cdc-skips-the-checkpoint-claim", false, true))
     {
-        let me = crate::source::cdc::checkpoint_identity::CheckpointOwner::command();
-        crate::source::cdc::checkpoint_identity::claim_checkpoint(c, &me)?;
+        use crate::source::cdc::checkpoint_identity::{CheckpointOwner, claim_checkpoint};
+        claim_checkpoint(c, &CheckpointOwner::command())?;
     }
-    use crate::source::cdc::{CdcOpts, DrainMode};
+    use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode, KeptPosition, PositionStore};
+    let kept = ckpt.clone().map(KeptPosition::in_file);
     let source_type = crate::source::cdc::source_type_from_url(url.expose())?;
-    let cdc_cfg = crate::source::cdc::CdcConfig {
+    let cdc_cfg = CdcConfig {
         url: url.clone(),
-        checkpoint: ckpt.clone(),
+        checkpoint: kept.clone(),
+        checkpoint_file: ckpt,
         config_dir: std::path::PathBuf::from("."),
         drain: DrainMode::from_until_current(cdc_until_current(a.stream)),
         tls: None,
@@ -296,7 +298,6 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             resolved_grants: None,
             declared_text: crate::source::cdc::DeclaredText::default(),
             export_args: None,
-            position: None,
         },
     };
     let Some(dir) = a.output else {
@@ -306,15 +307,19 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             &crate::source::engine_interface::NothingKept,
             crate::source::cdc::PeekBound::Unbounded,
         )?;
-        return crate::source::cdc::run(stream.as_mut(), ckpt, a.table, a.max_events);
+        return crate::source::cdc::run(
+            stream.as_mut(),
+            kept.as_ref().map(|k| -> &dyn PositionStore { k }),
+            a.table,
+            a.max_events,
+        );
     };
 
-    let tbl = match a.table.as_slice() {
-        [t] => t.clone(),
-        _ => crate::rivet_bail!(
+    let [tbl] = a.table.as_slice() else {
+        crate::rivet_bail!(
             crate::error::codes::CLI_OPTION_UNSUPPORTED,
             "rivet cdc --output requires exactly one --table (its schema is resolved from the source)"
-        ),
+        );
     };
     let format = cdc_file_format(&a.format)?;
     let dest = crate::destination::create_destination(&crate::config::DestinationConfig {
@@ -331,7 +336,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             cdc_cfg,
             kept: &crate::source::engine_interface::NothingKept,
             outputs: vec![crate::pipeline::cdc::CaptureOutput {
-                table: tbl,
+                table: tbl.clone(),
                 dest: dest.as_ref(),
                 dest_uri: dir,
                 overrides: crate::types::ColumnOverrides::new(),
@@ -1075,24 +1080,9 @@ fn copy_state_cmd(config: &str, to: Option<crate::secret::Secret>) -> Result<()>
     }
     println!(
         "{}",
-        crate::state::copy::done_note(&source, &target, &report, &checkpoint_files(config))
+        crate::state::copy::done_note(&source, &target, &report)
     );
     Ok(())
-}
-
-/// The `cdc.checkpoint` files a config's exports name, resolved as a run resolves them.
-fn checkpoint_files(config: &str) -> Vec<std::path::PathBuf> {
-    let Ok(cfg) = crate::config::Config::load(config) else {
-        return Vec::new();
-    };
-    let dir = std::path::Path::new(config)
-        .parent()
-        .unwrap_or(std::path::Path::new("."));
-    cfg.exports
-        .iter()
-        .filter_map(|e| e.cdc.as_ref()?.checkpoint.as_ref())
-        .map(|p| crate::source::cdc::resolve_checkpoint(p, dir))
-        .collect()
 }
 
 fn vacuum_cmd(config: &str) -> Result<()> {

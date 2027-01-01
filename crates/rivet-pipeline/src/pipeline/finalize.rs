@@ -1013,10 +1013,10 @@ pub(super) fn last_success_cursor_high(
         .then_some(m.source.extraction?.cursor_high?)
 }
 
-/// Every manifest of a successful run of `export` at `dest`; none when it cannot be read or keeps no objects.
+/// Every manifest of a successful run at `dest` that `of` accepts; none when it cannot be read or keeps no objects.
 pub(super) fn success_manifests(
     dest: &crate::config::DestinationConfig,
-    export: &str,
+    of: impl Fn(&crate::manifest::RunManifest) -> bool,
 ) -> Vec<crate::manifest::RunManifest> {
     use crate::manifest::{ManifestStatus, RunManifest};
     use crate::pipeline::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
@@ -1031,7 +1031,7 @@ pub(super) fn success_manifests(
         .iter()
         .filter_map(|key| read_capped(&*d, key, MANIFEST_MAX_BYTES).ok())
         .filter_map(|bytes| serde_json::from_slice::<RunManifest>(&bytes).ok())
-        .filter(|m| m.status == ManifestStatus::Success && m.export_name == export)
+        .filter(|m| m.status == ManifestStatus::Success && of(m))
         .collect()
 }
 

@@ -3,6 +3,7 @@
 //! module owns: the FILE and the BUILDER never silently disagree (bughunt:
 //! three resume tests ran an un-patched config while looking patched).
 
+use crate::common::position;
 use crate::common::rig::invoke;
 
 use crate::common::rig::*;
@@ -36,12 +37,13 @@ impl Rig {
         // Still RECORD the render (unlike the refusal, which is dropped
         // above): a later sanctioned mutation re-renders this copy through
         // write_guarded, which must recognize its own prior render as ours.
-        let mut past = self.past_renders.borrow_mut();
+        let mut past = self.past_renders.lock().unwrap();
         if !past.iter().any(|r| r == &rendered) {
             past.push(rendered);
         }
         drop(past);
         self.materialized_copies.borrow_mut().push(cfg.clone());
+        self.declare_streams(&cfg);
         cfg
     }
 
@@ -54,7 +56,12 @@ impl Rig {
         let existing = std::fs::read_to_string(path).ok();
         if let Some(existing) = &existing
             && existing != rendered
-            && !self.past_renders.borrow().iter().any(|r| r == existing)
+            && !self
+                .past_renders
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r == existing)
         {
             panic!(
                 "rig config at {} was edited outside the rig; every rig \
@@ -67,7 +74,7 @@ impl Rig {
         if existing.as_deref() != Some(rendered) {
             std::fs::write(path, rendered).unwrap();
         }
-        let mut past = self.past_renders.borrow_mut();
+        let mut past = self.past_renders.lock().unwrap();
         if !past.iter().any(|r| r == rendered) {
             past.push(rendered.to_string());
         }
@@ -92,7 +99,7 @@ impl Rig {
     pub(crate) fn absorb_product_config_writes(&self) {
         let mut paths = vec![self.dir.path().join("rig.yaml")];
         paths.extend(self.materialized_copies.borrow().iter().cloned());
-        let mut past = self.past_renders.borrow_mut();
+        let mut past = self.past_renders.lock().unwrap();
         for p in paths {
             if let Ok(existing) = std::fs::read_to_string(&p)
                 && !past.iter().any(|r| r == &existing)
@@ -124,21 +131,41 @@ impl Rig {
         // changed-parallelism leg exactly this way). write_guarded refuses
         // loudly; the sanctioned mutations are amend_export_lines /
         // replace_export_line.
+        self.declare_streams(&cfg);
         self.write_guarded(&cfg, &self.render());
-        self.hand_over_checkpoint(&cfg);
         cfg
     }
 
-    /// Rigs built around one checkpoint (`checkpoint_path`) are the successive configs of ONE
-    /// stream, each with its own destination: a later rig takes the checkpoint over from an
-    /// earlier rig's `rig.yaml`, as an operator who edits the config in place does. Never while
-    /// that rig has a run alive: two live configs on one checkpoint is the defect the claim
-    /// refuses, and a cell that wants them names another file and gets the product's refusal.
-    fn hand_over_checkpoint(&self, cfg: &std::path::Path) {
-        if self.mode != "cdc" || self.ckpt_override.is_none() {
-            return;
+    /// Name every CDC stream of this rig to [`position`]. Rigs built around one checkpoint
+    /// (`checkpoint_path`) are the successive configs of ONE stream, each with its own
+    /// destination: a later rig takes the position over from an earlier rig's config, as an
+    /// operator who edits the config in place does.
+    fn declare_streams(&self, cfg: &std::path::Path) {
+        let url = self.state.as_deref();
+        if self.mode == "cdc" {
+            position::declare(
+                &self.checkpoint(),
+                cfg,
+                &self.name,
+                url,
+                invoke::has_live_child,
+            );
         }
-        hand_over_checkpoint_record(&self.checkpoint(), cfg, invoke::has_live_child);
+        for e in self.extra_exports.iter().filter(|e| e.mode == "cdc") {
+            let ckpt = self.checkpoint_of(&e.name);
+            position::declare(&ckpt, cfg, &e.name, url, invoke::has_live_child);
+        }
+    }
+
+    /// The path that names the stream of the secondary export `name`.
+    pub fn checkpoint_of(&self, name: &str) -> PathBuf {
+        self.dir.path().join(format!("cdc_{name}.ckpt"))
+    }
+
+    /// Whether the config names `ckpt`: an older release keeps or kept the position there, or the test put one there.
+    pub(super) fn names_checkpoint(&self, ckpt: &std::path::Path) -> bool {
+        let moved = std::path::PathBuf::from(format!("{}.moved-to-state", ckpt.display()));
+        self.bin.is_some() || ckpt.exists() || moved.exists()
     }
 
     /// Append a `cdc:` entry over the same config path, for a second stage that gives the stream a knob it ran without.
@@ -228,6 +255,7 @@ impl Rig {
         self.rerender_all_materializations()
     }
 
+    /// The path that names this rig's stream to [`position`], and its checkpoint file where it keeps one.
     pub fn checkpoint(&self) -> PathBuf {
         self.ckpt_override
             .clone()
@@ -241,84 +269,5 @@ impl Rig {
     /// metrics without re-deriving the name it did not choose.
     pub fn export_name(&self) -> &str {
         &self.name
-    }
-}
-
-/// Remove the owner record of the checkpoint `ckpt` when it names another rig's `rig.yaml` than
-/// `mine`; panic when that rig has a run alive (`live`). Any other owner stays.
-fn hand_over_checkpoint_record(
-    ckpt: &std::path::Path,
-    mine: &std::path::Path,
-    live: impl Fn(&std::path::Path) -> bool,
-) -> bool {
-    let mut record = ckpt.as_os_str().to_os_string();
-    record.push(".owner");
-    let Ok(text) = std::fs::read_to_string(&record) else {
-        return false;
-    };
-    let owner: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let Some(theirs) = owner["config"].as_str().map(std::path::PathBuf::from) else {
-        return false;
-    };
-    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    if theirs.file_name().is_none_or(|n| n != "rig.yaml") || canon(&theirs) == canon(mine) {
-        return false;
-    }
-    assert!(
-        !live(&theirs),
-        "two rigs on the checkpoint {} with a run of {} still alive: name the second config \
-         another file and expect RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
-        ckpt.display(),
-        theirs.display()
-    );
-    std::fs::remove_file(&record).expect("hand the checkpoint over");
-    true
-}
-
-#[cfg(test)]
-mod hand_over_tests {
-    use crate::common::rig::materialize;
-
-    /// A claim by another rig's `rig.yaml` is handed over, never while that rig runs; a claim by
-    /// any other file, or by this rig, stays.
-    #[test]
-    fn only_another_rigs_claim_is_handed_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let ckpt = dir.path().join("cdc.ckpt");
-        let record = dir.path().join("cdc.ckpt.owner");
-        let mine = dir.path().join("b/rig.yaml");
-        let claim = |config: &std::path::Path| {
-            std::fs::write(
-                &record,
-                serde_json::json!({"config": config.display().to_string(), "export": "e"})
-                    .to_string(),
-            )
-            .unwrap()
-        };
-        claim(&dir.path().join("a/rig.yaml"));
-        assert!(materialize::hand_over_checkpoint_record(
-            &ckpt,
-            &mine,
-            |_| false
-        ));
-        assert!(!record.exists());
-        for kept in [dir.path().join("other.yaml"), mine.clone()] {
-            claim(&kept);
-            assert!(!materialize::hand_over_checkpoint_record(
-                &ckpt,
-                &mine,
-                |_| false
-            ));
-            assert!(record.exists(), "{kept:?} keeps its claim");
-        }
-        claim(&dir.path().join("a/rig.yaml"));
-        let alive = std::panic::catch_unwind(|| {
-            materialize::hand_over_checkpoint_record(&ckpt, &mine, |_| true)
-        });
-        assert!(
-            alive.is_err(),
-            "a live previous rig is never handed over from"
-        );
-        assert!(record.exists());
     }
 }

@@ -1,5 +1,6 @@
 //! The `rivet load` ORCHESTRATOR — evicted wholesale from `cli/dispatch.rs` (arch-roast 2026-08-21, Strong, challenge-confirmed).
 
+use crate::cdc_position::StreamPosition;
 use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::load;
@@ -73,7 +74,13 @@ impl TableLoads<'_> {
         match plan.mode {
             load::plan::LoadMode::Cdc => {
                 let pk = require_pk(plan, "cdc")?;
-                refuse_unloadable_checkpoint_keys(args.engines, self.cfg, plan, &args.config)?;
+                refuse_unloadable_checkpoint_keys(
+                    args.engines,
+                    self.cfg,
+                    plan,
+                    &args.config,
+                    state,
+                )?;
                 let engine = cdc_engine(self.engine, plan)?;
                 match load_one_cdc(run, pk, engine, ledger_errored)? {
                     Some(report) => {
@@ -710,6 +717,7 @@ pub fn refuse_unloadable_checkpoint_keys(
     cfg: &crate::config::Config,
     plan: &load::plan::LoadPlan,
     config_path: &str,
+    state: Option<&StateStore>,
 ) -> Result<()> {
     let Some(export) = cfg.exports.iter().find(|e| e.name == plan.export_name) else {
         return Ok(());
@@ -717,11 +725,8 @@ pub fn refuse_unloadable_checkpoint_keys(
     let Some(collection) = plan.unit.as_deref().or(export.table.as_deref()) else {
         return Ok(());
     };
-    let dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let checkpoint = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref());
-    engines(cfg.source.source_type).refuse_unloadable_checkpoint_keys(checkpoint, dir, collection)
+    let position = StreamPosition::of(cfg, export, config_path, state);
+    engines(cfg.source.source_type).refuse_unloadable_checkpoint_keys(&position, collection)
 }
 
 /// The resolved dedup key for an append mode (`cdc` / `incremental`).

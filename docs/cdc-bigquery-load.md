@@ -224,7 +224,7 @@ exports:
   - name: orders
     table: orders
     mode: cdc
-    cdc: { until_current: true, checkpoint: /var/lib/rivet/orders.ckpt }
+    cdc: { until_current: true }
     destination: { type: gcs, bucket: my-bucket, prefix: cdc/orders/ }
 load:
   target: bigquery      # or: snowflake (+ connection/warehouse/database/schema/storage_integration)
@@ -259,7 +259,7 @@ exports:
   - name: cdc
     tables: [orders, customers, line_items]
     mode: cdc
-    cdc: { initial: snapshot, until_current: true, checkpoint: /var/lib/rivet/cdc.ckpt }
+    cdc: { initial: snapshot, until_current: true }
     destination: { type: gcs, bucket: my-bucket, prefix: cdc/ }
 load:
   target: bigquery

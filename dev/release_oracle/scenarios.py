@@ -2006,11 +2006,9 @@ _topology(
     (5436, 5437),
     ("postgres-standby", "pg_cdc_streams_changes_from_a_standby_in_continuous_mode"),
     ("postgres-standby-snapshot", "an_initial_snapshot_stream_runs_continuously_from_a_standby"),
-    # PostgreSQL: the slot lives on the server, so the standby has none. With a checkpoint
-    # that is refused; without one the gap is lost (an oracle-graded known defect); following
-    # the failover is a strict known defect.
-    ("postgres-failover-refused", "a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot"),
-    ("postgres-failover-no-checkpoint-known-defect", "a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch"),
+    # PostgreSQL: the slot lives on the server, so the standby has none. That
+    # is refused; following the failover is a strict known defect.
+    ("postgres-failover-refused", "a_pg_failover_to_the_standby_is_refused_not_resumed_on_a_new_slot"),
     ("postgres-failover-follow-known-defect", "pg_cdc_follows_a_failover_to_the_standby"),
 )
 _topology(

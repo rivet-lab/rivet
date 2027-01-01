@@ -5,6 +5,7 @@ use std::path::Path;
 use mongodb::bson::{Document, doc};
 
 use crate::common::need::{Mongo, MongoAuthRs, needs};
+use crate::common::position;
 use crate::common::*;
 
 const SECRET: &str = "SECRET-";
@@ -492,7 +493,7 @@ fn an_update_of_hidden_fields_only_advances_the_checkpoint_mongo() {
 
     let rig = cdc_rig(&account);
     rig.run_ok();
-    let pinned = std::fs::read(rig.checkpoint()).unwrap();
+    let pinned = position::kept(&rig.checkpoint()).expect("a kept position");
     let before = parquet_dirs(&rig.out_dir())
         .iter()
         .flat_map(|d| read_all_parts(d))
@@ -506,7 +507,7 @@ fn an_update_of_hidden_fields_only_advances_the_checkpoint_mongo() {
 
     assert_ne!(
         pinned,
-        std::fs::read(rig.checkpoint()).unwrap(),
+        position::kept(&rig.checkpoint()).expect("a kept position"),
         "the checkpoint must move past an event that shows nothing"
     );
     let parts = parquet_dirs(&rig.out_dir())
@@ -544,7 +545,7 @@ fn a_cdc_run_is_refused_when_no_view_exposes_the_collection_mongo() {
         );
     }
     assert!(
-        !rig.checkpoint().exists(),
+        position::kept(&rig.checkpoint()).is_none(),
         "a refused run pins no checkpoint"
     );
     assert!(parquet_dirs(&rig.out_dir()).is_empty());

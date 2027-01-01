@@ -33,6 +33,7 @@ use serde_yaml_ng::Value;
 use crate::common::env;
 use crate::common::forward;
 use crate::common::parquet;
+use crate::common::position;
 use crate::common::refusal::{self, Leftover};
 use crate::common::stand;
 use crate::common::state_db;
@@ -69,6 +70,7 @@ pub(crate) struct Opts<'a> {
 pub(crate) struct Case {
     verb: String,
     cfg: Value,
+    config: PathBuf,
     config_dir: PathBuf,
     cwd: PathBuf,
     params: Vec<(String, String)>,
@@ -378,29 +380,6 @@ pub(crate) fn anchor_streams_here(cfg: &Path) {
     );
 }
 
-/// Move the checkpoint `from` -> `to` and the oracle's record of its stream with it, so `cfg` run from `cwd` continues one stream across the move.
-pub(crate) fn move_checkpoint(cfg: &Path, cwd: &Path, from: &Path, to: &Path) {
-    let argv = ["run", "--config", &cfg.display().to_string()].map(String::from);
-    let case = parse(&argv, &[], Some(cwd)).expect("the rig's own config parses");
-    let streams: Vec<&Value> = case
-        .exports
-        .iter()
-        .filter(|e| Case::needs_image(e))
-        .collect();
-    let before: Vec<Vec<PathBuf>> = streams.iter().map(|e| case.stream_records(e)).collect();
-    std::fs::rename(from, to).expect("move the checkpoint");
-    for (e, old) in streams.iter().zip(before) {
-        let new = case.stream_records(e);
-        assert_ne!(
-            old, new,
-            "the move left {cfg:?}'s stream where it was: nothing to follow"
-        );
-        for (o, n) in old.iter().zip(new).filter(|(o, _)| o.exists()) {
-            std::fs::rename(o, n).expect("move the stream's record");
-        }
-    }
-}
-
 /// The invocation `argv` describes, parsed from its config; no source is read.
 fn parse(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) -> Option<Case> {
     let mut verb = argv.first()?.clone();
@@ -530,6 +509,7 @@ fn parse(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) -> Option<C
             == Some(true);
     Some(Case {
         verb,
+        config: cfg_path.clone(),
         config_dir: cfg_path.parent().map(Path::to_path_buf).unwrap_or_default(),
         cfg,
         cwd,
@@ -929,15 +909,12 @@ impl Case {
                 "cursor_record": with_ext(&self.image(e, "cursor"), "json"),
                 "ndjson": with_ext(&self.image(e, "events"), "jsonl"),
                 "slot": e.get("cdc").and_then(|c| s(c, "slot")),
-                "checkpoint": self
-                    .checkpoint(e)
-                    .filter(|_| self.cli.is_none_or(|c| c.named))
-                    .map(|p| p.display().to_string()),
             })
             .as_object()
             .expect("an object")
             .clone(),
         );
+        self.position_into(&mut spec, e, envs);
         Ok((spec, "grade"))
     }
 
@@ -1288,23 +1265,32 @@ impl Case {
             .collect()
     }
 
-    /// The stream an export continues: a CDC table's PostgreSQL slot or checkpoint file (every config naming it shares it), else its config directory and name.
+    /// The stream an export continues: a CDC table's PostgreSQL slot or the checkpoint path outside the config's directory that names it, in the config or to the rig (every config naming it shares it), else its config directory and name.
     fn stream_id(&self, e: &Value) -> String {
         let cdc = e.get("cdc").filter(|_| s(e, "mode") == Some("cdc"));
         let table = s(e, "table").unwrap_or_default();
         let pg = self.cfg.get("source").and_then(|src| s(src, "type")) == Some("postgres");
         match (
             cdc.and_then(|c| s(c, "slot")).filter(|_| pg),
-            self.checkpoint(e),
+            self.checkpoint(e)
+                .or_else(|| cdc.and(position::name_of(&self.config, s(e, "name")?))),
         ) {
             (Some(slot), _) => format!("slot {slot} {table}"),
-            (None, Some(ckpt)) if !pg => format!("checkpoint {} {table}", ckpt.display()),
+            (None, Some(ckpt)) if !pg && (self.cli.is_some() || !self.owns(e, &ckpt)) => {
+                format!("checkpoint {} {table}", ckpt.display())
+            }
             _ => format!(
                 "{} {}",
                 self.config_dir.display(),
                 s(e, "name").unwrap_or("?")
             ),
         }
+    }
+
+    /// Whether the checkpoint path `ckpt` of `e` belongs to this config alone: written relative, or inside its directory.
+    fn owns(&self, e: &Value, ckpt: &Path) -> bool {
+        let raw = e.get("cdc").and_then(|c| s(c, "checkpoint"));
+        raw.is_some_and(|r| Path::new(r).is_relative()) || ckpt.starts_with(&self.config_dir)
     }
 
     /// The CDC checkpoint file the export names, resolved as rivet resolves it (the config's directory, unless only the working directory holds it).
@@ -1316,6 +1302,28 @@ impl Case {
         } else {
             by_cfg
         })
+    }
+
+    /// Say in `spec` where the stream of `e` keeps its position (`checkpoint`, none for a stream that keeps none) and the position it holds now.
+    fn position_into(&self, spec: &mut serde_json::Value, e: &Value, envs: &[(&str, &str)]) {
+        let file = self
+            .checkpoint(e)
+            .filter(|_| self.cli.is_none_or(|c| c.named));
+        let state = self
+            .state_at(envs)
+            .filter(|_| self.cli.is_none() && s(e, "mode") == Some("cdc"));
+        let name = s(e.get("__stream").unwrap_or(e), "name").unwrap_or("?");
+        let row = state.and_then(|state| position::of_export(state, &self.config, name));
+        let text = row
+            .clone()
+            .flatten()
+            .or_else(|| std::fs::read_to_string(file.as_deref()?).ok());
+        let place = match row {
+            Some(_) => Some(format!("the state's position of export '{name}'")),
+            None => file.map(|f| f.display().to_string()),
+        };
+        spec["checkpoint"] = place.into();
+        spec["position"] = text.into();
     }
 
     /// The OTHER local destinations this CDC stream has delivered into (recording `out` among them), each with its Success manifests: one stream, graded as the union of what it delivered.
@@ -1366,7 +1374,7 @@ impl Case {
             .to_string()
             .into();
         spec["slot"] = e.get("cdc").and_then(|c| s(c, "slot")).into();
-        spec["checkpoint"] = self.checkpoint(e).map(|p| p.display().to_string()).into();
+        self.position_into(&mut spec, e, envs);
         Some(run_rig_oracle(&spec, "image"))
     }
 

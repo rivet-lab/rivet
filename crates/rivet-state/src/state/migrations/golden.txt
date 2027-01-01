@@ -43,6 +43,7 @@ v41 sqlite d2c3b1cbfcdbbea3 pg v41 fcb47f4ac63992a2
 v42 sqlite a868945b5de07154 pg v42 4e56994ea607f209
 v43 sqlite 675ed34402797e56 pg v43 995c35bd339492e6
 v44 sqlite 6401b5d925fa2e58 pg v44 5673d2c2ab110fbb
+v45 sqlite b7e1ebbf5a9f82f9 pg v45 d4fd126fd7910cf5
 # schema
 index export_metrics_one_running_per_run on export_metrics: CREATE UNIQUE INDEX export_metrics_one_running_per_run
              ON export_metrics(run_id) WHERE status = 'running'
@@ -67,7 +68,7 @@ index idx_run_journal_export on run_journal: CREATE INDEX idx_run_journal_export
 index idx_run_status_prefix on run_status: CREATE INDEX idx_run_status_prefix ON run_status(prefix)
 index idx_strategy_snapshot_export on strategy_snapshot: CREATE INDEX idx_strategy_snapshot_export
              ON strategy_snapshot(export_name, id DESC)
-index sqlite_autoindex_cdc_slot_position_1 on cdc_slot_position: 
+index sqlite_autoindex_cdc_position_1 on cdc_position: 
 index sqlite_autoindex_cdc_snapshot_1 on cdc_snapshot: 
 index sqlite_autoindex_chunk_run_1 on chunk_run: 
 index sqlite_autoindex_chunk_task_1 on chunk_task: 
@@ -84,12 +85,13 @@ index sqlite_autoindex_run_journal_1 on run_journal:
 index sqlite_autoindex_run_shape_1 on run_shape: 
 index sqlite_autoindex_run_status_1 on run_status: 
 index sqlite_autoindex_state_lease_1 on state_lease: 
-table cdc_slot_position on cdc_slot_position: CREATE TABLE cdc_slot_position (
+table cdc_position on cdc_position: CREATE TABLE cdc_position (
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
-            slot TEXT NOT NULL,
-            lsn TEXT NOT NULL,
+            config TEXT,
+            position TEXT,
+            updated_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (export_name, source, destination)
         )
 table cdc_snapshot on cdc_snapshot: CREATE TABLE cdc_snapshot (
@@ -326,6 +328,6 @@ chunk_task: id=2 | run_id="run-2" | chunk_index=1 | start_key="100" | end_key="1
 export_state: export_name="cdc_all" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-3" | cursor_column=NULL | stream="[\"public.a\",\"public.b\"]" | resume_owner="cdc" | source_schema="" | population="" | destination=NULL
 export_state: export_name="events" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-2" | cursor_column=NULL | stream="" | resume_owner="chunked" | source_schema="" | population="" | destination=NULL
 export_state: export_name="orders" | prefix="postgres://db.host:5432/app" | last_cursor_value="2026-12-01 00:00:00" | last_run_at=<varies> | resume_run_id=NULL | cursor_column="updated_at" | stream="public.orders" | resume_owner=NULL | source_schema="public" | population="" | destination="{\"destination\":\"s3://b/runs/{date}/{export}/\",\"format\":\"parquet\"}"
-schema_version: version=44
+schema_version: version=45
 sqlite_sequence: name="chunk_task" | seq=2
 sqlite_sequence: name="load_spec_version" | seq=0

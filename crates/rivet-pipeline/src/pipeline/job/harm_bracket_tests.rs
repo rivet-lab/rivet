@@ -2,14 +2,15 @@
 
 use crate::config::{MongoConfig, SourceType, TlsConfig};
 use crate::pipeline::run::{HarmWindow, RunHarmBracket};
-use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound, ReadableColumns};
+use crate::source::cdc::{
+    CdcConfig, ChangeStream, DrainMode, PeekBound, PositionStore, ReadableColumns,
+};
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, Engines, ReadsNothing, SourceLink, UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 static TEMP_FILES: AtomicI64 = AtomicI64::new(0);
@@ -115,11 +116,10 @@ impl EngineInterface for Spilling {
 
     fn refuse_unloadable_checkpoint_keys(
         &self,
-        checkpoint: Option<&str>,
-        config_dir: &Path,
+        checkpoint: &dyn PositionStore,
         collection: &str,
     ) -> crate::error::Result<()> {
-        NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
+        NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, collection)
     }
 
     fn cdc_baseline_reads(
@@ -146,7 +146,7 @@ impl EngineInterface for Spilling {
 
     fn recorded_cdc_key_types(
         &self,
-        checkpoint: Option<&Path>,
+        checkpoint: &dyn PositionStore,
         keyed: &[String],
     ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
         NOTHING.recorded_cdc_key_types(checkpoint, keyed)

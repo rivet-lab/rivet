@@ -1,7 +1,6 @@
 //! The engine interface: every question shared source code asks of one engine, answered once per engine by a type in that engine's module.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
@@ -9,7 +8,7 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, ReadableColumns,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, PositionStore, PriorRun, ReadableColumns,
 };
 use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
@@ -187,11 +186,10 @@ pub trait EngineInterface: Sync {
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>>;
 
-    /// Refuse a keyed CDC load of `collection` whose checkpoint (`cdc.checkpoint:` as written, read beside `config_dir`) records keys this engine cannot dedup as one.
+    /// Refuse a keyed CDC load of `collection` whose position in `checkpoint` records keys this engine cannot dedup as one.
     fn refuse_unloadable_checkpoint_keys(
         &self,
-        checkpoint: Option<&str>,
-        config_dir: &Path,
+        checkpoint: &dyn PositionStore,
         collection: &str,
     ) -> Result<()>;
 
@@ -210,10 +208,10 @@ pub trait EngineInterface: Sync {
     /// The captured tables of `export` whose change keys this engine guards against mixed key types.
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
 
-    /// The key types the `checkpoint` file records for the `keyed` tables, refused when one already mixes types.
+    /// The key types the position in `checkpoint` records for the `keyed` tables, refused when one already mixes types.
     fn recorded_cdc_key_types(
         &self,
-        checkpoint: Option<&Path>,
+        checkpoint: &dyn PositionStore,
         keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>>;
 
@@ -272,38 +270,7 @@ impl RecordedKeyTypes for NoKeyTypes {
     }
 }
 
-/// The last position rivet confirmed on a stream's slot, kept beside the export's checkpoint and read where that file holds none.
-pub trait SlotPosition {
-    /// The position rivet confirmed last, `None` when none is recorded or the stream starts anew.
-    fn confirmed(&self) -> Result<Option<Position>>;
-
-    /// Record `position`, asked before the slot is moved to it.
-    fn record(&self, position: &Position) -> Result<()>;
-}
-
-impl<T: SlotPosition + ?Sized> SlotPosition for std::sync::Mutex<T> {
-    fn confirmed(&self) -> Result<Option<Position>> {
-        self.lock().unwrap_or_else(|p| p.into_inner()).confirmed()
-    }
-
-    fn record(&self, position: &Position) -> Result<()> {
-        self.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .record(position)
-    }
-}
-
-/// The [`SlotPosition`] an open stream keeps for as long as it reads.
-#[derive(Clone)]
-pub struct KeptSlotPosition(pub std::sync::Arc<dyn SlotPosition + Send + Sync>);
-
-impl std::fmt::Debug for KeptSlotPosition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("KeptSlotPosition")
-    }
-}
-
-/// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
+/// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the kept position and the prior-run evidence.
 pub struct CdcAnchor<'a> {
     pub source: SourceLink<'a>,
     pub slot: &'a str,
@@ -312,9 +279,8 @@ pub struct CdcAnchor<'a> {
     /// The tables the stream captures.
     pub tables: &'a [String],
     pub capture_instance: Option<&'a str>,
-    pub checkpoint: Option<&'a Path>,
-    /// What rivet confirmed on the slot before; `None` when no state is kept.
-    pub position: Option<&'a dyn SlotPosition>,
+    /// Where the stream keeps its position.
+    pub checkpoint: Option<&'a dyn PositionStore>,
     pub prior: PriorRun,
     /// The stream starts over and reads every table whole after this anchor, so what a kept slot still holds is older than those rows.
     pub anew: bool,
@@ -508,8 +474,7 @@ impl EngineInterface for ReadsNothing {
 
     fn refuse_unloadable_checkpoint_keys(
         &self,
-        _checkpoint: Option<&str>,
-        _config_dir: &Path,
+        _checkpoint: &dyn PositionStore,
         _collection: &str,
     ) -> Result<()> {
         Err(test_anyhow!("the test engine reads nothing"))
@@ -537,7 +502,7 @@ impl EngineInterface for ReadsNothing {
 
     fn recorded_cdc_key_types(
         &self,
-        _checkpoint: Option<&Path>,
+        _checkpoint: &dyn PositionStore,
         _keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
         Err(test_anyhow!("the test engine reads nothing"))
