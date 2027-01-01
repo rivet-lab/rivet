@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn a_plan_with_progress_names_each_table_the_login_resolves() {
         use crate::config::SourceType::*;
-        for engine in [Postgres, Mssql, Oracle] {
+        for engine in [Postgres, Mysql, Mssql, Oracle] {
             for progress in [keyset(true, false), keyset(false, true)] {
                 let names = tables_to_bind(&sql_plan(engine, progress));
                 let lens: Vec<usize> = names.iter().map(Vec::len).collect();
@@ -425,9 +425,7 @@ mod tests {
             assert!(tables_to_bind(&sql_plan(engine, keyset(false, false))).is_empty());
             assert!(tables_to_bind(&sql_plan(engine, ExtractionStrategy::Snapshot)).is_empty());
         }
-        for engine in [Mysql, Mongo] {
-            assert!(tables_to_bind(&sql_plan(engine, keyset(true, true))).is_empty());
-        }
+        assert!(tables_to_bind(&sql_plan(Mongo, keyset(true, true))).is_empty());
     }
 
     /// A table named only inside a string of the engine is not bound.
