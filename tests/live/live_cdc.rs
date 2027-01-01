@@ -1223,7 +1223,7 @@ fn a_captured_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined()
         );
         let rows: i64 = c.query_one("SELECT count(*) FROM t", &[]).unwrap().get(0);
         assert_eq!(
-            i64::try_from(manifest_rows(&rig.out_dir().join("snapshot"))).unwrap(),
+            manifest_rows(&rig.out_dir().join("snapshot")),
             rows,
             "{plugin}: the re-baselined rows"
         );
