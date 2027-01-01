@@ -1592,6 +1592,22 @@ seeds:
       iceberg:
         na: "the seeded code runs only for a Snowflake load; an Iceberg load writes files and sends no SQL"
 
+  - name: snowflake-clusters-on-semi-structured
+    class: "a clustering key of a type the warehouse does not take passes `check` and fails at the load"
+    history: "2027-01-01 - `cluster_by:` over a JSON column passed for Snowflake, whose documentation takes no VARIANT, ARRAY, OBJECT or GEOGRAPHY key; through 0.35.0, read in the code"
+    scope: target
+    switch: snowflake-clusters-on-semi-structured
+    engines:
+      bigquery:
+        na: "the seeded code runs only for a Snowflake load; BigQuery names its clusterable types"
+      snowflake:
+        cells:
+          - "lib:a_semi_structured_column_is_no_clustering_key_where_the_warehouse_takes_none"
+      clickhouse:
+        na: "the seeded code runs only for a Snowflake load"
+      iceberg:
+        na: "the seeded code runs only for a Snowflake load; an Iceberg load takes no `cluster_by`"
+
   - name: load-replaces-before-the-count
     class: a whole-table load replaces the target before the rows it staged are compared with the count its runs declare, so a load that fails its count has already served a partial table
     history: "2026-12-22 #1088 - ClickHouse exchanged its swap table in and BigQuery overwrote the target, then the driver failed RIVET_LOAD_COUNT_MISMATCH over the replaced table; 18 of 18 live cells red on main 4dc0ca8b plus the missing-part refusal"

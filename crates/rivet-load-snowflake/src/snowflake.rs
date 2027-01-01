@@ -1095,8 +1095,10 @@ impl crate::load::target::Warehouse for Snowflake {
         None
     }
 
-    fn unclusterable(&self, _t: &TargetType) -> Option<&'static str> {
-        None
+    fn unclusterable(&self, t: &TargetType) -> Option<&'static str> {
+        let refused = matches!(t, TargetType::Snowflake(SfType::Variant | SfType::Array));
+        (refused && !seeded!("snowflake-clusters-on-semi-structured", true, false))
+            .then_some("all but VARIANT, ARRAY, OBJECT and GEOGRAPHY")
     }
 
     fn dedups_within_a_partition_only(&self) -> bool {

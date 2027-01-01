@@ -2040,6 +2040,37 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert!(e.contains("at most 4"), "{e}");
     }
 
+    /// Snowflake takes no semi-structured clustering key: a written one is refused, an automatic one is left out.
+    #[test]
+    fn a_semi_structured_column_is_no_clustering_key_where_the_warehouse_takes_none() {
+        for (held, name) in [(SfType::Variant, "VARIANT"), (SfType::Array, "ARRAY")] {
+            let specs = [typed("id", SfType::Integer), typed("doc", held)];
+            let resolve = |extra, recorded: &[&str]| {
+                resolve_keys(
+                    "e",
+                    &load_with("snowflake", extra),
+                    Some(&cols(recorded)),
+                    &specs,
+                    SpecFit::Strict,
+                )
+            };
+            let e = resolve(serde_json::json!({ "cluster_by": ["id", "doc"] }), &["id"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(&format!("cannot cluster on `doc` ({name})")),
+                "{e}"
+            );
+            let (_, auto) = resolve(serde_json::json!({}), &["id", "doc"]).unwrap();
+            assert_eq!(auto, cols(&["id"]));
+        }
+        for clusters in [SfType::Binary, SfType::Float, SfType::Time, SfType::Text] {
+            let specs = [typed("id", clusters)];
+            let load = load_with("snowflake", serde_json::json!({ "cluster_by": ["id"] }));
+            assert!(resolve_keys("e", &load, None, &specs, SpecFit::Strict).is_ok());
+        }
+    }
+
     /// A key column the export does not project cannot partition the dedup view.
     #[test]
     fn resolve_keys_refuses_a_pk_column_the_export_does_not_have() {
