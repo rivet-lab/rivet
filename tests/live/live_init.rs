@@ -654,7 +654,7 @@ fn init_oracle_writes_decimals_its_run_accepts() {
     );
 }
 
-/// `init` records the key of the table it was given, though the name holds a backslash and the table of the name without it has another key. Fix cell of #2123.
+/// `init` records the key of the table it was given and its config, under a plain export name, delivers that table, though the name holds a backslash and the table of the name without it has another key. Fix cell of #2123.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn init_records_the_key_of_a_table_with_a_backslash_in_its_name() {
@@ -662,24 +662,26 @@ fn init_records_the_key_of_a_table_with_a_backslash_in_its_name() {
     e.alive();
     let (plain, _plain) = e.create("key_slash", "a INT PRIMARY KEY, b INT NOT NULL");
     let (table, _table) = e.create("key_slash", "a INT NOT NULL, b INT PRIMARY KEY");
+    e.insert_rows(&table, "a, b", 1..=3, |i| format!("(1, {i})"));
     let slashed = plain.replacen("key", "k\\ey", 1);
     e.rename(&table, &slashed);
+    let _slashed = MysqlTable::adopt(e.quoted(&slashed));
     let dir = tempfile::tempdir().expect("config dir");
+    let rivet = |args: &[&str]| rivet_ok_in(dir.path(), args, &[("DATABASE_URL", e.url())]);
     let init = ["init", "--source-env", "DATABASE_URL", "--table", &slashed];
-    let init = [&init[..], &["-o", "rivet.yaml"]].concat();
-    let out = run_rivet_in_dir(dir.path(), &init, &[("DATABASE_URL", e.url())]);
-    e.rename(&slashed, &table);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    rivet(&[&init[..], &["-o", "rivet.yaml"]].concat());
     let cfg = dir.path().join("rivet.yaml");
-    let written: serde_yaml_ng::Value =
+    let mut written: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&cfg).expect("the config")).expect("yaml");
     let export = written["exports"][0]["name"].as_str().expect("a name");
     assert_eq!(
         recorded_primary_key(&cfg, export).expect("a recorded key"),
         ["b"]
     );
+    written["exports"][0]["name"] = plain.as_str().into();
+    written["exports"][0]["destination"]["path"] = "out".into();
+    std::fs::write(&cfg, serde_yaml_ng::to_string(&written).expect("yaml")).expect("the config");
+    rivet(&["run", "-c", "rivet.yaml"]);
+    let parts = read_all_parts(&dir.path().join("out"));
+    assert_eq!(parts.iter().map(|p| p.num_rows()).sum::<usize>(), 3);
 }
