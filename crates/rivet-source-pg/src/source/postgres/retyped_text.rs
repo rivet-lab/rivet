@@ -9,6 +9,7 @@ use postgres::types::Type;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
 use crate::source::cdc::ChangeEvent;
+use crate::source::postgres::cdc::spill::BROKEN;
 use crate::source::postgres::pgoutput::{Cell, retyped_refusal};
 use crate::source::postgres::retyped::{Asked, Cast, TypeNow, place, print_casts};
 use crate::source::postgres::td_line::{Line, LineOp, RawColumn, split_qualified_ident, tokenize};
@@ -79,9 +80,10 @@ impl Refused {
     }
 }
 
-/// Whether a cell carries a value: not NULL and not the unchanged-TOAST marker.
+/// Whether a cell carries a value the server can cast: not NULL, not the unchanged-TOAST marker, and no text with bytes that are not UTF-8.
 fn holds_a_value(c: &RawColumn) -> bool {
-    c.quoted || (c.value != "null" && c.value != "unchanged-toast-datum")
+    !c.value.contains(BROKEN)
+        && (c.quoted || (c.value != "null" && c.value != "unchanged-toast-datum"))
 }
 
 /// The digits after the decimal point of a number or a time.

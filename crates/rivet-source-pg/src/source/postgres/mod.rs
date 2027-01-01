@@ -1,6 +1,7 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
+mod broken_text;
 mod captured_facts;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -42,7 +43,7 @@ use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
-    text_row_within, text_rows,
+    text_row_within, text_rows, unchecked_text,
 };
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
@@ -904,10 +905,27 @@ fn pg_run_export(
     sink: &mut dyn crate::source::BatchSink,
     digits: Digits,
 ) -> Result<(usize, bool)> {
+    let mut asked = 0;
+    read_portal(client, built_sql, request, sink, digits, &mut asked).map_err(|e| {
+        let limits = request.tuning.limits();
+        broken_text::named(client, one_statement(built_sql), limits, asked, e)
+    })
+}
+
+/// [`pg_run_export`], with the rows the server was asked for counted in `asked`.
+fn read_portal(
+    client: &mut Client,
+    built_sql: &str,
+    request: &crate::source::ExportRequest<'_>,
+    sink: &mut dyn crate::source::BatchSink,
+    digits: Digits,
+    asked: &mut usize,
+) -> Result<(usize, bool)> {
     let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
-        "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
+        "{TXN_FORMATS}{}{NO_PARALLEL_PLAN}{}",
+        unchecked_text(),
         set_local_limits(tuning.limits())
     ))
     .pg()?;
@@ -942,6 +960,7 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
+        *asked += requested;
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {

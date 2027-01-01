@@ -122,8 +122,8 @@ fn pg_undecodable(
         format!(
             "postgres: column `{col}` ({wire}) holds a value that is not valid UTF-8 ({cause}) — \
              the server stored the bytes unchecked (a SQL_ASCII database does). rivet refuses \
-             rather than aborting or writing NULL. CAST the column to bytea in the export's \
-             `query:` (e.g. `{col}::bytea`), or convert the database to a UTF-8 server encoding."
+             rather than aborting or writing NULL. {}",
+            crate::source::postgres::broken_text::remedy(col)
         )
     } else {
         format!(
@@ -1550,7 +1550,7 @@ mod cell_refusal_tests {
         );
     }
 
-    /// Invalid UTF-8 from either decoder is a named value refusal with the bytea remedy.
+    /// Invalid UTF-8 from either decoder is a named value refusal with the remedy that delivers the bytes.
     #[test]
     fn invalid_utf8_is_refused_by_name_not_as_an_override() {
         let bytes: &[u8] = b"caf\xe9";
@@ -1566,7 +1566,9 @@ mod cell_refusal_tests {
                 "{m}"
             );
             assert!(
-                m.contains("`name::bytea`") && !m.contains("override"),
+                m.contains(
+                    r#"`convert_to(CAST("name" AS text), getdatabaseencoding()) AS "name"`"#
+                ) && !m.contains("override"),
                 "{m}"
             );
         }

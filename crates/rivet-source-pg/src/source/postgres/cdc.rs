@@ -56,6 +56,7 @@ use crate::source::postgres::pgoutput_stream::{
 };
 use crate::source::postgres::table_names::TableNames;
 use crate::source::postgres::td_line::split_qualified_ident;
+use crate::source::postgres::wire_types::RawCell;
 use crate::source::postgres::{
     column_grants, pgoutput_stream, retyped_text, slot_retention, td_line,
 };
@@ -463,7 +464,7 @@ impl PgChangeStream {
                 "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
                 params,
             )?;
-            take_rows(rows, dir, |r| r.get::<_, &str>(1).as_bytes())
+            take_rows(rows, dir, |r| r.get::<_, RawCell<'_>>(1).0)
         })
         .pg()??;
         self.refuse_grants_moved()?;

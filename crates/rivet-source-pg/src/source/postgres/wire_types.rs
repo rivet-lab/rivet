@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use postgres::Client;
-use postgres::types::{IsNull, Kind, ToSql, Type};
+use postgres::types::{FromSql, IsNull, Kind, ToSql, Type};
 
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
@@ -36,6 +36,8 @@ pub(crate) enum CellRead {
     NeedsServer(u32),
     /// A value no destination type holds (`infinity`, `24:00:00`).
     Unrepresentable,
+    /// A text whose bytes are not UTF-8.
+    BrokenText,
     /// The type was dropped after the change was written.
     Gone,
 }
@@ -44,7 +46,7 @@ pub(crate) enum CellRead {
 #[derive(Debug, Default)]
 pub(crate) struct WireTypes {
     met: HashMap<u32, WireType>,
-    rendered: HashMap<(u32, Vec<u8>), String>,
+    rendered: HashMap<(u32, Vec<u8>), Vec<u8>>,
     declared_text: crate::source::cdc::DeclaredText,
 }
 
@@ -133,6 +135,18 @@ impl ToSql for RawCell<'_> {
     postgres_types::to_sql_checked!();
 }
 
+impl<'a> FromSql<'a> for RawCell<'a> {
+    fn from_sql(
+        _: &Type,
+        raw: &'a [u8],
+    ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(raw))
+    }
+    fn accepts(_: &Type) -> bool {
+        true
+    }
+}
+
 /// The most cells one rendering statement carries.
 const RENDER_CHUNK: usize = 1_000;
 
@@ -191,8 +205,34 @@ fn read_list(elem: &WireType, raw: &[u8]) -> Option<RivetValue> {
 fn read_plain(ty: &WireType, raw: &[u8]) -> Option<RivetValue> {
     match ty {
         WireType::Native(oid) => value_from_binary(*oid, raw).ok(),
-        WireType::Label => Some(RivetValue::Bytes(raw.to_vec())),
+        WireType::Label => Some(RivetValue::Bytes(std::str::from_utf8(raw).ok()?.into())),
         WireType::List { .. } | WireType::ServerText(_) | WireType::Gone => None,
+    }
+}
+
+/// The cell the server wrote as `text`, or the refusal of one that is not UTF-8.
+pub(crate) fn text_cell(text: &[u8]) -> CellRead {
+    match std::str::from_utf8(text) {
+        Ok(_) => CellRead::Value(RivetValue::Bytes(text.to_vec())),
+        Err(_) => CellRead::BrokenText,
+    }
+}
+
+/// Whether a value of `ty` fails to read only for the bytes of its text.
+fn holds_text(ty: &WireType) -> bool {
+    match ty {
+        WireType::Label => true,
+        WireType::Native(oid) => [
+            Type::NAME,
+            Type::TEXT,
+            Type::BPCHAR,
+            Type::VARCHAR,
+            Type::JSON,
+            Type::JSONB,
+        ]
+        .iter()
+        .any(|t| t.oid() == *oid),
+        WireType::List { .. } | WireType::ServerText(_) | WireType::Gone => false,
     }
 }
 
@@ -336,7 +376,13 @@ impl WireTypes {
         }
         let server = match ty.as_ref() {
             WireType::Native(_) | WireType::Label => {
-                return read_plain(&ty, raw).map_or(CellRead::Unrepresentable, CellRead::Value);
+                return match read_plain(&ty, raw) {
+                    Some(v) => CellRead::Value(v),
+                    None if holds_text(&ty) && std::str::from_utf8(raw).is_err() => {
+                        CellRead::BrokenText
+                    }
+                    None => CellRead::Unrepresentable,
+                };
             }
             WireType::Gone => return CellRead::Gone,
             WireType::List { array, elem } => match read_list(elem, raw) {
@@ -352,7 +398,7 @@ impl WireTypes {
     /// The server's text of a cell of base type `oid`, when it was asked for.
     fn printed(&self, oid: u32, raw: &[u8]) -> CellRead {
         match self.rendered.get(&(oid, raw.to_vec())) {
-            Some(text) => CellRead::Value(RivetValue::Bytes(text.as_bytes().to_vec())),
+            Some(text) => text_cell(text),
             None => CellRead::NeedsServer(oid),
         }
     }
@@ -413,8 +459,13 @@ impl WireTypes {
                 .collect();
             let sql = render_statement(chunk.len());
             let row = read_pinned_text(client, |c| c.query_typed_one(&sql, &params)).pg()?;
-            let texts: Vec<String> = row.get(0);
-            self.rendered.extend(chunk.iter().cloned().zip(texts));
+            let texts: Vec<RawCell<'_>> = row.try_get(0).pg()?;
+            self.rendered.extend(
+                chunk
+                    .iter()
+                    .cloned()
+                    .zip(texts.iter().map(|t| t.0.to_vec())),
+            );
         }
         Ok(())
     }
@@ -483,6 +534,23 @@ mod tests {
                 elem,
             },
         )
+    }
+
+    /// A text, a label, a JSON and the server's own print of a list are refused as broken text when their bytes are not UTF-8; another type is not.
+    #[test]
+    fn a_cell_whose_text_is_not_utf8_is_broken_text() {
+        let mut t = WireTypes::default();
+        t.met.insert(90_000, WireType::Label);
+        for oid in [90_000, 19, 25, 1042, 1043, 114] {
+            assert_eq!(t.read(oid, b"a\xe9", false), CellRead::BrokenText, "{oid}");
+        }
+        assert_eq!(t.read(3802, b"\x01\"\xe9\"", false), CellRead::BrokenText);
+        assert_eq!(t.read(3802, b"\x02{}", false), CellRead::Unrepresentable);
+        assert_eq!(t.read(23, b"\xe9", false), CellRead::Unrepresentable);
+        let list = array(&[1], 25, &[Some(b"\xe9")]);
+        assert_eq!(t.read(1009, &list, false), CellRead::NeedsServer(1009));
+        t.rendered.insert((1009, list.clone()), b"{\xe9}".to_vec());
+        assert_eq!(t.read(1009, &list, false), CellRead::BrokenText);
     }
 
     /// The server prints a list of a column declared text again, and a vector never.
