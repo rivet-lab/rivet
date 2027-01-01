@@ -494,6 +494,7 @@ pub(crate) struct InitScope<'a> {
     pub filter: &'a TableFilter,
 }
 
+/// Write the scaffold of the source, or its discovery artifact; the text of a config that holds no line the operator has to fill in first.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn init(
     source_url: &str,
@@ -505,7 +506,7 @@ pub(crate) fn init(
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
     partitions: partition::Partitions,
-) -> Result<()> {
+) -> Result<Option<String>> {
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
     let mut yaml_destination = yaml_destination;
@@ -597,7 +598,7 @@ pub(crate) fn init(
         }
     }
 
-    Ok(())
+    Ok((matches!(format, InitFormat::Yaml) && runnable).then_some(text))
 }
 
 /// Refuse a scaffold that left out every table it found, naming each table with its reason.
@@ -890,6 +891,7 @@ fn init_yaml(
         filter,
     } = scope;
     let guess = dest.partition_guess();
+    let posture = crate::config::dial::DialPosture::of(source_url, tls);
     if let Some(t) = table {
         let (st, mut info) = introspect_single_table(
             engine,
@@ -911,7 +913,7 @@ fn init_yaml(
         }
         let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
-            yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
+            yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, posture)?;
         return Ok((scaffold, snaps));
     }
     let st = known(engine, source_url)?;
@@ -933,8 +935,15 @@ fn init_yaml(
         guess.mark(&mut infos, partitions);
     }
     let label = schema_scope_label(st, source_url, schema, infos.len())?;
-    let scaffold =
-        yaml_scaffold::scaffold_schema(&infos, st, provenance, &label, dest, mode_override, tls)?;
+    let scaffold = yaml_scaffold::scaffold_schema(
+        &infos,
+        st,
+        provenance,
+        &label,
+        dest,
+        mode_override,
+        posture,
+    )?;
     let snaps = infos
         .iter()
         .map(|i| snapshot_of(i, mode_override, st))
@@ -1576,7 +1585,7 @@ mod tests {
                 "db",
                 &InitYamlDestination::default(),
                 mode,
-                None,
+                crate::config::dial::DialPosture::Undeclared,
             )
             .unwrap()
             .decisions
@@ -1636,7 +1645,7 @@ mod tests {
             "db",
             &InitYamlDestination::default(),
             mode,
-            None,
+            crate::config::dial::DialPosture::Undeclared,
         )
         .unwrap()
     }
@@ -1749,7 +1758,7 @@ mod tests {
                 "db",
                 &InitYamlDestination::default(),
                 Some(mode),
-                None,
+                crate::config::dial::DialPosture::Undeclared,
             )
             .unwrap()
             .decisions
@@ -2747,7 +2756,7 @@ mod tests {
             &crate::init::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             mode,
-            None,
+            crate::config::dial::DialPosture::Undeclared,
         )
         .unwrap()
     }

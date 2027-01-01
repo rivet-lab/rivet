@@ -78,7 +78,7 @@ pub(super) fn scaffold_table(
     provenance: &crate::init::SourceProvenance,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
-    tls: Option<&crate::config::TlsConfig>,
+    posture: crate::config::dial::DialPosture<'_>,
 ) -> Result<Scaffold> {
     let qualified_table =
         if info.found_by_its_bare_name() || !crate::engines::of(st).init().header_names_schema {
@@ -97,7 +97,7 @@ pub(super) fn scaffold_table(
         decimal_review: unbounded,
         ..Default::default()
     };
-    let mut lines = config_header_lines(st, &header, unbounded, provenance, tls);
+    let mut lines = config_header_lines(st, &header, unbounded, provenance, posture);
     lines.push("exports:".to_string());
     lines.extend(export_block_lines(
         info,
@@ -173,7 +173,7 @@ pub(super) fn scaffold_schema(
     scope_label: &str,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
-    tls: Option<&crate::config::TlsConfig>,
+    posture: crate::config::dial::DialPosture<'_>,
 ) -> Result<Scaffold> {
     let cdc_source = infos
         .iter()
@@ -188,7 +188,7 @@ pub(super) fn scaffold_schema(
         decimal_review: unbounded,
         ..Default::default()
     };
-    let mut lines = config_header_lines(st, &header, unbounded, provenance, tls);
+    let mut lines = config_header_lines(st, &header, unbounded, provenance, posture);
     let consolidate_cdc =
         mode_override == Some("cdc") && infos.len() > 1 && recipe_baseline_engine(infos, st);
     let (readable, skipped): (Vec<&TableInfo>, Vec<&TableInfo>) = if consolidate_cdc {
@@ -258,7 +258,7 @@ pub(super) fn generate_config(
         provenance,
         dest,
         mode_override,
-        tls,
+        crate::config::dial::DialPosture::of(source_url, tls),
     )?
     .text)
 }
@@ -281,7 +281,7 @@ pub(super) fn generate_schema_config(
         scope_label,
         dest,
         mode_override,
-        tls,
+        crate::config::dial::DialPosture::of(source_url, tls),
     )?
     .text)
 }
@@ -293,6 +293,7 @@ mod test_support;
 mod tests {
     use crate::config::SourceType;
     use crate::config::capability::EngineCapabilities;
+    use crate::config::dial::DialPosture;
     use crate::config::load::LoadTargetKind;
     use crate::init::yaml_scaffold::cdc_export::BOUNDED_DRAIN_LINE;
     use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
@@ -387,7 +388,7 @@ mod tests {
                     &crate::init::SourceProvenance::Inline,
                     dest,
                     Some("cdc"),
-                    None,
+                    DialPosture::Undeclared,
                 )
                 .unwrap();
                 let schema_wide = scaffold_schema(
@@ -397,7 +398,7 @@ mod tests {
                     "db",
                     dest,
                     Some("cdc"),
-                    None,
+                    DialPosture::Undeclared,
                 )
                 .unwrap();
                 let refused = st.refusal(crate::config::capability::Capability::CdcLoad(target));
@@ -542,7 +543,7 @@ mod tests {
                     &inline,
                     dest,
                     mode,
-                    None,
+                    DialPosture::Undeclared,
                 )
                 .unwrap()
             };
@@ -554,7 +555,7 @@ mod tests {
                 "db",
                 dest,
                 mode,
-                None,
+                DialPosture::Undeclared,
             )
             .unwrap()
         };

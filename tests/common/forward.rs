@@ -346,6 +346,21 @@ pub fn connections_opened_by_run(forward: &TcpForward, cfg: &std::path::Path) ->
     opened
 }
 
+/// `url` of a stand service at `0.0.0.0`: the same server under an address the plaintext gate takes for a remote host, recorded for [`behind`].
+pub fn beyond_loopback(url: &str) -> String {
+    let (own, upstream) = ("0.0.0.0", "127.0.0.1");
+    let (before, after) = url.split_once(upstream).expect("a stand service");
+    let port: u16 = after[1..]
+        .split(['/', '?'])
+        .next()
+        .and_then(|p| p.parse().ok())
+        .expect("host:port");
+    let at = |host: &str| SocketAddr::new(host.parse().expect("an address"), port);
+    let mut started = STARTED.lock().expect("the started forwarders");
+    started.push((at(own), at(upstream)));
+    format!("{before}{own}{after}")
+}
+
 /// `url` with its `host:port` replaced by a forwarder to it on another loopback port: the same server under another source key.
 pub fn respelled_source(url: &str) -> (TcpForward, String) {
     let (_, rest) = url.split_once("://").expect("a URL with a scheme");

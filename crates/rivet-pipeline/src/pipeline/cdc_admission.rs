@@ -28,6 +28,8 @@ pub struct Stream<'a> {
     pub config_path: &'a str,
     /// The connections its questions are asked over.
     pub kept: &'a dyn KeptConnections,
+    /// The source's URL an asker already holds; `None` reads the one the config names.
+    pub url: Option<&'a str>,
 }
 
 impl<'a> Stream<'a> {
@@ -44,6 +46,15 @@ impl<'a> Stream<'a> {
             export,
             config_path,
             kept: &NothingKept,
+            url: None,
+        }
+    }
+
+    /// The URL its questions are asked at.
+    pub(super) fn source_url(&self) -> Result<crate::secret::Secret> {
+        match self.url {
+            Some(held) => Ok(held.to_string().into()),
+            None => self.config.source.resolve_url(),
         }
     }
 }
@@ -320,6 +331,15 @@ impl<'a> AdmittedStream<'a> {
             !captures_changes_only(self.stream.export) && !self.prior.snapshot
         )
     }
+}
+
+/// Refuse what the open of a `stream` that never ran would refuse at its source, asked of the source alone; creates and writes nothing.
+pub fn refuse_a_first_open(stream: Stream<'_>) -> Result<()> {
+    refuse_unmet_prerequisites(stream)?;
+    at_the_anchor(stream, PriorRun::default(), None, |engine, at| {
+        engine.refuse_a_lost_cdc_position(at)?;
+        engine.refuse_a_removed_cdc_table(at)
+    })
 }
 
 /// The baseline legs `stream` still has to take, asked of no source.

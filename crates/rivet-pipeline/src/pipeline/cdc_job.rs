@@ -624,7 +624,7 @@ pub(crate) fn refuse_unmet_prerequisites(stream: cdc_admission::Stream<'_>) -> R
     } = stream;
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
-    let url = config.source.resolve_url()?;
+    let url = stream.source_url()?;
     (engines.of)(config.source.source_type).refuse_unmet_cdc_prerequisites(
         link(stream, url.expose()),
         &tables,
@@ -675,7 +675,7 @@ pub(super) fn at_the_anchor(
     } = stream;
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
-    let url = config.source.resolve_url()?;
+    let url = stream.source_url()?;
     let checkpoint = checkpoint_of(config_path, export).map(|(ckpt, _)| ckpt);
     what(
         (engines.of)(config.source.source_type),

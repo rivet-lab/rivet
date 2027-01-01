@@ -453,11 +453,8 @@ pub fn plan_run_over(
         }
         let shared = src.as_deref_mut().ok();
         let stream = Stream {
-            engines,
-            config,
-            export,
-            config_path,
             kept: sessions,
+            ..Stream::alone(engines, config, export, config_path)
         };
         if let Some(Err(e)) = state
             .as_ref()

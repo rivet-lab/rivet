@@ -329,7 +329,7 @@ impl SqlEngine {
     }
 
     /// The statement that creates the schema `name`; SQL Server takes it only as a batch of its own.
-    fn create_schema_sql(self, name: &str) -> String {
+    pub fn create_schema_sql(self, name: &str) -> String {
         let create = format!("CREATE SCHEMA {name}");
         if matches!(self, SqlEngine::Mssql) {
             return format!("EXEC('{create}')");

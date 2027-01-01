@@ -55,6 +55,12 @@ impl InitConfig {
         run_rivet_in_dir(self.dir.path(), &argv, &[("DATABASE_URL", &self.url)])
     }
 
+    /// This config run against the source at `url`, where the operator's variable names another address of it.
+    pub fn at(mut self, url: &str) -> Self {
+        self.url = url.to_string();
+        self
+    }
+
     /// The directory the config lives in (its relative destination and checkpoint resolve here).
     pub fn dir(&self) -> &std::path::Path {
         self.dir.path()

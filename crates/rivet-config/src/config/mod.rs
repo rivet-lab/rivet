@@ -1,4 +1,4 @@
-mod anchor;
+pub(crate) mod anchor;
 pub(crate) mod capability;
 pub(crate) mod capability_cells;
 mod cdc;

@@ -114,6 +114,7 @@ fn unquoted_addresses_itself(name: &str, source_type: SourceType) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::config::SourceType;
+    use crate::config::dial::DialPosture;
     use crate::init::yaml_scaffold::recipe::{
         is_simple_pg_ident, quote_relation, recipe_mode, recipe_readable, table_form_ok,
     };
@@ -304,7 +305,7 @@ mod tests {
             "s",
             &InitYamlDestination::default(),
             Some("cdc"),
-            None,
+            DialPosture::Undeclared,
         )
         .unwrap();
         assert!(one.text.contains("backfill: auto"), "{}", one.text);

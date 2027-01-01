@@ -1,6 +1,7 @@
 //! The head of a config: where the source is, and how its connection is secured.
 
 use crate::config::SourceType;
+use crate::config::dial::{DialPosture, REMOTE_TLS};
 use crate::init::yaml_scaffold::yaml_text::yaml_quote_if_needed;
 
 pub(super) fn config_header_lines(
@@ -8,7 +9,7 @@ pub(super) fn config_header_lines(
     title_line: &str,
     unbounded_decimal_note: bool,
     provenance: &crate::init::SourceProvenance,
-    tls: Option<&crate::config::TlsConfig>,
+    posture: DialPosture<'_>,
 ) -> Vec<String> {
     let mut lines = vec![
         title_line.to_string(),
@@ -26,8 +27,15 @@ pub(super) fn config_header_lines(
         format!("  type: {}", source_type.label()),
         source_url_line(provenance),
     ]);
-    if let Some(t) = tls {
-        lines.push(tls_line(t));
+    match posture {
+        DialPosture::Declared(tls) => lines.push(tls_line(tls)),
+        DialPosture::LoopbackOnly if seeded!("init-loopback-scaffold-says-no-tls", false, true) => {
+            lines.push(format!(
+                "  # no `tls:` here: init reached the source over loopback. A run whose URL names any \
+                 other host is refused until this config has {REMOTE_TLS}"
+            ));
+        }
+        DialPosture::LoopbackOnly | DialPosture::Undeclared => {}
     }
     lines.push(String::new());
     lines
@@ -160,5 +168,37 @@ mod tests {
         )
         .expect("scaffold");
         assert!(!yaml.contains("tls:"), "no flag must add no block:\n{yaml}");
+    }
+
+    /// A scaffold made over loopback says what a run against any other host needs, in the words of that run's refusal, and stays a config without a `tls:` block; one made over the network or with `--tls` says nothing of it.
+    #[test]
+    fn a_loopback_scaffold_names_the_tls_a_remote_run_is_refused_without() {
+        use crate::config::dial::{DialPosture, REMOTE_TLS};
+        use crate::config::{SourceType, TlsConfig};
+        let head = |st: SourceType, posture| {
+            crate::init::yaml_scaffold::yaml_text::wrap_comments(
+                &crate::init::yaml_scaffold::connection::config_header_lines(
+                    st,
+                    "#",
+                    false,
+                    &crate::init::SourceProvenance::Inline,
+                    posture,
+                )
+                .join("\n"),
+            )
+            .replace("\n  # ", " ")
+        };
+        let declared = TlsConfig::default();
+        for st in SourceType::ALL {
+            let over_loopback = head(st, DialPosture::LoopbackOnly);
+            assert!(over_loopback.contains(REMOTE_TLS), "{over_loopback}");
+            assert!(!over_loopback.contains("\n  tls:"), "{over_loopback}");
+            assert!(!over_loopback.contains("disable"), "{over_loopback}");
+            assert!(!head(st, DialPosture::Declared(&declared)).contains(REMOTE_TLS));
+            assert!(!head(st, DialPosture::Undeclared).contains(REMOTE_TLS));
+        }
+        let refusal = crate::source::require_tls_or_loopback("oracle://u:p@db.example/S", None)
+            .expect_err("a remote host without `tls:`");
+        assert!(format!("{refusal:#}").contains(REMOTE_TLS), "{refusal:#}");
     }
 }
