@@ -1,9 +1,9 @@
 //! The column of a text that is not valid in its own encoding, found after the driver could not read it.
 
-use super::kind::{OraKind, native_label};
-use super::{Ora, OracleSource};
 use crate::error::{Result, codes};
 use crate::source::first_at_fault;
+use crate::source::oracle::kind::{OraKind, native_label};
+use crate::source::oracle::{Ora, OracleSource};
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 use oracledb::ToDbValue;
