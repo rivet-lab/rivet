@@ -4065,6 +4065,23 @@ seeds:
       oracle:
         na: "the drained position is the frontier pinned at the open, taken only when it is past the cursor (frontier_is_due); nothing read later replaces it"
 
+  - name: log-end-read-before-the-peek-lowers-the-release-target
+    class: "a commit lands between the question for the end of the log and the PostgreSQL peek; the run then releases and saves that older end over the commit it delivered, and every later run stops with a false RIVET_SOURCE_CDC_LOG_GAP"
+    history: "0.35.0 with `until_current: false`, found 2027-01-01 by the comparison with 0.34.0: 2 of 2 on 0.35.0, 0 of 2 on 0.34.0"
+    scope: source
+    engines:
+      postgres:
+        switch: log-end-read-before-the-peek-lowers-the-release-target
+        cells: [a_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on_postgres, "lib:the_end_of_the_log_is_released_once_after_the_last_commit"]
+      mysql:
+        na: "the position saved is that of the last commit taken; the log's end is read once, at the open, and only when it is in a later file than the last commit (frontier)"
+      mssql:
+        na: "the end of the capture tables becomes the position only when it is past the cursor (drained_frontier)"
+      mongo:
+        na: "the token of the end of the stream comes with the batch the server answers, never from a question asked before the read"
+      oracle:
+        na: "the frontier pinned at the open becomes the position only when it is past the cursor (frontier_is_due); nothing read later replaces it"
+
   - name: bounded-standby-refused-after-the-baseline
     class: the pre-baseline prerequisite check asks without the run's drain mode, so a refusal that depends on it comes after the anchor and the baseline
     history: "known_red sweep 15 (standby twin): a bounded run on a PostgreSQL standby was refused after its slot, the snapshot baseline with `_SUCCESS` and a `cdc_snapshot` row were written; on main and on v0.31.0"

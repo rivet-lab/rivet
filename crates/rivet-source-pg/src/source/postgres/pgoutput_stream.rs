@@ -397,13 +397,21 @@ impl PgChangeStream {
         Ok(batch)
     }
 
-    /// Every row of a peek was looked at: release the log's end when it showed nothing more, and end the drain unless the slot has moved since.
+    /// Every row of a peek was looked at: release the log's end when it showed nothing more and no commit past that end, and end the drain unless the slot has moved since.
     fn finish_peek(&mut self, reader: &mut PgoutputReader, held: BinaryPeek) {
         if self.window.frontier != held.peek.before {
             reader.released = false;
         }
-        if !held.peek.full && !reader.released && held.horizon.is_some() {
-            self.window.frontier_text = held.horizon;
+        let frontier = self.window.frontier;
+        let end = held.horizon.filter(|end| {
+            seeded!(
+                "log-end-read-before-the-peek-lowers-the-release-target",
+                true,
+                parse_lsn(end) >= Some(frontier)
+            )
+        });
+        if let Some(end) = end.filter(|_| !held.peek.full && !reader.released) {
+            self.window.frontier_text = Some(end);
             reader.released = true;
         }
         self.window.exhausted = !self.window.moved;
@@ -814,23 +822,28 @@ mod tests {
         assert!(stream.window.exhausted);
     }
 
-    /// The end of the log is released once, by a peek that was not full; a commit handed out makes it due again.
+    /// The end of the log is released once, by a peek that was not full and showed no commit past it; a commit handed out makes it due again.
     #[test]
     fn the_end_of_the_log_is_released_once_after_the_last_commit() {
-        for (limit, before, released, text, now) in [
-            (10, 0x10, false, Some("0/99"), true),
-            (10, 0x10, true, None, true),
-            (4, 0x10, false, None, false),
-            (10, 0, true, Some("0/99"), true),
-            (4, 0, true, Some("0/10"), false),
+        for (end, limit, before, released, text, now) in [
+            ("0/99", 10, 0x10, false, Some("0/99"), true),
+            ("0/99", 10, 0x10, true, None, true),
+            ("0/99", 4, 0x10, false, None, false),
+            ("0/99", 10, 0, true, Some("0/99"), true),
+            ("0/99", 4, 0, true, Some("0/10"), false),
+            ("0/10", 10, 0, false, Some("0/10"), true),
+            ("0/F", 10, 0, false, Some("0/10"), false),
+            ("0/F", 10, 0, true, Some("0/10"), false),
+            ("0/F", 10, 0x10, false, None, false),
         ] {
             let (mut stream, mut reader) = peeked(one_insert(), limit, before);
+            reader.peek.as_mut().unwrap().horizon = Some(end.into());
             reader.released = released;
             stream.fill_pgoutput(&mut reader).unwrap();
             assert_eq!(
                 (stream.window.frontier_text.as_deref(), reader.released),
                 (text, now),
-                "limit {limit}, before {before:#x}, released {released}"
+                "end {end}, limit {limit}, before {before:#x}, released {released}"
             );
             assert!(stream.window.exhausted);
         }

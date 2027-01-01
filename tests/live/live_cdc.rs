@@ -8546,3 +8546,50 @@ fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo() {
 }
 
 // @generated end
+
+/// A commit between the question for the end of the log and the peek stands past that end: the run keeps the commit, and the next one goes on from it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    needs_stream::<()>(SourceType::Postgres);
+    let mut scn = CdcScenario::seeded(SourceType::Postgres, "log_end", 0, &|rig, _| rig);
+    scn.rig.run_ok();
+    let (server, slot) = (scn.rig.cdc_source_url().to_string(), scn.rig.slot());
+    let (forward, via) = respelled_source(&server);
+    forward.reword(
+        "(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_flush_lsn() END)",
+        &format!(
+            "(SELECT confirmed_flush_lsn FROM pg_replication_slots WHERE slot_name='{slot}')"
+        ),
+    );
+    scn.rig
+        .replace_cdc_line("until_current:", "until_current: false");
+    scn.rig.rebuilt(|rig| rig.source_url(&via));
+    let mut source = postgres::Client::connect(&server, postgres::NoTls).expect("the source");
+    for id in [1, 2] {
+        scn.insert(id);
+        scn.settle();
+        let committed: String = source
+            .query_one("SELECT pg_current_wal_insert_lsn()::text", &[])
+            .unwrap()
+            .get(0);
+        scn.rig.run_ok();
+        let released: bool = source
+            .query_one(
+                "SELECT confirmed_flush_lsn >= $1::text::pg_lsn FROM pg_replication_slots WHERE slot_name = $2",
+                &[&committed, &slot],
+            )
+            .unwrap()
+            .get(0);
+        assert!(released, "the slot stands past row {id}");
+    }
+    assert!(
+        forward.sent_count("confirmed_flush_lsn FROM pg_replication_slots WHERE") > 0,
+        "fixture: the server was asked the reworded question"
+    );
+    assert_eq!(
+        crate::live_cdc_axis::delivered(SourceType::Postgres, &scn.rig.out_dir()),
+        [1, 2]
+    );
+}
