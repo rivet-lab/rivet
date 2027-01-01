@@ -641,7 +641,7 @@ fn a_dangling_contradiction_is_reported() {
     let real = known_red_keys();
     assert!(
         real.lines()
-            .any(|k| k == "perf[oracle/cdc]: oracle_logical_reads >"),
+            .any(|k| k == "perf[mssql/incremental]: mssql_logical_reads <"),
         "the ledger prints its keys whole, as the stage prints them:\n{real}"
     );
     let reason_only =
