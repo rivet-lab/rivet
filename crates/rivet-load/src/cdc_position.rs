@@ -188,6 +188,16 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                     crate::state::shown_source(&was.source),
                     was.destination
                 );
+                if was.destination != self.stream.destination {
+                    log::warn!(
+                        "cdc: the destination of export '{}' was changed, and the stream goes on \
+                         where it stopped: the changes delivered before this run stay in {}, and \
+                         none of them is written to {} again",
+                        self.stream.export,
+                        was.destination,
+                        self.stream.destination
+                    );
+                }
             }
             Found::Kept(_) | Found::StartsOver | Found::Nothing => {}
         }

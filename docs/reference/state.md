@@ -139,7 +139,8 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   done. The `checkpoint:` line can stay in the config or go; when it goes before that first run, the
   position in the file is not found. `check`, `doctor` and `plan` read the file and move nothing.
 - **A changed name, source or destination.** The stream goes on from the position it had before the
-  change, when no other config still reads that one. On PostgreSQL that is what a missing slot is
+  change, when no other config still reads that one. After a changed destination the run warns that the
+  changes delivered before stay in the old place: move those files too, or take a new baseline. On PostgreSQL that is what a missing slot is
   refused by, so a failover to a server without the slot stops instead of losing the changes between.
 - **A position that is gone.** When the state shows that the stream ran before and the position is not
   there, the run is refused, `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), and reads nothing. Put the

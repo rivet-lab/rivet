@@ -133,6 +133,12 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
         let second = first.with_file_name("second");
         scn.insert(4);
         scn.rig.rebuilt(|rig| rig.dest_path(second.clone()));
+        let said = scn.rig.run_ok_capture();
+        let stay = format!(
+            "the changes delivered before this run stay in {}",
+            first.display()
+        );
+        assert!(said.contains(&stay), "{kind:?}: {said}");
         deliver(&mut scn, 5);
         assert_eq!(delivered(kind, &second), [4, 5], "another destination");
         scn.insert(6);

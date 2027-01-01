@@ -1850,6 +1850,14 @@ fn rebaseline<'a>(has_baseline: bool) -> Remedy<'a> {
 fn deletes_only_the_checkpoint(then: Then<'_>) -> Remedy<'_> {
     Remedy::wrong("deletes the kept position and nothing else", then, |r| {
         position::discard(&r.checkpoint());
+        if r.cdc_source_url().starts_with("postgres") {
+            r.rebuilt(|rig| {
+                rig.a_failed_run_may_leave(
+                    &[Leftover::CdcCheckpoint],
+                    "the slot still holds the lost position, and a run records it before it reads",
+                )
+            });
+        }
     })
 }
 
@@ -2759,8 +2767,9 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
     )));
     let shared = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
     assert_refused(&s.rig.run(), shared);
+    let recorded = "SELECT COUNT(*) FROM export_metrics WHERE export_name = '{export}' AND status = 'failed' AND mode = 'cdc'";
     assert_eq!(
-        refusals_recorded(&s.rig),
+        s.rig.state_count(recorded),
         1,
         "the refused stream is recorded"
     );

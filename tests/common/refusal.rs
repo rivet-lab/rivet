@@ -390,13 +390,17 @@ fn without_moved_positions(found: Vec<Finding>, files: &BTreeMap<PathBuf, Print>
         })
         .collect();
     let stands = |f: &Finding| {
-        let row = f.what.strip_prefix("cdc_position + ").and_then(json);
-        row.is_some_and(|row| match row["position"].as_str() {
-            Some(text) => moved
-                .values()
-                .flatten()
-                .any(|m| Some(m) == json(text).as_ref()),
-            None => true,
+        let row = f.what.strip_prefix("cdc_position ");
+        let signed = row.and_then(|row| row.split_once(' '));
+        signed.is_some_and(|(sign, row)| {
+            json(row).is_some_and(|row| match row["position"].as_str() {
+                Some(text) if sign == "+" => moved
+                    .values()
+                    .flatten()
+                    .any(|m| Some(m) == json(text).as_ref()),
+                Some(_) => false,
+                None => true,
+            })
         })
     };
     found
@@ -1500,7 +1504,7 @@ mod tests {
         assert!(found[0].what.contains("(was: "), "{}", found[0].what);
     }
 
-    /// A moved file, its row and a row without a position leave the stream where it was; another position, a file lost without a move and a row removed do not.
+    /// A moved file, its row and a row without a position leave the stream where it was; another position, a file lost without a move and a position removed do not.
     #[test]
     fn a_position_moved_out_of_its_file_is_no_leftover_and_a_new_one_is() {
         use super::{Tag, without_moved_positions};
@@ -1521,6 +1525,7 @@ mod tests {
             finding(format!("{} removed", file.display())),
             row("+", r#"{"pos":4}"#.into()),
             row("+", serde_json::Value::Null),
+            row("-", serde_json::Value::Null),
         ];
         let left = [
             finding(format!("{} removed", lost.display())),
