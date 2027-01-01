@@ -663,6 +663,24 @@ mod tests {
         path.to_str().unwrap().to_string()
     }
 
+    /// The file `plan` writes is the one `apply` reads, and it is its owner's alone.
+    #[test]
+    fn a_written_plan_file_is_its_owners_and_reads_back() {
+        use crate::pipeline::plan_cmd::{PlanOutputFormat, emit_artifacts};
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plan.json").to_str().unwrap().to_string();
+        let to_file = PlanOutputFormat::Json(Some(path.clone()));
+        let wave_of = std::collections::HashMap::new();
+        emit_artifacts(&[fresh_artifact()], &to_file, false, "rivet.yaml", &wave_of).unwrap();
+        assert_eq!(
+            PlanArtifact::from_file(&path).unwrap().export_name,
+            "orders"
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     #[test]
     fn redacted_url_gate_requires_a_recovery_path() {
         let set = |url: Option<&str>,

@@ -28,7 +28,13 @@ fn sample_parallel_ranges(
     ceil: Option<&str>,
 ) -> Result<Vec<StoredRange>> {
     let bounds = match src.key_sampler() {
-        Some(sampler) => sampler.key_bounds(sampled_relation(plan)?, parallel, floor, ceil)?,
+        Some(sampler) => sampler.key_bounds(
+            sampled_relation(plan)?,
+            parallel,
+            floor,
+            ceil,
+            plan.tuning.statement_timeout_s,
+        )?,
         None => {
             let ranges = ranges_for(parallel);
             sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?
@@ -580,8 +586,13 @@ mod tests {
     struct Echo;
 
     impl crate::source::KeySampler for Echo {
-        fn key_ceiling(&mut self, relation: &str, anchor: Option<&str>) -> Result<Option<String>> {
-            Ok(Some(format!("{relation} past {anchor:?}")))
+        fn key_ceiling(
+            &mut self,
+            relation: &str,
+            anchor: Option<&str>,
+            limit_s: u64,
+        ) -> Result<Option<String>> {
+            Ok(Some(format!("{relation} past {anchor:?} in {limit_s} s")))
         }
 
         fn key_bounds(
@@ -590,9 +601,10 @@ mod tests {
             parts: usize,
             floor: Option<&str>,
             ceil: Option<&str>,
+            limit_s: u64,
         ) -> Result<Vec<String>> {
             Ok(vec![format!(
-                "{relation} in {parts}, {floor:?} to {ceil:?}"
+                "{relation} in {parts}, {floor:?} to {ceil:?} in {limit_s} s"
             )])
         }
 
@@ -623,9 +635,9 @@ mod tests {
         let mut src = of_its_own_keys();
         assert_eq!(
             keyset::boundaries::ceiling_past(&mut src, &plan, "_id", Some("a")).unwrap(),
-            Some("orders past Some(\"a\")".to_string())
+            Some("orders past Some(\"a\") in 300 s".to_string())
         );
-        let cut = "orders in 3, Some(\"a\") to Some(\"z\")".to_string();
+        let cut = "orders in 3, Some(\"a\") to Some(\"z\") in 300 s".to_string();
         let ranges = keyset::parallel::sample_parallel_ranges(
             &mut src,
             &plan,

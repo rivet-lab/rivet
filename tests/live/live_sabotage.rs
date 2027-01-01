@@ -13,6 +13,7 @@ use crate::common::need::{Azurite, FakeGcs, Minio, Mongo, Postgres, PostgresStat
 use crate::common::*;
 use crate::live_cdc_column_grants_mongo::ViewAccount;
 use rivet::config::SourceType;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 pub(crate) const N: i64 = 40;
 pub(crate) const MONGO_PORT: u16 = 27017;
@@ -1150,7 +1151,12 @@ impl Shape {
 
     /// Whether a live run of this shape is mid-export: a part committed, or (one part at the end) at once.
     fn mid_run(self, rig: &Rig) -> bool {
-        matches!(self, Shape::Full | Shape::Incremental) || rig.has_a_part()
+        self.ends_with_its_part() || rig.has_a_part()
+    }
+
+    /// Whether a run of this shape commits one part, at its end.
+    fn ends_with_its_part(self) -> bool {
+        matches!(self, Shape::Full | Shape::Incremental)
     }
 }
 
@@ -1241,15 +1247,19 @@ pub(crate) fn recovers(rig: &Rig, envs: &[(&str, &str)]) {
     ok(rig.cli_env(&["validate"], envs));
 }
 
-/// A live run of `rig` loses a resource through `take`, which hands back what gives it back: the run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.
-fn taken_away<G>(
-    rig: &Rig,
+/// Do `act` beside a run of `rig`, which reads through `front`, while its reads are kept back once `parts` counts one.
+fn at_a_held_read<T>(
+    (rig, front): &(Rig, TcpForward),
     envs: &[(&str, &str)],
-    ready: impl Fn(&Rig) -> bool,
-    take: impl FnOnce(&Rig) -> G,
-    give_back: impl FnOnce(G),
-) {
-    let met = rig.beside_a_live_run(envs, ready, take);
+    parts: impl Fn() -> usize + Send + Sync + 'static,
+    act: impl FnOnce(&Rig) -> T,
+) -> Met<T> {
+    let held = front.hold_reads_once(parts);
+    rig.beside_a_live_run(envs, |_| held.reached(), |r| held.during(|| act(r)))
+}
+
+/// The run `met` lost a resource, which `give_back` gives back: the run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.
+fn taken_away<G>(rig: &Rig, envs: &[(&str, &str)], met: Met<G>, give_back: impl FnOnce(G)) {
     Rig::delivered_or_failed_loudly("the run a resource was taken from", &met.run);
     for _ in 0..2 {
         rig.delivers_or_fails_loudly(&["run"], envs);
@@ -1261,11 +1271,21 @@ fn taken_away<G>(
 /// Every session of the login a live run reads as (a login the cell creates) killed on the server.
 fn source_session_killed(engine: SqlEngine, shape: Shape) {
     let (table, rig, _guard) = live(engine, "sab_kill", shape);
-    let reader = engine.reader(&table);
-    let rig = rig.source_url(reader.url());
-    let met = rig.beside_a_live_run(&[], |r| shape.mid_run(r), |_| reader.kill_sessions());
+    let reader = match shape.ends_with_its_part() {
+        true => engine.reader(&table),
+        false => engine.second_login(&table),
+    };
+    let behind = rig.source_url(reader.url()).behind_a_forward();
+    let rig = &behind.0;
+    let met = if shape.ends_with_its_part() {
+        rig.beside_a_held_run(|_| reader.reads(), |_| reader.kill_sessions())
+    } else {
+        at_a_held_read(&behind, &[], rig.parts_counter(), |_| {
+            reader.kill_sessions()
+        })
+    };
     Rig::delivered_or_failed_loudly("the run whose source session was killed", &met.run);
-    recovers(&rig, &[]);
+    recovers(rig, &[]);
 }
 
 /// The run `out`, whose readers lost their connections in the middle of `unit`, read it again and delivered the source.
@@ -1283,17 +1303,21 @@ fn read_again(rig: &Rig, unit: &str, out: std::process::Output) {
 /// Every session of the login a run reads as (a login the cell creates) is killed on the server once it has delivered a part.
 fn killed_sessions_read_again(engine: SqlEngine, shape: Shape, unit: &str) {
     let (table, rig, _guard) = live(engine, "sab_again", shape);
-    let reader = engine.reader(&table);
-    let rig = rig.source_url(reader.url());
-    let met = rig.beside_a_live_run(&[], |r| shape.mid_run(r), |_| reader.kill_sessions());
-    read_again(&rig, unit, met.run);
+    let reader = engine.second_login(&table);
+    let behind = rig.source_url(reader.url()).behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |_| {
+        reader.kill_sessions()
+    });
+    read_again(rig, unit, met.run);
 }
 
 /// Every connection of `rig` is cut once it has delivered a part, and none is let through until the first `unit` is read again.
 fn cut_connections_read_again(rig: Rig, unit: &str) {
     let (rig, front) = rig.behind_a_forward();
-    let mut run = rig.spawn_mid_run(&[], Rig::has_a_part);
-    front.cut_replies_after(0);
+    let held = front.hold_reads_once(rig.parts_counter());
+    let mut run = rig.spawn_mid_run(&[], |_| held.reached());
+    held.during(|| front.cut_replies_after(0));
     let t0 = std::time::Instant::now();
     while t0.elapsed() < std::time::Duration::from_secs(120)
         && !run.stderr_so_far().contains(" retry 1/")
@@ -1308,7 +1332,9 @@ fn cut_connections_read_again(rig: Rig, unit: &str) {
 /// The cursor of a live MongoDB export killed on the server.
 fn source_session_killed_mongo() {
     let (rig, m, _guard) = mongo_live("sab_kill");
-    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| {
+    let behind = rig.behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |_| {
         let killed = m.kill_readers("t");
         assert!(
             killed > 0,
@@ -1316,18 +1342,17 @@ fn source_session_killed_mongo() {
         );
     });
     Rig::delivered_or_failed_loudly("the run whose cursor was killed", &met.run);
-    recovers(&rig, &[]);
+    recovers(rig, &[]);
 }
 
 /// The local destination made read-only once the live run has committed a part.
 fn destination_read_only(rig: Rig) {
-    taken_away(
-        &rig,
-        &[],
-        Rig::has_a_part,
-        |r| r.read_only(Local::Destination),
-        drop,
-    );
+    let behind = rig.behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |r| {
+        r.read_only(Local::Destination)
+    });
+    taken_away(rig, &[], met, drop);
 }
 
 fn destination_read_only_sql(engine: SqlEngine, shape: Shape) {
@@ -1351,11 +1376,21 @@ pub(crate) fn not_sqlite_state(what: &str) -> bool {
     shared
 }
 
-/// The SQLite state files made read-only once the live run of `rig` has opened them and is `mid_run`.
-fn state_read_only(rig: Rig, mid_run: impl Fn(&Rig) -> bool) {
-    let opened =
-        |r: &Rig| mid_run(r) && r.config_path().with_file_name(".rivet_state.db").is_file();
-    taken_away(&rig, &[], opened, |r| r.read_only(Local::State), drop);
+/// The SQLite state files made read-only once the live run of `rig` has committed a part.
+fn state_read_only(rig: Rig) {
+    let behind = rig.behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |r| {
+        r.read_only(Local::State)
+    });
+    taken_away(rig, &[], met, drop);
+}
+
+/// [`state_read_only`] for a run that commits its one part at the end, held still once it has opened the state.
+fn state_read_only_before_the_part(rig: &Rig) {
+    let opened = |r: &Rig| r.config_path().with_file_name(".rivet_state.db").is_file();
+    let met = rig.beside_a_held_run(opened, |r| r.read_only(Local::State));
+    taken_away(rig, &[], met, drop);
 }
 
 fn state_read_only_sql(engine: SqlEngine, shape: Shape) {
@@ -1363,7 +1398,11 @@ fn state_read_only_sql(engine: SqlEngine, shape: Shape) {
         return;
     }
     let (_table, rig, _guard) = live(engine, "sab_rostate", shape);
-    state_read_only(rig, |r| shape.mid_run(r));
+    if shape.ends_with_its_part() {
+        state_read_only_before_the_part(&rig);
+    } else {
+        state_read_only(rig);
+    }
 }
 
 fn state_read_only_mongo() {
@@ -1371,12 +1410,14 @@ fn state_read_only_mongo() {
         return;
     }
     let (rig, _m, _guard) = mongo_live("sab_rostate");
-    state_read_only(rig, Rig::has_a_part);
+    state_read_only(rig);
 }
 
 /// The SELECT of the login `rig` reads as taken by `revoke` once the live run has committed a part, and given back by `grant` in the end.
 fn select_revoked(rig: Rig, revoke: impl FnOnce(), grant: impl FnOnce()) {
-    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| revoke());
+    let behind = rig.behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |_| revoke());
     Rig::delivered_or_failed_loudly("the run whose SELECT was revoked", &met.run);
     for _ in 0..2 {
         let again = rig.delivers_or_fails_loudly(&["run"], &[]);
@@ -1386,7 +1427,7 @@ fn select_revoked(rig: Rig, revoke: impl FnOnce(), grant: impl FnOnce()) {
         );
     }
     grant();
-    recovers(&rig, &[]);
+    recovers(rig, &[]);
 }
 
 /// [`select_revoked`] of a role of its own on the MongoDB with access control.
@@ -1498,10 +1539,16 @@ fn bucket_removed(store: Store) {
     let bucket = unique_name("sab-bucket").replace('_', "-");
     let b = bucket.as_str();
     let (rig, envs) = store.takes(rig, b, &endpoint);
-    let holds_an_object = |_: &Rig| match store {
-        Store::S3 => !minio_object_names(b, "p").is_empty(),
-        Store::Gcs => !fake_gcs_names(b, "p").is_empty(),
-        Store::Azure => !azure_blob_names(b, "p").is_empty(),
+    let behind = rig.behind_a_forward();
+    let rig = &behind.0;
+    let in_it = bucket.clone();
+    let gone = std::sync::Arc::new(AtomicBool::new(false));
+    let is_gone = gone.clone();
+    let objects = move || match store {
+        _ if is_gone.load(SeqCst) => usize::MAX,
+        Store::S3 => minio_object_names(&in_it, "p").len(),
+        Store::Gcs => fake_gcs_names(&in_it, "p").len(),
+        Store::Azure => azure_blob_names(&in_it, "p").len(),
     };
     let remove = |_: &Rig| match store {
         Store::S3 => remove_minio_bucket(b),
@@ -1513,8 +1560,12 @@ fn bucket_removed(store: Store) {
         Store::Gcs => ensure_gcs_bucket(b),
         Store::Azure => ensure_azure_container(b),
     };
-    taken_away(&rig, &envs, holds_an_object, remove, create);
-    remove(&rig);
+    let met = at_a_held_read(&behind, &envs, objects, |r| {
+        gone.store(true, SeqCst);
+        remove(r)
+    });
+    taken_away(rig, &envs, met, create);
+    remove(rig);
 }
 
 /// The Postgres state database of a live range-checkpoint export closed to connections, its sessions ended, then opened again.
@@ -1524,13 +1575,10 @@ fn postgres_state_cut_off() {
     let db = ScratchStateDb::new("sab_state");
     let url = db.url();
     let envs = [("RIVET_STATE_URL", url.as_str())];
-    taken_away(
-        &rig,
-        &envs,
-        Rig::has_a_part,
-        |_| db.cut_off(),
-        |()| db.let_in(),
-    );
+    let behind = rig.behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &envs, rig.parts_counter(), |_| db.cut_off());
+    taken_away(rig, &envs, met, |()| db.let_in());
 }
 
 /// RIVET_STATE_CHUNK_CHECKPOINT_GONE: a trigger in the SQLite state removes a chunk run's rows when its second task completes.
@@ -1573,9 +1621,11 @@ fn chunk_checkpoint_gone(engine: SqlEngine) {
 fn run_in_progress(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::Any>)) {
     let refused = Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 2);
     for stop in [false, true] {
-        let (export, mut rig, _guard) = live_rig();
+        let (export, rig, _guard) = live_rig();
+        let (mut rig, front) = rig.behind_a_forward();
         let twin = rig.twin();
-        let mut run = twin.spawn_mid_run(&[], Rig::has_a_part);
+        let held = front.hold_reads_once(twin.parts_counter());
+        let mut run = twin.spawn_mid_run(&[], |_| held.reached());
         let pid = run.id();
         let reset = ["state", "reset", "--export", export.as_str()];
         let sibling = ["state", "reset-chunks", "--export", export.as_str()];
@@ -1591,6 +1641,7 @@ fn run_in_progress(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::Any>))
                     "or stop that process (its pid ends the run id), then repeat this command",
                     Then::DeliversTheSource,
                     |_| {
+                        front.let_answers_through();
                         run.kill().expect("stop the live run");
                         assert!(!run.wait().expect("reap").success());
                     },
@@ -1606,6 +1657,7 @@ fn run_in_progress(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::Any>))
                 )
                 .rerun_as(&sibling),
                 Remedy::new("Wait for it to finish", Then::DeliversTheSource, |_| {
+                    front.let_answers_through();
                     assert!(run.wait().expect("reap").success(), "the live run finishes");
                 })
                 .in_place(),
@@ -1710,7 +1762,7 @@ fn lease_file_removed(live_rig: impl FnOnce() -> (String, Rig, Box<dyn std::any:
         return;
     }
     let (table, rig, _guard) = live_rig();
-    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |r| {
+    let met = rig.beside_a_run_that_waits(&[], 5, |r| {
         r.delete_lease_files();
         r.cli(&["state", "reset", "--export", &table])
     });
@@ -1875,7 +1927,7 @@ fn command_beside_run(rig: &Rig, command: &[&str]) {
         .iter()
         .map(|a| if *a == "{export}" { &export } else { *a })
         .collect();
-    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |r| r.cli(&argv));
+    let met = rig.beside_a_run_that_waits(&[], 5, |r| r.cli(&argv));
     let what = format!("`rivet {}` beside a live run", command.join(" "));
     Rig::delivered_or_failed_loudly(&what, &met.acted);
     Rig::delivered_or_refused("the live run a command met", &met.run);
@@ -3310,31 +3362,34 @@ fn fails_loudly_twice(rig: &Rig, what: &str) {
     }
 }
 
-/// The volume under the local destination of a live run fills up once `mid_run`: the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source.
-fn destination_fills_up(rig: Rig, mid_run: impl Fn(&Rig) -> bool) {
+/// The volume under the local destination of a live run fills up once it has committed a part: the run delivers or fails loudly, every run into the full volume fails loudly, and with the space back a run delivers the source.
+fn destination_fills_up(rig: Rig) {
     let Some(volume) = TinyVolume::mounted(4) else {
         return;
     };
-    let rig = rig.dest_path(volume.path().join("out"));
-    let met = rig.beside_a_live_run(&[], mid_run, |_| volume.fill());
+    let behind = rig.dest_path(volume.path().join("out")).behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |_| volume.fill());
     Rig::delivered_or_failed_loudly("the run whose destination filled up", &met.run);
-    fails_loudly_twice(&rig, "a run into a destination with no space left");
+    fails_loudly_twice(rig, "a run into a destination with no space left");
     volume.free();
-    recovers(&rig, &[]);
+    recovers(rig, &[]);
 }
 
 /// What a run whose state store filled up leaves beside a stopped run's parts.
 const STATE_FULL: &[Leftover] = &[Leftover::ObservedSchema, Leftover::UnfinishedRecord];
 
-/// The volume under the SQLite state of a live run fills up once `mid_run`: the run delivers or fails loudly, so does every run while it is full, and with the space back a run delivers the source and closes the `running` rows the stopped run could not.
-fn state_volume_fills_up(rig: Rig, mid_run: impl Fn(&Rig) -> bool) {
+/// The volume under the SQLite state of a live run fills up once it has committed a part: the run delivers or fails loudly, so does every run while it is full, and with the space back a run delivers the source and closes the `running` rows the stopped run could not.
+fn state_volume_fills_up(rig: Rig) {
     let Some(volume) = TinyVolume::mounted(4) else {
         return;
     };
     let dir = volume.path().join("cfg");
     std::fs::create_dir(&dir).expect("mkdir the config directory");
-    let rig = rig.config_dir(dir);
-    taken_away(&rig, &[], mid_run, |_| volume.fill(), |()| volume.free());
+    let behind = rig.config_dir(dir).behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |_| volume.fill());
+    taken_away(rig, &[], met, |()| volume.free());
     for table in ["run_status", "export_metrics"] {
         let open = rig.state_count(&format!(
             "SELECT count(*) FROM {table} WHERE export_name = '{{export}}' AND status = 'running'"
@@ -3351,10 +3406,7 @@ fn state_volume_fills_up_sql(engine: SqlEngine) {
         return;
     }
     let (_table, rig, _guard) = shaped(engine, "sab_stateful", Shape::RangeCheckpoint);
-    state_volume_fills_up(
-        stopped_mid_run(rig, STATE_FULL).slowed(150),
-        Rig::has_a_part,
-    );
+    state_volume_fills_up(stopped_mid_run(rig, STATE_FULL).slowed(150));
 }
 
 /// [`crashed_runs_rows_closed_by_the_next`] on a `mode: full` export of `engine`.
@@ -3470,9 +3522,11 @@ fn table_changed_under_it(engine: SqlEngine, ddl: Ddl) {
     let (table, rig, _guard) = live(engine, "sab_ddl", Shape::RangeCheckpoint);
     let (copy, _copy_guard) = engine.range_table("sab_ddl_copy");
     engine.exec(&format!("INSERT INTO {copy} SELECT * FROM {table}"));
-    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| {
+    let behind = rig.behind_a_forward();
+    let met = at_a_held_read(&behind, &[], behind.0.parts_counter(), |_| {
         engine.exec(&ddl.sql(engine, &table))
     });
+    let (rig, _front) = behind;
     let (run, ()) = met.answered_while_alive();
     Rig::delivered_or_failed_loudly("the run whose table changed under it", &run);
     if ddl == Ddl::DropTable {
@@ -3542,7 +3596,9 @@ fn documents_changed_under_it(update: mongodb::bson::Document) {
 #[cfg(feature = "oracle")]
 fn retype_refused_under_it(engine: SqlEngine) {
     let (table, rig, _guard) = live(engine, "sab_ddl", Shape::RangeCheckpoint);
-    let met = rig.beside_a_live_run(&[], Rig::has_a_part, |_| {
+    let behind = rig.behind_a_forward();
+    let rig = &behind.0;
+    let met = at_a_held_read(&behind, &[], rig.parts_counter(), |_| {
         let refused = ora_conn_to(engine.url())
             .execute(
                 &format!("ALTER TABLE {table} MODIFY time_spent VARCHAR2(40)"),
@@ -3558,16 +3614,18 @@ fn retype_refused_under_it(engine: SqlEngine) {
         "the table did not change, so the run delivers:\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    recovers(&rig, &[]);
+    recovers(rig, &[]);
 }
 
 /// The collection of a live MongoDB export dropped once it has committed a part, then seeded again with the documents it held: the run delivers or fails loudly (a run that ends with exit 0 is graded against the collection put back), and the collection put back is another stream, refused until `rivet state reset`, after which a run delivers the source.
 fn collection_dropped_under_it() {
     let (rig, m, _guard) = mongo_live("sab_ddl");
+    let (rig, front) = rig.behind_a_forward();
+    let held = front.hold_reads_once(rig.parts_counter());
     let met = rig.beside_a_live_run_over_a_source_taken(
         &[],
-        Rig::has_a_part,
-        |_| m.drop_collection("t"),
+        |_| held.reached(),
+        |_| held.during(|| m.drop_collection("t")),
         |_, ()| m.seed_int_id("t", MONGO_LIVE),
     );
     let (run, ()) = met.answered_while_alive();
@@ -5143,11 +5201,11 @@ fn a_run_whose_destination_volume_fills_up_delivers_or_fails_loudly(kind: Source
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             let (_table, rig, _guard) = live(engine, "sab_full", Shape::RangeCheckpoint);
-            destination_fills_up(rig, Rig::has_a_part);
+            destination_fills_up(rig);
         }
         LiveSource::Mongo => {
             let (rig, _m, _guard) = mongo_live("sab_full");
-            destination_fills_up(rig, Rig::has_a_part);
+            destination_fills_up(rig);
         }
     }
 }
@@ -5176,7 +5234,7 @@ fn a_run_whose_state_volume_fills_up_delivers_or_fails_loudly(kind: SourceType) 
                 return;
             }
             let (rig, _m, _guard) = mongo_live_leaving("sab_stateful", STATE_FULL);
-            state_volume_fills_up(rig, Rig::has_a_part);
+            state_volume_fills_up(rig);
         }
     }
 }

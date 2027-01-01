@@ -222,6 +222,34 @@ fn a_file_left_alone_keeps_its_vector() {
     );
 }
 
+/// The totals in the summary of the current snapshot of `d`: files, rows, vectors and the rows they hide.
+fn totals(d: &Dir) -> [String; 4] {
+    let held = d.held();
+    let summary = &held.metadata.current_snapshot().unwrap().summary;
+    let names = [
+        "total-data-files",
+        "total-records",
+        "total-delete-files",
+        "total-position-deletes",
+    ];
+    names.map(|name| summary[name].clone())
+}
+
+/// Every commit says how much the table holds, which Spark's `register_table` needs.
+#[test]
+fn a_snapshot_says_what_the_table_holds() {
+    let ids: Vec<i64> = (0..20).collect();
+    let d = Dir::new();
+    d.load(Some(&[d.rows("a.parquet", &ids, "a")]), &[], 20);
+    assert_eq!(totals(&d), ["1", "20", "0", "0"]);
+    d.load(None, &[d.rows("b.parquet", &[1, 30], "b")], 2);
+    assert_eq!(totals(&d), ["2", "22", "1", "1"]);
+    d.load(None, &[d.rows("c.parquet", &[30], "c")], 1);
+    assert_eq!(totals(&d), ["3", "23", "2", "2"]);
+    d.loader.rewrite().unwrap();
+    assert_eq!(totals(&d), ["3", "22", "1", "1"]);
+}
+
 /// A file whose rows are all hidden is taken out and nothing is written for it.
 #[test]
 fn a_file_of_hidden_rows_only_is_dropped() {

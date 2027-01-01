@@ -14,6 +14,7 @@ must produce a clean `Err`/`None`, never an `unwrap`/slice/overflow panic.
 | `oracle_mine_value` | the LogMiner value text (Oracle) | an extreme exponent or time zone offset once overflowed |
 | `mongo_resume_token` | `decode_resume_token` (MongoDB) | hex → BSON `Document::from_reader`, an untrusted binary-parse path |
 | `mysql_binlog_time` | the TIME cell of a binlog row event (the patched `mysql_common`) | the value decoder is a fork rivet maintains, fed by the replication stream |
+| `mysql_binlog_json` | a JSON document of a binlog row event and the path of a partial update of it | rivet prints the binary document itself, fed by the replication stream |
 | `spill_frame_decode` | `spill::decode_event` (MySQL, SQL Server) | a frame of the change-stream spill file, read back from disk; nested arrays once overflowed the stack and a lying length once reserved up to 4 GiB |
 | `sql_query_text` | the `query:` recognisers (`crates/rivet-core/src/sql.rs`, the preflight relation scan) | every export's query is read as text for its table form, outer `FROM` relation and row set; a multi-byte character in it once ended the run in a slice panic |
 | `redact_text` | the secret redactors and the recovery-hint stripper | every log line and error text passes through them |

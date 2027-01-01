@@ -367,3 +367,39 @@ fn plan_wave_column_is_the_wave_apply_reads() {
         assert_eq!(wave_col(&out, name), on_disk(name), "{name}:\n{out}\n{cfg}");
     }
 }
+
+/// `--annotate-waves` writes the wave of an export written on one line, in place of the one it had. Fix cell of #2125.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn waves_are_written_into_an_export_on_one_line() {
+    let pg = needs::<Postgres>();
+    let dir = tempfile::tempdir().expect("config dir");
+    let (blank, stale) = (unique_name("wave_line_a"), unique_name("wave_line_b"));
+    let out = dir.path().display();
+    let line = |name: &str, more: &str| {
+        format!(
+            "  - {{ name: {name}, {more}query: 'SELECT id FROM orders', mode: full, format: parquet, \
+             destination: {{ type: local, path: '{out}/{name}' }} }}\n"
+        )
+    };
+    let cfg = dir.path().join("rivet.yaml");
+    let text = format!(
+        "source: {{ type: postgres, url_env: DATABASE_URL }}\nexports:\n{}{}",
+        line(&blank, ""),
+        line(&stale, "wave: 9, ")
+    );
+    std::fs::write(&cfg, text).expect("write the config");
+    let planned = run_rivet_env(
+        &["plan", "--annotate-waves", "-c", cfg.to_str().unwrap()],
+        &[("DATABASE_URL", pg.url().as_str())],
+    );
+    let said = String::from_utf8_lossy(&planned.stderr);
+    assert!(planned.status.success(), "{said}");
+    let after = std::fs::read_to_string(&cfg).expect("read the config back");
+    let read: serde_yaml_ng::Value = serde_yaml_ng::from_str(&after).expect("the config parses");
+    for (i, name) in [&blank, &stale].into_iter().enumerate() {
+        let export = &read["exports"][i];
+        assert_eq!(export["name"].as_str(), Some(name.as_str()), "{after}");
+        assert_eq!(export["wave"].as_u64(), Some(1), "{name}: {after}{said}");
+    }
+}

@@ -197,3 +197,41 @@ fn a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink()
         );
     }
 }
+
+/// A password that holds `${...}` reaches the server as it is, in `password:` and inside `url:`. Fix cell of #2112.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_password_that_holds_a_placeholder_is_sent_as_it_is() {
+    let _pg = needs::<Postgres>();
+    const PASSWORD: &str = "pa${bc}d${}e";
+    let table = seed_pg_numeric_table(3);
+    let role = RoleWithPassword::create(PASSWORD, table.name());
+    let (scheme, login) = POSTGRES_URL.split_once("://").expect("a scheme");
+    let (_, server) = login.split_once('@').expect("a login in the URL");
+    let (address, database) = server.split_once('/').expect("a database in the URL");
+    let (host, port) = address.split_once(':').expect("a port in the URL");
+    for source in [
+        format!(
+            "host: {host}, port: {port}, user: {}, password: '${{DB_PW}}', database: {database}",
+            role.0
+        ),
+        format!("url: '{scheme}://{}:${{DB_PW}}@{server}'", role.0),
+    ] {
+        let dir = tempfile::tempdir().expect("config dir");
+        let (cfg, out) = (dir.path().join("rivet.yaml"), dir.path().join("out"));
+        let text = format!(
+            "source: {{ type: postgres, {source} }}\nexports:\n  - {{ name: placeholder, query: 'SELECT id FROM {}', \
+             mode: full, format: parquet, destination: {{ type: local, path: '{}' }} }}\n",
+            table.name(),
+            out.display()
+        );
+        std::fs::write(&cfg, text).expect("write the config");
+        let ran = run_rivet_env(
+            &["run", "-c", cfg.to_str().unwrap()],
+            &[("DB_PW", PASSWORD)],
+        );
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{source}: {said}");
+        assert_eq!(read_ids(&out).len(), 3, "{source}");
+    }
+}
