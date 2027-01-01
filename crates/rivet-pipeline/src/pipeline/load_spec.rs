@@ -605,18 +605,39 @@ pub(crate) mod tests {
         column: LoadSpecColumn,
     ) -> Result<()> {
         let config = Config::from_yaml(&yaml_of(source, load, mode, extra)).unwrap();
-        let state = state_recording(&config, &[column]);
-        let overrides = declared_overrides(&config, &config.exports[0])?;
-        let export = &config.exports[0];
+        guarded_export(&config, &config.exports[0], column)
+    }
+
+    /// The guard's answer for `export` of `config`, whose earlier run recorded `column`.
+    fn guarded_export(
+        config: &Config,
+        export: &crate::config::ExportConfig,
+        column: LoadSpecColumn,
+    ) -> Result<()> {
+        let state = state_recording(config, &[column]);
+        let overrides = declared_overrides(config, export)?;
         refuse_recorded_unit(
             crate::pipeline::TEST_ENGINES,
-            &config,
+            config,
             export,
             &state,
             Path::new("."),
             None,
             &overrides,
         )
+    }
+
+    /// The baseline leg of a change stream is not asked again: the stream it belongs to is.
+    #[test]
+    fn a_baseline_leg_is_not_probed_for_its_recorded_unit() {
+        let load = "load: { target: bigquery, project: p, dataset: d }\n";
+        let yaml = yaml_of("mssql", load, "mode: full", "");
+        let config = Config::from_yaml(&yaml).unwrap();
+        let recorded = || timestamp("at", TimeUnit::Microsecond, false);
+        let mut export = config.exports[0].clone();
+        guarded_export(&config, &export, recorded()).expect_err("the export itself is probed");
+        export.snapshot_parent = Some("orders".into());
+        guarded_export(&config, &export, recorded()).expect("its baseline leg is not");
     }
 
     /// Only a recorded, undeclared column of a SQL Server load into a table that keeps its unit reaches the source probe; a full load keeps no nanoseconds.
