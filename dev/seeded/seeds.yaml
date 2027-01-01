@@ -5552,6 +5552,22 @@ seeds:
         cells: [an_incremental_load_after_an_older_state_oracle, a_keyset_incremental_load_after_an_older_state_oracle]
       mongo:
         cells: [a_resume_load_after_an_older_state]
+  - name: unrecorded-start-not-looked-for
+    class: "a manifest field added by a newer release is absent from the manifests of an older one, and its absence is read as `no`: a keyset run of rivet 0.34 that read the whole table counts as a tail, and the first load after the upgrade refuses a table it holds every file of"
+    history: "2027-01-01 - regression hunt of main against 0.34.0: runs of 0.34.0 not loaded yet, then a run and a load of main: RIVET_LOAD_TARGET_MISSING in 7 of 8 walks, 0 of 8 on 0.35.0; came with #2131"
+    scope: source
+    switch: unrecorded-start-not-looked-for
+    engines:
+      postgres:
+        cells: [a_keyset_incremental_load_after_an_older_state_postgres]
+      mysql:
+        cells: [a_keyset_incremental_load_after_an_older_state_mysql]
+      mssql:
+        cells: [a_keyset_incremental_load_after_an_older_state_mssql]
+      oracle:
+        cells: [a_keyset_incremental_load_after_an_older_state_oracle]
+      mongo:
+        cells: [a_resume_load_after_an_older_state]
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"

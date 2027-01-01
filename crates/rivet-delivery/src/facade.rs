@@ -37,7 +37,7 @@ pub mod manifest {
         COMPACTED_PREFIX, ColumnChecksum, ColumnFill, ColumnRename, DOCTOR_PROBE_FILENAME,
         ExtractionMetadata, MANIFEST_FILENAME, MANIFEST_MAX_BYTES, MANIFEST_VERSION,
         ManifestDestination, ManifestInconsistency, ManifestPart, ManifestSource, ManifestStatus,
-        PartStatus, QUARANTINE_PREFIX, RunManifest, SCHEMA_FINGERPRINT_UNAVAILABLE,
+        PartStatus, QUARANTINE_PREFIX, ReadStart, RunManifest, SCHEMA_FINGERPRINT_UNAVAILABLE,
         SNAPSHOT_LEG_INFIX, SUCCESS_FILENAME, SplitWindow, destination_uri_for_manifest,
         file_token, guard_manifest_mode, identity_family, identity_source,
         is_run_unique_manifest_name, is_table_metadata, join_key, manifest_keys,
