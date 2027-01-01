@@ -3,7 +3,7 @@
 //! four SQL engines and one for MongoDB. What an engine answers differently is a named expectation of
 //! that engine below, never a second body.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit};
@@ -16,7 +16,7 @@ use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, 
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::cursor_plan::IncrementalCursorPlan;
-use rivet::source::{BatchSink, ExportRequest, KeySampler, Source, TableIntrospection};
+use rivet::source::{BatchSink, Described, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
 use rivet_core::facade::error::{Result, error_code};
@@ -124,7 +124,7 @@ impl BatchSink for Collected {
     }
 }
 
-/// Read `query` whole (of `relation`, for an engine that reads a collection by name) into `sink`.
+/// Read `query` whole (of `relation`, for an engine that reads a collection by name) into `sink`; whoever hears its columns waits on a runtime of its own, as a state session that connects again does.
 fn export(
     source: &mut Noted,
     query: &str,
@@ -146,7 +146,21 @@ fn export(
         edge: None,
         judge: None,
     };
-    source.export(&request, sink)
+    let told = Cell::new(0);
+    let waits = |_: Described<'_>| {
+        told.set(told.get() + 1);
+        let own = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        own.block_on(std::future::ready(Ok(())))
+    };
+    let done = source.export(&request.judged_by(&waits), sink);
+    assert!(
+        done.is_err() || told.get() == 1,
+        "the columns were told {} times",
+        told.get()
+    );
+    done
 }
 
 /// What one whole read of `query` hands its sink.
