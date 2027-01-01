@@ -8,7 +8,7 @@ use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{destination_uri_for_manifest, file_token};
 use crate::pipeline::cdc_job::MODE_LABEL;
-use crate::pipeline::dead_parts::{Keep, base, gather_evidence, is_quarantined, shown};
+use crate::pipeline::dead_parts::{Keep, base, gather_evidence, keys_at_rest, shown};
 use crate::state::{Cleaners, LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
 
 /// The export lease a change stream runs under; free for a stream outside a config, which takes none.
@@ -147,12 +147,7 @@ fn clear_one(dest: &dyn Destination, dead: &[RecordedRun]) -> Result<Cleared> {
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         return Ok(cleared);
     }
-    let keys: Vec<String> = dest
-        .list_prefix("")?
-        .into_iter()
-        .map(|o| o.key)
-        .filter(|key| !is_quarantined(key))
-        .collect();
+    let keys = keys_at_rest(dest)?;
     let found: Vec<(&RecordedRun, &String)> = keys
         .iter()
         .filter_map(|key| {
@@ -204,12 +199,13 @@ fn clear_one(dest: &dyn Destination, dead: &[RecordedRun]) -> Result<Cleared> {
 #[cfg(test)]
 pub(in crate::pipeline) mod tests {
     use crate::config::{Config, DestinationConfig, DestinationType, ExportConfig};
-    use crate::destination::{Destination, create_destination};
+    use crate::destination::Destination;
+    use crate::destination::local::LocalDestination;
     use crate::manifest::{
         MANIFEST_FILENAME, ManifestStatus, RunManifest, file_token, run_unique_manifest_name,
     };
     use crate::pipeline::dead_parts::stream::{Hold, written_by};
-    use crate::state::{LoadLease, StateStore};
+    use crate::state::{LoadLease, OnLeaseLoss, StateStore};
 
     /// The one stream of a config that delivers to `out`.
     pub(in crate::pipeline) fn streamed(out: &std::path::Path) -> (Config, ExportConfig) {
@@ -247,12 +243,12 @@ pub(in crate::pipeline) mod tests {
 
         /// The folder as the run's destination.
         fn dest(&self) -> Box<dyn Destination> {
-            create_destination(&DestinationConfig {
+            let at = DestinationConfig {
                 destination_type: DestinationType::Local,
                 path: Some(self.out.path().display().to_string()),
                 ..Default::default()
-            })
-            .unwrap()
+            };
+            Box::new(LocalDestination::new(&at).unwrap())
         }
 
         /// A run that began as `run_id`, left two parts and ended as `status`; `stops` is whether it stops on a lost lease.
@@ -268,7 +264,7 @@ pub(in crate::pipeline) mod tests {
             )
             .unwrap();
             if stops {
-                runs.record_stream_stops(run_id).unwrap();
+                OnLeaseLoss::record_stream_stops(&self.state, run_id).unwrap();
             }
             self.state
                 .metrics()

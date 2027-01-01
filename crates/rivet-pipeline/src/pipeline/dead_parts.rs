@@ -114,6 +114,12 @@ pub(super) fn is_quarantined(key: &str) -> bool {
         .is_some_and(|(dir, _)| dir == crate::manifest::QUARANTINE_PREFIX)
 }
 
+/// The keys at `dest` outside quarantine.
+fn keys_at_rest(dest: &dyn Destination) -> Result<Vec<String>> {
+    let listed = dest.list_prefix("")?.into_iter().map(|o| o.key);
+    Ok(listed.filter(|key| !is_quarantined(key)).collect())
+}
+
 /// The refusal for debris that cannot be listed or removed, naming what was left and how to clear it.
 fn unremovable(export: &str, what: &str, cause: &anyhow::Error) -> anyhow::Error {
     crate::error::coded_over(
@@ -290,22 +296,16 @@ impl Debris {
         if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
             return Ok(Self::default());
         }
-        let keys: Vec<String> = dest
-            .list_prefix("")
-            .map_err(|e| {
-                unremovable(
-                    &plan.export_name,
-                    &format!(
-                        "the destination could not be listed; {}",
-                        recorded.left_over()
-                    ),
-                    &e,
-                )
-            })?
-            .into_iter()
-            .map(|o| o.key)
-            .filter(|key| !is_quarantined(key))
-            .collect();
+        let keys = keys_at_rest(dest.as_ref()).map_err(|e| {
+            unremovable(
+                &plan.export_name,
+                &format!(
+                    "the destination could not be listed; {}",
+                    recorded.left_over()
+                ),
+                &e,
+            )
+        })?;
         let found = candidates(&keys, &plan.export_name, runs);
         if found.is_empty() {
             return Ok(Self::default());

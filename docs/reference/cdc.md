@@ -1140,7 +1140,7 @@ delivers their changes again; a run killed between its manifest and its position
 cannot be removed (a WARN names them), still leave changes that are delivered twice — **dedupe
 downstream by primary key + `__op`** (the output is the upsert / after-image shape).
 
-A failed run leaves its durable parts in the destination until the next run, but **no `manifest.json` /
+A failed run leaves its durable parts in the destination but **no `manifest.json` /
 `_SUCCESS`** — that pair marks a *clean* end, so a missing `_SUCCESS` is how you (and
 `rivet validate`) tell a partial run from a complete one.
 

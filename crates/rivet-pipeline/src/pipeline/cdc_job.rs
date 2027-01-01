@@ -21,7 +21,7 @@ use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
 use crate::scalar::{to_i64, to_usize};
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
-use crate::state::{LoadLease, StateStore};
+use crate::state::{LoadLease, OnLeaseLoss, StateStore};
 
 /// The mode a change-stream run is recorded with.
 pub(super) const MODE_LABEL: &str = "cdc";
@@ -176,7 +176,7 @@ pub(super) fn run_cdc_export(
             &export.destination,
             &run_id,
         )?;
-        state.runs().record_stream_stops(&run_id)
+        OnLeaseLoss::record_stream_stops(state, &run_id)
     });
     if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {

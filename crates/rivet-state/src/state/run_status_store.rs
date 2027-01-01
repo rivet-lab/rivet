@@ -46,6 +46,17 @@ pub enum OnLeaseLoss {
 }
 
 impl OnLeaseLoss {
+    /// Record that `run_id` is a change stream that stops on a lost lease before every manifest and every move of its position.
+    pub fn record_stream_stops(store: &StateStore, run_id: &str) -> Result<()> {
+        store.db.execute(
+            &format!(
+                "UPDATE run_status SET stops_on_lost_lease = {STREAM_STOPS_ON_LOST_LEASE} WHERE run_id = ?1"
+            ),
+            &[run_id.into()],
+        )?;
+        Ok(())
+    }
+
     /// The mark read from `run_status.stops_on_lost_lease`; an absent or unknown value is no record.
     fn from_column(value: Option<i64>) -> Self {
         match value {
@@ -584,17 +595,6 @@ impl Runs<'_> {
             |r| r.text(0),
         )?;
         Ok(newest.as_deref() == Some(plan_id))
-    }
-
-    /// Record that `run_id` is a change stream that stops on a lost lease before every manifest and every move of its position.
-    pub fn record_stream_stops(&self, run_id: &str) -> Result<()> {
-        self.store.db.execute(
-            &format!(
-                "UPDATE run_status SET stops_on_lost_lease = {STREAM_STOPS_ON_LOST_LEASE} WHERE run_id = ?1"
-            ),
-            &[run_id.into()],
-        )?;
-        Ok(())
     }
 
     /// Record the source `run_id` reads, which scopes the run lease that closes its row if it dies.
@@ -2112,7 +2112,7 @@ mod tests {
             }]
         };
         assert_eq!(after_a_stream(), of(OnLeaseLoss::Stops));
-        s.runs().record_stream_stops(&run(5)).unwrap();
+        OnLeaseLoss::record_stream_stops(s, &run(5)).unwrap();
         assert_eq!(after_a_stream(), of(OnLeaseLoss::StreamStops));
         for (n, status) in [(7, "failed"), (8, "skipped")] {
             closed_run(s, &run(n), t, &here, "full", status);

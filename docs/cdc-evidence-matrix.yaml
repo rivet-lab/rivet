@@ -1965,3 +1965,27 @@ defects:
     mssql: { caught_by: ["roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume"] }
     oracle: { na: "the Oracle reader marks the last row of a transaction itself, after the spill file; committed-every-event grades that place over a spilled transaction" }
     mongo: { na: "every MongoDB change is its own commit, so no transaction is held and none is spilled" }
+
+  - id: stalled-stream-publishes
+    what: "a cdc run that lost its export lease publishes its manifest and moves the position, so the changes of the run that took over are delivered again, or on PostgreSQL the next run asks for a new baseline"
+    postgres: { caught_by: ["postgres_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mysql: { caught_by: ["mysql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mssql: { caught_by: ["mssql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    oracle: { caught_by: ["oracle_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mongo: { caught_by: ["mongo_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+
+  - id: dead-stream-parts-kept
+    what: "a cdc run leaves the parts a dead or failed run wrote and never published, although it delivers their changes again, so a reader of every file sees them twice"
+    postgres: { caught_by: ["cdc_axis_crash_after_flush_before_ack_postgres", "lib:only_the_parts_no_manifest_names_go"] }
+    mysql: { caught_by: ["cdc_axis_crash_after_flush_before_ack_mysql", "lib:only_the_parts_no_manifest_names_go"] }
+    mssql: { caught_by: ["cdc_axis_crash_after_flush_before_ack_mssql", "lib:only_the_parts_no_manifest_names_go"] }
+    oracle: { caught_by: ["cdc_axis_crash_after_flush_before_ack_oracle", "lib:only_the_parts_no_manifest_names_go"] }
+    mongo: { caught_by: ["cdc_axis_crash_after_flush_before_ack_mongo", "lib:only_the_parts_no_manifest_names_go"] }
+
+  - id: published-stream-part-removed
+    what: "a cdc run removes a part of a dead run that the run's manifest published, whose changes no later run reads again"
+    postgres: { caught_by: ["cdc_axis_crash_after_ack_of_parts_postgres", "lib:only_the_parts_no_manifest_names_go"] }
+    mysql: { caught_by: ["cdc_axis_crash_after_ack_of_parts_mysql", "lib:only_the_parts_no_manifest_names_go"] }
+    mssql: { caught_by: ["cdc_axis_crash_after_ack_of_parts_mssql", "lib:only_the_parts_no_manifest_names_go"] }
+    oracle: { caught_by: ["cdc_axis_crash_after_ack_of_parts_oracle", "lib:only_the_parts_no_manifest_names_go"] }
+    mongo: { caught_by: ["cdc_axis_crash_after_ack_of_parts_mongo", "lib:only_the_parts_no_manifest_names_go"] }
