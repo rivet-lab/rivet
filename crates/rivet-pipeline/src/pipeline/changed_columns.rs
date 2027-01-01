@@ -99,10 +99,18 @@ impl Recorded {
         moves
     }
 
-    /// The recorded columns whose names nothing has `now`, without the ones `renamed` carries on.
-    fn gone_by(self, now: &[SchemaColumn], renamed: &[(String, String)]) -> Vec<SchemaColumn> {
+    /// The recorded columns whose names nothing has `now`, without the ones `moves` carries on: renamed for sure, or spelled in other letter case in their place.
+    fn gone_by(self, now: &[SchemaColumn], moves: &Moves) -> Vec<SchemaColumn> {
         let stays = |c: &SchemaColumn| !now.iter().any(|n| n.name == c.name);
-        let carried = |c: &SchemaColumn| renamed.iter().any(|(from, _)| *from == c.name);
+        let recased = |(from, to): &&(String, String)| from.to_lowercase() == to.to_lowercase();
+        let recased = moves.likely.iter().filter(recased);
+        let carried: Vec<&String> = moves
+            .renamed
+            .iter()
+            .chain(recased)
+            .map(|(f, _)| f)
+            .collect();
+        let carried = |c: &SchemaColumn| carried.contains(&&c.name);
         let mut gone = self.gone;
         gone.retain(stays);
         for column in self.last {
@@ -207,8 +215,8 @@ pub(super) fn settle(
     summary.earlier_rows = EarlierRows {
         renamed: renamed.collect(),
         filled: Vec::new(),
-        added: (moves.added, surely_added(&was.last, &columns)),
-        gone: was.gone_by(&columns, &moves.renamed),
+        added: (moves.added.clone(), surely_added(&was.last, &columns)),
+        gone: was.gone_by(&columns, &moves),
         columns: Some(columns),
     };
     say_renamed(plan, &summary.earlier_rows.renamed);
@@ -434,15 +442,15 @@ fn accept_columns(
 ) -> Result<Option<String>> {
     let now = numbered_columns(open);
     let was = Recorded::of(plan, state)?.unwrap_or_default();
-    let Moves { replaced, .. } = was.moves(&now);
-    if replaced.is_empty() {
+    let moves = was.moves(&now);
+    if moves.replaced.is_empty() {
         return Ok(None);
     }
-    record(plan, state, &now, &was.gone_by(&now, &[]))?;
+    record(plan, state, &now, &was.gone_by(&now, &moves))?;
     Ok(Some(format!(
         "the export goes on with the column(s) `{}` as they are now, and every row delivered \
          before keeps what it holds, by `rivet state accept`",
-        replaced.join("`, `")
+        moves.replaced.join("`, `")
     )))
 }
 
@@ -658,7 +666,7 @@ mod tests {
         state
     }
 
-    /// A name that left the table in an earlier run and comes back is another column, told by its number or only by its name; the same column back, one carried on by a rename, and one gone before the export was reset are not.
+    /// A name that left the table in an earlier run and comes back is another column, told by its number or only by its name; the same column back, one carried on by a rename or spelled in other letter case, and one gone before the export was reset are not.
     #[test]
     fn a_name_that_comes_back_after_a_run_is_another_column() {
         let plan = plan();
@@ -685,6 +693,8 @@ mod tests {
 
         let by_name = delivered_through(&plan, &[("id", 0), ("b", 0)], &[&[("id", 0), ("x", 0)]]);
         assert!(refused(&by_name, &[("id", 0), ("b", 0)]).is_some());
+        let recased = delivered_through(&plan, &[("id", 0), ("b", 0)], &[&[("id", 0), ("B", 0)]]);
+        assert_eq!(refused(&recased, &[("id", 0), ("b", 0)]), None);
 
         let renamed = delivered_through(&plan, &two, &[&[("id", 1), ("x", 2)]]);
         assert_eq!(refused(&renamed, &[("id", 1), ("x", 2), ("b", 3)]), None);

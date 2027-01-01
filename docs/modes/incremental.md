@@ -167,7 +167,7 @@ After `RIVET_RUN_COLUMN_REPLACED`, `rivet state reset -c <config> --export <name
 Columns are told apart by the number the catalog gives each one on PostgreSQL and SQL Server, and by their order on MySQL and Oracle. So on MySQL and Oracle:
 
 - a column moved to another place (`MODIFY ... AFTER`) stops the run once; `rivet state accept` lets it go on;
-- a column that gets its old name back after a run stops the next one, as a dropped and added one does;
+- a column that gets its old name back after a run stops the next one, as a dropped and added one does, unless only the letter case of the name changed;
 - the last column dropped and added again with the same type is not noticed when no run delivered a row in between.
 
 A healthy run asks the source nothing more for this. The first run that delivers a row with a new column asks the catalog once for the value the older rows have:
