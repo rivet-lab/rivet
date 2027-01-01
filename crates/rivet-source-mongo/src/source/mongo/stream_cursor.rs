@@ -119,13 +119,16 @@ mod tests {
     fn a_dropped_stream_is_over_at_the_server_before_the_session_goes_on() {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
         fake.shelf.lock().unwrap().stream_cursor = 7;
+        fake.shelf.lock().unwrap().kill_takes = std::time::Duration::from_millis(50);
         let session = MongoSession::connect(&fake.url("shop"), None).expect("connect");
-        for closed in 1..=20 {
+        for closed in 1..=5 {
             let opened = session
                 .block_on(async { session.client().database("shop").watch().await })
                 .expect("a stream opens on the fake server");
+            let since = std::time::Instant::now();
             drop(session.held(opened));
             assert_eq!(fake.shelf.lock().unwrap().cursors_killed, closed);
+            assert!(since.elapsed() < crate::source::mongo::CLOSE_WITHIN);
         }
     }
 

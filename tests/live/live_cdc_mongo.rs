@@ -675,14 +675,13 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
         "the fault hook must crash the run — a fault that did not fire leaves this \
          asserting an ordinary two-run export"
     );
-    let leg1 = duckdb_declared_rows(rig.duckdb_dir());
+    let leg1_ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
+    let leg1 = leg1_ids.len();
     assert!(
         leg1 < 6,
         "run 1 delivered {leg1} of 6 before the crash — nothing was left for the \
          resume, so the union below would pass over a resume that captured zero"
     );
-
-    let leg1_ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
 
     rig.resume_into_fresh_dest();
     rig.run_ok();

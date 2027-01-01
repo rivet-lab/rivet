@@ -2325,6 +2325,18 @@ mod stream_answer_tests {
         assert_eq!(stream.drained_frontier(), Some(end));
     }
 
+    /// The look for a removed collection starts from the saved token, so a damaged one is refused.
+    #[test]
+    fn a_look_from_a_damaged_checkpoint_is_refused() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        let look = |token: serde_json::Value| {
+            let from = crate::source::cdc::Position::new(token);
+            crate::source::mongo::cdc::refuse_a_removed_capture(&fake.url("shop"), None, &from, &[])
+        };
+        look(serde_json::json!({"_data": "82"})).expect("nothing was removed");
+        look(serde_json::json!({"_data": 7})).expect_err("no token to look from");
+    }
+
     #[test]
     fn a_dropped_change_stream_closes_its_cursor() {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());

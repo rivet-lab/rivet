@@ -571,6 +571,11 @@ mod tests {
                 "{asked:?}"
             );
         }
+        let changed = &stages(&orders, Some(&grants))[2];
+        assert!(
+            changed.contains(r#""in": { "k": "$$f.k", "v": true }"#),
+            "a changed field is named without its value: {changed}"
+        );
         let whole = stages(&[], None);
         assert_eq!(whole.len(), 1, "{whole:?}");
         assert!(whole[0].starts_with(r#"{ "$project""#), "{whole:?}");

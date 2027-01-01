@@ -27,6 +27,8 @@ pub(super) struct Shelf {
     /// The id a change stream's cursor stays open under; 0 closes it at once.
     pub stream_cursor: i64,
     pub cursors_killed: usize,
+    /// How long the server takes before it closes a cursor.
+    pub kill_takes: std::time::Duration,
     /// The last aggregate that drew a sample.
     pub sampled: Option<Document>,
 }
@@ -165,6 +167,10 @@ fn serve(mut client: TcpStream, shelf: Arc<Mutex<Shelf>>) {
             continue;
         };
         let db = command.get_str("$db").unwrap_or("db").to_string();
+        if command.contains_key("killCursors") {
+            let takes = shelf.lock().unwrap().kill_takes;
+            std::thread::sleep(takes);
+        }
         let (body, cut) = {
             let mut shelf = shelf.lock().unwrap();
             let body = answer(&mut shelf, &db, &command);
