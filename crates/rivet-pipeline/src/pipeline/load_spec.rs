@@ -269,7 +269,7 @@ fn feeds_no_kept_table(
     export_name: &str,
 ) -> bool {
     let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
-    crate::config::resolve_vars(written, Some(&stubs))
+    crate::config::resolve_document(written, Some(&stubs))
         .and_then(|text| Config::from_yaml(&text))
         .ok()
         .and_then(|config| {
