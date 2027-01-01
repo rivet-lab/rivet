@@ -14649,6 +14649,23 @@ seeds:
       mongo:
         cells: [a_scaffold_in_another_directory_finds_the_file_init_read_mongo]
 
+  - name: init-asks-about-each-stream-alone
+    class: "`rivet init --mode cdc` puts its questions to the source once for every table, so a schema of many tables costs the source many times what its catalog read did"
+    history: "2027-01-01 - requests of init counted through a forwarder over 2 and 12 tables, five engines"
+    scope: source
+    switch: init-asks-about-each-stream-alone
+    engines:
+      postgres:
+        cells: [a_cdc_init_asks_its_source_once_for_all_streams_postgres]
+      mysql:
+        cells: [a_cdc_init_asks_its_source_once_for_all_streams_mysql]
+      mssql:
+        cells: [a_cdc_init_asks_its_source_once_for_all_streams_mssql]
+      oracle:
+        cells: [a_cdc_init_asks_its_source_once_for_all_streams_oracle]
+      mongo:
+        cells: [a_cdc_init_asks_its_source_once_for_all_streams_mongo]
+
   - name: init-silent-on-an-unready-source
     class: "`rivet init --mode cdc` over a source that is not ready for change capture writes the config and says nothing, and every run of it is refused"
     history: "2027-01-01 - the walk of generated configs on main cb0863d and 0.35.0, five engines"
@@ -14656,11 +14673,11 @@ seeds:
     switch: init-silent-on-an-unready-source
     engines:
       postgres:
-        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_postgres, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_postgres, a_schema_wide_cdc_init_asks_about_each_stream_by_its_own_slot]
+        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_postgres, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_postgres, a_schema_wide_cdc_init_asks_about_each_stream_by_its_own_slot, a_schema_wide_cdc_init_tells_a_keyless_table_beside_one_that_is_not_published]
       mysql:
         cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mysql, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mysql]
       mssql:
-        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mssql, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mssql]
+        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mssql, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mssql, a_schema_wide_cdc_init_tells_the_one_stream_whose_capture_is_short]
       oracle:
         cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_oracle, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_oracle]
       mongo:

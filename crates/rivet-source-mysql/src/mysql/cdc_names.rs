@@ -10,7 +10,7 @@ use crate::mysql::cdc::session::{
     MysqlRoutingVerdict, classify_mysql_routing, connect_conn, server_error_code,
     table_probe_refusal, unanswered,
 };
-use crate::source::cdc::identity::CapturedTable;
+use crate::source::cdc::identity::{CapturedTable, CatalogMatch};
 
 /// A BARE configured name has matched an event from a schema that is NOT the connection's own database.
 pub(crate) fn bare_name_spans_databases(
@@ -34,10 +34,7 @@ pub(crate) fn bare_name_spans_databases(
 }
 
 /// The database a BARE configured name means, from the catalog's relations of that name.
-pub(crate) fn bare_name_database(
-    own_db: &str,
-    matches: &[crate::source::cdc::identity::CatalogMatch],
-) -> Option<String> {
+pub(crate) fn bare_name_database(own_db: &str, matches: &[CatalogMatch]) -> Option<String> {
     if !own_db.is_empty()
         && matches.iter().any(|m| m.schema == own_db)
         && seeded!("mysql-cdc-bare-name-refused-beside-a-twin", false, true)
@@ -57,29 +54,51 @@ pub(crate) fn bare_name_database(
     }
 }
 
-/// Every relation outside the system databases the catalog names `table`, views included.
+/// How many names one catalog statement asks about, and how many tables one prepared probe joins; the server joins at most 61.
+const NAMES_A_STATEMENT: usize = 50;
+
+/// What the catalog lists under each of `names`, views included: a relation of its database, or of any but the system databases for a bare name.
 pub(crate) fn catalog_matches_of(
     conn: &mut mysql::Conn,
-    table: &str,
-) -> Result<Vec<crate::source::cdc::identity::CatalogMatch>> {
-    conn.exec_map(
-        "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
-         FROM information_schema.TABLES \
-         WHERE TABLE_NAME = ? \
-           AND TABLE_SCHEMA NOT IN \
-               ('mysql','information_schema','performance_schema','sys')",
-        (table,),
-        |(schema, table, kind): (String, String, String)| {
-            let capturable = kind == "BASE TABLE";
-            crate::source::cdc::identity::CatalogMatch {
-                schema,
-                table,
-                kind,
-                capturable,
+    names: &[(Option<&str>, &str)],
+) -> Result<Vec<Vec<CatalogMatch>>> {
+    let mut found = vec![Vec::new(); names.len()];
+    for (chunk, found) in names
+        .chunks(NAMES_A_STATEMENT)
+        .zip(found.chunks_mut(NAMES_A_STATEMENT))
+    {
+        let (mut asked, mut binds) = (Vec::new(), Vec::new());
+        for (at, (schema, table)) in chunk.iter().enumerate() {
+            let of_schema = match schema {
+                Some(schema) => {
+                    binds.push(mysql::Value::from(*schema));
+                    "TABLE_SCHEMA = ?"
+                }
+                None => {
+                    "TABLE_SCHEMA NOT IN ('mysql','information_schema','performance_schema','sys')"
+                }
+            };
+            binds.push(mysql::Value::from(*table));
+            asked.push(format!(
+                "SELECT {at}, TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
+                 FROM information_schema.TABLES WHERE {of_schema} AND TABLE_NAME = ?"
+            ));
+        }
+        let rows: Vec<(usize, String, String, String)> = conn
+            .exec(asked.join(" UNION ALL "), mysql::Params::Positional(binds))
+            .map_err(unanswered)?;
+        for (at, schema, table, kind) in rows {
+            if let Some(found) = found.get_mut(at) {
+                found.push(CatalogMatch {
+                    schema,
+                    table,
+                    capturable: kind == "BASE TABLE",
+                    kind,
+                });
             }
-        },
-    )
-    .map_err(unanswered)
+        }
+    }
+    Ok(found)
 }
 
 /// The database each BARE configured name means on this connection, by [`bare_name_database`].
@@ -88,14 +107,14 @@ pub(crate) fn bare_name_databases(
     own_db: &str,
     configured: &[String],
 ) -> Result<HashMap<String, String>> {
-    let mut databases = HashMap::new();
-    for c in configured.iter().filter(|c| !c.contains('.')) {
-        let matches = catalog_matches_of(conn, c)?;
-        if let Some(db) = bare_name_database(own_db, &matches) {
-            databases.insert(c.clone(), db);
-        }
-    }
-    Ok(databases)
+    let bare: Vec<_> = (configured.iter())
+        .filter(|c| !c.contains('.'))
+        .map(|c| (None, c.as_str()))
+        .collect();
+    let matches = catalog_matches_of(conn, &bare)?;
+    Ok((bare.iter().zip(&matches))
+        .filter_map(|((_, c), m)| Some((c.to_string(), bare_name_database(own_db, m)?)))
+        .collect())
 }
 
 /// The relation each configured name reads for its baseline.
@@ -115,20 +134,35 @@ pub(crate) fn baseline_reads(
         .collect())
 }
 
-/// Refuse a table the schema probe could not read, by preparing the probe's own statement.
+/// Refuse a table the schema probe could not read, by preparing the probe's own statement: one over many tables, and one each where that is refused.
 pub(crate) fn refuse_absent_tables_on(
     conn: &mut mysql::Conn,
     configured_tables: &[String],
 ) -> Result<()> {
     let own_db = own_db_on(conn)?;
     let bare_db = bare_name_databases(conn, &own_db, configured_tables)?;
+    let mut reads = Vec::new();
     for table in configured_tables {
         crate::source::cdc::validate_table_ident(table)?;
         let read = bare_db
             .get(table)
             .map_or_else(|| table.clone(), |db| format!("{db}.{table}"));
-        conn.prep(format!("SELECT * FROM {read}"))
-            .map_err(|e| table_probe_refusal(table, server_error_code(&e), &e.to_string()))?;
+        reads.push((table, read));
+    }
+    for together in reads.chunks(NAMES_A_STATEMENT) {
+        let joined: Vec<String> = (together.iter().enumerate())
+            .map(|(at, (_, read))| format!("{read} t{at}"))
+            .collect();
+        if conn
+            .prep(format!("SELECT * FROM {}", joined.join(", ")))
+            .is_ok()
+        {
+            continue;
+        }
+        for (table, read) in together {
+            conn.prep(format!("SELECT * FROM {read}"))
+                .map_err(|e| table_probe_refusal(table, server_error_code(&e), &e.to_string()))?;
+        }
     }
     Ok(())
 }
@@ -139,31 +173,14 @@ pub(crate) fn check_configured_tables_are_routable(
     configured: &[String],
 ) -> Result<()> {
     let own_db_for_resolution = own_db_on(conn)?;
-    for cfg in configured {
-        let (schema, table) = match cfg.split_once('.') {
-            Some((s, t)) => (Some(s.to_string()), t.to_string()),
-            None => (None, cfg.clone()),
-        };
-        let matches: Vec<crate::source::cdc::identity::CatalogMatch> = match &schema {
-            Some(sch) => conn
-                .exec_map(
-                    "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
-                     FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                    (sch, &table),
-                    |(schema, table, kind): (String, String, String)| {
-                        let capturable = kind == "BASE TABLE";
-                        crate::source::cdc::identity::CatalogMatch {
-                            schema,
-                            table,
-                            kind,
-                            capturable,
-                        }
-                    },
-                )
-                .map_err(unanswered)?,
-            None => catalog_matches_of(conn, &table)?,
-        };
+    let names: Vec<(Option<&str>, &str)> = (configured.iter())
+        .map(|cfg| match cfg.split_once('.') {
+            Some((schema, table)) => (Some(schema), table),
+            None => (None, cfg.as_str()),
+        })
+        .collect();
+    let listed = catalog_matches_of(conn, &names)?;
+    for ((cfg, (schema, table)), matches) in configured.iter().zip(names).zip(listed) {
         let resolved = if matches.is_empty() {
             None
         } else {
@@ -199,26 +216,16 @@ pub(crate) fn check_configured_tables_are_routable(
             }
             Some(r)
         };
-        let row: Option<String> = match (&resolved, &schema) {
-            (Some(r), _) => conn
-                .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                    (&r.schema, &r.table),
-                )
-                .map_err(unanswered)?,
-            (None, Some(s)) => conn
-                .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                    (s, &table),
-                )
-                .map_err(unanswered)?,
+        let row: Option<String> = match (&resolved, schema) {
+            (Some(r), _) => (matches.iter())
+                .find(|m| (&m.schema, &m.table) == (&r.schema, &r.table))
+                .map(|m| m.kind.clone()),
+            (None, Some(_)) => None,
             (None, None) => conn
                 .exec_first(
                     "SELECT TABLE_TYPE FROM information_schema.TABLES \
                      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-                    (&table,),
+                    (table,),
                 )
                 .map_err(unanswered)?,
         };

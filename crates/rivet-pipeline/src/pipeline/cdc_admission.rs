@@ -1,6 +1,6 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::load::target::Warehouses;
 use crate::pipeline::cdc_job::{
@@ -346,6 +346,55 @@ impl<'a> AdmittedStream<'a> {
             !captures_changes_only(self.stream.export) && !self.prior.snapshot
         )
     }
+}
+
+/// The CDC exports of `of`'s config as few streams: the ones its engine asks about alone last, before them one over the tables of all the others.
+pub fn first_opens(of: Stream<'_>) -> Result<Vec<ExportConfig>> {
+    let Stream { config, .. } = of;
+    let exports: Vec<&ExportConfig> = (config.exports.iter())
+        .filter(|e| e.mode == ExportMode::Cdc)
+        .collect();
+    let tables: Vec<Vec<String>> = (exports.iter())
+        .map(|e| cdc_tables(e).map(|(tables, _)| tables))
+        .collect::<Result<_>>()?;
+    let mut alone = Vec::new();
+    at_the_anchor(of, PriorRun::default(), None, |engine, at| {
+        let streams: Vec<CdcAnchor<'_>> = (exports.iter().zip(&tables))
+            .map(|(export, tables)| {
+                let cdc = export.cdc.as_ref();
+                CdcAnchor {
+                    slot: crate::config::cdc_slot(export),
+                    publication: cdc.and_then(|c| c.publication.as_deref()),
+                    tables,
+                    capture_instance: cdc.and_then(|c| c.capture_instance.as_deref()),
+                    ..*at
+                }
+            })
+            .collect();
+        if streams.len() > 1 {
+            alone = seeded!(
+                "init-asks-about-each-stream-alone",
+                (0..streams.len()).collect(),
+                engine.cdc_asked_alone(at.source, &streams)
+            );
+        }
+        Ok(())
+    })?;
+    let (apart, together): (Vec<_>, Vec<_>) =
+        (exports.iter().zip(&tables).enumerate()).partition(|(at, _)| alone.contains(at));
+    let one = together.first().map(|(_, (first, _))| ExportConfig {
+        tables: Some(
+            together
+                .iter()
+                .flat_map(|(_, (_, t))| *t)
+                .cloned()
+                .collect(),
+        ),
+        table: None,
+        ..(**first).clone()
+    });
+    let apart = apart.into_iter().map(|(_, (export, _))| (*export).clone());
+    Ok(one.into_iter().chain(apart).collect())
 }
 
 /// Refuse what the open of a `stream` that never ran would refuse at its source, asked of the source alone; creates and writes nothing.

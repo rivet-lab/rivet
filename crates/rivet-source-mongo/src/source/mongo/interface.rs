@@ -86,6 +86,10 @@ impl EngineInterface for MongoEngine {
         }
     }
 
+    fn cdc_asked_alone(&self, _source: SourceLink<'_>, _streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        Vec::new()
+    }
+
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {
             cdc::pin_checkpoint_at_current(anchor.source.url, anchor.source.tls, ckpt)

@@ -160,6 +160,9 @@ pub trait EngineInterface: Sync {
         columns_from_grants: bool,
     ) -> Result<()>;
 
+    /// Which of `streams`, none of which ran yet, are asked about alone, by questions put once for all of them; the others answer as one stream over their tables.
+    fn cdc_asked_alone(&self, source: SourceLink<'_>, streams: &[CdcAnchor<'_>]) -> Vec<usize>;
+
     /// Ensure the change stream's resume anchor exists.
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()>;
 
@@ -462,6 +465,10 @@ impl EngineInterface for ReadsNothing {
         Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))
+    }
+
+    fn cdc_asked_alone(&self, _source: SourceLink<'_>, _streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        Vec::new()
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {

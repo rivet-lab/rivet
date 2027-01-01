@@ -80,6 +80,10 @@ impl EngineInterface for Spilling {
         )
     }
 
+    fn cdc_asked_alone(&self, source: SourceLink<'_>, streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        NOTHING.cdc_asked_alone(source, streams)
+    }
+
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> crate::error::Result<()> {
         NOTHING.ensure_cdc_anchor(anchor)
     }

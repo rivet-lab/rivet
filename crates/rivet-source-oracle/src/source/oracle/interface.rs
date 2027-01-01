@@ -79,6 +79,10 @@ impl EngineInterface for OracleEngine {
         cdc::open_check::refuse_unmet_prerequisites(url, tls, tables)
     }
 
+    fn cdc_asked_alone(&self, _source: SourceLink<'_>, _streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        Vec::new()
+    }
+
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(
             SourceType::Oracle,

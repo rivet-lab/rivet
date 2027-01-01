@@ -4506,6 +4506,18 @@ define_scenarios! {
             stem: "a_cdc_init_over_an_unready_source_says_what_the_run_refuses",
         }),
     };
+    CliInitCdcAsksOnce => {
+        matrix: OperatorContract,
+        id: "init_cdc_asks_once_for_all_streams",
+        what: "`rivet init --mode cdc` asks whether the source is ready once for all tables: more tables add no connection and no request each, and a table that is gone is still named.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_init_unedited.rs",
+            body: "a_cdc_init_asks_its_source_once_for_all_streams",
+            stem: "a_cdc_init_asks_its_source_once_for_all_streams",
+        }),
+    };
     CliInitCdcMissingRight => {
         matrix: OperatorContract,
         id: "init_cdc_without_a_log_right",

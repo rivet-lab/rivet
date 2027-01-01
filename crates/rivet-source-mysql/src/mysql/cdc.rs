@@ -1696,7 +1696,7 @@ mod tests {
                 crate::mysql::cdc_names::own_db_on(c).map(drop)
             }),
             ("bare name", |c| {
-                crate::mysql::cdc_names::catalog_matches_of(c, "t").map(drop)
+                crate::mysql::cdc_names::catalog_matches_of(c, &[(None, "t")]).map(drop)
             }),
             ("routing", |c| {
                 crate::mysql::cdc_names::check_configured_tables_are_routable(

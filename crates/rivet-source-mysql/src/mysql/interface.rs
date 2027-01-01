@@ -84,6 +84,10 @@ impl EngineInterface for MysqlEngine {
         )
     }
 
+    fn cdc_asked_alone(&self, _source: SourceLink<'_>, _streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        Vec::new()
+    }
+
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mysql, anchor.checkpoint, anchor.prior, |ckpt| {
             cdc::MysqlChangeStream::pin_checkpoint_at_current(anchor.source, ckpt)

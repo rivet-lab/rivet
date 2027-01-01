@@ -1,120 +1,119 @@
 //! Whether `rivet run` takes the config `rivet init` wrote, asked by the functions the run refuses by.
 
-use crate::config::{Config, ExportConfig, ExportMode};
-use crate::pipeline::cdc_admission::{Stream, refuse_a_first_open};
+use crate::config::{Config, ExportMode};
+use crate::pipeline::cdc_admission::{Stream, first_opens, refuse_a_first_open};
 use crate::pipeline::sessions::RunSessions;
 
-/// The stderr warning for a scaffold at `config_path` that `rivet run` would refuse today, in the words of that refusal; `None` when nothing it asks the source is refused.
+/// The stderr warning for a scaffold at `config_path` that `rivet run` would refuse today, in the words of its first refusal; `None` when nothing it asks the source is refused.
 pub(super) fn notice(text: &str, source_url: &str, config_path: &str) -> Option<String> {
-    let refused = match Config::from_yaml(text) {
-        Ok(config) => refused_streams(&config, source_url, config_path),
-        Err(invalid) => vec![(String::new(), invalid)],
-    };
-    let silent = seeded!("init-silent-on-an-unready-source", true, false);
-    let (_, first) = refused.first().filter(|_| !silent)?;
-    let others: Vec<&str> = refused.iter().skip(1).map(|(e, _)| e.as_str()).collect();
-    let others = match others.as_slice() {
-        [] => String::new(),
-        names => format!("\nAlso refused: {}.", names.join(", ")),
+    let refused = Config::from_yaml(text)
+        .and_then(|config| refuse_the_streams(&config, source_url, config_path));
+    let first = match seeded!("init-silent-on-an-unready-source", Ok(()), refused) {
+        Ok(()) => return None,
+        Err(first) => first,
     };
     Some(format!(
-        "\nrivet: warning: `rivet run` refuses this config until this is changed: {}{others}\n\
+        "\nrivet: warning: `rivet run` refuses this config until this is changed: {}\n\
          `rivet check -c {config_path}` tells when nothing is left.",
-        crate::redact::redact_error(first)
+        crate::redact::redact_error(&first)
     ))
 }
 
-/// The CDC exports of `config` whose first run the source at `source_url` refuses, each with its refusal.
-fn refused_streams(
+/// Refuse the first CDC export of `config` whose first run the source at `source_url` refuses.
+fn refuse_the_streams(
     config: &Config,
     source_url: &str,
     config_path: &str,
-) -> Vec<(String, anyhow::Error)> {
+) -> crate::error::Result<()> {
+    let Some(any) = config.exports.iter().find(|e| e.mode == ExportMode::Cdc) else {
+        return Ok(());
+    };
     let assembly = crate::targets::ASSEMBLY;
     let sessions = RunSessions::of_questions(assembly);
-    let asked = questions(&config.exports);
-    asked
+    let stream = Stream::alone(assembly, config, any, config_path);
+    let stream = stream.over(&sessions).at(source_url);
+    first_opens(stream)?
         .iter()
-        .filter_map(|export| {
-            let stream = Stream::alone(assembly, config, export, config_path);
-            let refused = refuse_a_first_open(stream.over(&sessions).at(source_url)).err()?;
-            Some((export.name.clone(), refused))
-        })
-        .collect()
-}
-
-/// The CDC exports of a scaffold with the tables of all that read one capture instance, slot and publication, or none, put into one: each costs the source its questions anew.
-fn questions(exports: &[ExportConfig]) -> Vec<ExportConfig> {
-    let read_from = |e: &ExportConfig| {
-        let cdc = e.cdc.as_ref();
-        cdc.map(|c| {
-            (
-                c.capture_instance.clone(),
-                c.slot.clone(),
-                c.publication.clone(),
-            )
-        })
-    };
-    let mut asked: Vec<ExportConfig> = Vec::new();
-    for export in exports.iter().filter(|e| e.mode == ExportMode::Cdc) {
-        let tables = export.tables.iter().flatten().chain(&export.table).cloned();
-        match asked.iter_mut().find(|a| read_from(a) == read_from(export)) {
-            Some(one) => one.tables.get_or_insert_default().extend(tables),
-            None => asked.push(ExportConfig {
-                tables: Some(tables.collect()),
-                table: None,
-                ..export.clone()
-            }),
-        }
-    }
-    asked
+        .try_for_each(|export| refuse_a_first_open(Stream { export, ..stream }))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::init_readiness::{notice, questions};
+    use crate::cli::init_readiness::notice;
     use crate::config::Config;
+    use crate::pipeline::cdc_admission::{Stream, first_opens};
 
-    /// Streams of one capture instance are one question over all their tables, another instance is its own, and a batch export is none.
+    /// Streams an engine tells nothing apart of are one question over all their tables, those it gets no answer about are their own, and a batch export is none.
     #[test]
     fn streams_that_share_their_answer_are_asked_about_once() {
-        let export = |name: &str, rest: &str| {
-            format!(
-                "  - {{ name: {name}, table: dbo.{name}, format: parquet, {rest}, \
-                 destination: {{ type: local, path: ./{name} }} }}\n"
-            )
-        };
-        let cdc = |ci: &str| {
-            format!("mode: cdc, cdc: {{ checkpoint: ./c{ci}, capture_instance: dbo_{ci} }}")
-        };
-        let asked = |engine: &str, exports: &[String]| -> Vec<Vec<String>> {
+        let asked = |engine: &str, url: &str, cdc: fn(&str) -> String| -> Vec<Vec<String>> {
+            let export = |t: &str, rest: &str| {
+                format!(
+                    "  - {{ name: {t}, table: dbo.{t}, format: parquet, {rest}, \
+                     destination: {{ type: local, path: ./{t} }} }}\n"
+                )
+            };
+            let stream = |t| {
+                export(
+                    t,
+                    &format!("mode: cdc, cdc: {{ checkpoint: ./{t}.c{} }}", cdc(t)),
+                )
+            };
             let head = format!("source: {{ type: {engine}, url_env: U }}\nexports:\n");
-            let config = Config::from_yaml(&(head + &exports.concat())).expect("a config");
-            let asked = questions(&config.exports);
-            assert!(asked.iter().all(|e| e.table.is_none()));
-            asked.into_iter().filter_map(|e| e.tables).collect()
+            let text = head + &stream("a") + &export("b", "mode: full") + &stream("c");
+            let config = Config::from_yaml(&text).expect("a config");
+            let first = &config.exports[0];
+            let of = Stream::alone(crate::targets::ASSEMBLY, &config, first, "rivet.yaml").at(url);
+            let asked = first_opens(of).expect("streams");
+            assert!(
+                asked
+                    .iter()
+                    .all(|e| e.table.is_none() || e.tables.is_none())
+            );
+            let tables = |e: crate::config::ExportConfig| e.tables.or(e.table.map(|t| vec![t]));
+            asked.into_iter().filter_map(tables).collect()
         };
-        let batch = export("c", "mode: full");
-        let two = [export("a", &cdc("a")), export("b", &cdc("b")), batch];
-        assert_eq!(asked("mssql", &two), [["dbo.a"], ["dbo.b"]]);
-        let plain = |t: &str| export(t, &format!("mode: cdc, cdc: {{ checkpoint: ./{t}.ckpt }}"));
+        let none = |_: &str| String::new();
+        let together = [["dbo.a", "dbo.c"]];
         assert_eq!(
-            asked("mongo", &[plain("a"), plain("b")]),
-            [["dbo.a", "dbo.b"]]
+            asked(
+                "mongo",
+                "mongodb://127.0.0.1:1/d?serverSelectionTimeoutMS=300",
+                none
+            ),
+            together
         );
-        let slot = |t: &str| {
-            let cdc = format!("mode: cdc, cdc: {{ checkpoint: ./{t}.ckpt, slot: rivet_{t} }}");
-            export(t, &cdc)
-        };
+        let instance = |t: &str| format!(", capture_instance: dbo_{t}");
+        let apart = [["dbo.a"], ["dbo.c"]];
         assert_eq!(
-            asked("postgres", &[slot("a"), slot("b")]),
-            [["dbo.a"], ["dbo.b"]]
+            asked("mssql", "sqlserver://u:p@127.0.0.1:1/d", instance),
+            apart
+        );
+        let one = "source: { type: mssql, url_env: U }\nexports:\n  - { name: a, table: dbo.a, \
+                   format: parquet, mode: cdc, cdc: { checkpoint: ./c, capture_instance: dbo_a }, \
+                   destination: { type: local, path: ./a } }\n";
+        let config = Config::from_yaml(one).expect("a config");
+        let of = Stream::alone(
+            crate::targets::ASSEMBLY,
+            &config,
+            &config.exports[0],
+            "rivet.yaml",
+        );
+        let lone = first_opens(of.at("sqlserver://u:p@127.0.0.1:1/d")).expect("a stream");
+        assert!(
+            lone.iter().all(|e| e.table.is_none()),
+            "nothing is asked over one stream"
+        );
+        let slot = |t: &str| format!(", slot: rivet_{t}");
+        assert_eq!(
+            asked("postgres", "postgresql://u:p@127.0.0.1:1/d", slot),
+            apart
         );
     }
 
-    /// A scaffold the config rules refuse is told at once, and of several refused streams the first is told whole and the rest by name.
+    /// A scaffold the config rules refuse is told at once, and of several refused streams the first is told.
     #[test]
-    fn a_refused_scaffold_is_told_with_every_stream_it_stops() {
+    fn a_refused_scaffold_is_told_by_its_first_refusal() {
         let sink = "destination: { type: local, path: ./out }";
         let twins = format!(
             "source: {{ type: mysql, url_env: U }}\nexports:\n  - {{ name: all, tables: [Orders, orders], \
@@ -139,7 +138,6 @@ mod tests {
             "x/rivet.yaml",
         )
         .expect("a warning");
-        assert!(told.contains("Also refused: b_cdc."), "{told}");
         assert!(told.contains("rivet check -c x/rivet.yaml"), "{told}");
         assert!(!told.contains("sesame"), "{told}");
         assert!(told.contains("127.0.0.1:1"), "{told}");

@@ -95,12 +95,48 @@ pub struct CatalogColumn {
 
 /// The columns of the table `owner_pred`.`table_pred` name (SQL predicates), as the capture reads them.
 pub fn catalog_columns_sql(owner_pred: &str, table_pred: &str) -> String {
+    columns_where(&format!(
+        "owner = {owner_pred} AND table_name = {table_pred}"
+    ))
+}
+
+/// The read of [`catalog_columns_sql`] over every table `which` picks.
+fn columns_where(which: &str) -> String {
     format!(
         "SELECT owner, table_name, column_name, data_type, identity_column, \
                 virtual_column, char_length, char_used FROM all_tab_cols \
-          WHERE owner = {owner_pred} AND table_name = {table_pred} AND hidden_column = 'NO' \
-          ORDER BY column_id"
+          WHERE {which} AND hidden_column = 'NO' \
+          ORDER BY owner, table_name, column_id"
     )
+}
+
+/// The SQL predicate that picks `tables`, each an owner (`None` is the session's schema) and a name as the catalog spells them.
+fn any_of(tables: &[(Option<String>, String)]) -> String {
+    let literal = |name: &str| format!("'{}'", name.replace('\'', "''"));
+    let named: Vec<String> = (tables.iter())
+        .map(|(owner, table)| {
+            let owner = owner.as_deref().map_or_else(
+                || "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')".to_string(),
+                literal,
+            );
+            format!("({owner}, {})", literal(table))
+        })
+        .collect();
+    format!("(owner, table_name) IN ({})", named.join(", "))
+}
+
+/// The rows of `catalog`, each led by its owner and table, that are about `table` of `owner` or of the session's schema `own`.
+fn about<'r>(
+    catalog: &'r TextRows,
+    (owner, table): &(Option<String>, String),
+    own: &str,
+) -> Vec<&'r Vec<Option<String>>> {
+    let owner = owner.as_deref().unwrap_or(own);
+    let is = |r: &Vec<Option<String>>| {
+        let cell = |i: usize| r.get(i).and_then(Option::as_deref);
+        cell(0) == Some(owner) && cell(1) == Some(table.as_str())
+    };
+    catalog.iter().filter(|r| is(r)).collect()
 }
 
 /// [`catalog_columns_sql`] of `:own.:tab`, for [`rows_about`]; one text for both sessions of a run, so the server parses it once.
@@ -433,27 +469,82 @@ pub(crate) fn logging_gap(
     ))
 }
 
-/// The first captured table whose redo cannot carry a whole row, with the statement that fixes it.
-pub(super) fn logging_check(conn: &Connection, tables: &[Captured]) -> Result<Option<String>> {
+/// The first of `tables` (owner, name) whose redo cannot carry a whole row, with the statement that fixes it.
+pub(super) fn logging_check(
+    conn: &Connection,
+    tables: &[(Option<String>, String)],
+) -> Result<Option<String>> {
     let db_all = scalar(conn, "SELECT supplemental_log_data_all FROM v$database")
         .ok()
         .flatten()
         .is_some_and(|v| v == "YES");
-    for t in tables {
-        let groups: Vec<String> = rows_about(
-            conn,
-            "SELECT log_group_type FROM all_log_groups WHERE owner = :own AND table_name = :tab",
-            Some(&t.owner),
-            &t.table,
-        )?
-        .into_iter()
-        .filter_map(|r| r.into_iter().next().flatten())
-        .collect();
-        if let Some(why) = logging_gap(&t.owner, &t.table, db_all, &groups) {
-            return Ok(Some(why));
-        }
+    if db_all || tables.is_empty() {
+        return Ok(None);
     }
-    Ok(None)
+    let groups = rows(
+        conn,
+        &format!(
+            "SELECT owner, table_name, log_group_type FROM all_log_groups WHERE {}",
+            any_of(tables)
+        ),
+    )?;
+    Ok(tables.iter().find_map(|named| {
+        let of: Vec<String> = (about(&groups, named, "").into_iter())
+            .filter_map(|r| r.get(2).cloned().flatten())
+            .collect();
+        logging_gap(
+            named.0.as_deref().unwrap_or_default(),
+            &named.1,
+            db_all,
+            &of,
+        )
+    }))
+}
+
+/// The owner and name of each of `tables`.
+pub(super) fn names_of(tables: &[Captured]) -> Vec<(Option<String>, String)> {
+    (tables.iter())
+        .map(|t| (Some(t.owner.clone()), t.table.clone()))
+        .collect()
+}
+
+/// Every refusal of [`vetted_tables`] over `configured`, each catalog read once for all of them.
+pub(super) fn refuse_unvetted_tables(conn: &Connection, configured: &[String]) -> Result<()> {
+    let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
+    let named: Vec<_> = (configured.iter())
+        .filter_map(|cfg| Some((cfg, owner_and_table(&captured_relation(cfg))?)))
+        .collect();
+    let asked: Vec<_> = named.iter().map(|(_, name)| name.clone()).collect();
+    if asked.is_empty() {
+        return Ok(());
+    }
+    let own = scalar(
+        conn,
+        "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual",
+    )?;
+    let columns = rows(conn, &columns_where(&any_of(&asked)))?;
+    let mut found = Vec::new();
+    for (cfg, name) in &named {
+        let own = own.as_deref().unwrap_or_default();
+        let cols: Vec<_> = about(&columns, name, own).into_iter().cloned().collect();
+        if seeded!("cdc-table-not-checked-at-open", cols.is_empty(), false) {
+            continue;
+        }
+        let (owner, table, _) = catalog_of(cfg, &cols, major)?;
+        found.push((Some(owner), table));
+    }
+    refuse_partial_redo(logging_check(conn, &found)?)
+}
+
+/// Refuse the table `why` says cannot be captured whole.
+fn refuse_partial_redo(why: Option<String>) -> Result<()> {
+    match why {
+        Some(why) => crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            "oracle cdc: {why}"
+        ),
+        None => Ok(()),
+    }
 }
 
 /// The captured table a row-moving DDL reaches: the one LogMiner files it under, one it names, or a child of one it names.
@@ -491,12 +582,7 @@ pub(super) fn vetted_tables(
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Result<Vec<Captured>> {
     let captured = resolve_tables(conn, tables, grants)?;
-    if let Some(why) = logging_check(conn, &captured)? {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            "oracle cdc: {why}"
-        );
-    }
+    refuse_partial_redo(logging_check(conn, &names_of(&captured))?)?;
     Ok(captured)
 }
 
@@ -506,9 +592,10 @@ mod tests {
     use crate::source::cdc::ReadableColumns;
     use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::tables::{
-        CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, catalog_column, catalog_of, event_spelling,
-        keys_of, logging_gap, major_of, moved_table, parents_of, refuse_unmineable,
-        refuse_unmineable_by, refuse_unmineable_tables, row_identity, under_grants, unmineable,
+        CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, about, any_of, catalog_column, catalog_of,
+        columns_where, event_spelling, keys_of, logging_gap, major_of, moved_table, parents_of,
+        refuse_partial_redo, refuse_unmineable, refuse_unmineable_by, refuse_unmineable_tables,
+        row_identity, under_grants, unmineable,
     };
     use crate::source::oracle::cdc::test_support::captured;
     use crate::source::oracle::columns_of_kind;
@@ -531,6 +618,35 @@ mod tests {
                 unreadable: Vec::new(),
             },
         )])
+    }
+
+    /// Many tables are read by one predicate, each name as the catalog spells it and a bare one in the session's schema, and each finds its own rows.
+    #[test]
+    fn one_catalog_read_answers_for_every_table_by_owner_and_name() {
+        let named = |owner: Option<&str>, table: &str| (owner.map(String::from), table.to_string());
+        let asked = [named(Some("R"), "it's"), named(None, "T")];
+        let sql = columns_where(&any_of(&asked));
+        let which = "(owner, table_name) IN (('R', 'it''s'), \
+                     (SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), 'T'))";
+        assert!(
+            sql.contains(&format!("FROM all_tab_cols WHERE {which} AND")),
+            "{sql}"
+        );
+        let row = |cells: [&str; 3]| cells.map(|c| Some(c.to_string())).to_vec();
+        let (own, other) = (row(["ME", "T", "A"]), row(["R", "T", "B"]));
+        let catalog = vec![own.clone(), other.clone(), row(["ME", "U", "C"])];
+        assert_eq!(about(&catalog, &asked[1], "ME"), [&own]);
+        assert_eq!(about(&catalog, &named(Some("R"), "T"), "ME"), [&other]);
+        assert!(about(&catalog, &asked[0], "ME").is_empty());
+    }
+
+    /// A table whose redo is partial stops by the code of a missing prerequisite.
+    #[test]
+    fn a_partial_redo_is_refused_as_a_missing_prerequisite() {
+        assert!(refuse_partial_redo(None).is_ok());
+        let refused = refuse_partial_redo(Some("why".into())).expect_err("refused");
+        let code = crate::error::code_of(&refused);
+        assert_eq!(code, Some(crate::error::codes::SOURCE_CDC_PREREQUISITE));
     }
 
     #[test]

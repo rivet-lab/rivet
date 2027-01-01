@@ -72,6 +72,15 @@ scenarios:
     oracle: { test: a_cdc_init_over_an_unready_source_says_what_the_run_refuses_oracle }
     mongo: { test: a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mongo }
 
+  - id: init_cdc_asks_once_for_all_streams
+    what: "`rivet init --mode cdc` asks whether the source is ready once for all tables: more tables add no connection and no request each, and a table that is gone is still named."
+    needs: [mode_cdc]
+    postgres: { test: a_cdc_init_asks_its_source_once_for_all_streams_postgres }
+    mysql: { test: a_cdc_init_asks_its_source_once_for_all_streams_mysql }
+    mssql: { test: a_cdc_init_asks_its_source_once_for_all_streams_mssql }
+    oracle: { test: a_cdc_init_asks_its_source_once_for_all_streams_oracle }
+    mongo: { test: a_cdc_init_asks_its_source_once_for_all_streams_mongo }
+
   - id: init_cdc_without_a_log_right
     what: "`rivet init --mode cdc` under a login that lacks a right to read the change log warns in the words of the refusal its run ends with, and is silent once the right is granted."
     needs: [mode_cdc]
