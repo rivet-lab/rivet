@@ -994,6 +994,7 @@ mod mode_guard_tests {
             ("keyset", Some("1"), &[named_start], NotRecorded),
             ("keyset", None, &[named_start], FirstKey),
             ("keyset", None, &[range, later], NotRecorded),
+            ("keyset", None, &["o_t_1_pk_wx_0.parquet"], NotRecorded),
             ("keyset", None, &["o_t_1_w0_keyset0.parquet"], NotRecorded),
             (
                 "keyset",

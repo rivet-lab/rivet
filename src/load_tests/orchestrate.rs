@@ -1706,6 +1706,31 @@ mod load_ledger_tests {
         }
     }
 
+    /// A first load is told that a start is not recorded only for a run that paged by key and delivered rows.
+    #[test]
+    fn only_a_keyset_run_with_rows_is_noted_as_not_recording_its_start() {
+        let noted = |strategy: &str, rows: i64| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let plan = plan_of(&dir, "fresh", load::plan::LoadMode::Incremental, layout);
+            let mut m = live_only_decisions::success_manifest("r-1", "p.parquet");
+            (m.mode, m.row_count) = ("incremental".into(), rows);
+            let read = serde_json::json!({"strategy": strategy, "cursor_low": "6"});
+            m.source.extraction = Some(serde_json::from_value(read).unwrap());
+            let (fake, runs) = (crate::load_tests::fake_loader(0), [("k".to_string(), m)]);
+            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, &runs).unwrap()
+        };
+        let note = noted("keyset", 2).expect("a keyset run with rows");
+        assert!(
+            note.starts_with("`db.fresh` is created from runs of an older rivet"),
+            "{note}"
+        );
+        for (strategy, rows) in [("keyset", 0), ("full", 2), ("full", 0)] {
+            assert_eq!(noted(strategy, rows), None, "{strategy} {rows}");
+        }
+    }
+
     /// Record `run` of `plan`'s prefix as loaded into `target` with `rows`, and its staged files as gone.
     fn delivered_before(
         state: &StateStore,
