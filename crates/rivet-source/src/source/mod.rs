@@ -396,16 +396,22 @@ pub const PG_TEMP_BYTES_KEY: &str = "pg_temp_bytes";
 
 /// How a source whose keys SQL cannot seek cuts a parallel keyset read; keys are the tokens its own cursor carries.
 pub trait KeySampler {
-    /// The highest key of `relation` past `anchor` now; `None` when there is none.
-    fn key_ceiling(&mut self, relation: &str, anchor: Option<&str>) -> Result<Option<String>>;
+    /// The highest key of `relation` past `anchor` now, asked within `limit_s` seconds (0 = no limit); `None` when there is none.
+    fn key_ceiling(
+        &mut self,
+        relation: &str,
+        anchor: Option<&str>,
+        limit_s: u64,
+    ) -> Result<Option<String>>;
 
-    /// At most `parts - 1` ordered keys that cut `relation` past `floor` up to `ceil` into ranges of about equal rows.
+    /// At most `parts - 1` ordered keys that cut `relation` past `floor` up to `ceil` into ranges of about equal rows, read within `limit_s` seconds (0 = no limit).
     fn key_bounds(
         &mut self,
         relation: &str,
         parts: usize,
         floor: Option<&str>,
         ceil: Option<&str>,
+        limit_s: u64,
     ) -> Result<Vec<String>>;
 
     /// The incarnation of `relation` this source reads, for the workers to pin; `None` before it has listed one.
