@@ -1,9 +1,10 @@
 //! The stop for a warehouse table that is gone while the runs to load hold only what changed since.
 
 use crate::error::Result;
-use crate::load::orchestrate::{is_baseline_leg, is_first_pass};
+use crate::load::orchestrate::is_baseline_leg;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::{ObjectKind, TargetLoader, before_write, refused};
+use crate::manifest::ReadStart;
 use crate::state::{DeliveredRun, StateStore};
 
 /// A run manifest under its bucket path.
@@ -18,8 +19,7 @@ pub(crate) struct Held {
 
 /// Whether `m` read the whole table: an incremental run without a lower bound, or a keyset run from the first key.
 pub(crate) fn is_whole_pass(m: &crate::manifest::RunManifest) -> bool {
-    let from_first_key = m.source.extraction.as_ref().and_then(|e| e.from_first_key);
-    is_first_pass(m) || from_first_key == Some(true)
+    m.read_start() == ReadStart::FirstKey
 }
 
 /// Whether `runs` deliver the whole table again: an incremental run from the start, or a baseline leg of a stream.
@@ -31,10 +31,60 @@ fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
     }
 }
 
-/// Whether `runs`, none of which read the whole table, start after the rows of an earlier run.
-fn starts_after_rows_not_loaded(mode: LoadMode, runs: &[Keyed]) -> bool {
-    let continues = || runs.iter().any(|(_, m)| m.continues_an_earlier_run());
-    mode == LoadMode::Incremental && seeded!("first-load-of-a-tail-alone", false, continues())
+/// What is known of the rows before `runs`, none of which is known to have read the whole table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EarlierRows {
+    Missed,
+    NotKnown,
+    NoneMissed,
+}
+
+/// Where the run of `m` began; a start its manifest does not tell is looked for among the ends of the runs `state` recorded before it.
+fn read_start_of(m: &crate::manifest::RunManifest, state: &StateStore) -> Result<ReadStart> {
+    let read = m.source.extraction.as_ref();
+    let low = read.and_then(|e| e.cursor_low.as_deref());
+    match (m.read_start(), low) {
+        (ReadStart::NotRecorded, Some(low)) => {
+            let ended_there = state
+                .metrics()
+                .earlier_run_ended_at(&m.export_name, &m.run_id, low);
+            Ok(match before_write(ended_there)? {
+                true => ReadStart::PastAnEarlierRun,
+                false => ReadStart::NotRecorded,
+            })
+        }
+        (start, _) => Ok(start),
+    }
+}
+
+/// Whether `runs` start after the rows of an earlier run; an unrecorded start of a run with rows is `NotKnown`.
+fn rows_before(mode: LoadMode, runs: &[Keyed], state: &StateStore) -> Result<EarlierRows> {
+    let mut known = EarlierRows::NoneMissed;
+    if mode != LoadMode::Incremental {
+        return Ok(known);
+    }
+    for (_, m) in runs {
+        match read_start_of(m, state)? {
+            ReadStart::PastAnEarlierRun => {
+                return Ok(seeded!(
+                    "first-load-of-a-tail-alone",
+                    EarlierRows::NoneMissed,
+                    EarlierRows::Missed
+                ));
+            }
+            ReadStart::NotRecorded if m.row_count > 0 && reads_by_key(m) => {
+                known = EarlierRows::NotKnown;
+            }
+            ReadStart::NotRecorded | ReadStart::FirstKey => {}
+        }
+    }
+    Ok(known)
+}
+
+/// Whether the run of `m` paged its table by key.
+fn reads_by_key(m: &crate::manifest::RunManifest) -> bool {
+    let read = m.source.extraction.as_ref();
+    read.is_some_and(|e| e.strategy == "keyset")
 }
 
 /// The delivered runs this load does not read again.
@@ -102,6 +152,15 @@ pub(crate) fn first_load_misses_earlier_rows(
          rows it delivered. That happens when the state was put back from an older copy after a \
          load with `cleanup_source: true`, and when the staged files were deleted before their \
          load. Nothing was written. To deliver the whole table again, {}",
+        remedy(mode, export)
+    )
+}
+
+/// The note of a first load whose runs do not say whether they read the table from its first key.
+pub(crate) fn start_not_known_note(missing: &str, mode: LoadMode, export: &str) -> String {
+    format!(
+        "`{missing}` is created from runs of an older rivet that do not record whether they read \
+         the table from its first key. If rows of an earlier run are missing from it, {}",
         remedy(mode, export)
     )
 }
@@ -180,7 +239,11 @@ pub fn refuse_missing_table(
     let delivered = before_write(state.loads().delivered_runs(&plan.table, &plan.gcs_prefix))?;
     let earlier = not_read_again(delivered, runs);
     let on_record = earlier.iter().any(|r| r.carried_rows);
-    if !on_record && !starts_after_rows_not_loaded(plan.mode, runs) {
+    let before = match on_record {
+        true => EarlierRows::Missed,
+        false => rows_before(plan.mode, runs, state)?,
+    };
+    if before == EarlierRows::NoneMissed {
         return Ok(None);
     }
     let changes = format!("{}__changes", plan.table);
@@ -191,6 +254,14 @@ pub fn refuse_missing_table(
     if !on_record {
         if held.table != ObjectKind::Absent || held.changes != ObjectKind::Absent {
             return Ok(None);
+        }
+        if before == EarlierRows::NotKnown {
+            let missing = loader.fqtn(&plan.table);
+            return Ok(Some(start_not_known_note(
+                &missing,
+                plan.mode,
+                &plan.export_name,
+            )));
         }
         return Err(refused(
             crate::error::codes::LOAD_TARGET_MISSING,

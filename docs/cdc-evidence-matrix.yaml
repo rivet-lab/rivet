@@ -629,6 +629,14 @@ defects:
     oracle: { na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds" }
     mongo: { caught_by: ["a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo"] }
 
+  - id: mongo-doctor-calls-a-mongos-standalone
+    what: "a preflight check fails a deployment the run reads, because it knows one of the two kinds that serve the stream"
+    postgres: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mysql: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mssql: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    oracle: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mongo: { caught_by: ["lib:a_hello_answer_names_the_deployment"] }
+
   - id: mongo-cdc-absent-collection-passes
     what: "a change stream over a relation the source does not hold reports success with zero rows on every run"
     postgres: { na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)" }
@@ -1063,6 +1071,22 @@ defects:
     mysql: { caught_by: ["a_partition_removed_from_a_captured_table_stops_the_stream_mysql", "a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql", "lib:a_partition_of_a_captured_table_that_loses_or_gains_rows_without_a_row_event_is_refused", "lib:every_server_fixture_agrees_with_the_reader_without_the_policy"] }
     mssql: { caught_by: ["mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows", "lib:the_first_switch_of_the_history_is_the_stop"] }
     oracle: { caught_by: ["oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes"] }
+    mongo: { na: "the change stream carries no statement text: this path is never reached" }
+
+  - id: cdc-tablespace-change-not-refused
+    what: "an ALTER TABLE ... DISCARD TABLESPACE or IMPORT TABLESPACE of a captured MySQL table or of its partitions is not read by the log reader: the rows it takes out and brings in have no row events, so the run exits 0, the old rows stay live in the destination and the new ones never arrive"
+    postgres: { na: "PostgreSQL has no statement that replaces the file of a table" }
+    mysql: { caught_by: ["a_partition_removed_from_a_captured_table_stops_the_stream_mysql", "lib:a_partition_of_a_captured_table_that_loses_or_gains_rows_without_a_row_event_is_refused"] }
+    mssql: { na: "SQL Server has no statement that replaces the file of a table" }
+    oracle: { na: "an Oracle tablespace is plugged in with its tables as new objects, never under a table that exists" }
+    mongo: { na: "the change stream carries no statement text: this path is never reached" }
+
+  - id: mysql-cdc-bare-name-means-any-database
+    what: "a captured table configured by its bare name is compared with the statements and the unreadable events of every database, so a TRUNCATE, DROP or tablespace change of a table of that name in another database stops a healthy stream"
+    postgres: { na: "a slot carries the changes of one database and every event names its schema, and no statement text is compared" }
+    mysql: { caught_by: ["the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql", "lib:a_bare_name_reads_one_database"] }
+    mssql: { na: "a capture instance belongs to one table of one database, and no statement text is compared by name" }
+    oracle: { na: "a bare name is resolved to its owner before LogMiner is asked, and a redo record is matched by the object" }
     mongo: { na: "the change stream carries no statement text: this path is never reached" }
 
   - id: mysql-enum-label-escapes-unread
@@ -1505,6 +1529,38 @@ defects:
     mssql: { na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds" }
     oracle: { na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds" }
     mongo: { caught_by: ["a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo"] }
+
+  - id: mongo-cdc-goes-on-before-its-cursor-closed
+    what: "a MongoDB CDC run goes on while the driver still closes the cursor of a dropped change stream, so the next command finds no free connection and every run opens one more than it needs"
+    postgres: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mysql: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mssql: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    oracle: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mongo: { caught_by: ["mongo_cdc_steady_state_run_opens_no_extra_source_connection"] }
+
+  - id: mongo-cdc-whole-events-of-every-collection
+    what: "a MongoDB change stream asks the server for whole events of every collection of the database: an update that sets a 9 MB field, or a 9 MB document replaced with pre-images on, makes an event over the 16 MB limit, also in a collection no export names, and every later run stops at that event"
+    postgres: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    mysql: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    mssql: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    oracle: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
+    mongo: { caught_by: ["mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream"] }
+
+  - id: mongo-cdc-resume-event-filtered-out
+    what: "a MongoDB change stream filters out the event its resume token stands on, so after a collection leaves the config, or after an upgrade from a version that read every collection, the server finds no such token (error 280) and every later run stops"
+    postgres: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    mysql: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    mssql: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    oracle: { na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event" }
+    mongo: { caught_by: ["mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured"] }
+
+  - id: mongo-cdc-reads-on-past-a-change-it-left
+    what: "a bounded MongoDB CDC run takes a change made after its open off the stream, leaves it, and reads on to an empty batch whose token becomes the checkpoint, so the change is never delivered and every run exits 0"
+    postgres: { na: "the slot is acknowledged at the last commit handed out; no position past it is saved" }
+    mysql: { na: "the end at a commit past the bound is kept (past_bound), and the checkpoint is the bound itself" }
+    mssql: { na: "the window is closed at the LSN read at open and that LSN is the checkpoint, so no change past it is read" }
+    oracle: { na: "the window ends at the SCN read at open, so no change past it is read" }
+    mongo: { caught_by: ["mongo_cdc_until_current_open_bound_two_runs_lose_nothing", "lib:a_change_past_the_open_is_left_before_the_checkpoint"] }
 
   - id: mongo-cdc-hidden-only-update-delivered
     what: "under `columns_from: grants` a MongoDB update that touches only hidden fields is delivered as a change row instead of a checkpoint-only boundary marker, so the delivered table shows a change nothing readable explains"

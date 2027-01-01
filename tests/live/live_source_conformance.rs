@@ -11,6 +11,7 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
+use crate::kept_types::kept_types_keep_values;
 use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled};
 use rivet::source::cdc::ReadableColumns;
@@ -829,7 +830,7 @@ fn marks_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
         assert_eq!(altered("ADD other INT", "w"), (false, true));
         assert_eq!(altered("MODIFY other VARCHAR(9)", "w"), (false, true));
         assert_eq!(altered("MODIFY other CHAR(9)", "other"), (true, true));
-        return;
+        return kept_types_keep_values(s, engine);
     }
     assert_eq!(altered("ADD COLUMN other INT", "w"), (false, false));
     assert_eq!(

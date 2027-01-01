@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::config::load::LoadTarget;
 use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
+use crate::load::target::Warehouses;
 use crate::pipeline::summary::RunSummary;
 use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
@@ -33,7 +33,10 @@ impl Recorded {
 
 /// Refuses, before anything is written, a run that delivers nanoseconds for a column an earlier run recorded at microseconds.
 pub(crate) fn refuse_recorded_microseconds(
-    engines: crate::source::engine_interface::Engines,
+    crate::pipeline::Assembly {
+        engines,
+        warehouses,
+    }: crate::pipeline::Assembly,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -41,7 +44,8 @@ pub(crate) fn refuse_recorded_microseconds(
     params: Option<&BTreeMap<String, String>>,
     overrides: &ColumnOverrides,
 ) -> Result<()> {
-    if export.snapshot_parent.is_some() || !warehouse_keeps_column_type(config, export) {
+    if export.snapshot_parent.is_some() || !warehouse_keeps_column_type(warehouses, config, export)
+    {
         return Ok(());
     }
     let units: Vec<Option<String>> = match export.multiplex_tables() {
@@ -128,16 +132,15 @@ fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
 }
 
 /// Whether the export is of an engine that gained nanoseconds, loading into a warehouse table that keeps the column type an earlier load created.
-fn warehouse_keeps_column_type(config: &Config, export: &ExportConfig) -> bool {
+fn warehouse_keeps_column_type(
+    warehouses: Warehouses,
+    config: &Config,
+    export: &ExportConfig,
+) -> bool {
     config.source.source_type.gained_nanoseconds()
-        && match config.load.as_ref().map(|l| &l.target) {
-            Some(LoadTarget::Bigquery { .. }) => true,
-            Some(LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg) => {
-                crate::plan::load_settings::load_mode_of(config, export)
-                    != crate::plan::load_settings::LoadMode::Full
-            }
-            Some(LoadTarget::Snowflake { .. }) | None => false,
-        }
+        && warehouses.of_config(config).is_some_and(|warehouse| {
+            warehouse.keeps_column_types(crate::plan::load_settings::load_mode_of(config, export))
+        })
 }
 
 /// The recorded microsecond time and timestamp columns of the export that `overrides` does not declare.
@@ -208,8 +211,8 @@ fn recorded_microseconds(
 
 /// Passes `why` the config does not load unless a recorded unit of a table that keeps it is now delivered at nanoseconds.
 pub(crate) fn refuse_unchecked_microseconds(
-    source: &SourceConfig,
-    export_name: &str,
+    warehouses: Warehouses,
+    (source, export_name): (&SourceConfig, &str),
     state: &StateStore,
     overrides: &ColumnOverrides,
     config_path: &str,
@@ -222,7 +225,7 @@ pub(crate) fn refuse_unchecked_microseconds(
     let recorded = recorded_microseconds(source, export_name, vec![None], state, overrides)?;
     let written = std::fs::read_to_string(config_path).unwrap_or_default();
     let unset = crate::config::unset_vars(&written);
-    if recorded.is_empty() || feeds_no_kept_table(&written, &unset, export_name) {
+    if recorded.is_empty() || feeds_no_kept_table(warehouses, &written, &unset, export_name) {
         return Ok(());
     }
     let mappings = probe()?;
@@ -259,16 +262,21 @@ fn unloadable(head: String, unset: &[String], why: anyhow::Error) -> anyhow::Err
 }
 
 /// Whether the config text, its unset variables stubbed, parses and feeds no table that keeps the column type.
-fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bool {
+fn feeds_no_kept_table(
+    warehouses: Warehouses,
+    written: &str,
+    unset: &[String],
+    export_name: &str,
+) -> bool {
     let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
-    crate::config::resolve_vars(written, Some(&stubs))
+    crate::config::resolve_document(written, Some(&stubs))
         .and_then(|text| Config::from_yaml(&text))
         .ok()
         .and_then(|config| {
             let export = crate::config::declared_exports(&config, Some(export_name))
                 .ok()?
                 .pop()?;
-            Some(!warehouse_keeps_column_type(&config, &export))
+            Some(!warehouse_keeps_column_type(warehouses, &config, &export))
         })
         .unwrap_or(false)
 }
@@ -314,7 +322,7 @@ pub(super) fn record_after_run(
     }
     let recorded = match &summary.open_mappings {
         Some(mappings) => record_from_run(
-            &config.source.state_key(),
+            config,
             export,
             state,
             mappings,
@@ -342,6 +350,24 @@ pub(super) fn record_after_run(
     }
 }
 
+/// The key a change stream tells the rows of `table` apart by: `load.pk` where the config writes one, else the source's; empty for a batch export.
+fn read_key(
+    config: &Config,
+    export: &ExportConfig,
+    table: Option<&str>,
+    primary_key: Option<&[String]>,
+) -> Vec<String> {
+    if crate::plan::load_settings::load_mode_of(config, export)
+        != crate::plan::load_settings::LoadMode::Cdc
+    {
+        return Vec::new();
+    }
+    crate::config::load::effective_load(config, export, table)
+        .and_then(|load| load.pk.declared())
+        .or_else(|| primary_key.map(<[String]>::to_vec))
+        .unwrap_or_default()
+}
+
 /// The export a load reads the columns of this run under: a split unit answers with its parent.
 fn recorded_as(export: &ExportConfig) -> String {
     seeded!(
@@ -353,7 +379,7 @@ fn recorded_as(export: &ExportConfig) -> String {
 
 /// The spec from what the run itself resolved — no second source connection.
 fn record_from_run(
-    config_source_key: &str,
+    config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     mappings: &[crate::types::TypeMapping],
@@ -361,9 +387,11 @@ fn record_from_run(
     finer_than_microsecond: &[String],
     run_id: &str,
 ) -> Result<()> {
+    let key = read_key(config, export, None, primary_key);
     let columns: Vec<LoadSpecColumn> = mappings
         .iter()
         .map(|m| LoadSpecColumn::from_mapping(m).marked_finer(finer_than_microsecond))
+        .map(|c| c.marked_read_by(&key))
         .collect();
     seeded!(
         "load-spec-not-recorded-from-the-run",
@@ -371,7 +399,7 @@ fn record_from_run(
         state.load_specs().record_load_spec(
             &recorded_as(export),
             None,
-            config_source_key,
+            &config.source.state_key(),
             &columns,
             primary_key,
             run_id,
@@ -399,10 +427,17 @@ fn capture_and_record(
         &NothingKept,
     )?;
     for unit in units {
+        let key = read_key(
+            config,
+            export,
+            unit.table.as_deref(),
+            unit.primary_key.as_deref(),
+        );
         let columns: Vec<LoadSpecColumn> = unit
             .mappings
             .iter()
             .map(|m| LoadSpecColumn::from_mapping(m).marked_finer(&unit.finer_than_microsecond))
+            .map(|c| c.marked_read_by(&key))
             .collect();
         state.load_specs().record_load_spec(
             &recorded_as(export),
@@ -477,6 +512,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// A change stream records the key it was read by: `load.pk` where the config has one, else the source's; a batch run records none.
+    #[test]
+    fn a_stream_records_the_key_it_told_its_rows_apart_by() {
+        let recorded = |mode: &str, pk: &str| {
+            let yaml = yaml_of(
+                "postgres",
+                &format!("load: {{ target: bigquery, project: p, dataset: d{pk} }}\n"),
+                mode,
+                "",
+            );
+            let config = Config::from_yaml(&yaml).unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut summary = RunSummary::stub_for_testing("run-1", "orders");
+            let column = |name| {
+                TypeMapping::from_source(
+                    &SourceColumn::simple(name, "bigint", false),
+                    RivetType::Int64,
+                )
+            };
+            summary.open_mappings = Some(vec![column("id"), column("code")]);
+            summary.open_primary_key = Some(vec!["id".to_string()]);
+            record_after_run(
+                crate::pipeline::TEST_ENGINES,
+                &config,
+                &config.exports[0],
+                &state,
+                Path::new("."),
+                None,
+                &summary,
+            );
+            let spec = state.load_specs().load_spec_of_run("orders", None, "run-1");
+            spec.unwrap().expect("the run recorded a spec").read_key()
+        };
+        let names = |key: &[&str]| Some(key.iter().map(ToString::to_string).collect::<Vec<_>>());
+        const CDC: &str = "mode: cdc\n    cdc: { slot: s, until_current: true }";
+        assert_eq!(recorded(CDC, ""), names(&["id"]));
+        assert_eq!(recorded(CDC, ", pk: auto"), names(&["id"]));
+        assert_eq!(recorded(CDC, ", pk: [ID, code]"), names(&["id", "code"]));
+        assert_eq!(recorded("mode: full", ", pk: [id]"), None);
+    }
+
     /// Every unit of a split export records its columns under the export the load names.
     #[test]
     fn a_split_unit_records_the_spec_of_its_parent() {
@@ -520,7 +596,7 @@ pub(crate) mod tests {
         let (_, config, state) = kept_microseconds();
         for unit in crate::pipeline::split::synthesize(&config.exports[0], "id", &["5".into()]) {
             let err = refuse_recorded_microseconds(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 &unit,
                 &state,
@@ -545,6 +621,7 @@ pub(crate) mod tests {
             nullable: false,
             warnings: Vec::new(),
             finer_than_microsecond: false,
+            in_read_key: false,
         }
     }
 
@@ -639,7 +716,7 @@ pub(crate) mod tests {
         let overrides = declared_overrides(&config, &config.exports[0])?;
         let export = &config.exports[0];
         refuse_recorded_microseconds(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config,
             export,
             &state,
@@ -840,7 +917,15 @@ pub(crate) mod tests {
             };
             let probe = || Ok(vec![delivered("at", now), delivered("dt", us)]);
             let why = crate::error::coded(crate::error::codes::CONFIG_FILE_UNREADABLE, "why");
-            refuse_unchecked_microseconds(&source, "orders", &state, &overrides, path, probe, why)
+            refuse_unchecked_microseconds(
+                crate::pipeline::TEST_ASSEMBLY.warehouses,
+                (&source, "orders"),
+                &state,
+                &overrides,
+                path,
+                probe,
+                why,
+            )
         };
         let head = format!(
             "apply: export 'orders' now delivers at nanoseconds `at`, recorded for the warehouse at microseconds, and the plan's config {path} does not load, so its load cannot be checked"

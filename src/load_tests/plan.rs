@@ -171,7 +171,7 @@ mod tests {
         );
     }
 
-    use crate::config::load::{Granularity, HOURLY_LIFETIME_DAYS, LoadSection, LoadTarget};
+    use crate::config::load::{Granularity, HOURLY_LIFETIME_DAYS, LoadSection};
     use crate::load_tests::plan::{
         build_plans, build_plans_keyed, plan_loads, resolve_keys, resolve_partition,
     };
@@ -321,19 +321,6 @@ mod tests {
             let plans = build_plans(&cfg, &load, reports).expect("ClickHouse reads this store");
             assert_eq!(plans[0].gcs_prefix, format!("{scheme}://b1/exports/alpha/"));
         }
-        assert!(
-            !LoadTarget::Snowflake {
-                account: "a".into(),
-                user: "u".into(),
-                private_key_path: "/k.p8".into(),
-                role: None,
-                warehouse: "w".into(),
-                database: "d".into(),
-                schema: "s".into(),
-                storage_integration: "i".into(),
-            }
-            .reads_from(crate::config::DestinationType::Azure)
-        );
     }
 
     #[test]
@@ -522,6 +509,7 @@ load: {{ target: bigquery, project: p, dataset: d, pk: [id], cluster_by: none }}
         };
         let column = |name: &str| LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: name.into(),
             source_type: "int8".into(),
             rivet_type: RivetType::Int64,
@@ -643,6 +631,7 @@ load:
             );
             let column = |name: &str| LoadSpecColumn {
                 finer_than_microsecond: false,
+                in_read_key: false,
                 name: name.into(),
                 source_type: "int8".into(),
                 rivet_type: RivetType::Int64,
@@ -1271,6 +1260,7 @@ load:
             ));
             let col = |name: &str| crate::state::LoadSpecColumn {
                 finer_than_microsecond: false,
+                in_read_key: false,
                 name: name.into(),
                 source_type: "native".into(),
                 rivet_type: RivetType::String,
@@ -1309,6 +1299,7 @@ load:
             "format: parquet, destination: { type: gcs, bucket: b, prefix: \"p/{export}/\" }";
         let id = crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: "id".into(),
             source_type: "bigint".into(),
             rivet_type: RivetType::Int64,
@@ -1398,6 +1389,7 @@ load:
         let (_dir, path) = orders_on_a_closed_source();
         let col = |name: &str, rivet_type| crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: name.into(),
             source_type: "native".into(),
             rivet_type,
@@ -1459,6 +1451,7 @@ load:
         ));
         let col = crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: "id".into(),
             source_type: "native".into(),
             rivet_type: RivetType::Int64,
@@ -1752,38 +1745,23 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
     #[test]
     fn a_lookalike_fold_that_collides_or_targets_snowflake_is_refused() {
         let mut clash = vec![spec_named("comment"), spec_named("\u{441}omment")];
-        let err = fold_lookalike_columns(
-            "e",
-            &load_with("bigquery", serde_json::json!({})),
-            &mut clash,
-            no_action,
-        )
-        .unwrap_err()
-        .to_string();
+        let err = fold_lookalike_columns("e", warehouse_of("bigquery"), &mut clash, no_action)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("another column already is"), "{err}");
 
         let mut one = vec![spec_named("\u{441}omment")];
-        let err = fold_lookalike_columns(
-            "e",
-            &load_with("snowflake", serde_json::json!({})),
-            &mut one,
-            no_action,
-        )
-        .unwrap_err()
-        .to_string();
+        let err = fold_lookalike_columns("e", warehouse_of("snowflake"), &mut one, no_action)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("only a BigQuery load renames them"), "{err}");
 
         let mut plain = vec![spec_named("comment")];
         assert!(
-            fold_lookalike_columns(
-                "e",
-                &load_with("snowflake", serde_json::json!({})),
-                &mut plain,
-                no_action
-            )
-            .unwrap()
-            .0
-            .is_empty(),
+            fold_lookalike_columns("e", warehouse_of("snowflake"), &mut plain, no_action)
+                .unwrap()
+                .0
+                .is_empty(),
             "a load with nothing to rename is untouched on every target"
         );
     }
@@ -1954,6 +1932,11 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
             fill: None,
             read_from: None,
         }
+    }
+
+    /// The warehouse a `load:` block names as `target`.
+    fn warehouse_of(target: &str) -> &'static dyn crate::load::target::Warehouse {
+        crate::targets::targets().warehouse_of(&load_with(target, serde_json::json!({})).target)
     }
 
     fn load_with(target: &str, extra: serde_json::Value) -> LoadSection {
@@ -2538,9 +2521,13 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert_eq!(code_of(partition), Some("RIVET_LOAD_IDENTIFIER_UNSAFE"));
 
         let mut one = vec![spec_named("\u{441}omment")];
-        let snowflake = load_with("snowflake", serde_json::json!({}));
         assert_eq!(
-            code_of(fold_lookalike_columns("e", &snowflake, &mut one, no_action)),
+            code_of(fold_lookalike_columns(
+                "e",
+                warehouse_of("snowflake"),
+                &mut one,
+                no_action
+            )),
             Some("RIVET_LOAD_LOOKALIKE_COLUMN")
         );
         assert_eq!(

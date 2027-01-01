@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::error::Result;
 use crate::load::missing_tables::remedy;
 use crate::load::orchestrate::is_baseline_leg;
-use crate::load::plan::{KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag};
+use crate::load::plan::{KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag, folded};
 use crate::load::renamed::{Renames, oldest_first};
 use crate::load::{ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
@@ -21,6 +21,21 @@ fn follows_the_source_key(plan: &LoadPlan) -> bool {
 /// Whether both name the same columns, in any order.
 fn same_key(a: &[String], b: &[String]) -> bool {
     a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// Whether rows read by the key `read` are told apart by `merged` too: an UPDATE that moves a column of `merged` then carried the delete of the row it replaced.
+fn covers(read: &[String], merged: &[String]) -> bool {
+    let same = |a: &String, b: &String| folded(a).eq_ignore_ascii_case(&folded(b));
+    merged.iter().all(|m| read.iter().any(|r| same(r, m)))
+}
+
+/// The columns every one of `keys` holds, in the order of the first.
+fn shared_by(keys: &[Vec<String>]) -> Vec<String> {
+    let first = keys.first().cloned().unwrap_or_default();
+    first
+        .into_iter()
+        .filter(|c| keys.iter().all(|key| covers(key, std::slice::from_ref(c))))
+        .collect()
 }
 
 /// The first two of `keys`, oldest first, that differ.
@@ -114,33 +129,111 @@ pub(crate) fn refuse_changed_key(
     }
 }
 
+/// The refusal text of a load keyed by columns its rows were not read by: both keys, what would go wrong, and the ways on; the old key is one of them unless the table holds rows `loaded` by another.
+fn wider_key_refusal(
+    fqtn: &str,
+    plan: &LoadPlan,
+    read: &[Vec<String>],
+    loaded: Option<&Vec<String>>,
+) -> String {
+    let was = shared_by(read);
+    let fits = loaded.is_none_or(|key| covers(key, &was) && covers(&was, key));
+    let back = match was.is_empty() || !fits {
+        true => String::new(),
+        false => format!(
+            "To keep the table, set `pk: [{}]` in the export's `load:` block and load again. ",
+            was.join(", ")
+        ),
+    };
+    format!(
+        "the key of `{fqtn}` is now ({}), and rows of it were read by the key ({}). An UPDATE read by \
+         that key does not say which row of the new key it replaces, so old versions of rows would \
+         stay beside the new ones. Nothing was written. {back}To load by the new key, drop \
+         `{fqtn}__changes` and `{fqtn}` where they exist, give the export `cdc.initial: snapshot` if \
+         it has neither that nor `cdc.backfill:`, and deliver the whole table again: {}",
+        plan.pk.join(", "),
+        read.iter()
+            .map(|key| key.join(", "))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("), ("),
+        remedy(LoadMode::Cdc, &plan.export_name)
+    )
+}
+
+/// Refuse to load a stream keyed by a column that its `runs`, or the last loaded one while the warehouse holds its rows, were not read by.
+pub(crate) fn refuse_wider_key(
+    plan: &LoadPlan,
+    state: &StateStore,
+    (loader, target): (&dyn TargetLoader, &TargetTable),
+    (runs, renames): (&[(String, RunManifest)], &Renames),
+) -> Result<()> {
+    if plan.mode != LoadMode::Cdc || seeded!("load-by-a-key-the-runs-did-not-read", true, false) {
+        return Ok(());
+    }
+    let specs = state.load_specs();
+    let unit = plan.unit.as_deref();
+    let mut read: Vec<Vec<String>> = Vec::new();
+    for (manifest, run) in runs {
+        let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
+        if let Some(key) = spec.and_then(|s| s.read_key()) {
+            read.push(key.iter().map(|c| renames.name_now(manifest, c)).collect());
+        }
+    }
+    let loaded: Option<Vec<String>> =
+        before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?
+            .map(|key| key.iter().map(|c| renames.name_of_loaded(c)).collect());
+    if let Some(key) = loaded.as_ref().filter(|key| !covers(key, &plan.pk))
+        && before_write(keeps_older_rows(plan, loader, runs))?
+    {
+        read.push(key.clone());
+    }
+    read.retain(|key| !covers(key, &plan.pk));
+    match read.is_empty() {
+        true => Ok(()),
+        false => Err(refused(
+            crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+            wider_key_refusal(&loader.fqtn(&plan.table), plan, &read, loaded.as_ref()),
+        )),
+    }
+}
+
 /// Refuse to merge a buffer by the key of a run whose load is still owed, when the loaded runs recorded another.
 pub fn refuse_merge_by_another_key(
     plan: &LoadPlan,
     state: &StateStore,
     target: &TargetTable,
 ) -> Result<()> {
-    if !follows_the_source_key(plan) {
-        return Ok(());
-    }
-    let loaded = before_write(state.load_specs().last_loaded_key(
-        &plan.export_name,
-        plan.unit.as_deref(),
-        target,
-    ))?;
-    match loaded {
-        Some(was) if !same_key(&was, &plan.pk) => Err(refused(
+    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
+    let source_key = match follows_the_source_key(plan) {
+        true => before_write(specs.last_loaded_key(&plan.export_name, unit, target))?
+            .filter(|was| !same_key(was, &plan.pk)),
+        false => None,
+    };
+    let read = before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?;
+    let other = source_key.or_else(|| {
+        read.filter(|was| {
+            seeded!(
+                "load-by-a-key-the-runs-did-not-read",
+                false,
+                !covers(was, &plan.pk)
+            )
+        })
+    });
+    match other {
+        Some(was) => Err(refused(
             crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
             format!(
                 "refusing to compact `{table}`: its rows were loaded under the key ({}), and the \
-                 newest run recorded ({}). Nothing was merged and the buffer is untouched. Run \
+                 merge would be keyed by ({}). Nothing was merged and the buffer is untouched. Run \
                  `rivet load` first: it carries a renamed key column, and says how to go on after \
-                 a changed PRIMARY KEY",
+                 a changed key",
                 was.join(", "),
                 plan.pk.join(", "),
                 table = target.table,
             ),
         )),
-        Some(_) | None => Ok(()),
+        None => Ok(()),
     }
 }

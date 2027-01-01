@@ -137,9 +137,11 @@ pub fn compact_skip_reason(
 
 /// Why `rivet compact` passes the table of `plan` by; one made of the exported files is rewritten in every mode.
 fn passed_by(plan: &load::plan::LoadPlan) -> Option<(&'static str, &'static str)> {
-    match plan.load.target.keeps_the_exported_files() {
-        true => None,
-        false => compact_skip_reason(&plan.mode, &plan.layout, plan.load.target.base_support()),
+    match plan.load.target.base_support() {
+        BaseSupport::TheFiles => None,
+        support @ (BaseSupport::Never | BaseSupport::Default | BaseSupport::Derived) => {
+            compact_skip_reason(&plan.mode, &plan.layout, support)
+        }
     }
 }
 
@@ -195,7 +197,7 @@ pub fn compact_gate_of(
         return Ok(());
     }
     let base_fqtn = loader.fqtn(table);
-    let ownership = ownership_of(state, &target_of(loader, table), "compact");
+    let ownership = ownership_of(state, &target_of(loader, state, table), "compact");
     match compact_gate(
         loader.object_kind(table)?,
         ownership,
@@ -266,8 +268,12 @@ impl TableCompactions<'_> {
     ) -> Result<TableDone> {
         let pinned = pin_plan_to_its_run(plan, state, self.cfg, "compact")?;
         let loader = pinned.targets.build_loader(&pinned, self.run_id, journal);
-        let target = target_of(&*loader, &pinned.table);
-        let lease = take_table_lease(state, &target)?;
+        let target = target_of(&*loader, state, &pinned.table);
+        let lease = take_table_lease(
+            state,
+            &target,
+            &loader.warehouse().table_identity(&target.table),
+        )?;
         if let Some(table) = loader.merges() {
             let done = self.rewrite(&pinned, table, (state, &target), &lease);
             let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
@@ -744,7 +750,7 @@ mod rewrite_tests {
             engine: None,
         };
         let target = TargetTable::new("", at);
-        let lease = take_table_lease(state, &target).unwrap();
+        let lease = take_table_lease(state, &target, &target.table).unwrap();
         one.rewrite(&plan, table, (state, &target), &lease)
     }
 

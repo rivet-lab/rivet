@@ -272,14 +272,22 @@ impl Coded for StatementDurationTimeout {
     }
 }
 
+/// What became of a warehouse job whose wait ran out.
+#[derive(Debug)]
+pub enum JobLeft {
+    /// The warehouse says it ended as cancelled.
+    Cancelled,
+    /// The cancellation was refused, unanswered or not seen to take effect, for this reason.
+    MayStillRun(String),
+}
+
 /// A warehouse job rivet stopped WAITING for, having waited out its budget.
 ///
 /// Deliberately NOT a [`Refused`]: that one means "stopped before touching the
-/// warehouse", and this is the opposite — the statement was submitted and may well
-/// still be running server-side. The type is what the retry classifier keys off
-/// ([`retry::classify_error`]), so the permanence of a deterministic
-/// timeout cannot be undone by rewording its message; retrying a wait that already
-/// expired only doubles the wait.
+/// warehouse", and this is the opposite: the statement was submitted. The type is what
+/// the retry classifier keys off ([`retry::classify_error`]), so the permanence of a
+/// deterministic timeout cannot be undone by rewording its message; retrying a wait
+/// that already expired only doubles the wait.
 #[derive(Debug)]
 pub struct JobWaitTimeout {
     message: String,
@@ -287,29 +295,44 @@ pub struct JobWaitTimeout {
 
 impl JobWaitTimeout {
     /// The BigQuery poll loop gave up on `job_id` after `seconds`.
-    pub fn bigquery(job_id: &str, seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "bigquery: stopped waiting for job `{job_id}` after {seconds}s — the job may \
-                 still be RUNNING in BigQuery, so check it there before re-running: \
-                 SELECT state, error_result FROM `region-<your dataset's region>`.\
-                 INFORMATION_SCHEMA.JOBS WHERE job_id = '{job_id}'. An append mode that \
-                 re-consumes the same runs would double them"
-            ),
-        }
+    pub fn bigquery(job_id: &str, seconds: u64, left: JobLeft) -> Self {
+        let check = format!(
+            "SELECT state, error_result FROM `region-<your dataset's region>`.\
+             INFORMATION_SCHEMA.JOBS WHERE job_id = '{job_id}'"
+        );
+        Self::said(("bigquery", "job"), job_id, seconds, left, &check)
     }
 
     /// The Snowflake poll loop gave up on statement `handle` after `seconds`.
-    pub fn snowflake(handle: &str, seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "snowflake: stopped waiting for statement `{handle}` after {seconds}s — the \
-                 statement may still be RUNNING in Snowflake, so check it there before \
-                 re-running: SELECT execution_status, error_message FROM \
-                 TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER()) WHERE query_id = '{handle}'. \
-                 An append mode that re-consumes the same runs would double them"
+    pub fn snowflake(handle: &str, seconds: u64, left: JobLeft) -> Self {
+        let check = format!(
+            "SELECT execution_status, error_message FROM \
+             TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER()) WHERE query_id = '{handle}'"
+        );
+        Self::said(("snowflake", "statement"), handle, seconds, left, &check)
+    }
+
+    /// The message: which job, how long, and whether it can still write.
+    fn said(
+        (warehouse, what): (&str, &str),
+        id: &str,
+        seconds: u64,
+        left: JobLeft,
+        check: &str,
+    ) -> Self {
+        let message = match left {
+            JobLeft::Cancelled => format!(
+                "{warehouse}: {what} `{id}` did not end within {seconds}s, so rivet cancelled it: \
+                 it writes nothing more, and the same command can be run again"
             ),
-        }
+            JobLeft::MayStillRun(why) => format!(
+                "{warehouse}: stopped waiting for {what} `{id}` after {seconds}s, and could \
+                 not see it cancelled ({why}): the {what} may still be RUNNING, so check it there \
+                 before re-running: {check}. An append mode that re-consumes the same runs would \
+                 double them"
+            ),
+        };
+        Self { message }
     }
 }
 
@@ -907,6 +930,11 @@ pub(crate) mod codes {
         pub const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
+        );
+        /// A `columns:` override key names no column of any table it applies to.
+        pub const CONFIG_COLUMN_OVERRIDE_UNKNOWN: Code = usage(
+            "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN",
+            "correct the `columns:` key to a column the message lists, or remove it when the column is gone",
         );
         /// The config file is missing or cannot be read.
         pub const CONFIG_FILE_UNREADABLE: Code = environment(
@@ -1526,7 +1554,7 @@ pub(crate) mod codes {
         pub const LOAD_WAREHOUSE_WAIT_EXPIRED: Code = environment(
             "RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED",
             Retry::Never,
-            "check the job the message names in the warehouse before running again: it may still be running, and an append would land twice",
+            "check the job the message names in the warehouse before running again, unless the message says rivet cancelled it: it may still be running, and an append would land twice",
         );
         /// The warehouse kept answering with a transient failure, or a job failed with a reason it documents as retryable.
         pub const LOAD_WAREHOUSE_UNAVAILABLE: Code = transient(
@@ -2905,10 +2933,24 @@ mod stop_marker_tests {
 
     #[test]
     fn a_job_wait_timeout_names_the_job_and_how_long_it_waited() {
-        let shown = JobWaitTimeout::bigquery("job_42", 900).to_string();
+        let shown = JobWaitTimeout::bigquery(
+            "job_42",
+            900,
+            crate::error::JobLeft::MayStillRun("no answer".into()),
+        )
+        .to_string();
+        assert!(
+            shown.starts_with(
+                "bigquery: stopped waiting for job `job_42` after 900s, and could not see it \
+                 cancelled (no answer): the job may still be RUNNING"
+            ),
+            "{shown}"
+        );
+        let shown = JobWaitTimeout::snowflake("hh", 900, crate::error::JobLeft::Cancelled);
         assert_eq!(
-            shown.split(" \u{2014} ").next(),
-            Some("bigquery: stopped waiting for job `job_42` after 900s")
+            shown.to_string(),
+            "snowflake: statement `hh` did not end within 900s, so rivet cancelled it: it writes \
+             nothing more, and the same command can be run again"
         );
     }
 

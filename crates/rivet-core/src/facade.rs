@@ -30,10 +30,10 @@ pub mod engine {
 pub mod error {
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
-        Driver, ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, NO_DRIVER,
-        PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
-        absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
-        coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
+        Driver, ErrorKind, ExitClass, Finding, JobLeft, JobWaitTimeout, ManifestInconsistency,
+        NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout,
+        Surface, absent_object, best_effort, classify_exit, code_of, coded, coded_driver,
+        coded_flat, coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
         failed_connect_of, findings, is_config_fault, named_code, recoded, registered_code,
         representative_failure_idx, rule_of, states_code, store_connect_failure,
         values_unread_note, worst_typed_failure_idx,
@@ -53,11 +53,12 @@ pub mod error {
             CONFIG_CHUNK_BY_DAYS_INVALID, CONFIG_CHUNK_COLUMN_NOT_INTEGER,
             CONFIG_CHUNK_COUNT_INVALID, CONFIG_COLUMN_OVERRIDE_CASE,
             CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN, CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,
-            CONFIG_CSV_COMPRESSION_UNSUPPORTED, CONFIG_CSV_LOAD_UNSUPPORTED,
-            CONFIG_CURSOR_COLUMN_CASE, CONFIG_DESTINATION_AUTH_INVALID,
-            CONFIG_DESTINATION_ENDPOINT_UNSAFE, CONFIG_DESTINATION_SETTING_MISSING,
-            CONFIG_DUPLICATE_EXPORT, CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID,
-            CONFIG_FILE_UNREADABLE, CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
+            CONFIG_COLUMN_OVERRIDE_UNKNOWN, CONFIG_CSV_COMPRESSION_UNSUPPORTED,
+            CONFIG_CSV_LOAD_UNSUPPORTED, CONFIG_CURSOR_COLUMN_CASE,
+            CONFIG_DESTINATION_AUTH_INVALID, CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            CONFIG_DESTINATION_SETTING_MISSING, CONFIG_DUPLICATE_EXPORT,
+            CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID, CONFIG_FILE_UNREADABLE,
+            CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
             CONFIG_KEYSET_KEY_UUID_OVERRIDE, CONFIG_LOAD_BLOCK_INVALID,
             CONFIG_LOAD_PARTITION_UNSUPPORTED, CONFIG_META_COLUMN_COLLISION,
             CONFIG_MODE_SETTING_INVALID, CONFIG_NO_EXPORTS, CONFIG_PATH_UNSAFE,
@@ -264,8 +265,8 @@ pub mod types {
         iso_timestamp_nanos, iso8601_duration, mysql_datetime_text, oracle_fields_text,
         oracle_timestamp_text, overrides_for_table, overrides_for_unit, parse_column_overrides,
         parse_type_str, plan_columns, refuse_cursor_case_miss, refuse_override_case_miss,
-        resolve_column, rivet_type_to_arrow, text_remedy, time_beyond_day,
-        timestamp_nanos_or_refuse, uuid36,
+        refuse_override_of_no_column, resolve_column, rivet_type_to_arrow, text_remedy,
+        time_beyond_day, timestamp_nanos_or_refuse, uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {
