@@ -27,6 +27,10 @@ pub(super) struct Shelf {
     /// The id a change stream's cursor stays open under; 0 closes it at once.
     pub stream_cursor: i64,
     pub cursors_killed: usize,
+    /// The batches an open change stream gets next, each with the token it was read up to; an empty one at `00` after them.
+    pub stream_batches: std::collections::VecDeque<(Vec<Document>, &'static str)>,
+    /// The cluster time `hello` tells.
+    pub operation_time: Option<mongodb::bson::Timestamp>,
     /// How long the server takes before it closes a cursor.
     pub kill_takes: std::time::Duration,
     /// The last aggregate that drew a sample.
@@ -76,11 +80,29 @@ fn reply_message(to: i32, body: &Document) -> Vec<u8> {
 fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
     let first = command.keys().next().map(String::as_str).unwrap_or("");
     match first.to_ascii_lowercase().as_str() {
-        "ismaster" | "hello" => doc! {
-            "ismaster": true, "isWritablePrimary": true, "helloOk": true,
-            "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000,
-            "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": 17, "ok": 1.0,
-        },
+        "ismaster" | "hello" => {
+            let mut hello = doc! {
+                "ismaster": true, "isWritablePrimary": true, "helloOk": true,
+                "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000,
+                "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": 17, "ok": 1.0,
+            };
+            hello.extend(
+                shelf
+                    .operation_time
+                    .map(|at| ("operationTime".to_string(), at.into())),
+            );
+            hello
+        }
+        "getmore" => {
+            let (events, token) = shelf
+                .stream_batches
+                .pop_front()
+                .unwrap_or((Vec::new(), "00"));
+            doc! { "cursor": {
+                "id": shelf.stream_cursor, "ns": format!("{db}.$cmd.aggregate"),
+                "nextBatch": events, "postBatchResumeToken": { "_data": token },
+            }, "ok": 1.0 }
+        }
         "listcollections" if shelf.listing_denied => doc! {
             "ok": 0.0, "errmsg": "not authorized on db to execute command listCollections",
             "code": 13, "codeName": "Unauthorized",

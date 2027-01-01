@@ -687,7 +687,7 @@ fn a_crash_before_the_ack_is_read_again(kind: SourceType) {
     assert_eq!(delivered(kind, &out), [2, 3], "read by the second reader");
 }
 
-/// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest.
+/// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest; a row written once the run is open, with no other behind it, is delivered once.
 fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
     needs_stream::<()>(kind);
     let mut scn = own_position(kind, "bounded", 0, &|rig| {
@@ -719,6 +719,22 @@ fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
     let source: BTreeSet<i64> = scn.id_v_pairs().into_iter().map(|(id, _)| id).collect();
     assert!(source.len() > backlog.len(), "rows came during the run");
     assert_eq!(got, source, "the two runs deliver every row");
+
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.insert(50_000);
+    scn.settle();
+    let rig = scn.rig.twin();
+    let run = crate::live_cdc_column_grants::run_parked_at(&rig, "cdc_after_open", 3000, || {
+        scn.insert(50_001);
+    });
+    assert!(run.status.success(), "{run:?}");
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered(kind, &out),
+        [50_000, 50_001],
+        "the row written while the run was open arrives once"
+    );
 }
 
 /// The first run of a stream and the one after it open the run's own connection and the stream's, and on MongoDB the driver's pool of up to six.

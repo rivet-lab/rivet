@@ -43,19 +43,17 @@ pub(crate) struct MongoChangeStream {
     ids: IdWatch,
     /// Orders events that share a clusterTime.
     clock: OrdinalClock,
-    /// The token a bounded drain ended on: every change up to it was handed out.
-    drained: Option<Position>,
 }
 
 /// How far a stream reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Reading {
     /// Up to the end of the oplog at open (the scheduler model).
     ToTheEnd,
     /// On, waiting for more: whether it read the oplog to its end at open, and an event since it last paused.
     On { caught_up: bool, woke: bool },
-    /// No further.
-    Over,
+    /// No further: at the token up to which every change was handed out, none when the stream left a change it had read or lost its cursor.
+    Over(Option<Position>),
 }
 
 impl Reading {
@@ -66,7 +64,7 @@ impl Reading {
                 caught_up: before || now,
                 woke,
             },
-            false => Self::Over,
+            false => Self::Over(None),
         }
     }
 }
@@ -805,7 +803,6 @@ impl MongoChangeStream {
                 warned: false,
             },
             clock,
-            drained: None,
         };
         if is_fresh
             && let Some(ckpt) = checkpoint
@@ -848,7 +845,7 @@ impl MongoChangeStream {
         match self.reading {
             Reading::ToTheEnd => self.next_to_the_end(waiting),
             Reading::On { caught_up, woke } => self.next_on(caught_up, woke),
-            Reading::Over => None,
+            Reading::Over(_) => None,
         }
     }
 
@@ -873,7 +870,7 @@ impl MongoChangeStream {
         read.map_err(diagnose_stream_error).transpose()
     }
 
-    /// The next event of a bounded drain, `None` at the end of the oplog at open.
+    /// The next event of a bounded drain, `None` at the end of the oplog at open, after which nothing is read.
     fn next_to_the_end(
         &mut self,
         waiting: &mut Option<std::time::Instant>,
@@ -881,15 +878,27 @@ impl MongoChangeStream {
         let (stream, bound) = (&mut self.stream.driver, &self.end);
         loop {
             match self.session.block_on(async { stream.next_if_any().await }) {
-                Ok(Some(cse)) if past_time_bound(true, cse.cluster_time, bound.at) => return None,
+                Ok(Some(cse)) if past_time_bound(true, cse.cluster_time, bound.at) => {
+                    self.reading = seeded!(
+                        "mongo-cdc-reads-on-past-a-change-it-left",
+                        Reading::ToTheEnd,
+                        Reading::Over(None)
+                    );
+                    return None;
+                }
                 Ok(Some(cse)) => return Some(Ok(cse)),
                 Ok(None) if bound.ends_at(read_to(stream).as_deref(), waiting) => break,
                 Ok(None) => {}
                 Err(e) => return Some(Err(diagnose_stream_error(e))),
             }
         }
-        self.drained = self.position_at((self.clock.ct, self.clock.ord));
+        self.reading = self.over_here();
         None
+    }
+
+    /// The end of a stream that handed out every change up to its current token.
+    fn over_here(&self) -> Reading {
+        Reading::Over(self.position_at((self.clock.ct, self.clock.ord)))
     }
 }
 
@@ -1306,8 +1315,7 @@ impl Waiting for MongoChangeStream {
 
     /// End at the resume token the stream read up to.
     fn stop(&mut self) -> Result<()> {
-        self.reading = Reading::Over;
-        self.drained = self.position_at((self.clock.ct, self.clock.ord));
+        self.reading = self.over_here();
         Ok(())
     }
 }
@@ -1382,9 +1390,12 @@ impl ChangeStream for MongoChangeStream {
     }
 
     fn drained_frontier(&self) -> Option<Position> {
-        self.drained
-            .clone()
-            .filter(|_| seeded!("quiet-source-leaves-the-checkpoint-behind", false, true))
+        match &self.reading {
+            Reading::Over(at) => at
+                .clone()
+                .filter(|_| seeded!("quiet-source-leaves-the-checkpoint-behind", false, true)),
+            Reading::ToTheEnd | Reading::On { .. } => None,
+        }
     }
 }
 
@@ -2325,8 +2336,68 @@ mod stream_answer_tests {
         assert_eq!(stream.readable_columns("t"), None);
         assert_eq!(stream.drained_frontier(), None);
         let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
-        stream.drained = Some(end.clone());
+        stream.reading = Reading::Over(Some(end.clone()));
         assert_eq!(stream.drained_frontier(), Some(end));
+    }
+
+    /// A bounded drain that met a change made after its open leaves the checkpoint before that change, though the log goes quiet behind it.
+    #[test]
+    fn a_change_past_the_open_is_left_before_the_checkpoint() {
+        use crate::source::cdc::{Drain, Read};
+        use mongodb::bson::{Timestamp, doc};
+        let at = |time: u32| Timestamp { time, increment: 0 };
+        let insert = |id: i32, time: u32, token: &str| {
+            doc! {
+                "_id": { "_data": token }, "operationType": "insert", "clusterTime": at(time),
+                "ns": { "db": "shop", "coll": "t" }, "documentKey": { "_id": id },
+                "fullDocument": { "_id": id },
+            }
+        };
+        let [before, past, quiet] = ["820000005A", "820000006E", "8200000078"];
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        {
+            let mut shelf = fake.shelf.lock().unwrap();
+            shelf.stream_cursor = 7;
+            shelf.operation_time = Some(at(100));
+            shelf.stream_batches = [
+                (vec![insert(1, 90, before)], before),
+                (vec![insert(2, 110, past)], past),
+                (Vec::new(), quiet),
+                (Vec::new(), quiet),
+            ]
+            .into();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint = dir.path().join("ck");
+        let mut stream = MongoChangeStream::open(
+            &fake.url("shop"),
+            None,
+            None,
+            DocumentText::default(),
+            DrainMode::BoundedAtOpen,
+            &[],
+            &[],
+            None,
+        )
+        .expect("a stream opens on the fake server");
+        let mut drain = Drain::new(&mut stream, &[], Some(&checkpoint), None);
+        let mut handed = Vec::new();
+        loop {
+            match drain.read().unwrap() {
+                Read::Change(ev) => {
+                    handed.push(ev.position.json()["_data"].clone());
+                    drain.commit(ev.position);
+                    drain.save_last().unwrap();
+                    drain.ack().unwrap();
+                }
+                Read::PassOver => {}
+                Read::End => break,
+            }
+        }
+        drain.close().unwrap();
+        assert_eq!(handed, [before], "the change past the open is left");
+        let saved = crate::source::cdc::Position::load(&checkpoint).unwrap();
+        assert_eq!(saved.unwrap().json()["_data"], before);
     }
 
     /// The look for a removed collection starts from the saved token, so a damaged one is refused.
@@ -2450,7 +2521,7 @@ mod stream_answer_tests {
             ([true, false], false, true, on(true, false)),
             ([false, true], false, true, on(true, false)),
             ([false, false], true, false, on(false, true)),
-            ([true, true], false, false, Reading::Over),
+            ([true, true], false, false, Reading::Over(None)),
         ] {
             assert_eq!(Reading::after(caught_up, woke, alive), then);
         }
