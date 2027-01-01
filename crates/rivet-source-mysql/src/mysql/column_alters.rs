@@ -358,7 +358,13 @@ impl Spelled<'_> {
     }
 }
 
-/// Whether every value of a column declared `from` is the same after the server altered it to `to`: a type that only got wider.
+/// Whether `has` holds all of `had` in the same order: a SET spells its members in the order of its type.
+fn in_order(had: &[String], has: &[String]) -> bool {
+    let mut has = has.iter();
+    had.iter().all(|label| has.any(|h| h == label))
+}
+
+/// Whether every value of a column declared `from` is the same after the server altered it to `to`, in place or by a copy of the table: a type that only got wider.
 pub(super) fn keeps_values(from: &str, to: &str) -> bool {
     let (from, to) = (spelled(from), spelled(to));
     let wider = |at: usize| from.arg(at) <= to.arg(at);
@@ -390,11 +396,16 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
         ("enum", "enum") | ("set", "set") => {
             let labels = |t: &Spelled<'_>| parse_enum_labels(t.text);
             match (labels(&from), labels(&to)) {
-                (Ok(from), Ok(to)) => from.iter().all(|label| to.contains(label)),
+                (Ok(had), Ok(has)) if from.base == "set" => in_order(&had, &has),
+                (Ok(had), Ok(has)) => had.iter().all(|label| has.contains(label)),
                 _ => false,
             }
         }
-        (a, b) => a == b && ["date", "year", "json", "float", "double"].contains(&a),
+        ("float", "float") | ("double", "double") => {
+            let digits_cut = to.args.len() > 1 && from.args != to.args;
+            !digits_cut && (from.unsigned || !to.unsigned)
+        }
+        (a, b) => a == b && ["date", "year", "json"].contains(&a),
     }
 }
 
@@ -595,6 +606,10 @@ mod tests {
             ("time", "time(3)"),
             ("enum('a','b')", "enum('b','c','a')"),
             ("set('a')", "set('a','b')"),
+            ("set('a','c')", "set('a','b','c')"),
+            ("double(5,1)", "double"),
+            ("double(5,1)", "double(5,1)"),
+            ("float unsigned", "float"),
             ("json", "json"),
             ("double", "double"),
         ] {
@@ -623,6 +638,10 @@ mod tests {
             ("time(3)", "time"),
             ("enum('a','b')", "enum('a')"),
             ("enum('a')", "set('a')"),
+            ("set('a','b')", "set('b','a')"),
+            ("double", "double(5,1)"),
+            ("float(10,2)", "float(5,1)"),
+            ("float", "float unsigned"),
             ("double", "float"),
             ("date", "datetime"),
         ] {
