@@ -8,9 +8,12 @@
   `uuid`. SQL Server `SQL_VARIANT` cursors delivered the same rows again on every run. **Now** the
   types that cannot be compared exactly, and text or binary declared a type it is not sorted by, are
   refused before the run with `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED` or
-  `RIVET_PLAN_CHUNK_KEY_UNUSABLE`; the refusal of a cursor names the way on. This refuses such a
-  `columns:` line on a key even where its values happened to sort alike (lower-case uuids in a text
-  column). The other cases deliver every row. A PostgreSQL key above the year 9999 no longer stops
+  `RIVET_PLAN_CHUNK_KEY_UNUSABLE`; the refusal of a cursor names the way on, which for a declared
+  column keeps its type: read the column a second time in `query:` and use that as the cursor. Uuid
+  text declared `uuid` on MySQL and SQL Server stays a cursor and, on SQL Server, a key, in any letter
+  case where the column's collation ignores case; a value the server sorts apart from the uuid (upper
+  case under a binary or case-sensitive collation, braces, no hyphens) stops the run with
+  `RIVET_SOURCE_VALUE_UNREPRESENTABLE`, where 0.35.0 lost or repeated rows, or never ended. The other cases deliver every row. A PostgreSQL key above the year 9999 no longer stops
   the run; where 0.35.0 stored such a cursor, the state reset below clears it. **What to do:** for an
   export on such a column, run `rivet state reset -c <config> --export <name>` once; the next run
   delivers every row.
@@ -19,8 +22,8 @@
   value has an offset east of UTC, and of a text column that holds ISO dates, and delivered none of a
   `SQL_VARIANT` column; a `mode: time_window` over a text column lost rows of the window's first day
   on PostgreSQL, MySQL and SQL Server. On MySQL a `mode: time_window` over a number without
-  `time_column_type: unix` exported nothing or the whole table, exit 0. **Now** every one of them
-  compares with a day, and a column that cannot be compared with one is refused with
+  `time_column_type: unix` exported nothing or the whole table, exit 0. **Now** these
+  compare with a day, and a column that cannot be compared with one is refused with
   `RIVET_CONFIG_MODE_SETTING_INVALID`. **What to do:** run such a `chunk_by_days` or `partition_by`
   export again; for epoch seconds set `time_column_type: unix`.
 - **`rivet apply` checks the key of a plan that another version of rivet made**, and reads the

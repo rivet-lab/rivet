@@ -39,6 +39,7 @@ use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBat
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
+use crate::source::keyset_key::{UuidKey, uuid_keys};
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
@@ -76,6 +77,8 @@ pub struct MssqlSource {
     server_counters: Option<bool>,
     /// Catalog hints read once per relation on this connection, kept only when every lookup succeeded.
     catalog_hints: HashMap<String, Arc<arrow_convert::CatalogHints>>,
+    /// The answers about the uuid text keys of this export, by question, asked once over its pages.
+    uuid_answers: HashMap<String, Option<String>>,
 }
 
 /// How an incremental read can see one transaction-consistent state on this database.
@@ -337,6 +340,7 @@ impl MssqlSource {
             locking_read_warned: false,
             server_counters: None,
             catalog_hints: HashMap::new(),
+            uuid_answers: HashMap::new(),
         };
         src.query_scalar("SELECT 1")?;
         let (rt, client) = src.session()?;
@@ -487,6 +491,16 @@ impl MssqlSource {
                 Ok(false)
             }
         }
+    }
+
+    /// The server's answer to `sql`, a question about a uuid text key, asked once in an export.
+    fn uuid_answer(&mut self, sql: &str) -> Result<Option<String>> {
+        if let Some(known) = self.uuid_answers.get(sql) {
+            return Ok(known.clone());
+        }
+        let answer = self.query_scalar(sql)?;
+        self.uuid_answers.insert(sql.to_string(), answer.clone());
+        Ok(answer)
     }
 
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
@@ -1008,6 +1022,7 @@ impl Source for MssqlSource {
     fn renew(&mut self, ask: bool) -> bool {
         self.statement_timeout_s = 0;
         self.catalog_hints.clear();
+        self.uuid_answers.clear();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
             Some(question) => self.told(question),
@@ -1049,6 +1064,7 @@ impl Source for MssqlSource {
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
         let catalog_hints = self.mssql_catalog_hints_opt(hint_query);
+        let uuid_keys = uuid_keys(SqlEngine::Mssql, request, |sql| self.uuid_answer(sql))?;
 
         let snapshot_read = request.incremental.is_some()
             && self.prepare_incremental_isolation(request.edge.is_none())?;
@@ -1069,7 +1085,7 @@ impl Source for MssqlSource {
             })?;
         }
 
-        let read = BatchRead::of(request, catalog_hints, sink);
+        let read = BatchRead::of((request, uuid_keys), catalog_hints, sink);
         let (rt, client) = self.session()?;
         match rows_into(rt, client, &sql, time_limit(statement_timeout_s), read) {
             RowsEnd::Answered(answer) => self.finished(statement_timeout_s, answer)?,
@@ -1477,6 +1493,7 @@ fn query_failed(e: tiberius::error::Error) -> anyhow::Error {
 /// The rows of one export on their way to its sink.
 struct BatchRead<'r, 's> {
     request: &'r ExportRequest<'r>,
+    uuid_keys: Vec<UuidKey>,
     hints: Option<Arc<arrow_convert::CatalogHints>>,
     sink: &'s mut dyn BatchSink,
     ctl: AdaptiveBatchController,
@@ -1490,13 +1507,14 @@ struct BatchRead<'r, 's> {
 impl<'r, 's> BatchRead<'r, 's> {
     /// Nothing read yet.
     fn of(
-        request: &'r ExportRequest<'r>,
+        (request, uuid_keys): (&'r ExportRequest<'r>, Vec<UuidKey>),
         hints: Option<Arc<arrow_convert::CatalogHints>>,
         sink: &'s mut dyn BatchSink,
     ) -> Self {
         let ctl = AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
         Self {
             request,
+            uuid_keys,
             hints,
             sink,
             columns: Vec::new(),
@@ -1566,27 +1584,42 @@ impl<'r, 's> BatchRead<'r, 's> {
     /// The held rows as one batch in the sink.
     fn emit(&mut self) -> Result<Option<FirstBatch>> {
         emit_mssql_batch(
+            (self.request, &self.uuid_keys),
             &self.columns,
-            self.request.column_overrides,
             self.hints.as_deref(),
             &mut self.schema,
             self.held.rows(),
             self.sink,
-            self.request.tuning.max_value_bytes(),
         )
     }
 }
 
+/// Refuses uuid text in the `keys` of `rows` that the server does not sort as the uuid.
+fn refuse_unsorted_uuids(
+    schema: &SchemaRef,
+    keys: &[UuidKey],
+    rows: &[tiberius::Row],
+) -> Result<()> {
+    for (key, at) in keys.iter().filter_map(|k| Some((k, k.place(schema)?))) {
+        for row in rows {
+            if let Ok(Some(text)) = row.try_get::<&str, _>(at) {
+                key.refuse_unsorted(text.trim_end_matches(' ').as_bytes())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.
 fn emit_mssql_batch(
+    (request, uuid_keys): (&ExportRequest<'_>, &[UuidKey]),
     columns: &[tiberius::Column],
-    overrides: &ColumnOverrides,
     hints: Option<&arrow_convert::CatalogHints>,
     schema: &mut Option<SchemaRef>,
     rows: &[tiberius::Row],
     sink: &mut dyn BatchSink,
-    max_value_bytes: Option<usize>,
 ) -> Result<Option<FirstBatch>> {
+    let overrides = request.column_overrides;
     let schema_ref = match schema {
         Some(s) => s.clone(),
         None => {
@@ -1599,10 +1632,11 @@ fn emit_mssql_batch(
         }
     };
     if !rows.is_empty() {
+        refuse_unsorted_uuids(&schema_ref, uuid_keys, rows)?;
         let batch = arrow_convert::mssql_rows_to_record_batch(
             &schema_ref,
             rows,
-            max_value_bytes,
+            request.tuning.max_value_bytes(),
             overrides,
         )?;
         let first = FirstBatch::of(&batch);

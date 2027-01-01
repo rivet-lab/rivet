@@ -292,6 +292,58 @@ pub fn uuid_byte_order(engine: SqlEngine) -> &'static [usize; 16] {
     }
 }
 
+/// One row, `yes` where this engine compares the text in `column` of `query` the same in lower, upper and mixed case of a uuid's letters, read from no row.
+pub fn uuid_text_in_any_case_sql(engine: SqlEngine, column: &str, query: &str) -> String {
+    let (mixed, lower) = hex_pairs_in_every_case();
+    let (one, held) = (derived(engine, "_rivet_one"), derived(engine, "_rivet_q"));
+    let column = format!(
+        "{}.{}",
+        alias(engine, "_rivet_q"),
+        quote_ident(engine, column)
+    );
+    let text = match engine {
+        SqlEngine::Mssql => format!("CAST({column} AS NVARCHAR(400))"),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => column,
+    };
+    format!(
+        "SELECT CASE WHEN COALESCE({text}, '{mixed}') = '{lower}' THEN 'yes' ELSE 'no' END \
+         FROM (SELECT 1 AS one) {one} LEFT JOIN ({query}) {held} ON 1 = 0"
+    )
+}
+
+/// The bytes in `column` as hex text, never NULL to this engine's catalog, as an operator writes it in `query:`.
+pub fn bytes_as_hex(engine: SqlEngine, column: &str) -> String {
+    match engine {
+        SqlEngine::Postgres => format!("encode({column}, 'hex')"),
+        SqlEngine::Mysql => format!("COALESCE(HEX({column}), '')"),
+        SqlEngine::Mssql => format!("ISNULL(CONVERT(VARCHAR(64), {column}, 2), '')"),
+        SqlEngine::Oracle => format!("RAWTOHEX({column})"),
+    }
+}
+
+/// `name` as this engine stores it when a statement writes it without quotes.
+pub fn unquoted(engine: SqlEngine, name: &str) -> String {
+    match engine {
+        SqlEngine::Postgres => name.to_lowercase(),
+        SqlEngine::Oracle => name.to_uppercase(),
+        SqlEngine::Mysql | SqlEngine::Mssql => name.to_string(),
+    }
+}
+
+/// Every pair of hex letters with one or both in upper case, and the same text in lower case: a language that sorts two letters as one shows here.
+fn hex_pairs_in_every_case() -> (String, String) {
+    let letters = || 'a'..='f';
+    let pairs: Vec<String> = letters()
+        .flat_map(|a| {
+            letters().map(move |b| (a, b, a.to_ascii_uppercase(), b.to_ascii_uppercase()))
+        })
+        .map(|(a, b, x, y)| format!("{x}{y}0{x}{b}1{a}{y}2"))
+        .collect();
+    let mixed = pairs.concat();
+    let lower = mixed.to_ascii_lowercase();
+    (mixed, lower)
+}
+
 /// The era suffix a date literal before year 1 is read back with, or `None` when the engine reads no such literal.
 pub fn before_year_one_suffix(engine: SqlEngine) -> Option<&'static str> {
     match engine {
@@ -496,13 +548,13 @@ fn mssql_text_literal(value: &str, base_query: &str, key_expr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::engine::SourceType;
-    use crate::sql::dialect::uuid_byte_order;
     use crate::sql::dialect::{
         SqlEngine, alias, before_year_one_suffix, bind_marker, bound_again, cap_floors,
         comma_joined, default_batch_rows, derived, escape_mysql_literal, escape_oracle_literal,
         escape_pg_literal, first_rows, mssql_cursor_literal, page_limit, quote_for_source,
         quote_ident, row_at, row_estimate_sql, sampler_estimate_sql, spelled_dialect,
     };
+    use crate::sql::dialect::{uuid_byte_order, uuid_text_in_any_case_sql};
 
     /// MySQL alone repeats its bind marker, whose every place is filled with the one cursor.
     #[test]
@@ -851,6 +903,29 @@ mod tests {
             SqlEngine::ALL.map(|engine| uuid_byte_order(engine).is_sorted()),
             [true, true, false, true]
         );
+    }
+
+    /// The question about uuid text holds every pair of hex letters in every case and touches no row.
+    #[test]
+    fn uuid_text_is_asked_about_in_every_case_and_over_no_row() {
+        for (engine, held) in [
+            (
+                SqlEngine::Mysql,
+                "COALESCE(_rivet_q.`k`, 'AA0Aa1aA2AB0Ab1aB2",
+            ),
+            (
+                SqlEngine::Mssql,
+                "COALESCE(CAST(_rivet_q.[k] AS NVARCHAR(400)), 'AA0Aa1aA2AB0",
+            ),
+        ] {
+            let sql = uuid_text_in_any_case_sql(engine, "k", "SELECT k FROM t");
+            assert!(sql.contains(held), "{sql}");
+            assert!(sql.contains("FF0Ff1fF2') = 'aa0aa1aa2ab0ab1ab2"), "{sql}");
+            assert!(
+                sql.ends_with("LEFT JOIN (SELECT k FROM t) AS _rivet_q ON 1 = 0"),
+                "{sql}"
+            );
+        }
     }
 
     #[test]

@@ -87,12 +87,13 @@ fn instant_types(engine: SqlEngine) -> &'static [(&'static str, &'static [Mode])
     }
 }
 
-/// What a run over a key type meets: every row once, or the coded refusal of the seek and the select expression that is the way on, or the refusal of the type `columns:` declares it.
+/// What a run over a key type meets: every row once, or the coded refusal of the seek and the select expression that is the way on, or the refusal of the type `columns:` declares it and the conversion that is the way on (`None`: the refusal spells it), or uuid text declared `uuid`: every row once, until the literal the server sorts last and not as the uuid stops the run.
 #[derive(Clone, Copy)]
 enum Meets {
     Delivery,
     Refusal(&'static str),
-    Declared(&'static str),
+    Declared(&'static str, Option<&'static str>),
+    UuidText(&'static str),
 }
 
 /// A uuid's sixteen bytes as the hexadecimal digits of each key, in the order every server sorts them.
@@ -112,15 +113,29 @@ const DATED: &[&str] = &[
 /// A key column type, its literals in the server's order, and what it meets.
 type OddKey = (&'static str, &'static [&'static str], Meets);
 
-/// Uuids a case-sensitive text column sorts by their letter case.
-const UUID_TEXTS: [&str; 2] = [
-    "'A0000000-0000-0000-0000-000000000001'",
-    "'b0000000-0000-0000-0000-000000000001'",
+/// Uuid texts in lower case, in the order every server sorts them.
+const UUIDS_IN_LOWER_CASE: [&str; 2] = [
+    "'00000000-0000-0000-0000-00000000000a'",
+    "'10000000-0000-0000-0000-00000000000b'",
 ];
+
+/// A uuid in upper case, which a case-sensitive column sorts after [`UUIDS_IN_LOWER_CASE`] and apart from its lower case.
+const UPPER_UUID: &str = "'20000000-0000-0000-0000-00000000000C'";
+
+/// Uuid texts of either case, in the order a server that compares them in any case sorts them.
+const UUIDS_IN_ANY_CASE: [&str; 4] = [
+    "'00000000-0000-0000-0000-000000000001'",
+    "'a0000000-0000-0000-0000-00000000000B'",
+    "'B0000000-0000-0000-0000-000000000001'",
+    "'c0000000-0000-0000-0000-000000000001'",
+];
+
+/// A uuid without its hyphens, which a server sorts after [`UUIDS_IN_ANY_CASE`].
+const BARE_UUID: &str = "'D0000000000000000000000000000001'";
 
 /// The key column types of `engine` whose printed form tells another order, or another type, than the server's.
 fn odd_types(engine: SqlEngine) -> &'static [OddKey] {
-    use Meets::{Declared, Delivery, Refusal};
+    use Meets::{Declared, Delivery, Refusal, UuidText};
     match engine {
         SqlEngine::Pg => &[
             ("VARCHAR(40)", DATED, Delivery),
@@ -149,16 +164,33 @@ fn odd_types(engine: SqlEngine) -> &'static [OddKey] {
                 Refusal("COALESCE(CAST(k->>'$' AS SIGNED), 0)"),
             ),
             ("YEAR", &["0", "1901", "2000"], Delivery),
-            ("VARCHAR(40)", DATED, Declared("timestamp")),
-            ("VARCHAR(40)", &["'9'", "'10'"], Declared("int64")),
+            (
+                "VARCHAR(40)",
+                DATED,
+                Declared(
+                    "timestamp",
+                    Some("COALESCE(CAST(k AS DATETIME(6)), TIMESTAMP'1000-01-01 00:00:00')"),
+                ),
+            ),
+            (
+                "VARCHAR(40)",
+                &["'9'", "'10'"],
+                Declared("int64", Some("COALESCE(CAST(k AS SIGNED), 0)")),
+            ),
             (
                 "VARBINARY(16)",
                 &[
                     "X'01000000000000000000000000000001'",
                     "X'A0000000000000000000000000000001'",
                 ],
-                Declared("uuid"),
+                Declared("uuid", None),
             ),
+            (
+                "VARCHAR(40) COLLATE utf8mb4_bin",
+                &UUIDS_IN_LOWER_CASE,
+                UuidText(UPPER_UUID),
+            ),
+            ("VARCHAR(40)", &UUIDS_IN_ANY_CASE, UuidText(BARE_UUID)),
         ],
         SqlEngine::Mssql => &[
             ("VARCHAR(40)", DATED, Delivery),
@@ -168,12 +200,17 @@ fn odd_types(engine: SqlEngine) -> &'static [OddKey] {
                 &["9", "10", "95"],
                 Refusal("CAST(k AS BIGINT)"),
             ),
-            ("VARCHAR(40)", &UUID_TEXTS, Declared("uuid")),
+            (
+                "VARCHAR(40) COLLATE Latin1_General_BIN2",
+                &UUIDS_IN_LOWER_CASE,
+                UuidText(UPPER_UUID),
+            ),
+            ("VARCHAR(40)", &UUIDS_IN_ANY_CASE, UuidText(BARE_UUID)),
         ],
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => &[
             ("VARCHAR2(40)", DATED, Delivery),
-            ("RAW(16)", &UUID_BYTES, Declared("uuid")),
+            ("RAW(16)", &UUID_BYTES, Declared("uuid", None)),
         ],
     }
 }
@@ -292,38 +329,70 @@ fn odd_cell(engine: SqlEngine, (column_type, keys, meets): OddKey, mode: Mode) {
         "NOT NULL"
     };
     let (table, mut rig, _guard) = seeking(engine, column_type, (unique, "PRIMARY KEY"), mode);
+    if let (Meets::UuidText(_), Mode::KeysetIncremental) = (meets, mode) {
+        rig = rig.a_failed_run_may_leave(
+            &[Leftover::ChunkCheckpoint],
+            "a keyset run keeps its checkpoint, so that `--resume` goes on from it",
+        );
+    }
     let continued = matches!(mode, Mode::Incremental | Mode::KeysetIncremental);
-    if let Meets::Refusal(_) | Meets::Declared(_) = meets {
+    let k = if engine.folds_upper() { "K" } else { "k" };
+    let pages_no_uuid_text = matches!(engine, SqlEngine::Mysql) && mode != Mode::Incremental;
+    let as_type = match meets {
+        Meets::Declared(as_type, _) => Some(as_type),
+        Meets::UuidText(_) => Some("uuid"),
+        Meets::Delivery | Meets::Refusal(_) => None,
+    };
+    if let Some(as_type) = as_type {
+        rig = rig.export_line(&format!("columns: {{ {k}: {as_type} }}"));
+    }
+    let mut meets = meets;
+    if let (Meets::UuidText(_), true) = (meets, pages_no_uuid_text) {
+        meets = Meets::Declared("uuid", None);
+    }
+    if let Meets::Refusal(_) | Meets::Declared(..) = meets {
         insert_keys(engine, &table, &[keys[0].to_string()], keys.len());
-        if let Meets::Declared(as_type) = meets {
-            let k = if engine.folds_upper() { "K" } else { "k" };
-            rig = rig.export_line(&format!("columns: {{ {k}: {as_type} }}"));
-        }
         let want = if mode == Mode::Incremental {
             Refused::by_code("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5)
-        } else if let (SqlEngine::Mysql, Meets::Declared("uuid")) = (engine, meets) {
+        } else if let (SqlEngine::Mysql, Meets::Declared("uuid", None)) = (engine, meets) {
             Refused::by_code("RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE", 1)
         } else {
             Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1)
         };
-        assert_refused(&rig.run(), want);
+        let refused = rig.run();
+        assert_refused(&refused, want);
         engine.exec(&format!("DELETE FROM {table}"));
+        if let (Meets::Declared(_, cast), Mode::Incremental) = (meets, mode) {
+            let text = String::from_utf8_lossy(&refused.stderr).replace('\n', " ");
+            let spelled = || {
+                let (_, rest) = text.split_once("as `").expect("the way on spells a column");
+                rest.split('`').next().expect("a closed span").to_string()
+            };
+            let second = cast.map_or_else(spelled, |cast| format!("{cast} AS k_value"));
+            let (_, named) = second.rsplit_once(" AS ").expect("a second name");
+            let cursor = format!("cursor_column: {named}");
+            rig = rig
+                .query(&format!("SELECT id, {k}, {second} FROM {table}"))
+                .restage("incremental", &[cursor.as_str()]);
+        }
     }
     match meets {
-        Meets::Delivery => {}
+        Meets::Delivery | Meets::UuidText(_) => {}
+        Meets::Declared(..) if mode == Mode::Incremental => {}
         Meets::Refusal(read_as) if mode == Mode::Incremental => {
             let read = format!("SELECT id, {read_as} AS k_read FROM {table}");
             rig = rig
                 .query(&read)
                 .restage("incremental", &["cursor_column: k_read"]);
         }
-        Meets::Refusal(_) | Meets::Declared(_) => return,
+        Meets::Refusal(_) | Meets::Declared(..) => return,
     }
     let mut ordered: Vec<(usize, &str)> = keys.iter().copied().enumerate().collect();
-    if let Meets::Refusal(_) = meets {
+    if let Meets::Refusal(_) | Meets::Declared(..) = meets {
         ordered.sort_by_key(|(_, k)| {
-            let text = k.trim_matches('\'');
-            (text.len(), text)
+            let text = k.trim_matches('\'').replace('T', " ");
+            let number = text.parse::<i64>().unwrap_or(0);
+            (number, text)
         });
     }
     for (id, key) in &ordered {
@@ -338,6 +407,11 @@ fn odd_cell(engine: SqlEngine, (column_type, keys, meets): OddKey, mode: Mode) {
     }
     let (ids, rows) = ids_and_rows(&read_all_parts(&rig.out_dir()));
     assert_eq!((ids.len(), rows), (keys.len(), keys.len()), "{ids:?}");
+    if let (Meets::UuidText(stops), true) = (meets, continued) {
+        insert_keys(engine, &table, &[stops.to_string()], keys.len());
+        let want = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+        assert_refused(&rig.run(), want);
+    }
 }
 
 /// A way a run compares a column with calendar days.
@@ -593,7 +667,8 @@ type Cell = fn(SqlEngine, &str, Mode);
 /// How a verdict line names an [`OddKey`]: its column type and the type it is declared.
 fn odd_name((column_type, _, meets): OddKey) -> String {
     match meets {
-        Meets::Declared(as_type) => format!("{column_type} as {as_type}"),
+        Meets::Declared(as_type, _) => format!("{column_type} as {as_type}"),
+        Meets::UuidText(_) => format!("{column_type} as uuid"),
         Meets::Delivery | Meets::Refusal(_) => column_type.to_string(),
     }
 }

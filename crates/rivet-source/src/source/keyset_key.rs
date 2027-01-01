@@ -4,6 +4,9 @@ use arrow::datatypes::{DataType, TimeUnit as ArrowUnit};
 
 use crate::config::SourceType;
 use crate::config::capability::{EngineCapabilities as _, KeyForm, UnorderedKey};
+use crate::error::Result;
+use crate::source::ExportRequest;
+use crate::sql::dialect::{SqlEngine, uuid_text_in_any_case_sql};
 use crate::types::override_table::{Kind, kind_of};
 use crate::types::{Delivery, RivetType, TextForm, TimeUnit, TypeMapping};
 
@@ -63,17 +66,31 @@ fn unordered_key(
     })
 }
 
-/// The cause of a text column declared another type.
-const TEXT_DECLARED: &str =
-    "holds text that `columns:` declares another type, and the server sorts it as the text";
+/// What a key or cursor column holds that `columns:` declares another type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    Text,
+    Bytes,
+    /// A boolean declared text, read through `COALESCE`.
+    Bool,
+}
 
-/// The cause of a column of bytes declared another type.
-const BYTES_DECLARED: &str =
-    "holds bytes that `columns:` declares another type, and the server sorts it as the bytes";
-
-/// The cause of a boolean declared text under `COALESCE`.
-const BOOL_DECLARED: &str =
-    "holds a boolean that `columns:` declares text, which the server does not compare as that text";
+impl Held {
+    /// Why the server sorts the column otherwise than it compares the cursor.
+    pub fn cause(self) -> &'static str {
+        match self {
+            Held::Text => {
+                "holds text that `columns:` declares another type, and the server sorts it as the text"
+            }
+            Held::Bytes => {
+                "holds bytes that `columns:` declares another type, and the server sorts it as the bytes"
+            }
+            Held::Bool => {
+                "holds a boolean that `columns:` declares text, which the server does not compare as that text"
+            }
+        }
+    }
+}
 
 /// The kind the server sorts `stored` by: a number of no declared precision is one, though it arrives as text or unmapped.
 fn sorted_kind(stored: &TypeMapping) -> Kind {
@@ -84,21 +101,18 @@ fn sorted_kind(stored: &TypeMapping) -> Kind {
     kind_of(&stored.rivet_type)
 }
 
-/// The cause a column held as `stored`, delivered as `declared`, hands the cursor a value the server sorts by another relation; `coalesced` when the seek reads it through `COALESCE`.
-fn declared_refusal(
-    stored: &TypeMapping,
-    declared: &TypeMapping,
-    coalesced: bool,
-) -> Option<&'static str> {
+/// What a column held as `stored`, delivered as `declared`, holds when it hands the cursor a value the server sorts by another relation, uuid text left to [`UuidKey`]; `coalesced` when the seek reads it through `COALESCE`.
+fn declared_refusal(stored: &TypeMapping, declared: &TypeMapping, coalesced: bool) -> Option<Held> {
     let (stored, declared) = (sorted_kind(stored), kind_of(&declared.rivet_type));
-    if stored == declared || seeded!("seek-key-declared-type-unchecked", true, false) {
+    let uuid_text = (stored, declared) == (Kind::Text, Kind::Uuid);
+    if stored == declared || uuid_text || seeded!("seek-key-declared-type-unchecked", true, false) {
         return None;
     }
     let text = matches!(declared, Kind::Text | Kind::Json | Kind::Enum);
     match stored {
-        Kind::Text | Kind::Json | Kind::Enum | Kind::Unsupported if !text => Some(TEXT_DECLARED),
-        Kind::Binary if !text || coalesced => Some(BYTES_DECLARED),
-        Kind::Bool if text && coalesced => Some(BOOL_DECLARED),
+        Kind::Text | Kind::Json | Kind::Enum | Kind::Unsupported if !text => Some(Held::Text),
+        Kind::Binary if !text || coalesced => Some(Held::Bytes),
+        Kind::Bool if text && coalesced => Some(Held::Bool),
         Kind::Text
         | Kind::Json
         | Kind::Enum
@@ -124,6 +138,67 @@ fn declared_refusal(
     }
 }
 
+/// A uuid column a read seeks by, and whether the server compares its text the same in any case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UuidKey {
+    column: String,
+    any_case: bool,
+}
+
+/// The columns `request` seeks by that `columns:` declares `uuid`; `ask` puts the question how the server compares the text of each.
+pub fn uuid_keys(
+    engine: SqlEngine,
+    request: &ExportRequest<'_>,
+    mut ask: impl FnMut(&str) -> Result<Option<String>>,
+) -> Result<Vec<UuidKey>> {
+    let query = request.catalog_hint_query.unwrap_or(request.query);
+    let declared = request.column_overrides.iter();
+    declared
+        .filter(|(_, t)| **t == RivetType::Uuid)
+        .map(|(name, _)| name.rsplit('.').next().unwrap_or(name))
+        .filter_map(|column| request.sought(column))
+        .map(|column| {
+            let sql = uuid_text_in_any_case_sql(engine, column, query);
+            Ok(UuidKey {
+                column: column.to_string(),
+                any_case: ask(&sql)?.as_deref() == Some("yes"),
+            })
+        })
+        .collect()
+}
+
+impl UuidKey {
+    /// The place of the column in `schema`.
+    pub fn place(&self, schema: &arrow::datatypes::Schema) -> Option<usize> {
+        let named = |f: &arrow::datatypes::FieldRef| f.name().eq_ignore_ascii_case(&self.column);
+        schema.fields().iter().position(named)
+    }
+
+    /// Refuses `text`, a value of the column the server does not sort as the uuid it is read as.
+    pub fn refuse_unsorted(&self, text: &[u8]) -> Result<()> {
+        let hyphenated = text.len() == uuid::fmt::Hyphenated::LENGTH;
+        let sorted = hyphenated && (self.any_case || !text.iter().any(u8::is_ascii_uppercase));
+        if seeded!("seek-uuid-text-form-unchecked", true, sorted) {
+            return Ok(());
+        }
+        let column = &self.column;
+        let form = if hyphenated {
+            "a uuid in upper case, which this column's collation sorts apart from the lower case"
+        } else {
+            "not the 36 characters of a uuid with its hyphens"
+        };
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+            "column '{column}' is the key or cursor of this read, is declared uuid in `columns:` \
+             and holds {:?}, {form}; the server sorts the text, so the run could pass rows it \
+             never delivers. Write every value in lower case with its hyphens, or read the column \
+             a second time in `query:`, as `{column} AS {column}_text`, and use `{column}_text` \
+             as the key or cursor",
+            String::from_utf8_lossy(text)
+        )
+    }
+}
+
 /// The mapping of `column` in `mappings`, its name as written before the same name in another case.
 fn mapping_named<'a>(mappings: &'a [TypeMapping], column: &str) -> Option<&'a TypeMapping> {
     let exact = mappings.iter().find(|m| m.column_name == column);
@@ -146,8 +221,8 @@ pub fn day_split_refusal(source: SourceType, mapping: &TypeMapping) -> Option<&'
 pub enum CursorRefusal {
     /// The server sorts it by another relation than it compares the cursor by: the cause and the way on.
     Unordered(&'static UnorderedKey),
-    /// `columns:` declares it a type the server does not sort it by: the cause.
-    Declared(&'static str),
+    /// `columns:` declares it a type the server does not sort it by.
+    Declared(Held),
     /// The cursor cannot hold a value of it.
     Unrendered(String),
 }
@@ -162,10 +237,10 @@ pub fn cursor_refusal(
     if let Some(key) = unordered_key(source, mapping, coalesced) {
         return Some(CursorRefusal::Unordered(key));
     }
-    if let Some(cause) = mapping_named(stored, &mapping.column_name)
+    if let Some(held) = mapping_named(stored, &mapping.column_name)
         .and_then(|own| declared_refusal(own, mapping, coalesced))
     {
-        return Some(CursorRefusal::Declared(cause));
+        return Some(CursorRefusal::Declared(held));
     }
     match &mapping.arrow_type {
         Some(t) if cursor_renders(t) => None,
@@ -285,6 +360,7 @@ pub fn column_refusal(
         .map(|(_, kind)| *kind);
     mapping_named(stored, column)
         .and_then(|own| declared_refusal(own, mapping, false))
+        .map(Held::cause)
         .or_else(|| keyset_key_refusal(source, mapping, wider, shape))
 }
 
@@ -294,6 +370,7 @@ pub(crate) mod samples;
 
 #[cfg(test)]
 mod tests {
+    use crate::sql::dialect::SqlEngine;
     /// The Oracle refusal text for a timestamp finer than a microsecond, as the operator reads it.
     const ORACLE_FINER_TIMESTAMP: &str = "is a TIMESTAMP with more than 6 fractional-second digits, which the cursor cannot advance past exactly whatever type `columns:` delivers it as";
 
@@ -302,7 +379,8 @@ mod tests {
     use crate::config::SourceType;
     use crate::config::capability::EngineCapabilities as _;
     use crate::source::keyset_key::{
-        CursorRefusal, KeyShape, Wider, column_refusal, cursor_refusal, keyset_key_refusal, samples,
+        CursorRefusal, KeyShape, Wider, column_refusal, cursor_refusal, keyset_key_refusal,
+        samples, uuid_keys,
     };
     use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeMapping};
 
@@ -319,6 +397,59 @@ mod tests {
 
     fn single(source: SourceType, mapping: &TypeMapping) -> Option<&'static str> {
         keyset_key_refusal(source, mapping, None, KeyShape::Single)
+    }
+
+    /// The uuid columns a read seeks by are its cursor, fallback and key parts, and their text is the 36 characters with hyphens.
+    #[test]
+    fn uuid_text_a_read_seeks_by_has_its_hyphens() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "A".into(),
+            fallback_column: Some("b".into()),
+            mode: crate::config::IncrementalCursorMode::Coalesce,
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let declared = ["x", "a", "b", "C"].map(|c| (c.to_string(), RivetType::Uuid));
+        let none = crate::types::ColumnOverrides::from(declared);
+        let plain = crate::source::ExportRequest::unwrapped("q", &tuning, &none);
+        let rest = ["c".to_string()];
+        let seeks = crate::source::ExportRequest {
+            incremental: Some(&plan),
+            key_rest: &rest,
+            ..plain
+        };
+        let uuid = |name: &str| Field::new(name, DataType::FixedSizeBinary(16), true);
+        let text = Field::new("t", DataType::Utf8, true);
+        let schema = Schema::new(vec![uuid("x"), uuid("a"), uuid("b"), text, uuid("c")]);
+        let asked = |answer: &'static str| {
+            let answer = move |_: &str| Ok(Some(answer.to_string()));
+            uuid_keys(SqlEngine::Mysql, &seeks, answer).unwrap()
+        };
+        let (any, own) = (asked("yes"), asked("no"));
+        let mut places: Vec<_> = any.iter().map(|k| k.place(&schema)).collect();
+        places.sort_unstable();
+        assert_eq!(places, [Some(1), Some(2), Some(4)]);
+        let silent = |_: &str| unreachable!("no uuid is sought");
+        assert!(
+            uuid_keys(SqlEngine::Mysql, &plain, silent)
+                .unwrap()
+                .is_empty()
+        );
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let upper = id.to_uppercase();
+        assert!(any[0].refuse_unsorted(id.as_bytes()).is_ok());
+        assert!(any[0].refuse_unsorted(upper.as_bytes()).is_ok());
+        assert!(own[0].refuse_unsorted(id.as_bytes()).is_ok());
+        let stop = "RIVET_SOURCE_VALUE_UNREPRESENTABLE";
+        let apart = own[0].refuse_unsorted(upper.as_bytes()).unwrap_err();
+        crate::error::assert_coded(&apart, stop, 5);
+        assert!(apart.to_string().contains("in upper case"), "{apart}");
+        for other in [format!("{{{id}}}"), id.replace('-', ""), format!("{id} ")] {
+            let err = any[0].refuse_unsorted(other.as_bytes()).unwrap_err();
+            crate::error::assert_coded(&err, stop, 5);
+            assert!(err.to_string().contains("not the 36 characters"), "{err}");
+        }
     }
 
     /// A zone-carrying timestamp keys a seek everywhere except Oracle.
@@ -649,7 +780,7 @@ mod tests {
             (RivetType::Text, ts(), Some(text), Some(text)),
             (RivetType::String, RivetType::Date, Some(text), Some(text)),
             (RivetType::Text, RivetType::Int64, Some(text), Some(text)),
-            (RivetType::Text, RivetType::Uuid, Some(text), Some(text)),
+            (RivetType::Text, RivetType::Uuid, None, None),
             (RivetType::Json, RivetType::Int64, Some(text), Some(text)),
             (RivetType::Enum, RivetType::Int64, Some(text), Some(text)),
             (opaque(), RivetType::Int64, Some(text), Some(text)),
@@ -679,7 +810,7 @@ mod tests {
                     let got = cursor_refusal(source, &out[0], &own, is_coalesced);
                     match want {
                         Some(cause) => assert!(
-                            matches!(got, Some(CursorRefusal::Declared(c)) if c.starts_with(cause)),
+                            matches!(got, Some(CursorRefusal::Declared(held)) if held.cause().starts_with(cause)),
                             "{case}: {got:?}"
                         ),
                         None => assert_eq!(got, None, "{case}"),

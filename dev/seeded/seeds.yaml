@@ -9424,6 +9424,24 @@ seeds:
       mongo:
         na: "MongoDB keyset paging is not a SQL path"
 
+  - name: seek-uuid-text-form-unchecked
+    class: "uuid text declared `uuid` is read as a cursor or a key in a form the server sorts apart from the uuid (upper case under a case-sensitive collation, braces, no hyphens): rows are passed or delivered again, exit 0"
+    history: "found 2027-01-01 by an independent check: 0.35.0 lost 21 of 40 rows of a SQL Server VARCHAR key with braces and delivered MySQL rows again under utf8mb4_bin"
+    scope: source
+    engines:
+      postgres:
+        na: "a uuid is bound as a uuid, so uuid text is refused as the key"
+      mysql:
+        switch: seek-uuid-text-form-unchecked
+        cells: ["lib:uuid_text_a_read_seeks_by_has_its_hyphens", "order_equals_seek_mysql"]
+      mssql:
+        switch: seek-uuid-text-form-unchecked
+        cells: ["lib:uuid_text_a_read_seeks_by_has_its_hyphens", "order_equals_seek_mssql"]
+      oracle:
+        na: "a uuid is bound as a uuid, so uuid text is refused as the key"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
   - name: sealed-plan-seek-unchecked
     class: "`rivet apply` runs a plan an older rivet sealed over a key this one refuses, or over day chunks counted in the offset of each row: rows are passed, exit 0"
     history: "found 2027-01-01 by an independent check: plans of 0.35.0 over a BIT key, an ENUM cursor and a DATETIMEOFFSET day chunk lost rows when applied by the fixed build"

@@ -9,8 +9,8 @@ use crate::plan::build;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::Source;
 use crate::source::engine_interface::EngineInterface;
-use crate::source::keyset_key::{CursorRefusal, KeyShape, column_refusal, cursor_refusal};
-use crate::sql::dialect::SqlEngine;
+use crate::source::keyset_key::{CursorRefusal, Held, KeyShape, column_refusal, cursor_refusal};
+use crate::sql::dialect::{SqlEngine, bytes_as_hex, unquoted};
 use crate::types::{TypeMapping, parse_column_overrides};
 
 /// Why a cursor column cannot carry an incremental export.
@@ -132,6 +132,7 @@ pub(crate) fn admission(
         return Ok(Admission::Admitted);
     };
     let types = engines(config.source.source_type).types();
+    let source = config.source.source_type;
     let fallback = export.cursor_fallback_column.as_deref();
     let keys: Vec<&str> = std::iter::once(column).chain(fallback).collect();
     let stored = match crate::source::stored_mappings(src, query, &overrides, &keys) {
@@ -143,12 +144,13 @@ pub(crate) fn admission(
         Ok(n) => n,
         Err(e) => return Ok(unverified(export, column, &e)),
     };
-    let (source, mode) = (config.source.source_type, export.incremental_cursor_mode);
+    let mode = export.incremental_cursor_mode;
     if let Some(fallback) = fallback
         && let Some(mapping) = mappings.iter().find(|m| m.column_name == fallback)
         && let Some(refusal) = cursor_refusal(source, mapping, &stored, true)
     {
         return Err(type_refusal(
+            source,
             &export.name,
             "cursor_fallback_column",
             fallback,
@@ -170,6 +172,7 @@ pub(crate) fn admission(
             export.name
         ),
         Some(CursorCause::Type(refusal)) => Err(type_refusal(
+            source,
             &export.name,
             "cursor_column",
             column,
@@ -180,6 +183,7 @@ pub(crate) fn admission(
 
 /// The refusal of the cursor `column` of `setting`, whose type the cursor cannot advance past.
 fn type_refusal(
+    source: SourceType,
     export: &str,
     setting: &str,
     column: &str,
@@ -189,13 +193,10 @@ fn type_refusal(
         CursorRefusal::Unordered(key) => {
             unordered_cursor(export, setting, column, key.cause, key.cursor_remedy)
         }
-        CursorRefusal::Declared(cause) => unordered_cursor(
-            export,
-            setting,
-            column,
-            cause,
-            "remove it from `columns:`, or use another column as the cursor",
-        ),
+        CursorRefusal::Declared(held) => {
+            let remedy = declared_remedy(source, setting, column, *held);
+            unordered_cursor(export, setting, column, held.cause(), &remedy)
+        }
         CursorRefusal::Unrendered(cause) => crate::error::coded(
             crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED,
             format!(
@@ -205,6 +206,28 @@ fn type_refusal(
             ),
         ),
     }
+}
+
+/// The way on from a cursor `column` that holds `held` and is declared another type: a second column of `query:` the server sorts as it compares.
+fn declared_remedy(source: SourceType, setting: &str, column: &str, held: Held) -> String {
+    let Ok(engine) = SqlEngine::try_from(source) else {
+        return "use another column as the cursor".to_string();
+    };
+    let second = |suffix: &str| unquoted(engine, &format!("{column}_{suffix}"));
+    let (read, name) = match held {
+        Held::Bool => {
+            return "remove it from `columns:`, or use another column as the cursor".to_string();
+        }
+        Held::Bytes => (bytes_as_hex(engine, column), second("text")),
+        Held::Text => {
+            let cast = format!("COALESCE(CAST({column} AS <declared type>), <its lowest value>)");
+            (cast, second("value"))
+        }
+    };
+    format!(
+        "read the column a second time in `query:`, as `{read} AS {name}`, and name `{name}` in \
+         `{setting}:`, so `{column}` keeps its declared type"
+    )
 }
 
 /// The refusal of the cursor `column` of `setting`, which the server sorts otherwise than it compares.
@@ -256,6 +279,7 @@ pub fn readmit_sealed_seek(
             let coalesced = cursor.mode == IncrementalCursorMode::Coalesce;
             if let Some(refusal) = cursor_refusal(source, mapping, &stored, coalesced) {
                 return Err(type_refusal(
+                    source,
                     &plan.export_name,
                     "cursor_column",
                     key,
@@ -750,7 +774,10 @@ mod tests {
             crate::error::assert_coded(&err, "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
             let text = err.to_string();
             assert!(text.contains(named), "{text}");
-            assert!(text.contains("remove it from `columns:`"), "{text}");
+            assert!(
+                text.contains(&format!("CAST({declares} AS <declared type>)")),
+                "{text}"
+            );
             assert_eq!(probe.catalog.seen_queries.len(), 2);
         }
         let export = config.exports[0].clone();
@@ -758,6 +785,23 @@ mod tests {
         let got = admission(Some(&mut plain), engines, &config, &export, "q", "k").unwrap();
         assert_eq!(got, Admission::Admitted);
         assert_eq!(plain.catalog.seen_queries.len(), 1);
+    }
+
+    /// The way on from a cursor of bytes is their hex text, as each engine writes it.
+    #[test]
+    fn a_cursor_of_bytes_is_told_its_engines_hex_text() {
+        for (source, hex) in [
+            ("postgres", "encode(k, 'hex') AS k_text"),
+            ("mysql", "COALESCE(HEX(k), '') AS k_text"),
+            ("mssql", "ISNULL(CONVERT(VARCHAR(64), k, 2), '') AS k_text"),
+        ] {
+            let config = config_of(source);
+            let mut export = config.exports[0].clone();
+            export.columns = [("k".to_string(), "uuid".to_string())].into();
+            let mut probe = stored_as(RivetType::Binary);
+            let err = admission(Some(&mut probe), engines, &config, &export, "q", "k").unwrap_err();
+            assert!(err.to_string().contains(hex), "{err}");
+        }
     }
 
     /// A fallback the cursor cannot render is refused like a cursor.

@@ -37,7 +37,8 @@ mod wire;
 
 use std::sync::Arc;
 
-use arrow::datatypes::Schema;
+use arrow::datatypes::{DataType, Schema};
+use arrow::record_batch::RecordBatch;
 use mysql::prelude::*;
 use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
@@ -46,6 +47,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
+use crate::source::keyset_key::{UuidKey, uuid_keys};
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
@@ -245,6 +247,40 @@ impl MysqlSource {
 
 /// The largest packet the driver takes or sends, the protocol's own maximum, given so it does not ask the server.
 const CLIENT_MAX_ALLOWED_PACKET: usize = 1024 * 1024 * 1024;
+
+/// How the server compares the text of the uuid columns `request` seeks by.
+fn uuid_keys_on(
+    conn: &mut mysql::PooledConn,
+    request: &crate::ExportRequest<'_>,
+) -> Result<Vec<UuidKey>> {
+    let limit = request.tuning.statement_timeout_s;
+    uuid_keys(SqlEngine::Mysql, request, |sql| {
+        let answer = conn.query_first(sql);
+        answer.map_err(|e| {
+            timed_out(
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
+                limit,
+            )
+        })
+    })
+}
+
+/// `rows` as one batch; uuid text in one of `keys` that the server does not sort as the uuid is refused.
+fn batch_sorted_by(
+    keys: &[UuidKey],
+    (schema, arrow_types): (&Arc<Schema>, &[DataType]),
+    rows: &[mysql::Row],
+    max_value_bytes: Option<usize>,
+) -> Result<RecordBatch> {
+    for (key, at) in keys.iter().filter_map(|k| Some((k, k.place(schema)?))) {
+        for row in rows {
+            if let Some(mysql::Value::Bytes(text)) = row.as_ref(at) {
+                key.refuse_unsorted(text)?;
+            }
+        }
+    }
+    rows_to_record_batch_typed(schema, arrow_types, rows, max_value_bytes)
+}
 
 /// Options under which the driver's handshake reads no `@@` variable (`@@socket`, `@@max_allowed_packet`).
 fn session_opts(builder: OptsBuilder) -> OptsBuilder {
@@ -1007,6 +1043,7 @@ fn mysql_run_export(
         )
     };
 
+    let uuid_keys = uuid_keys_on(conn, request)?;
     let statement = conn.prep(sql).map_err(wrap_timeout)?;
     request.tell(
         &|declared| mappings_of(&statement.columns(), declared),
@@ -1039,15 +1076,14 @@ fn mysql_run_export(
     })?;
     let mut held = Held::default();
     let mut total_rows: usize = 0;
-    let max_value_bytes = tuning.max_value_bytes();
+    let (max_value_bytes, described) = (tuning.max_value_bytes(), (&schema, &arrow_types[..]));
 
     for row_result in row_set {
         let row = row_result.map_err(wrap_timeout)?;
         let bytes = arrow_convert::row_bytes(&row);
         if held.takes(row, bytes, ctl.target()) {
             total_rows += held.rows().len();
-            let batch =
-                rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+            let batch = batch_sorted_by(&uuid_keys, described, held.rows(), max_value_bytes)?;
             for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
                 sink.note_nulled(&column, n);
             }
@@ -1084,8 +1120,7 @@ fn mysql_run_export(
 
     if !held.rows().is_empty() {
         total_rows += held.rows().len();
-        let batch =
-            rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+        let batch = batch_sorted_by(&uuid_keys, described, held.rows(), max_value_bytes)?;
         for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
             sink.note_nulled(&column, n);
         }

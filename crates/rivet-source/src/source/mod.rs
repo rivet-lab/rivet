@@ -277,6 +277,16 @@ pub enum CursorEdge {
 }
 
 impl<'a> ExportRequest<'a> {
+    /// The cursor, fallback or key part the read seeks by that `column` names, as the read spells it.
+    fn sought(&self, column: &str) -> Option<&'a str> {
+        let plan = self.incremental;
+        let cursor = plan.map(|p| p.primary_column.as_str());
+        let fallback = plan.and_then(|p| p.fallback_column.as_deref());
+        let rest = self.key_rest.iter().map(String::as_str);
+        let mut all = cursor.into_iter().chain(fallback).chain(rest);
+        all.find(|c| c.eq_ignore_ascii_case(column))
+    }
+
     /// A request whose `query` is already the **unwrapped base** form, so catalog type hints resolve directly from it.
     pub fn unwrapped(
         query: &'a str,
