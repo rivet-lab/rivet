@@ -172,19 +172,63 @@ fn run_past_a_lost_part(rig: &Rig, lost: &str, bytes: &[u8]) {
     lose(rig, lost);
 }
 
-/// Run `rig` and overwrite the part of most rows with the one of fewest; how many rows the run's parts are then short of.
-fn run_and_shorten_a_part(rig: &Rig) -> usize {
+/// Overwrite the part of most rows of `parts` with the one of fewest, and record its size in the manifests of its run; how many rows the run's parts are then short of.
+fn shorten_a_part(rig: &Rig, parts: &[String]) -> usize {
     let rows = |part: &String| fake_gcs_parquet_total_rows(BUCKET, part);
-    let mut parts: Vec<(usize, String)> = run_in_parts(rig)
-        .into_iter()
-        .map(|p| (rows(&p), p))
-        .collect();
+    let mut parts: Vec<(usize, String)> = parts.iter().map(|p| (rows(p), p.clone())).collect();
     parts.sort();
     let ((fewest, short), (most, full)) = (&parts[0], &parts[parts.len() - 1]);
     assert!(fewest < most, "two parts differ in rows: {parts:?}");
-    fake_gcs_put(BUCKET, full, &fake_gcs_bytes(BUCKET, short));
+    let bytes = fake_gcs_bytes(BUCKET, short);
+    fake_gcs_put(BUCKET, full, &bytes);
     assert_eq!(rows(full), *fewest, "{full} now holds the rows of {short}");
+    let names = rig.fake_gcs_destination_names();
+    for name in names.iter().filter(|n| n.contains("manifest")) {
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&fake_gcs_bytes(BUCKET, name)).expect("a manifest");
+        for part in m["parts"].as_array_mut().expect("parts") {
+            if full.ends_with(part["path"].as_str().expect("a path")) {
+                part["size_bytes"] = bytes.len().into();
+                part["content_md5"] = "".into();
+            }
+        }
+        fake_gcs_put(BUCKET, name, m.to_string().as_bytes());
+    }
     most - fewest
+}
+
+/// Every encoding of `from` in `part` a value column uses, replaced by the same encoding of `to`: the first that is there.
+fn with_another_value(part: &[u8], from: i64, to: i64) -> Option<Vec<u8>> {
+    let forms: [fn(i64) -> Vec<u8>; 4] = [
+        |v| v.to_le_bytes().to_vec(),
+        |v| i128::from(v).to_be_bytes().to_vec(),
+        |v| i32::try_from(v).expect("an i32").to_le_bytes().to_vec(),
+        |v| v.to_string().into_bytes(),
+    ];
+    forms.iter().find_map(|form| {
+        let (from, to) = (form(from), form(to));
+        let mut out = part.to_vec();
+        let mut found = false;
+        for at in 0..=part.len().saturating_sub(from.len()) {
+            if part[at..].starts_with(&from) {
+                out[at..at + to.len()].copy_from_slice(&to);
+                found = true;
+            }
+        }
+        found.then_some(out)
+    })
+}
+
+/// Write another value over `value` in the one of `parts` that holds it, at the same size; its name and its bytes before.
+fn alter_a_value(parts: &[String], value: i64) -> (String, Vec<u8>) {
+    for part in parts {
+        let bytes = fake_gcs_bytes(BUCKET, part);
+        if let Some(altered) = with_another_value(&bytes, value, value + 1) {
+            fake_gcs_put(BUCKET, part, &altered);
+            return (part.clone(), bytes);
+        }
+    }
+    panic!("no part holds {value}: {parts:?}")
 }
 
 /// Point `rig` at a `destination.prefix` nothing was written to.
@@ -215,7 +259,10 @@ fn refused_twice(w: &Warehouse, rig: &Rig, table: &str, lost: &str) {
         assert_refused(&out, GONE);
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(
-            said.contains(lost) && said.contains("no row was written to the target"),
+            said.contains(lost)
+                && said
+                    .to_lowercase()
+                    .contains("no row was written to the target"),
             "load {attempt} names the lost part {lost}:\n{said}"
         );
     }
@@ -336,13 +383,14 @@ fn a_resume_export_that_lost_a_part_is_refused_and_walked_out(state: &StateCell)
 }
 state_cells!(fn a_resume_export_that_lost_a_part_is_refused_and_walked_out);
 
-/// Load a whole run, shorten one part of the next: the load fails twice on the warehouse's own count with the table and its identity unchanged and no staged copy left, and `rivet run`, then load delivers the source.
+/// Load a whole run, write another value over one of the next run's: the load refuses twice before it writes. Put it back and shorten one part, sealed in its manifest: the load fails twice on the warehouse's own count with the table and its identity unchanged and no staged copy left, and `rivet run`, then load delivers the source.
 fn a_short_part_leaves_the_table(kind: SourceType, state: &StateCell, pipeline: Pipeline) {
     let Some(mut d) = Delivery::of(kind, state, pipeline) else {
         return;
     };
     d.rig
         .rebuilt(crate::live_clickhouse_load::whose_load_fails_after_a_write);
+    d.rig.amend_export_lines(&["compression: none"]);
     (d.insert)(1..=ROWS);
     d.rig.run_ok();
     d.w.load(&d.rig);
@@ -350,7 +398,11 @@ fn a_short_part_leaves_the_table(kind: SourceType, state: &StateCell, pipeline: 
 
     let last = 2 * ROWS + 50;
     (d.insert)(ROWS + 1..=last);
-    let short = run_and_shorten_a_part(&d.rig);
+    let wrote = run_in_parts(&d.rig);
+    let (altered, bytes) = alter_a_value(&wrote, (ROWS + 11) * d.factor);
+    refused_twice(&d.w, &d.rig, &d.table, &altered);
+    fake_gcs_put(BUCKET, &altered, &bytes);
+    let short = shorten_a_part(&d.rig, &wrote);
     let declared = usize::try_from(last).expect("rows");
     let counted = format!(
         "counted {} staged rows, expected {declared}",
