@@ -248,11 +248,11 @@ fn recorded_runs_gone(
 
 #[cfg(test)]
 mod tests {
-    use super::{DueLedger, WayBack, add_due_parts, stands_as_logged};
     use crate::config::{Config, DestinationConfig};
     use crate::destination::ObjectMeta;
     use crate::manifest::RunManifest;
     use crate::manifest::census::ManifestCensus;
+    use crate::pipeline::due_delivery::{DueLedger, WayBack, add_due_parts, stands_as_logged};
     use crate::pipeline::validate_manifest::{Failure, GoneRuns};
     use crate::state::{DueRun, FilePart, FileRecord, StateStore};
 
