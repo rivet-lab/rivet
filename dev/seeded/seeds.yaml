@@ -8290,6 +8290,23 @@ seeds:
       mongo:
         na: "the change stream carries no statement text: this path is never reached"
 
+  - name: mysql-cdc-bare-name-means-any-database
+    class: "a captured table configured by its bare name is compared with the statements and the unreadable events of every database, so a TRUNCATE, DROP or tablespace change of a table of that name in another database stops a healthy stream"
+    history: "critic of PR 2227, 2027-01-01; RED on 0.35.0: TRUNCATE of the namesake ends the run with RIVET_SOURCE_CDC_TRUNCATED (exit 5)"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-cdc-bare-name-means-any-database
+        cells: [the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql, "lib:a_bare_name_reads_one_database"]
+      postgres:
+        na: "a slot carries the changes of one database and every event names its schema, and no statement text is compared"
+      mssql:
+        na: "a capture instance belongs to one table of one database, and no statement text is compared by name"
+      oracle:
+        na: "a bare name is resolved to its owner before LogMiner is asked, and a redo record is matched by the object"
+      mongo:
+        na: "the change stream carries no statement text: this path is never reached"
+
   - name: mysql-enum-label-escapes-unread
     class: "an ENUM or SET label read from the catalog's COLUMN_TYPE keeps the escapes MySQL's append_unescaped wrote (a doubled backslash, a backslash-n for LF, backslash-r for CR, backslash-0 for NUL), so the CDC stream delivers a label that differs from the stored label the snapshot delivers, exit 0"
     history: "TF-2, seam packaging 2026-11-03 - RED on main 2026-11-03 (the rig oracle: 6 source rows not delivered, differing columns e and s, delivered labels with doubled backslashes)"

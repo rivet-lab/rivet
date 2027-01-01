@@ -320,13 +320,15 @@ pub(crate) fn partition_rows_targets(
     let (table, at) = alter_header(&tokens, event_db)?;
     let mut out = Vec::new();
     for start in alter_spec_starts(&tokens, at) {
+        let of_partitions = alter_word(&tokens, start + 1, "partition");
+        let of_files = of_partitions || alter_word(&tokens, start + 1, "tablespace");
         if alter_word(&tokens, start, "discard") || alter_word(&tokens, start, "import") {
-            if seeded!("cdc-tablespace-change-not-refused", false, true) {
+            if of_files && seeded!("cdc-tablespace-change-not-refused", false, true) {
                 out.push(Some(table.clone()));
             }
             continue;
         }
-        if !alter_word(&tokens, start + 1, "partition") {
+        if !of_partitions {
             continue;
         }
         if alter_word(&tokens, start, "truncate") || alter_word(&tokens, start, "drop") {

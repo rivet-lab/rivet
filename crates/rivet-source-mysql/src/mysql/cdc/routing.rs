@@ -7,8 +7,10 @@ use std::collections::HashMap;
 
 /// What the run captures, and what the names in its config mean on this server.
 pub(super) struct Scope {
-    /// The `table:` values this run captures — the set an UNDECODABLE rows event is checked against before it is allowed to fail the run.
+    /// The `table:` values this run captures, as written.
     pub(super) tables: Vec<String>,
+    /// The captured tables with the database each means, what an event or a statement is compared with; a bare name no catalog resolved stays bare.
+    pub(super) named: Vec<String>,
     /// The connection's own database — what a BARE configured name means.
     own_db: String,
     /// The database each bare configured name means ([`crate::mysql::cdc_names::bare_name_database`]), read at open.
@@ -26,8 +28,10 @@ impl Scope {
         let bare_db = crate::mysql::cdc_names::bare_name_databases(conn, &own_db, &tables)?;
         let fold_names = crate::mysql::cdc_server::folds_names_on(conn)?;
         let databases = captured_databases(&tables, &bare_db, &own_db);
+        let named = with_databases(&tables, &bare_db);
         Ok(Self {
             tables,
+            named,
             own_db,
             bare_db,
             databases,
@@ -37,7 +41,7 @@ impl Scope {
 
     /// Whether a rows event that cannot be read, of the table `named`, touches a captured one.
     pub(super) fn owns(&self, named: Option<(&str, &str)>) -> bool {
-        undecodable_event_is_ours(named, &self.tables)
+        undecodable_event_is_ours(named, &self.named)
     }
 
     /// Whether the rows of `schema`.`table` are read; refused when a bare name no catalog resolved may mean them.
@@ -118,6 +122,16 @@ impl NameFold {
     }
 }
 
+/// The configured names, a bare one behind the database it was resolved to.
+fn with_databases(configured: &[String], bare_db: &HashMap<String, String>) -> Vec<String> {
+    let bare = seeded!("mysql-cdc-bare-name-means-any-database", true, false);
+    let named = |name: &String| match bare_db.get(name) {
+        Some(db) if !bare => format!("{db}.{name}"),
+        Some(_) | None => name.clone(),
+    };
+    configured.iter().map(named).collect()
+}
+
 /// The databases the captured tables live in: a qualified name's own, a bare name's resolved one.
 pub(crate) fn captured_databases(
     configured: &[String],
@@ -163,7 +177,7 @@ fn bare_event_route(resolved: Option<&str>, schema: &str) -> BareRoute {
 mod tests {
     use crate::mysql::cdc::routing::{
         BareRoute, Scope, bare_event_route, bare_name_matches, captured_databases, folds_case,
-        undecodable_event_is_ours,
+        undecodable_event_is_ours, with_databases,
     };
     use std::collections::HashMap;
 
@@ -272,10 +286,13 @@ mod tests {
     /// A bare name takes the rows of the database it resolved to, and with none resolved only those of the connection's own.
     #[test]
     fn a_bare_name_reads_one_database() {
+        let tables = vec!["found".into(), "unknown".into(), "db.full".into()];
+        let bare_db = [("found".to_string(), "db".to_string())].into();
         let scope = Scope {
-            tables: vec!["found".into(), "unknown".into(), "db.full".into()],
+            named: with_databases(&tables, &bare_db),
+            tables,
             own_db: "own".into(),
-            bare_db: [("found".to_string(), "db".to_string())].into(),
+            bare_db,
             databases: Vec::new(),
             fold_names: false,
         };
@@ -295,5 +312,10 @@ mod tests {
         crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
         assert!(scope.owns(Some(("db", "full"))) && scope.owns(None));
         assert!(!scope.owns(Some(("db", "stranger"))));
+        assert!(scope.owns(Some(("db", "found"))) && !scope.owns(Some(("other", "found"))));
+        assert!(
+            scope.owns(Some(("other", "unknown"))),
+            "nothing resolved it"
+        );
     }
 }

@@ -558,6 +558,37 @@ fn the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_ru
     let other = Seam::new("seam_n3");
     let _ = &other;
     passes(&t, "kinds", &[format!("DROP DATABASE `{}`", other.db)]);
+    statements_on_a_namesake_in_another_database_pass();
+}
+
+/// A bare `table: kinds` means the table of its own database: statements on `kinds` of another one, and an order by a column named like one, leave the stream running.
+fn statements_on_a_namesake_in_another_database_pass() {
+    let (s, other) = (Seam::new("seam_b1"), Seam::new("seam_b2"));
+    let d = tempfile::tempdir().unwrap();
+    let rig = Rig::mysql_cdc("kinds")
+        .source_url(&s.url())
+        .checkpoint_path(d.path().join("kinds.ckpt"))
+        .dest_path(d.path().join("out_kinds"));
+    let (mut c, mut namesake) = (s.conn(), other.conn());
+    c.query_drop("ALTER TABLE kinds ADD COLUMN discard INT")
+        .unwrap();
+    rig.run_ok();
+    for sql in [
+        insert("kinds", "(7,70)").as_str(),
+        "TRUNCATE TABLE kinds",
+        "ALTER TABLE kinds RENAME COLUMN v TO w",
+        "ALTER TABLE kinds MODIFY w BIGINT",
+        "ALTER TABLE kinds DISCARD TABLESPACE",
+        "RENAME TABLE kinds TO gone, parts TO kinds",
+        "ALTER TABLE kinds TRUNCATE PARTITION p0",
+    ] {
+        namesake.query_drop(sql).unwrap();
+    }
+    c.query_drop("ALTER TABLE kinds ORDER BY v, discard")
+        .unwrap();
+    c.query_drop(insert("kinds", "(1,10,0),(2,20,0)")).unwrap();
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig), [1, 2]);
 }
 
 #[test]

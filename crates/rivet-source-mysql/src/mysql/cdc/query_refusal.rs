@@ -1029,13 +1029,13 @@ mod tests {
                 "{raw}: {got:?}"
             );
         }
-        assert_eq!(
-            part(
-                false,
-                "ALTER TABLE shop.a EXCHANGE PARTITION p0 WITH TABLE shop.b, ADD COLUMN c INT"
-            ),
-            None
-        );
+        for raw in [
+            "ALTER TABLE shop.a EXCHANGE PARTITION p0 WITH TABLE shop.b, ADD COLUMN c INT",
+            "ALTER TABLE shop.kinds ORDER BY v, discard",
+            "ALTER TABLE shop.kinds ORDER BY v, import DESC, discard",
+        ] {
+            assert_eq!(part(false, raw), None, "{raw}");
+        }
         assert_eq!(
             part(true, "ALTER TABLE SHOP.KINDS TRUNCATE PARTITION p0"),
             Some(QueryRefusal::PartitionRows(at("kinds")))
