@@ -4,7 +4,6 @@ use crate::common::need::*;
 use crate::common::position;
 use crate::common::*;
 use crate::live_cdc_axis::delivered;
-use crate::live_sabotage::not_sqlite_state;
 use rivet::config::SourceType;
 use std::path::{Path, PathBuf};
 
@@ -183,23 +182,40 @@ fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing(kind: SourceTyp
     });
 }
 
+/// Lose the whole state of `rig`: the SQLite files beside its config, or the tables of its own database `own`.
+fn lose_the_state(rig: &Rig, own: Option<&ScratchStateDb>) {
+    if let Some(own) = own {
+        let gone = own
+            .client()
+            .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
+        return gone.expect("empty the state's database");
+    }
+    let state = rig.config_path().with_file_name(".rivet_state.db");
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(beside(&state, end));
+    }
+}
+
 /// With the whole state gone the manifests say the stream was read: a changes-only stream stops until it is told to start over, and PostgreSQL goes on from its slot.
 fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(kind: SourceType) {
-    needs_stream::<()>(kind);
-    if not_sqlite_state("the file of a SQLite state") {
-        return;
+    needs_stream::<PostgresState>(kind);
+    let beside_the_config = state_url_under_test().is_none().then_some(None);
+    let own = Some(ScratchStateDb::new("cdcgone"));
+    for own in beside_the_config.into_iter().chain([own]) {
+        a_stream_goes_on_without(kind, own.as_ref());
     }
-    let mut scn = naming_a_file(kind, "pos_state_gone", None);
+}
+
+/// The stream of `kind` whose state, the database `own` or the files beside its config, is lost between two runs.
+fn a_stream_goes_on_without(kind: SourceType, own: Option<&ScratchStateDb>) {
+    let mut scn = naming_a_file(kind, "pos_state_gone", own.map(ScratchStateDb::url));
     scn.rig.rebuilt(|rig| {
         rig.export_named("a_stream_not_named_like_its_table")
             .no_oracle("the gap is accepted below, and the ids are read there")
     });
     scn.rig.run_ok();
     deliver(&mut scn, 1);
-    let state = scn.rig.config_path().with_file_name(".rivet_state.db");
-    for end in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(beside(&state, end));
-    }
+    lose_the_state(&scn.rig, own);
     scn.insert(2);
     scn.settle();
     let out = scn.rig.out_dir();

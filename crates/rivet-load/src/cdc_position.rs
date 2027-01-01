@@ -282,10 +282,11 @@ fn moved(file: &Path) -> PathBuf {
 
 impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
     fn load(&self) -> Result<Option<Position>> {
+        let found = self.found()?;
         if self.anew && self.pinned {
             return Ok(None);
         }
-        Ok(match self.found()? {
+        Ok(match found {
             Found::Kept(at) | Found::InFile(at) | Found::Before(_, at) => Some(at),
             Found::StartsOver | Found::Nothing => None,
         })
@@ -533,7 +534,7 @@ mod tests {
         });
     }
 
-    /// A run that takes every baseline again looks for no earlier place, and on a server that holds the log reads no position at all.
+    /// A run that takes every baseline again looks for no earlier place, and on a server that holds the log goes on from no position; what it cannot read is refused when it is asked as when it runs.
     #[test]
     fn a_stream_read_anew_takes_nothing_from_an_earlier_place() {
         each_backend(|state, dir| {
@@ -548,6 +549,19 @@ mod tests {
                 own().save(&at(9)).unwrap();
                 assert_eq!(own().load().unwrap(), Some(at(9)), "{engine}");
                 assert_eq!(own().read_anew(true).load().unwrap(), want, "{engine}");
+                let file = format!("{engine}.ckpt");
+                std::fs::create_dir(dir.join(&file)).unwrap();
+                let first = Of {
+                    engine,
+                    file: &file,
+                    export: "first",
+                    ..O
+                };
+                let blocked = position(dir, first, state).read_anew(true);
+                let said = |e: anyhow::Error| format!("{e:#}");
+                let asked = said(blocked.load().unwrap_err());
+                assert!(asked.contains(&file), "{engine}: {asked}");
+                assert_eq!(said(blocked.settle().unwrap_err()), asked, "{engine}");
             }
         });
     }
