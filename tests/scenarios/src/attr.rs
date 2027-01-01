@@ -9301,6 +9301,15 @@ define_scenarios! {
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_added_while_a_run_reads_is_loaded", stem: "a_column_added_while_a_run_reads_is_loaded" }),
     };
+    SabotageRunChangedColumnDropped => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_dropped_while_a_run_reads",
+        what: "a column is dropped at the source while a `keyset_incremental` run is held after its first page: the run exits 0 and names the column as removed, and `rivet load` delivers the values its first page read into ClickHouse",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_dropped_while_a_run_reads_is_told", stem: "a_column_dropped_while_a_run_reads_is_told" }),
+    };
     SabotageRunChangedColumnOlder => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

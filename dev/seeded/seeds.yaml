@@ -13305,6 +13305,28 @@ seeds:
       mongo:
         na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
 
+  - name: run-hides-a-column-dropped-under-it
+    class: "a column dropped at the source while a run reads is not told: the run says its schema is unchanged and `on_schema_drift: fail` lets it pass, exit 0"
+    history: "2027-01-01 - the hint walk of 0.36: a column dropped between two chunks left parts of two column sets under `schema: unchanged` on the four SQL engines (0.35.0 does it too)"
+    scope: source
+    switch: run-hides-a-column-dropped-under-it
+    engines:
+      postgres:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_postgres
+          - "lib:a_column_dropped_while_the_run_read_is_told"
+      mysql:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_mysql
+      mssql:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_mssql
+      oracle:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
   - name: load-omits-a-column-of-an-older-run
     class: "`rivet load` of several waiting runs takes its columns from the newest one, so a column only an older run read is left out of the warehouse, exit 0"
     history: "2027-01-01 - beside run-records-the-first-page-only: a column dropped at the source between two runs that waited for one load left its values in the staged files alone"

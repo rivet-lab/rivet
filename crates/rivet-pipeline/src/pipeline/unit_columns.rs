@@ -206,6 +206,23 @@ impl UnitColumns {
         ))
     }
 
+    /// The names, of `open` and of what the whole run `all` read, that the source had lost when these units, the ones of this process, were read.
+    fn gone(&self, open: &[TypeMapping], all: &UnitColumns) -> Vec<String> {
+        let names = open.iter().chain(&all.read).map(|m| &m.column_name);
+        let lost = |name: &&String| {
+            let missed = !self.read.is_empty() && !holds(&self.read, name);
+            match holds(open, name) {
+                true => missed || self.partial.contains(name),
+                false => !holds(&self.read, name),
+            }
+        };
+        let mut gone = Vec::new();
+        for name in names.filter(lost) {
+            note_once(&mut gone, name.clone());
+        }
+        gone
+    }
+
     /// The columns the record `open` of the run does not hold as its units read them; one that some unit or the record lacks is NULL in the rows read without it.
     fn beyond(self, open: &[TypeMapping]) -> Vec<TypeMapping> {
         let partial = self.partial;
@@ -222,11 +239,15 @@ impl UnitColumns {
     }
 }
 
+/// Whether `columns` hold one called `name`.
+fn holds(columns: &[TypeMapping], name: &str) -> bool {
+    columns.iter().any(|m| m.column_name == name)
+}
+
 /// The names only one of `a` and `b` holds.
 fn names_apart(a: &[TypeMapping], b: &[TypeMapping]) -> Vec<String> {
-    let lacks = |of: &[TypeMapping], name: &str| !of.iter().any(|m| m.column_name == name);
-    let in_a = a.iter().filter(|m| lacks(b, &m.column_name));
-    let in_b = b.iter().filter(|m| lacks(a, &m.column_name));
+    let in_a = a.iter().filter(|m| !holds(b, &m.column_name));
+    let in_b = b.iter().filter(|m| !holds(a, &m.column_name));
     in_a.chain(in_b).map(|m| m.column_name.clone()).collect()
 }
 
@@ -247,26 +268,33 @@ pub(super) fn record_unit_columns(
     units: UnitColumns,
     summary: &mut RunSummary,
 ) -> Result<()> {
+    let own = units.clone();
     let units = units.with_those_taken_over((plan, state), &summary.run_id)?;
     units.refuse_retyped(&plan.export_name)?;
     let Some(open) = summary.open_mappings.as_mut() else {
         return Ok(());
     };
+    let gone = own.gone(open, &units);
     let finer = units.finer.clone();
     let later = units.beyond(open);
-    if later.is_empty() || seeded!("run-records-the-first-page-only", true, false) {
+    if (later.is_empty() && gone.is_empty())
+        || seeded!("run-records-the-first-page-only", true, false)
+    {
         return Ok(());
     }
     let subject = format!("export '{}'", plan.export_name);
     let later = crate::types::plan_columns(later, policy, &subject)?;
     let delivered = schema_drift::delivered_columns(&later);
-    let named = |name: &String| later.iter().any(|m| m.column_name == *name);
+    let named = |name: &String| holds(&later, name);
     put(
         &mut summary.open_finer_than_microsecond,
         finer.into_iter().filter(named).collect(),
         |name| name,
     );
     put(open, later, |m| &m.column_name);
+    for lost in open.iter_mut().filter(|m| gone.contains(&m.column_name)) {
+        lost.nullable = true;
+    }
     let Some(state) = state else { return Ok(()) };
     let baseline = summary.pending_baselines.in_force(state, &plan.export_name);
     let Some(held) = baseline else {
@@ -274,10 +302,15 @@ pub(super) fn record_unit_columns(
     };
     let mut columns = held.clone();
     put(&mut columns, delivered, |c| &c.name);
+    if columns != held {
+        manifest_writer::record_run_columns_fingerprint(summary, &columns);
+    }
+    if seeded!("run-hides-a-column-dropped-under-it", false, true) {
+        columns.retain(|c| !gone.contains(&c.name));
+    }
     if columns == held {
         return Ok(());
     }
-    manifest_writer::record_run_columns_fingerprint(summary, &columns);
     schema_drift::check_and_persist(
         state,
         &plan.export_name,
@@ -614,6 +647,43 @@ mod tests {
             .pending_baselines
             .in_force(&state, &plan.export_name);
         assert_eq!(held.unwrap().len(), 1);
+    }
+
+    /// A column some page or every page of the run lacks is told as removed, and stays in the record of the run for the pages that read it.
+    #[test]
+    fn a_column_dropped_while_the_run_read_is_told() {
+        let mut plan = test_plan();
+        let id = column("id", RivetType::Int32, false);
+        let both = [id.clone(), column("gone", RivetType::Int64, false)];
+        let all = page(&plan, &both, &[]);
+        let rest = page(&plan, std::slice::from_ref(&id), &[]);
+        let judged = |plan: &ResolvedRunPlan, units: UnitColumns| {
+            let state = StateStore::open_in_memory().unwrap();
+            let columns = crate::pipeline::schema_drift::delivered_columns(&both);
+            state
+                .schemas()
+                .store_schema(&plan.export_name, &columns)
+                .unwrap();
+            let mut summary = RunSummary::new(plan);
+            summary.open_mappings = Some(both.to_vec());
+            let policy = TypePolicy::warn_only();
+            let said = record_unit_columns((plan, Some(&state)), &policy, units, &mut summary);
+            (said, summary)
+        };
+        let some = joined(vec![all.clone(), rest.clone()]);
+        for units in [some.clone(), rest] {
+            let (said, summary) = judged(&plan, units);
+            said.unwrap();
+            assert_eq!(summary.schema_changed, Some(true));
+            let gone = ("gone", RivetType::Int64.label(), true);
+            assert_eq!(shape(&summary.open_mappings.unwrap())[1], gone);
+        }
+        let (said, summary) = judged(&plan, all);
+        said.unwrap();
+        assert_eq!(summary.schema_changed, None, "every page read it");
+        plan.schema_drift_policy = SchemaDriftPolicy::Fail;
+        let stopped = judged(&plan, some).0.unwrap_err();
+        assert_eq!(code_of(&stopped), Some(codes::RUN_SCHEMA_DRIFT));
     }
 
     /// A run with no record of its opening columns, or with no state, is left as it is.

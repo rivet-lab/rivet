@@ -7,6 +7,8 @@
   **Now** every page and chunk tells the columns it read and the run records what they hold together,
   under the same type policy and `on_schema_drift` as a change between two runs. A column read as
   two types that no one table can hold stops the run with `RIVET_RUN_COLUMN_TYPE_CHANGED` (exit 4).
+  A column dropped while the run reads is told as removed by that run, no longer `schema: unchanged`
+  (under `on_schema_drift: fail` it stops the run), and the values read before are loaded.
   A column that only an older run waiting for the same load has is loaded from it. A run that died
   and is continued (`--resume`, or the next run of a checkpointed export) counts the columns it read
   before it died; until now a column retyped in between was loaded with wrong values, integers as

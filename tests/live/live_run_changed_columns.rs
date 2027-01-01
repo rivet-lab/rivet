@@ -72,6 +72,30 @@ fn a_column_added_while_a_run_reads_is_loaded(kind: SourceType) {
     serves_sevens(&mut s, e, "c2", FIRST_PAGE, "the round after it");
 }
 
+/// A column dropped while a run reads is told by that run, and loaded with the values its first pages read.
+fn a_column_dropped_while_a_run_reads_is_told(kind: SourceType) {
+    let Some((mut s, e)) = with_a_round_to_read(kind) else {
+        return;
+    };
+    let table = s.table.clone();
+    e.exec(&format!("ALTER TABLE {table} ADD c2 {}", e.int64()));
+    e.exec(&format!("UPDATE {table} SET c2 = id * 7 WHERE id > 1"));
+    let run = run_over(&s, e, &[format!("ALTER TABLE {table} DROP COLUMN c2")]);
+    let said = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert_eq!(run.status.code(), Some(0), "{said}");
+    let gone = format!("removed: {}", landed(e, "c2"));
+    assert!(said.contains(&gone), "the run must say `{gone}`:\n{said}");
+    s.w.load(s.export_rig());
+    let (db, table, c2) = (s.w.database().to_string(), s.landed(), landed(e, "c2"));
+    assert_eq!(s.served_by(&db), s.source_keys());
+    let key = s.key_column();
+    let held = clickhouse_run_sql_json(&format!(
+        "SELECT toString(countIf({c2} = {key} * 7)) AS sevens, toString(countIf({c2} IS NOT NULL)) AS held FROM {db}.{table}"
+    ));
+    let (sevens, held) = (held[0]["sevens"].as_str(), held[0]["held"].as_str());
+    assert_eq!((sevens, held), (Some("10"), Some("10")), "the first page's");
+}
+
 /// Give the table of `s` a column `c2` of times; the statements that make it a column of sevens.
 fn a_time_column_to_retype(s: &Served, e: SqlEngine) -> [String; 3] {
     let table = &s.table;
@@ -304,6 +328,35 @@ fn a_column_added_while_a_run_reads_is_loaded_mssql() {
 fn a_column_added_while_a_run_reads_is_loaded_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_column_added_while_a_run_reads_is_loaded(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_while_a_run_reads_is_told_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_dropped_while_a_run_reads_is_told(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_while_a_run_reads_is_told_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_dropped_while_a_run_reads_is_told(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_while_a_run_reads_is_told_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_dropped_while_a_run_reads_is_told(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_dropped_while_a_run_reads_is_told_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_dropped_while_a_run_reads_is_told(SourceType::Oracle)
 }
 
 #[test]
