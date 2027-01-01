@@ -383,6 +383,11 @@ impl crate::destination::Destination for LocalDestination {
         rename_or_copy(&src, &dst, |a, b| std::fs::rename(a, b))
             .or_code(&codes::DEST_REQUEST_FAILED)
     }
+
+    /// No upload of this store can be left unfinished.
+    fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+        Ok(0)
+    }
 }
 
 #[cfg(test)]

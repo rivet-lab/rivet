@@ -1819,6 +1819,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     #[test]
@@ -1881,6 +1885,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -2018,6 +2026,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     #[test]
@@ -2098,6 +2110,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -2191,6 +2207,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 

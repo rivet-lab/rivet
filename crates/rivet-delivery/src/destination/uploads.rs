@@ -216,12 +216,12 @@ impl Uploads {
 
 #[cfg(test)]
 mod tests {
-    use super::Uploads;
     use crate::config::{DestinationConfig, DestinationType};
     use crate::destination::cloud::{CloudBackend, CloudDestination};
     use crate::destination::gcs::{GcsBackend, GcsStore};
     use crate::destination::s3::S3Backend;
     use crate::destination::transport::transporter;
+    use crate::destination::uploads::Uploads;
     use crate::destination::{Destination, create_destination};
     use crate::test_stub::http::{Stand, Unfinished};
     use std::io::Write as _;
@@ -322,6 +322,21 @@ mod tests {
             let gone = dest.abort_unfinished_uploads(&|name| name.starts_with("mine"));
             assert_eq!(gone.unwrap(), 3, "{kind:?}");
             assert_eq!(ids(&held), ["2", "5"], "{kind:?}");
+        }
+    }
+
+    /// A local folder and stdout have no unfinished upload to abort.
+    #[test]
+    fn a_store_without_uploads_aborts_none() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [DestinationType::Local, DestinationType::Stdout] {
+            let config = DestinationConfig {
+                destination_type: kind,
+                path: Some(dir.path().display().to_string()),
+                ..Default::default()
+            };
+            let dest = create_destination(&config).unwrap();
+            assert_eq!(dest.abort_unfinished_uploads(&|_| true).unwrap(), 0);
         }
     }
 

@@ -102,9 +102,7 @@ pub trait Destination: Send + Sync {
     fn r#move(&self, from: &str, to: &str) -> crate::error::Result<()>;
 
     /// Abort the uploads that were begun under the destination prefix, never completed, and are of an object whose name `owned` accepts; how many went. None where the store keeps no such upload.
-    fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
-        Ok(0)
-    }
+    fn abort_unfinished_uploads(&self, owned: &dyn Fn(&str) -> bool) -> Result<usize>;
 }
 
 /// Log destination capabilities at DEBUG level and emit a WARN when the backend is not retry-safe but retries are configured.

@@ -938,6 +938,10 @@ pub(crate) mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// A destination that reports a fixed content checksum (no real upload).
@@ -999,6 +1003,10 @@ pub(crate) mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
