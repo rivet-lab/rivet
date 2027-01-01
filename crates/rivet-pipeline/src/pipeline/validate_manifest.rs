@@ -1371,6 +1371,15 @@ mod tests {
                 prefix: String::new()
             }]
         );
+        let removed = Failure::ManifestMissingUnderMarker {
+            prefix: "out/".into(),
+        };
+        assert_eq!(
+            removed.to_string(),
+            "`_SUCCESS` is present at out/ and manifest.json is not: the marker is written only \
+             after the manifest, so the manifest was removed and the parts here cannot be \
+             verified. Restore manifest.json, or deliver the rows again."
+        );
         assert!(v.has_verified_wrong_failure(), "exit class: integrity");
         let mut pinned = v.clone();
         pinned.require_manifest_present("p/");

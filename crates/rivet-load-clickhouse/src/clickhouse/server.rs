@@ -390,9 +390,20 @@ fn trim_ch_error(text: &str) -> String {
 mod tests {
     use crate::clickhouse::server::{
         MAX_ATTEMPTS, Repeat, Server, http_client, never_a_duplicate, parse_pair, query_id,
-        retry_after, trim_ch_error,
+        retry_after, trim_ch_error, way_out,
     };
     use crate::scalar::to_u64;
+
+    /// Only a table with too many parts is answered with what to change.
+    #[test]
+    fn only_too_many_parts_gets_a_way_out() {
+        let said = way_out(Some(252));
+        assert!(
+            said.starts_with("\n  Hint: ") && said.contains("`max_partitions_per_insert_block`"),
+            "{said}"
+        );
+        assert_eq!([way_out(Some(60)), way_out(None)], ["", ""]);
+    }
 
     /// Two requests ask for no deduplication and carry different tokens.
     #[test]

@@ -563,6 +563,32 @@ mod tests {
         }
     }
 
+    /// A run carries what the command line asks and the name the config gives the export, also for a key window named after it.
+    #[test]
+    fn a_run_keeps_its_options_and_the_name_in_the_config() {
+        let config = crate::config::Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\nexports:\n  \
+             - name: orders\n    table: orders\n    format: parquet\n    \
+             destination: { type: local, path: out }\n",
+        )
+        .unwrap();
+        let mut export = config.exports[0].clone();
+        export.split = Some(crate::config::SplitSynth {
+            parent: "orders".into(),
+            key_column: "id".into(),
+            lo: None,
+            hi: Some("9".into()),
+        });
+        export.name = "orders#0".into();
+        for force in [false, true] {
+            let opts =
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, force, false);
+            let tail = RunTail::of(&export, &config, &[], &opts);
+            assert_eq!(tail.configured_as.as_deref(), Some("orders"));
+            assert_eq!(tail.force, force);
+        }
+    }
+
     /// A run whose source cannot be reached ends FAILED.
     #[test]
     fn an_unreachable_source_fails_the_run_and_its_summary() {

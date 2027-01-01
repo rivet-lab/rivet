@@ -1583,4 +1583,29 @@ exports:
             .expect_err("the source URL is not set");
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
     }
+
+    /// A source that does not answer fails the doctor, also where the destination after it is fine.
+    #[test]
+    fn a_destination_that_answers_does_not_hide_a_source_that_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = format!(
+            r#"
+source:
+  type: postgres
+  url: "postgresql://u:p@127.0.0.1:1/db"
+exports:
+  - name: t
+    query: "SELECT 1"
+    format: csv
+    destination:
+      type: local
+      path: "{}"
+"#,
+            dir.path().join("out").display(),
+        );
+        let config_path = dir.path().join("rivet.yaml");
+        std::fs::write(&config_path, yaml).unwrap();
+        let refused = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]));
+        assert!(refused.is_err(), "nothing listens on 127.0.0.1:1");
+    }
 }

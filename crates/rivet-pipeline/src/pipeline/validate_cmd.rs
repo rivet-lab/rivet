@@ -1003,6 +1003,44 @@ mod tests {
         }
     }
 
+    /// A verdict over lost rows ends with the way out of its export's mode; one that lost none, or whose mode is unknown, prints none.
+    #[test]
+    fn only_lost_rows_are_followed_by_the_way_out_of_the_mode() {
+        use crate::plan::load_settings::LoadMode;
+        let missing = || VFailure::PartMissing {
+            part_id: 0,
+            path: "part-0.parquet".into(),
+        };
+        let untracked = || VFailure::UntrackedObject {
+            key: "stray.parquet".into(),
+            size_bytes: 1,
+        };
+        let printed = |failure: VFailure, mode: Option<LoadMode>| {
+            let verdict = ExportVerdict {
+                verification: ManifestVerification {
+                    legacy_run: false,
+                    manifest_found: true,
+                    failures: vec![failure],
+                    ..ManifestVerification::legacy()
+                },
+                mode,
+                ..bare_verdict("orders", "file:///data/out", false)
+            };
+            let mut out: Vec<u8> = Vec::new();
+            render_pretty(&mut out, &[verdict], &[]).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        for mode in [LoadMode::Full, LoadMode::Incremental, LoadMode::Cdc] {
+            let way = mode.delivers_again(", then `rivet load` if the export is loaded");
+            let line = format!("  way out:   restore the files from a copy, or: {way}\n");
+            let text = printed(missing(), Some(mode));
+            assert!(text.contains(&line), "{mode:?}: {text}");
+            let text = printed(untracked(), Some(mode));
+            assert!(!text.contains("way out:"), "{mode:?}: {text}");
+        }
+        assert!(!printed(missing(), None).contains("way out:"));
+    }
+
     #[test]
     fn exit_gate_counts_manifest_read_error_as_failure() {
         assert!(verdict_fails_exit(&read_error_verdict()));
