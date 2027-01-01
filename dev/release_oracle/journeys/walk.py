@@ -12,8 +12,8 @@ import sqlite3
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
-from contextlib import closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
@@ -65,6 +65,7 @@ class Walk:
     rivet: Path
     older: Path | None
     dir: Path
+    previous: Path | None = None
     cdc: bool = False
     graded: bool = True
     part: str = "happy path"
@@ -98,6 +99,16 @@ class Walk:
             self.engine.drop_slots(f"%{self.short}%")
         for t in self.tables:
             self.engine.drop(t, self.cdc)
+
+    @contextmanager
+    def on(self, rivet: Path) -> Iterator[None]:
+        """The commands inside run `rivet`, the release the operator has not upgraded from yet."""
+        kept = self.rivet, self.graded
+        self.rivet, self.graded = rivet, False
+        try:
+            yield
+        finally:
+            self.rivet, self.graded = kept
 
     @property
     def mongo(self) -> bool:
@@ -285,13 +296,13 @@ class Journey:
 SQL = tuple(name for name, e in ENGINES.items() if not isinstance(e, Mongo))
 
 
-def walk(name: str, journey: Journey, engine: str, rivet: Path, older: Path | None, root: Path, graded: bool) -> list[Step]:
+def walk(name: str, journey: Journey, engine: str, rivet: Path, older: Path | None, root: Path, graded: bool, previous: Path | None = None) -> list[Step]:
     """Every step of the journey `name` on `engine` with the binary `rivet`, the one the gate grades or the release before it; `root` keeps the logs."""
     where = root / f"{name}_{engine}"
     shutil.rmtree(where, ignore_errors=True)
     where.mkdir(parents=True)
     Path(f"{where}.log").unlink(missing_ok=True)
-    with Walk(name, ENGINES[engine], rivet, older, where, journey.cdc, graded) as w:
+    with Walk(name, ENGINES[engine], rivet, older, where, previous, journey.cdc, graded) as w:
         try:
             journey.script(w)
         except Exception as e:  # noqa: BLE001

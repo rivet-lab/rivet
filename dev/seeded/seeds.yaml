@@ -1575,6 +1575,39 @@ seeds:
       iceberg:
         na: "the seeded code runs only for a Snowflake load; an Iceberg load writes files through crates/rivet-load-iceberg and sends no SQL"
 
+  - name: snowflake-names-left-bare
+    class: "a load whose source column or table is named with a reserved word of the warehouse is refused by the warehouse, since the statements carry the bare name"
+    history: "2026-12-24 - a source column `by` loaded into real Snowflake failed in CREATE TABLE; every statement named columns and tables without quotes through 0.35.0"
+    scope: target
+    switch: snowflake-names-left-bare
+    engines:
+      bigquery:
+        na: "the seeded code runs only for a Snowflake load; the BigQuery dialect puts every name in back-ticks"
+      snowflake:
+        cells:
+          - "lib:a_name_is_quoted_in_the_case_an_unquoted_one_is_stored_under"
+          - "lib:identifiers_are_quoted_per_dialect_so_a_reserved_word_column_is_safe"
+      clickhouse:
+        na: "the seeded code runs only for a Snowflake load; the ClickHouse dialect puts every name in back-ticks"
+      iceberg:
+        na: "the seeded code runs only for a Snowflake load; an Iceberg load writes files and sends no SQL"
+
+  - name: snowflake-clusters-on-semi-structured
+    class: "a clustering key of a type the warehouse does not take passes `check` and fails at the load"
+    history: "2027-01-01 - `cluster_by:` over a JSON column passed for Snowflake, whose documentation takes no VARIANT, ARRAY, OBJECT or GEOGRAPHY key; through 0.35.0, read in the code"
+    scope: target
+    switch: snowflake-clusters-on-semi-structured
+    engines:
+      bigquery:
+        na: "the seeded code runs only for a Snowflake load; BigQuery names its clusterable types"
+      snowflake:
+        cells:
+          - "lib:a_semi_structured_column_is_no_clustering_key_where_the_warehouse_takes_none"
+      clickhouse:
+        na: "the seeded code runs only for a Snowflake load"
+      iceberg:
+        na: "the seeded code runs only for a Snowflake load; an Iceberg load takes no `cluster_by`"
+
   - name: load-replaces-before-the-count
     class: a whole-table load replaces the target before the rows it staged are compared with the count its runs declare, so a load that fails its count has already served a partial table
     history: "2026-12-22 #1088 - ClickHouse exchanged its swap table in and BigQuery overwrote the target, then the driver failed RIVET_LOAD_COUNT_MISMATCH over the replaced table; 18 of 18 live cells red on main 4dc0ca8b plus the missing-part refusal"
@@ -13597,6 +13630,23 @@ seeds:
       iceberg:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+
+  - name: busy-warehouse-read-as-rejected
+    class: "an HTTP 429, 502, 503 or 504 of the warehouse, or of a proxy before it, is coded as a rejected statement, so `rivet load` exits 1 and a scheduler does not try again"
+    history: "2027-01-01 - walk of the LOAD codes (answer_down): the INSERT of a load answered 503 gave RIVET_LOAD_WAREHOUSE_REJECTED, exit 1; in 0.35.0 too"
+    scope: target
+    switch: busy-warehouse-read-as-rejected
+    engines:
+      bigquery:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      snowflake:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_that_reaches_no_server_keeps_its_exit
+          - "lib:a_statement_a_busy_server_turned_away_exits_retryable"
+      iceberg:
+        na: "the load writes files itself and talks to no warehouse"
 
   - name: load-takes-the-prefix-listing
     class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"
