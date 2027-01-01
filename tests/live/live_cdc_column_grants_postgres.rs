@@ -283,7 +283,7 @@ fn op_ids(parts: &[arrow::record_batch::RecordBatch]) -> Vec<(String, i64)> {
 }
 
 /// Park `rig`'s next run after its stream opened, call `during` once it is parked, and reap the run.
-fn run_parked_after_open(rig: &Rig, during: impl FnOnce()) -> std::process::Output {
+pub(crate) fn run_parked_after_open(rig: &Rig, during: impl FnOnce()) -> std::process::Output {
     let marker = rig.out_dir().join("..").join("cdc_after_open.paused");
     let marker_env = marker.display().to_string();
     let mut child = rig.spawn_args_env(

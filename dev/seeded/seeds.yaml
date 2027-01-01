@@ -12616,6 +12616,24 @@ seeds:
         na: "a BSON string is UTF-8 by the format"
       oracle:
         na: "the server converts every value it mines to the client character set, UTF-8"
+  - name: mysql-cdc-open-answer-not-compared
+    class: "a MySQL column retyped between text and bytes after the stream asked what it is and before the run reads the types of its files is converted by the first answer and written under the second type: latin1 '\u00e9' turned VARBINARY delivers C3A9, exit 0"
+    history: "found 2027-01-01 by the review of #2242, which moved the question to the open; the same wrong value came on 0.35.0 from a retype while the backlog was read"
+    scope: source
+    switch: mysql-cdc-open-answer-not-compared
+    engines:
+      postgres:
+        na: "the server converts every value it decodes to the client encoding, UTF-8; the stream asks nothing about a column's character set"
+      mysql:
+        cells:
+          - a_value_written_before_a_type_change_lands_as_written_mysql
+          - "lib:an_open_answer_the_read_columns_contradict_is_forgotten"
+      mssql:
+        na: "the capture of a column in another code page than the database's is refused at the start; the stream asks nothing about a column's character set"
+      mongo:
+        na: "a BSON string is UTF-8 by the format"
+      oracle:
+        na: "the server converts every value it mines to the client character set, UTF-8"
   - name: mysql-cdc-foreign-label-from-the-catalog
     class: "a MySQL ENUM or SET label outside ASCII, in a column whose character set is not UTF-8, is read from the catalog: a change written before the labels were reordered lands under another label, exit 0"
     history: "found 2026-12-24 on the merge of the written-type fix with the character set fix: latin1 ENUM('a','\u00e9') written '\u00e9', reordered, delivered 'a'"

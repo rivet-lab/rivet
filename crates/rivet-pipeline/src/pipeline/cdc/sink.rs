@@ -1919,6 +1919,8 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
+
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
@@ -1976,6 +1978,8 @@ mod tests {
         fn engine(&self) -> SourceType {
             SourceType::Mssql
         }
+
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
 
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
@@ -2218,6 +2222,8 @@ mod tests {
             SourceType::Postgres
         }
 
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
+
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
@@ -2327,6 +2333,8 @@ mod tests {
             fn engine(&self) -> SourceType {
                 SourceType::Postgres
             }
+
+            fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
 
             fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
                 None
@@ -5895,6 +5903,8 @@ mod tests {
         fn engine(&self) -> SourceType {
             SourceType::Postgres
         }
+
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
 
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None

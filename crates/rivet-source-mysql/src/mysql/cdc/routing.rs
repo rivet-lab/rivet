@@ -292,6 +292,8 @@ mod tests {
             fold_names: false,
             utc: true,
         };
+        let named = [("db", "found"), ("db", "full")];
+        assert_eq!(scope.named(), named.map(|(s, t)| (s.into(), t.into())));
         for (schema, table, read) in [
             ("db", "found", true),
             ("other", "found", false),

@@ -1586,6 +1586,8 @@ impl ChangeStream for MssqlChangeStream {
         crate::config::SourceType::Mssql
     }
 
+    fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
+
     fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
         Some(Box::new(self.session))
     }

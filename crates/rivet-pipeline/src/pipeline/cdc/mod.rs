@@ -217,6 +217,7 @@ fn resolved_outputs<'a>(
         let columns = resolver
             .resolve(&probe, &o.overrides, readable.as_ref())
             .and_then(|c| crate::types::plan_columns(c, policy, &subject))?;
+        stream.columns_read(&o.table, &columns);
         let overridden = o.overrides.keys().cloned().collect();
         let named = (o.table.as_str(), probe.as_str());
         let (marks, told_key) = resolver.take_told(&probe).unzip();

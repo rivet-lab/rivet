@@ -815,6 +815,10 @@ impl ChangeStream for MysqlChangeStream {
         crate::config::SourceType::Mysql
     }
 
+    fn columns_read(&mut self, configured: &str, columns: &[crate::types::TypeMapping]) {
+        self.maps.compare_with_read(configured, columns);
+    }
+
     fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
         None
     }

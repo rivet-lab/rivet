@@ -73,6 +73,17 @@ impl HeldNow {
     }
 }
 
+impl HeldNow {
+    /// Whether a column delivered as `read` may still be what it was: bytes against bytes, text against text.
+    pub(super) fn agrees_with(self, read: &crate::types::RivetType) -> bool {
+        use crate::types::RivetType::{Binary, String, Text};
+        match self {
+            Self::Bytes => !matches!(read, String | Text),
+            Self::Text(_) => !matches!(read, Binary),
+        }
+    }
+}
+
 /// What each binary or text column of a table is now, by name.
 pub(super) fn held_now(
     conn: &mut mysql::Conn,

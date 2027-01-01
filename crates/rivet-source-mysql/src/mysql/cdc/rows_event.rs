@@ -110,6 +110,26 @@ impl TableMaps {
         self.past_the_open = true;
     }
 
+    /// Forgets what the open read of `configured` when its `columns`, read since, hold bytes where it saw text or text where it saw bytes: the table was altered in between, and is asked about again.
+    pub(super) fn compare_with_read(
+        &mut self,
+        configured: &str,
+        columns: &[crate::types::TypeMapping],
+    ) {
+        if seeded!("mysql-cdc-open-answer-not-compared", true, false) {
+            return;
+        }
+        let configured = [configured.to_string()];
+        self.at_open.retain(|(schema, table), held| {
+            let agrees = |column: &crate::types::TypeMapping| {
+                held.get(&column.column_name)
+                    .is_none_or(|now| now.agrees_with(&column.rivet_type))
+            };
+            !undecodable_event_is_ours(Some((schema, table)), &configured)
+                || columns.iter().all(agrees)
+        });
+    }
+
     /// What the open read of `named` says of the columns of a table map, `foreign` by position and written as `names`; `None` when one of them was altered since.
     fn known_at_open(
         &self,
@@ -621,6 +641,35 @@ mod tests {
             let blob = table_map("v", [tlv(2, vec![63]), tlv(4, vec![1, name])].concat());
             let told = maps.note_foreign_text(&blob, &["db.t".to_string()], &nowhere);
             assert_eq!(told.is_ok(), noted, "past the open {past}, column {name}");
+        }
+    }
+
+    /// An open answer stands while the columns read since hold bytes or text as it does, and is forgotten for the one table they contradict.
+    #[test]
+    fn an_open_answer_the_read_columns_contradict_is_forgotten() {
+        use crate::mysql::column_charset::HeldNow;
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let named = |table: &str| ("db".to_string(), table.to_string());
+        for (held, read, stands) in [
+            (HeldNow::Bytes, RivetType::Binary, true),
+            (HeldNow::Bytes, RivetType::Uuid, true),
+            (HeldNow::Bytes, RivetType::String, false),
+            (HeldNow::Bytes, RivetType::Text, false),
+            (HeldNow::Text(8), RivetType::String, true),
+            (HeldNow::Text(8), RivetType::Enum, true),
+            (HeldNow::Text(8), RivetType::Binary, false),
+        ] {
+            let mut maps = cdc::TableMaps::new(true);
+            for table in ["t", "other"] {
+                let columns = [("c".to_string(), held)].into();
+                maps.at_open.insert(named(table), columns);
+            }
+            let columns = [("id", RivetType::Int64), ("c", read.clone())].map(|(name, ty)| {
+                TypeMapping::from_source(&SourceColumn::simple(name, "x", true), ty)
+            });
+            maps.compare_with_read("db.t", &columns);
+            let kept = [named("t"), named("other")].map(|t| maps.at_open.contains_key(&t));
+            assert_eq!(kept, [stands, true], "{held:?} read as {read:?}");
         }
     }
 
