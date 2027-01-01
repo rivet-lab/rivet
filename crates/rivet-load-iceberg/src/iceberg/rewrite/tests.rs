@@ -323,6 +323,27 @@ fn a_compacted_file_has_the_columns_of_the_table() {
     );
 }
 
+/// Files that name the key and a column in another letter case hide the older versions of their keys, and a compaction keeps every value under the newest name.
+#[test]
+fn files_that_differ_in_letter_case_are_one_table() {
+    let d = Dir::new();
+    d.load(Some(&[d.rows("a.parquet", &[1, 2], "old")]), &[], 2);
+    let renamed: Vec<(&str, ArrayRef)> = vec![
+        ("ID", Arc::new(Int64Array::from(vec![2, 3]))),
+        ("V", Arc::new(StringArray::from(vec!["new", "new"]))),
+    ];
+    d.load(None, &[d.file("b.parquet", renamed)], 2);
+    let done = d.loader.rewrite().unwrap();
+    assert_eq!((done.files_before, done.rows, done.hidden), (1, 1, 1));
+    let held = d.held();
+    let written = held.paths().find(|p| p.contains("/data/compact-")).unwrap();
+    let file = std::fs::File::open(written.strip_prefix("file://").unwrap()).unwrap();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+    let batch = reader.build().unwrap().next().unwrap().unwrap();
+    assert_eq!(batch["ID"].as_primitive::<Int64Type>().values(), &[1]);
+    assert_eq!(batch["V"].as_string::<i32>().value(0), "old");
+}
+
 /// A whole-table run that a killed load put in and a compaction then rewrote is not put in again, in part or whole.
 #[test]
 fn a_run_compacted_before_its_load_was_recorded_is_not_loaded_twice() {

@@ -344,6 +344,17 @@ impl TargetLoader for SnowflakeLoader {
         Ok((total, matched))
     }
 
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        Ok(text_cells(
+            &self.run_sql(&self.build_column_names_sql(table))?,
+            "COLUMN_",
+        ))
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
+    }
+
     fn row_count(&self, table: &str) -> Result<u64> {
         let sql = format!(
             "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
@@ -618,6 +629,24 @@ impl SnowflakeLoader {
                 "COUNT_IF(TABLE_TYPE NOT IN ('BASE TABLE', 'VIEW'))",
                 "COUNT(CASE WHEN TABLE_TYPE NOT IN ('BASE TABLE', 'VIEW') THEN 1 END)"
             ),
+        )
+    }
+
+    /// The `COLUMN_` names of the base table `table`; no row for a view or a free name.
+    fn build_column_names_sql(&self, table: &str) -> String {
+        format!(
+            "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
+             USE WAREHOUSE {wh};\n\
+             SELECT C.COLUMN_NAME AS COLUMN_ \
+             FROM {db}.INFORMATION_SCHEMA.COLUMNS C \
+             JOIN {db}.INFORMATION_SCHEMA.TABLES T \
+             ON T.TABLE_SCHEMA = C.TABLE_SCHEMA AND T.TABLE_NAME = C.TABLE_NAME \
+             WHERE C.TABLE_SCHEMA = UPPER('{sc}') AND C.TABLE_NAME = UPPER('{table}') \
+             AND T.TABLE_TYPE = 'BASE TABLE';",
+            tag = self.query_tag(table),
+            wh = self.warehouse,
+            db = self.database,
+            sc = self.schema,
         )
     }
 
@@ -991,6 +1020,14 @@ fn extract_named(value: &serde_json::Value, key: &str) -> Option<u64> {
         }
     }
     None
+}
+
+/// The text of every cell under `key`, in the order of the answer.
+fn text_cells(value: &serde_json::Value, key: &str) -> Vec<String> {
+    let blocks = value.as_array().into_iter().flatten();
+    let rows = blocks.filter_map(serde_json::Value::as_array).flatten();
+    rows.filter_map(|row| Some(row.get(key)?.as_str()?.to_string()))
+        .collect()
 }
 
 /// The Snowflake target.
@@ -2061,6 +2098,23 @@ mod tests {
                 .create_view("orders", "CREATE OR REPLACE VIEW v AS SELECT 1")
                 .is_err()
         );
+    }
+
+    /// The column names are asked of a base table alone and read from every row of the answer.
+    #[test]
+    fn the_columns_of_a_table_are_read_by_name() {
+        let answer = r#"[[{"COLUMN_": "ID"}, {"COLUMN_": "V"}]]"#;
+        let stand = Stand::scripted(&[("AS COLUMN_", 0, answer, "")]);
+        let loader = stand.loader();
+        assert_eq!(loader.column_names("orders").unwrap(), ["ID", "V"]);
+        assert!(loader.same_column("ID", "id") && !loader.same_column("ID", "V"));
+        let sql = loader.build_column_names_sql("orders");
+        for part in [
+            "C.TABLE_SCHEMA = UPPER('SC') AND C.TABLE_NAME = UPPER('orders')",
+            "T.TABLE_TYPE = 'BASE TABLE'",
+        ] {
+            assert!(sql.contains(part), "{sql}");
+        }
     }
 
     #[test]

@@ -72,6 +72,15 @@ struct NameMapping<'a> {
     fields: Vec<NameMapping<'a>>,
 }
 
+/// Whether the readers of a table take `a` and `b` for one column: DuckDB, Spark and Trino match names in any letter case.
+pub(crate) fn one_name(a: &str, b: &str) -> bool {
+    seeded!(
+        "iceberg-tells-columns-apart-by-case",
+        a == b,
+        a.eq_ignore_ascii_case(b)
+    )
+}
+
 /// Hands out column ids above every id the table has used.
 #[derive(Debug)]
 pub(crate) struct Ids {
@@ -299,7 +308,7 @@ pub(crate) fn columns_of(
 ) -> Result<Vec<Column>> {
     let mut out = Vec::with_capacity(files.fields().len());
     for field in files.fields() {
-        let before = held.iter().find(|c| c.name == *field.name());
+        let before = held.iter().find(|c| one_name(&c.name, field.name()));
         let id = match before {
             Some(c) => c.id,
             None => ids.next()?,
@@ -317,11 +326,9 @@ pub(crate) fn columns_of(
         });
     }
     if keep_rows {
-        out.extend(
-            held.iter()
-                .filter(|c| files.index_of(&c.name).is_err())
-                .cloned(),
-        );
+        let names = files.fields().iter().map(|f| f.name());
+        let gone = |c: &&Column| !names.clone().any(|n| one_name(n, &c.name));
+        out.extend(held.iter().filter(gone).cloned());
     }
     Ok(out)
 }
@@ -333,8 +340,19 @@ const NOT_IN_THE_TABLE: [(i32, &str); 3] = [
     (2_147_483_403, "__seq"),
 ];
 
-/// The value of `schema.name-mapping.default` for `columns`.
-pub(crate) fn name_mapping(columns: &[Column]) -> serde_json::Result<String> {
+/// The name of `column`, then the other spellings of it in `written`, the names files of the table hold.
+fn spellings<'a>(column: &'a Column, written: &[&'a str]) -> Vec<&'a str> {
+    let mut names = vec![column.name.as_str()];
+    for name in written {
+        if one_name(name, &column.name) && !names.contains(name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The value of `schema.name-mapping.default` for `columns`, whose files name them as in `written`.
+pub(crate) fn name_mapping(columns: &[Column], written: &[&str]) -> serde_json::Result<String> {
     let others = NOT_IN_THE_TABLE
         .iter()
         .map(|&(field_id, name)| NameMapping {
@@ -346,7 +364,7 @@ pub(crate) fn name_mapping(columns: &[Column]) -> serde_json::Result<String> {
         .iter()
         .map(|c| NameMapping {
             field_id: c.id,
-            names: vec![&c.name],
+            names: spellings(c, written),
             fields: match &c.ty {
                 Type::Primitive(_) => Vec::new(),
                 Type::List(l) => vec![NameMapping {

@@ -17,6 +17,7 @@ use crate::change_order::Key;
 use crate::error::codes;
 use crate::iceberg::avro::Entry;
 use crate::iceberg::commit::DataFile;
+use crate::iceberg::schema::one_name;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::vector::Mask;
 use crate::load::GcsStore;
@@ -487,6 +488,32 @@ impl Sources<'_> {
     }
 }
 
+/// Each of `columns` the file `meta` describes has, as the file spells it and as it is asked for.
+fn as_written<'a>(meta: &'a ArrowReaderMetadata, columns: &[&'a str]) -> Vec<(&'a str, &'a str)> {
+    let fields = meta.schema().fields().iter().map(|f| f.name().as_str());
+    let asked = |own| columns.iter().find(|c| one_name(c, own));
+    fields
+        .filter_map(|own| asked(own).map(|c| (own, *c)))
+        .collect()
+}
+
+/// `batch`, whose columns are named as `names` say first, named as they say second.
+fn named_as_asked(batch: &RecordBatch, names: &[(&str, &str)]) -> Result<RecordBatch> {
+    let schema = batch.schema();
+    let asked = |own: &str| names.iter().find(|(file, _)| *file == own);
+    let fields = schema
+        .fields()
+        .iter()
+        .map(|f| match asked(f.name()) {
+            Some((_, name)) => f.as_ref().clone().with_name(*name),
+            None => f.as_ref().clone(),
+        })
+        .collect::<Vec<_>>();
+    let schema = ArrowSchema::new_with_metadata(fields, schema.metadata().clone());
+    RecordBatch::try_new(Arc::new(schema), batch.columns().to_vec())
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
+}
+
 /// `each` over the batches of `columns` of the row groups `wanted` names of the file at `key`, with the number of the batch's first row in the file.
 pub(crate) fn batches(
     store: &GcsStore,
@@ -495,6 +522,8 @@ pub(crate) fn batches(
     wanted: impl Fn(usize) -> Result<bool>,
     mut each: impl FnMut(u64, &RecordBatch) -> Result<()>,
 ) -> Result<()> {
+    let names = as_written(meta, columns);
+    let own: Vec<&str> = names.iter().map(|(own, _)| *own).collect();
     let mut start: u64 = 0;
     for (group, held) in meta.metadata().row_groups().iter().enumerate() {
         let mut row = start;
@@ -502,8 +531,9 @@ pub(crate) fn batches(
         if !wanted(group)? {
             continue;
         }
-        for batch in column_batches(store, key, meta, group, columns)? {
+        for batch in column_batches(store, key, meta, group, &own)? {
             let batch = batch.or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
+            let batch = named_as_asked(&batch, &names)?;
             each(row, &batch)?;
             row += u64::try_from(batch.num_rows()).or_code(&codes::INTERNAL_LOAD_INVARIANT)?;
         }

@@ -23,7 +23,7 @@ pub(crate) fn is_whole_pass(m: &crate::manifest::RunManifest) -> bool {
 }
 
 /// Whether `runs` deliver the whole table again: an incremental run from the start, or a baseline leg of a stream.
-fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
+pub(crate) fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
     match mode {
         LoadMode::Full => true,
         LoadMode::Incremental => runs.iter().any(|(_, m)| is_whole_pass(m)),
@@ -70,6 +70,24 @@ pub(crate) fn remedy(mode: LoadMode, export: &str) -> String {
              only the changes that run and the later ones read"
             .to_string(),
     }
+}
+
+/// How the whole table `fqtn` is delivered again from nothing, as a refusal names it.
+pub(crate) fn whole_table_again(fqtn: &str, plan: &LoadPlan) -> String {
+    let first = match plan.mode {
+        LoadMode::Full | LoadMode::Incremental => {
+            "set a new `destination.prefix` for this export, not one inside the old prefix, then"
+        }
+        LoadMode::Cdc => {
+            "give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, \
+             then"
+        }
+    };
+    format!(
+        "drop `{fqtn}__changes` and `{fqtn}` where they exist and deliver the whole table again: \
+         {first} {}",
+        remedy(plan.mode, &plan.export_name)
+    )
 }
 
 /// The refusal text: the missing name, what this load would have left out, and both ways on.

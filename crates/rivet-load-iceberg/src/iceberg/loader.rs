@@ -12,6 +12,7 @@ use crate::iceberg::commit::{Change, DataFile, How};
 use crate::iceberg::expire::sweep;
 use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
 use crate::iceberg::rewrite::compact;
+use crate::iceberg::schema::one_name;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::warehouse::Iceberg;
 use crate::load::GcsStore;
@@ -346,6 +347,21 @@ impl TargetLoader for IcebergLoader {
 
     fn column_overlap(&self, _table: &str, _names: &[&str]) -> Result<(u64, u64)> {
         no_sql("compare its columns")
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        if table != self.table {
+            return Ok(Vec::new());
+        }
+        let held = self.place()?.open()?;
+        let fields = held.as_ref().and_then(|h| h.metadata.current_schema());
+        Ok(fields.map_or_else(Vec::new, |s| {
+            s.fields.iter().map(|c| c.name.clone()).collect()
+        }))
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        one_name(a, b)
     }
 
     fn row_count(&self, _table: &str) -> Result<u64> {

@@ -181,7 +181,11 @@ fn adopt_schema(table: &mut TableMetadata, change: &Change<'_>) -> Result<Schema
         keep_rows = true;
     }
     table.schema.last_column_id = ids.last;
-    let mapping = name_mapping(&fields).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    let held = table.schema.schemas.iter().flat_map(|s| &s.fields);
+    let new = change.schemas.iter().flat_map(|s| s.fields());
+    let written = held.map(|c| c.name.as_str());
+    let written: Vec<&str> = written.chain(new.map(|f| f.name().as_str())).collect();
+    let mapping = name_mapping(&fields, &written).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     table.properties.insert(NAME_MAPPING.to_string(), mapping);
     if let Some(same) = table.schema.schemas.iter().find(|s| s.fields == fields) {
         table.schema.current_schema_id = same.schema_id;

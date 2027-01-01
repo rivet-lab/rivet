@@ -1052,6 +1052,14 @@ scenarios:
     mssql: { test: columns_turned_text_stop_a_load_into_iceberg_mssql }
     oracle: { test: columns_turned_text_stop_a_load_into_iceberg_oracle }
 
+  - id: column_named_in_another_case_into_iceberg
+    what: "2027-01-01 finding: a source column gets the same name in another letter case between two runs of an incremental export into an Iceberg table, whose readers match names in any case: every row keeps its value under the newest name, after the name is given back and after `rivet compact` too"
+    needs: [mode_incremental]
+    postgres: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_postgres }
+    mysql: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_mysql }
+    mssql: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_mssql }
+    oracle: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_oracle }
+
   - id: stream_column_type_changed_into_iceberg
     what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
     needs: [mode_cdc, mode_time_window, cdc_load_iceberg]
