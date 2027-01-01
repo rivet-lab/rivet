@@ -46,6 +46,8 @@ pub struct CdcCapture<'a> {
     pub export_name: String,
     pub cdc_cfg: CdcConfig,
     pub outputs: Vec<CaptureOutput<'a>>,
+    /// The `columns:` of the export as declared, before each table takes its own.
+    pub overrides: crate::types::ColumnOverrides,
     pub format: crate::config::FormatType,
     pub max_events: Option<usize>,
     pub rollover: usize,
@@ -285,6 +287,10 @@ pub fn run_capture(
             Ok(resolved) => resolved,
             Err(e) => return (Vec::new(), Err(e)),
         };
+    let read = outputs.iter().map(|o| (o.table.as_str(), &o.columns));
+    if let Err(e) = crate::pipeline::cdc_admission::refuse_overrides_outside(&cap.overrides, read) {
+        return (Vec::new(), Err(e));
+    }
     let (policy, schema_gate, export_name) =
         (&cap.policy, cap.schema_gate, cap.export_name.clone());
     let reschema: sink::Reschema<'_> = Box::new(move |table: &str| {
