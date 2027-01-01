@@ -644,6 +644,8 @@ builds it as `JSON` or `VARIANT`. Those types do not keep a number as it is writ
 `JSON` holds a 64-bit integer or a double, Snowflake `VARIANT` holds about 38 digits or a
 double. A longer number is rounded or the load is refused by the warehouse, and the table does not say
 which values changed. `rivet check --type-report` warns about it on such a column.
+BigQuery `JSON` also stores `1.0` as `1`, at any depth, and returns the keys of an object in its own
+order; the text keeps both. For Snowflake this was not measured.
 
 ### Tables loaded by 0.35 and older
 
