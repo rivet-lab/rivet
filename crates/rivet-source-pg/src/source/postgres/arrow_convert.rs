@@ -358,11 +358,11 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
             },
             Kind::Composite(_) => RivetType::Unsupported {
                 native_type: t.name().to_string(),
-                reason: crate::types::override_table::PG_COMPOSITE_REASON.into(),
+                reason: crate::source::postgres::engine_types::PG_COMPOSITE_REASON.into(),
             },
             _ => RivetType::Unsupported {
                 native_type: t.name().to_string(),
-                reason: crate::types::override_table::PG_UNMAPPED_REASON.into(),
+                reason: crate::source::postgres::engine_types::PG_UNMAPPED_REASON.into(),
             },
         },
     }
@@ -554,7 +554,7 @@ pub(super) fn pg_delivery(mapping: TypeMapping, overridden: bool) -> TypeMapping
 
 /// The refusal line of a column with no Arrow field: the mapping's own reason, else the generic unmapped one.
 fn unmapped_column_line(name: &str, pg_type: &str, why: Option<&str>) -> String {
-    let reason = why.unwrap_or(crate::types::override_table::PG_UNMAPPED_REASON);
+    let reason = why.unwrap_or(crate::source::postgres::engine_types::PG_UNMAPPED_REASON);
     format!("  • {name} (PG type '{pg_type}'): {reason}")
 }
 
@@ -2102,7 +2102,7 @@ mod type_map_tests {
     /// A refused column names the mapping's own reason, not the generic unmapped one; a mapping without a reason takes the generic one.
     #[test]
     fn refusal_line_carries_the_mappings_own_reason() {
-        let generic = crate::types::override_table::PG_UNMAPPED_REASON;
+        let generic = crate::source::postgres::engine_types::PG_UNMAPPED_REASON;
         let own = "precision/scale unavailable from query metadata";
         let line = unmapped_column_line("amount", "numeric", Some(own));
         assert_eq!(
