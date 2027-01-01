@@ -419,14 +419,16 @@ pub fn grade_against_source(
             continue;
         }
         let asked_prefix = resolved_prefix_for_display(&expanded_destination(export, target));
+        let passing = results.iter().position(|r| {
+            r.name == export.name
+                && r.resolved_prefix == asked_prefix
+                && r.verification.manifest_found
+                && r.verification.passed
+        });
         let unread = not_applicable(export, config.source.source_type).or_else(|| {
-            (!results.iter().any(|r| {
-                r.name == export.name
-                    && r.resolved_prefix == asked_prefix
-                    && r.verification.manifest_found
-                    && r.verification.passed
-            }))
-            .then(|| "no passing delivery to read back".to_string())
+            passing
+                .is_none()
+                .then(|| "no passing delivery to read back".to_string())
         });
         if let Some(reason) = unread {
             let nested = format!("{}/", export.name);
@@ -443,12 +445,7 @@ pub fn grade_against_source(
             }
             continue;
         }
-        let Some(r) = results.iter_mut().find(|r| {
-            r.name == export.name
-                && r.resolved_prefix == asked_prefix
-                && r.verification.manifest_found
-                && r.verification.passed
-        }) else {
+        let Some(r) = passing.and_then(|at| results.get_mut(at)) else {
             continue;
         };
         let graded = crate::destination::create_destination(&expanded_destination(export, target))
@@ -1815,13 +1812,18 @@ mod tests {
         let cfg = serde_yaml_ng::from_str::<Config>(
             "source:\n  type: postgres\n  url: postgresql://localhost/db\nexports:\n\
              \x20 - { name: inc, table: t, mode: incremental, cursor_column: u, format: parquet, destination: { type: local, path: /tmp/x } }\n\
+             \x20 - { name: day, table: t, mode: full, format: parquet, destination: { type: local, path: /tmp/x } }\n\
              \x20 - { name: gone, table: t, mode: full, format: parquet, destination: { type: local, path: /tmp/x } }\n",
         )
         .expect("a config");
-        let mut inc = bare_verdict("inc", "u", false);
-        inc.verification.manifest_found = true;
-        inc.verification.passed = true;
-        let mut results = vec![inc, bare_verdict("gone", "u", false)];
+        let passing_elsewhere = |name: &str| {
+            let mut verdict = bare_verdict(name, "u", false);
+            verdict.verification.manifest_found = true;
+            verdict.verification.passed = true;
+            verdict
+        };
+        let gone = bare_verdict("gone", "u", false);
+        let mut results = vec![passing_elsewhere("inc"), passing_elsewhere("day"), gone];
         let mut hard = Vec::new();
         grade_against_source(
             crate::pipeline::TEST_ENGINES,
@@ -2066,6 +2068,18 @@ mod tests {
         };
         assert!(asks(ValidateDepth::Sample, None) && asks(ValidateDepth::Full, None));
         assert!(!asks(ValidateDepth::Light, None) && !asks(ValidateDepth::Full, Some("p")));
+    }
+
+    /// A target asked for another day keeps all else it asks.
+    #[test]
+    fn a_target_on_another_day_changes_its_day_alone() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 31);
+        let asked = ValidateTarget {
+            depth: ValidateDepth::Sample,
+            ..Default::default()
+        };
+        let on = asked.on(day.unwrap());
+        assert_eq!((on.date, on.depth), (day, ValidateDepth::Sample));
     }
 
     /// The way back is told for rows that are gone, asks to delete first a part that stands changed, and is not told for a failure that lost nothing.

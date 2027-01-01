@@ -405,6 +405,52 @@ mod tests {
         assert_eq!(way.of_an_undelivered().told(false), whole);
     }
 
+    /// The other days are those whose folder a due run delivered to, also one begun just before midnight, and never the folder asked about.
+    #[test]
+    fn the_other_days_are_those_of_the_due_runs() {
+        let state = StateStore::open_in_memory().unwrap();
+        let dest = |day: &str| DestinationConfig {
+            destination_type: crate::config::DestinationType::Local,
+            path: Some(format!("/out/{day}")),
+            ..Default::default()
+        };
+        for (run, began, folder) in [
+            ("r1", "2026-12-28T10:00:00Z", "2026-12-28"),
+            ("r2", "2026-12-29T23:59:59Z", "2026-12-30"),
+            ("r3", "2026-12-31T10:00:00Z", "elsewhere"),
+            ("r4", "2027-01-01T10:00:00Z", "2027-01-01"),
+        ] {
+            let uri = dest(folder).uri();
+            state.runs().begin_run(run, "e", &uri, began).unwrap();
+            state.runs().record_run_source(run, "s").unwrap();
+            state.runs().finish_run(run, "success", began).unwrap();
+            let part = crate::state::DurablePart {
+                run_id: run,
+                export_name: "e",
+                file_name: "p",
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                mode: "cdc",
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            };
+            state.parts().record_durable_part(part).unwrap();
+        }
+        let ledger = DueLedger {
+            state: Ok(Some(state)),
+            source: "s".into(),
+        };
+        let on = |day: chrono::NaiveDate| dest(&day.to_string());
+        let days = ledger
+            .other_days(&["e".into()], &dest("2027-01-01"), on)
+            .unwrap();
+        let days: Vec<String> = days.iter().map(ToString::to_string).collect();
+        assert_eq!(days, ["2026-12-28", "2026-12-30"]);
+    }
+
     /// The ledger answers with the runs at the destination itself, and for a table of a stream with that table's files under their names there.
     #[test]
     fn the_ledger_names_the_files_of_the_asked_table_alone() {

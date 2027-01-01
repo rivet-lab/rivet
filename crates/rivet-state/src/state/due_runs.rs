@@ -644,6 +644,8 @@ mod tests {
         assert_eq!(ids(), ["orders#1-5", "orders#0-6"]);
         record(&s, &whole(7));
         assert_eq!(ids(), ["r7"]);
+        record_as(&s, "orders#0", "orders#0-7", &whole(7));
+        assert_eq!(ids(), ["r7"], "begun together");
     }
 
     /// A run `rivet load` took is not due, and the runs before it still are.

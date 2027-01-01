@@ -218,7 +218,7 @@ fn manifests_to_read(
     canonical: crate::manifest::RunManifest,
     due: &[crate::state::DueRun],
 ) -> Result<Vec<crate::manifest::RunManifest>> {
-    use crate::manifest::census::{CensusRun, ManifestCensus};
+    use crate::manifest::census::ManifestCensus;
     use crate::pipeline::due_delivery::stands_as_logged;
     use crate::pipeline::manifest_reconcile::listed_by_key;
     use crate::pipeline::validate_manifest::read_run_copies;
@@ -235,20 +235,19 @@ fn manifests_to_read(
     let mut out = vec![canonical];
     let census = ManifestCensus::new(&copies.read);
     let listed = listed_by_key(&listing, prefix);
-    let due: std::collections::BTreeMap<&str, &crate::state::DueRun> =
-        due.iter().map(|d| (d.run_id.as_str(), d)).collect();
-    let is_due = |run: &&CensusRun<'_>| {
-        due.get(run.manifest.run_id.as_str())
-            .is_some_and(|d| !stands_as_logged(run.manifest, d, &listed, prefix))
-    };
-    let due_copies = census.succeeded().into_iter().filter(is_due);
-    for unit in census
-        .standing_split_units(&family)
+    let copied: std::collections::BTreeMap<&str, &crate::manifest::RunManifest> = census
+        .succeeded()
         .into_iter()
-        .chain(due_copies)
-    {
-        if seen.insert(unit.manifest.run_id.clone()) {
-            out.push(unit.manifest.clone());
+        .map(|run| (run.manifest.run_id.as_str(), run.manifest))
+        .collect();
+    let unproven = due.iter().filter_map(|run| {
+        let copy = *copied.get(run.run_id.as_str())?;
+        (!stands_as_logged(copy, run, &listed, prefix)).then_some(copy)
+    });
+    let units = census.standing_split_units(&family).into_iter();
+    for run in units.map(|unit| unit.manifest).chain(unproven) {
+        if seen.insert(run.run_id.clone()) {
+            out.push(run.clone());
         }
     }
     Ok(out)
@@ -886,7 +885,7 @@ mod tests {
         };
         assert_eq!(named(&[]), ["run 'r3'"]);
         assert_eq!(named(&due[1..]), ["run 'r3'", "run 'r2'"]);
-        assert_eq!(named(&due), ["run 'r3'", "run 'r2'", "run 'r1'"]);
+        assert_eq!(named(&due), ["run 'r3'", "run 'r1'", "run 'r2'"]);
     }
 }
 

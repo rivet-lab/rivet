@@ -1038,6 +1038,25 @@ mod tests {
         assert_eq!(m.size_bytes, 1234);
     }
 
+    /// A file tells when it was put in its place, whatever older write time it carries, and a newer write time counts.
+    #[test]
+    fn a_file_changed_when_it_was_placed_or_written_whichever_is_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dest_at(dir.path());
+        let file = std::fs::File::create(dir.path().join("p")).unwrap();
+        let placed = file.metadata().unwrap().modified().unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let changed = || {
+            let told = dest.head("p").unwrap().unwrap().changed_at;
+            assert_eq!(dest.list_prefix("").unwrap()[0].changed_at, told);
+            told.unwrap()
+        };
+        file.set_modified(placed + hour).unwrap();
+        assert_eq!(changed(), placed + hour);
+        file.set_modified(placed - hour).unwrap();
+        assert_eq!(changed() >= placed, cfg!(unix));
+    }
+
     #[test]
     fn remove_deletes_the_key_and_an_absent_key_is_ok() {
         use std::io::{Error, ErrorKind};
