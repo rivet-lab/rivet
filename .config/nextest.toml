@@ -284,6 +284,8 @@ test(=live_partition_footer::mssql_cdc_flush_past_the_partition_budget_is_cut_an
 test(=live_rig_seams::doctor_and_the_run_it_predicts_agree_on_a_fresh_sql_server_stream) or
 test(=live_shared_state_same_name::same_named_configs_share_a_postgres_state_batch_cycle) or
 test(=live_shared_state_same_name::same_named_configs_share_a_postgres_state_cdc_cycle) or
+test(=live_snowflake_compact::snowflake_baseline_without_the_flag_lands_live_mssql) or
+test(=live_snowflake_compact::snowflake_compact_cycle_mssql) or
 test(=live_source_parity_sweep::source_parity_cdc_matches_source_independently) or
 test(=live_stated_guarantees::a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_mssql) or
 test(=live_stated_guarantees::a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mssql) or
@@ -568,6 +570,12 @@ test(=live_operator_contract::doctor_is_not_green_where_the_cdc_run_refuses_orac
 test(=live_operator_contract::rivet_cdc_is_refused_the_checkpoint_an_export_owns_oracle) or
 test(=live_operator_contract::the_config_init_writes_runs_cdc_oracle) or
 test(=live_operator_contract::validate_does_not_pass_a_cdc_part_whose_bytes_changed_oracle) or
+test(=live_snowflake_compact::a_killed_oracle_load_or_compact_leaves_its_snowflake_base_right) or
+test(=live_snowflake_compact::an_oracle_baseline_staged_without_the_flag_is_live_in_its_snowflake_base) or
+test(=live_snowflake_compact::an_oracle_stream_compacts_into_its_snowflake_base) or
+test(=live_snowflake_compact::an_oracle_stream_row_reaches_snowflake_as_the_snapshot_row_does) or
+test(=live_snowflake_compact::the_order_of_oracle_changes_decides_the_live_snowflake_row) or
+test(=live_snowflake_compact::the_order_of_oracle_changes_decides_the_snowflake_row_compact_leaves) or
 test(=live_stated_guarantees::a_cdc_run_killed_after_its_checkpoint_leaves_no_manifest_or_marker_oracle) or
 test(=live_stated_guarantees::a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_oracle) or
 test(=live_three_cycles::cdc_into_bigquery_three_cycles_oracle) or
@@ -693,8 +701,12 @@ fail-fast = false
 slow-timeout = { period = "300s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = '(test(/_three_cycles_/) and (test(/bigquery/) or test(/snowflake/))) or test(/^live_snowflake_compact::.*oracle/)'
+filter = 'test(/_three_cycles_/) and (test(/bigquery/) or test(/snowflake/))'
 slow-timeout = { period = "300s", terminate-after = 2 }
+
+[[profile.default.overrides]]
+filter = 'test(/^live_snowflake_compact::.*oracle/)'
+slow-timeout = { period = "300s", terminate-after = 4 }
 
 [[profile.default.overrides]]
 filter = 'test(=live_state_backend::a_run_on_a_hundred_thousand_run_ledger_is_not_slowed_by_the_history)'

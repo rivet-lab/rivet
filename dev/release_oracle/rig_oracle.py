@@ -1946,6 +1946,33 @@ def clickhouse_type_findings(ch_of: dict, row_of: dict, wh_types: dict, native: 
     return bad
 
 
+def sf_selected(kinds: dict[str, str]) -> str:
+    """The select list of a Snowflake table: a timestamp as text, since the driver hands every one over as int64 nanoseconds, which wrap outside 1677..2262."""
+    from .property_no_silent_null_load import SF_TEXT_FORMATS
+
+    return ", ".join(f"TO_VARCHAR({_qi(c)}, '{SF_TEXT_FORMATS[t]}') AS {_qi(c)}" if t.startswith("TIMESTAMP_") else _qi(c) for c, t in kinds.items())
+
+
+def sf_typed(ora, reads: dict[str, tuple[str, dict[str, str]]], names: dict[str, str]) -> dict[str, str]:
+    """Per table, its rows (`read`, an `sf_selected` answer, and the kinds of its columns) under the names of `names`, each timestamp typed again alike in every table: zoned, else nanoseconds, else microseconds where a year lies outside them, else the text of a column no DuckDB type holds."""
+    for table, (read, _) in reads.items():
+        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE {_qi('sf_' + table)} AS SELECT * FROM {read}")
+
+    def typed(c: str, kind: str) -> str:
+        """The expression that types column `c` of Snowflake's `kind`."""
+        q = _qi(c)
+        if kind in ("TIMESTAMP_TZ", "TIMESTAMP_LTZ"):
+            return f"CAST(regexp_replace({q}, ' ([+-])', '\\1') AS TIMESTAMPTZ)"
+        if not kind.startswith("TIMESTAMP_"):
+            return q
+        every = " UNION ALL ".join(f"SELECT {q} FROM {_qi('sf_' + t)}" for t, (_, kinds) in reads.items() if c in kinds)
+        far, fine = ora.rows(f"SELECT bool_or(TRY_CAST({q} AS TIMESTAMP_NS) IS NULL), bool_or({q} NOT LIKE '%000') FROM ({every}) WHERE {q} IS NOT NULL")[0]
+        return q if far and fine else f"CAST({q} AS {'TIMESTAMP' if far else 'TIMESTAMP_NS'})"
+
+    return {table: f"(SELECT {', '.join(f'{typed(c, k)} AS {_qi(names.get(c, c.lower()))}' for c, k in kinds.items())} FROM {_qi('sf_' + table)})"
+            for table, (_, kinds) in reads.items()}
+
+
 def grade_load(spec: dict) -> dict:
     """Grade the warehouse table a `rivet load` (or `compact`) left: its live rows against the source, per column like a run."""
     from .duck import Oracle
@@ -2028,21 +2055,19 @@ def grade_load(spec: dict) -> dict:
             # Snowflake folds an unquoted name to upper case; each column is read under the source's own spelling.
             spelled = {c.upper(): c for c, _ in _columns(ora, "source_rows")}
 
-            def sf_relation(name: str) -> str:
-                """The Snowflake table `name` of this schema, every column renamed to the source's spelling."""
-                catalog = (f"SELECT column_name FROM {sf_db}.INFORMATION_SCHEMA.COLUMNS WHERE table_schema = "
+            def sf_read(name: str) -> tuple[str, dict[str, str]]:
+                """The read of the Snowflake table `name` of this schema, and the kind of each of its columns."""
+                catalog = (f"SELECT column_name, data_type FROM {sf_db}.INFORMATION_SCHEMA.COLUMNS WHERE table_schema = "
                            f"{_lit(sf_schema.upper())} AND table_name = {_lit(name.upper())} ORDER BY ordinal_position")
-                cols = [r[0] for r in ora.rows(f"SELECT * FROM {ora.snowflake(catalog)}")]
-                named = ", ".join(f"{_qi(c)} AS {_qi(spelled.get(c, c.lower()))}" for c in cols)
-                return f"(SELECT {named} FROM {ora.snowflake(f'SELECT * FROM {sf_db}.{sf_schema}.{name}')})"
+                held = dict(ora.rows(f"SELECT * FROM {ora.snowflake(catalog)}"))
+                return ora.snowflake(f"SELECT {sf_selected(held)} FROM {sf_db}.{sf_schema}.{name}"), held
 
-            rel = sf_relation(leaf)
             wh_types = {}
             # `<table>__changes` beside a VIEW is the changelog+view layout; beside a base TABLE it is base_buffer's uncompacted buffer.
             buffered = leaf.upper() + "__CHANGES" in kinds and kinds[leaf.upper()] != "VIEW"
             base = True
-            if buffered:
-                buffer_rel = sf_relation(f"{leaf}__changes")
+            typed = sf_typed(ora, {n: sf_read(n) for n in [leaf, *([f"{leaf}__changes"] if buffered else [])]}, spelled)
+            rel, buffer_rel = typed[leaf], typed.get(f"{leaf}__changes")
             if spec.get("verb") == "compact" and leaf.upper() + "__CHANGES__MERGING" in kinds:
                 return {"failures": [f"WAREHOUSE snowflake `{fq}`: `rivet compact` exited 0 and left `{leaf}__changes__merging` behind"], "notes": notes}
         else:
@@ -2075,10 +2100,10 @@ def grade_load(spec: dict) -> dict:
             if buffered:
                 # base ∪ buffer, folded per key below the way `rivet compact` merges them: a buffer row beats the base.
                 legs = ([f"(SELECT *, 0 AS _rivet_src FROM {rel})"] if base else []) + [f"(SELECT *, 1 AS _rivet_src FROM {buffer_rel})"]
-                ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS {' UNION ALL BY NAME '.join(legs)}")
                 partial.append("base_buffer before `rivet compact`: graded base ∪ buffer folded per key, not the merge compact performs")
             else:
-                ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS SELECT * FROM {rel}")
+                legs = [f"SELECT * FROM {rel}"]
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS {' UNION ALL BY NAME '.join(legs)}")
         except Exception as e:  # noqa: BLE001 — a table that requires a partition filter is read with an all-partitions one
             m = re.search(r"filter over column\(s\) '([^']+)'", str(e))
             if storage_schema_lags(e) and not buffered:
@@ -2601,6 +2626,7 @@ def _self_test() -> None:
     assert canon(oracle_ds_iso(dt.timedelta(0))) == canon("PT0S")
     assert canon(oracle_ds_iso(one_day)) != canon("PT93784.000005S"), "a day is not folded into seconds"
     _ns_self_test()
+    _sf_timestamp_self_test()
     _anchor_self_test()
     _position_self_test()
     _compare_self_test()
@@ -3356,6 +3382,29 @@ def _layout_self_test() -> None:
             assert misfiled(ora, parts, "c") == ["PARTITION: 1 row(s) sit under a `c=` directory whose label does not match their value"], \
                 "a row under the wrong day's directory is a finding; the NULL bucket holding NULL is not"
             assert stream_parts({"dirs": [os.path.join(d, "c=2024-01-01", "exp")]}, ["r"]) and not stream_parts({"dirs": [d]}, ["r"])
+
+
+def _sf_timestamp_self_test() -> None:
+    """A Snowflake timestamp is asked for as text and typed by what the column holds, the years outside int64 nanoseconds included."""
+    from .duck import Oracle
+
+    kinds = {"D": "TIMESTAMP_NTZ", "N": "TIMESTAMP_NTZ", "W": "TIMESTAMP_NTZ", "Z": "TIMESTAMP_TZ", "K": "NUMBER", "E": "TIMESTAMP_NTZ"}
+    asked = sf_selected(kinds)
+    assert all(f'TO_VARCHAR("{c}", ' in asked for c in "DNWZE") and asked.count("TO_VARCHAR") == 5 and ', "K", ' in asked, asked
+    day = "2024-02-29 13:14:15"
+    rows = [("0001-01-01 00:00:00.000000000", f"{day}.123456789", "9999-12-31 23:59:59.999999000", f"{day}.500000000 +05:30", 1, None),
+            ("9999-12-31 23:59:59.999999000", f"{day}.000000000", f"{day}.123456789", f"{day}.500000000 -01:00", 2, None)]
+    values = ", ".join("(" + ", ".join("NULL::VARCHAR" if v is None else repr(v) for v in r) + ")" for r in rows)
+    with Oracle() as ora:
+        ora.db.sql("SET TimeZone = 'UTC'")
+        buffer = (f"(SELECT '{day}.123456789' AS N, '{day}.123456000' AS D)", {"N": "TIMESTAMP_NTZ", "D": "TIMESTAMP_NTZ"})
+        typed = sf_typed(ora, {"b": (f"(SELECT * FROM (VALUES {values}) t({', '.join(kinds)}))", kinds), "c": buffer}, {"D": "d"})
+        types = lambda t: {c: k for c, k, *_ in ora.rows(f"DESCRIBE SELECT * FROM {typed[t]}")}  # noqa: E731
+        assert types("b") == {"d": "TIMESTAMP", "n": "TIMESTAMP_NS", "w": "VARCHAR", "z": "TIMESTAMP WITH TIME ZONE", "k": "INTEGER", "e": "TIMESTAMP_NS"}, types("b")
+        assert types("c") == {"n": "TIMESTAMP_NS", "d": "TIMESTAMP"}, "a buffer's column is typed as its base's"
+        got = ora.rows(f"SELECT d::VARCHAR, n::VARCHAR, z::VARCHAR FROM {typed['b']} ORDER BY k")
+    assert got == [("0001-01-01 00:00:00", f"{day}.123456789", "2024-02-29 07:44:15.5+00"),
+                   ("9999-12-31 23:59:59.999999", day, "2024-02-29 14:14:15.5+00")], got
 
 
 def _ns_self_test() -> None:

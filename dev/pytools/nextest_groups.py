@@ -42,6 +42,14 @@ LIST_ENV = {
     "BIGQUERY_TEST_PROJECT": "placeholder",
     "RIVET_TEST_GCS_BUCKET": "placeholder",
     "RIVET_TEST_BQ_DATASET": "placeholder",
+    "RIVET_SF_CONNECTION": "placeholder",
+    "RIVET_SNOWFLAKE_ACCOUNT": "placeholder",
+    "RIVET_SNOWFLAKE_USER": "placeholder",
+    "RIVET_SNOWFLAKE_KEY": "placeholder",
+    "RIVET_SF_WAREHOUSE": "placeholder",
+    "RIVET_SF_DATABASE": "placeholder",
+    "RIVET_SF_SCHEMA": "placeholder",
+    "RIVET_SF_STORAGE_INTEGRATION": "placeholder",
 }
 CELL_SECONDS = 60
 

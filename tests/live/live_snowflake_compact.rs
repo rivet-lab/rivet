@@ -592,7 +592,8 @@ fn an_oracle_stream_row_reaches_snowflake_as_the_snapshot_row_does() {
     let _cleanup = sf.cleanup(&[&table]);
     let rows = || {
         sf.read(&format!(
-            "SELECT * EXCLUDE (ID, BF, BD, __is_deleted), TO_VARCHAR(BF), TO_VARCHAR(BD) \
+            "SELECT * EXCLUDE (ID, BF, BD, D, TS, __is_deleted), TO_VARCHAR(BF), TO_VARCHAR(BD), \
+             TO_VARCHAR(D, 'UUUU-MM-DD HH24:MI:SS.FF9'), TO_VARCHAR(TS, 'UUUU-MM-DD HH24:MI:SS.FF9') \
              FROM {} WHERE NOT COALESCE(__is_deleted, FALSE) ORDER BY ID",
             sf.fq(&table)
         ))
