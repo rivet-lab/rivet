@@ -604,6 +604,7 @@ For each `mode: incremental` export, once the source answers, it asks the source
 
 ```bash
 rivet doctor --config <PATH>
+rivet doctor --config <PATH> --json
 ```
 
 | Flag | Short | Type | Description |
