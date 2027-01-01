@@ -50,6 +50,7 @@ from ..pytools import registry
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
+from .journeys import stand as walk_stand
 from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
     bigquery,
@@ -2640,7 +2641,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
         measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", "minio", *at(perf.CH_URL)),
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
-        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
+        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]", *walk_stand.SOURCES),
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
         serial("flat rss", lambda led: guarantees.verify_flat_rss(led)),
         serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
