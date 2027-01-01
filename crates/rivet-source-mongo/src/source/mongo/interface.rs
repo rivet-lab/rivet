@@ -136,10 +136,9 @@ impl EngineInterface for MongoEngine {
                 url,
                 cfg.tls.as_ref(),
                 cfg.checkpoint.as_deref(),
-                mongo::DocumentText {
-                    canonical: opts.canonical_json,
-                    verify: opts.verify_json,
-                },
+                opts.mongo
+                    .as_ref()
+                    .map_or_else(mongo::DocumentText::default, mongo::DocumentText::of),
                 cfg.drain,
                 &opts.configured_tables,
                 &opts.keyed_tables,
@@ -212,8 +211,7 @@ impl EngineInterface for MongoEngine {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
@@ -221,17 +219,20 @@ impl EngineInterface for MongoEngine {
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
+        let Some(src) = source.kept_as::<mongo::MongoSource>() else {
+            return column_grants::resolve_for_tables(source.url, source.tls, tables);
+        };
+        let readable = column_grants::readable_over(&src.session, tables)?;
+        source.kept.give(Box::new(src));
+        Ok(readable)
     }
 
     fn capture_instance_relation(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
@@ -257,6 +258,7 @@ impl RecordedKeyTypes for KnownIdTypes {
 #[cfg(test)]
 mod load_probe_tests {
     use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
     use crate::source::mongo::interface::MongoEngine;
 
     /// A MongoDB source that cannot be reached refuses the grants read and names no capture-instance relation.
@@ -264,16 +266,20 @@ mod load_probe_tests {
     fn the_load_probe_answers_of_this_engine() {
         MongoEngine
             .readable_columns(
-                "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
-                None,
+                SourceLink::alone(
+                    "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+                    None,
+                ),
                 &["t".to_string()],
             )
             .expect_err("the grants are read from the server");
         assert!(
             MongoEngine
                 .capture_instance_relation(
-                    "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
-                    None,
+                    SourceLink::alone(
+                        "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300",
+                        None
+                    ),
                     "ci"
                 )
                 .is_none()

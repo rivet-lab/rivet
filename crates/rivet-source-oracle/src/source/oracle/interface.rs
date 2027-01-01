@@ -60,8 +60,7 @@ impl EngineInterface for OracleEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        let SourceLink { url, tls, .. } = source;
-        column_grants::resolve_grants(url, tls, tables, declared)
+        column_grants::resolve_grants(source, tables, declared)
     }
 
     fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
@@ -203,30 +202,28 @@ impl EngineInterface for OracleEngine {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<()> {
         if tables.is_empty() {
             return Ok(());
         }
-        cdc::tables::refuse_uncapturable_tables(url, tls, tables)
+        cdc::tables::refuse_uncapturable_tables(source, tables)
     }
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut src = oracle::OracleSource::connect_with_tls(url, tls)?;
-        crate::source::column_grants::readable_through_source(&mut src, tables)
+        oracle::OracleSource::asked(source, |src| {
+            crate::source::column_grants::readable_through_source(src, tables)
+        })
     }
 
     fn capture_instance_relation(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
@@ -236,13 +233,17 @@ impl EngineInterface for OracleEngine {
 #[cfg(test)]
 mod capture_vetting_tests {
     use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
     use crate::source::oracle::interface::OracleEngine;
 
     /// No captured table reads no catalog; one captured table connects.
     #[test]
     fn the_catalog_is_read_only_when_a_table_is_captured() {
         let vet = |tables: &[String]| {
-            OracleEngine.refuse_uncapturable_cdc_tables("oracle://u:p@127.0.0.1:1/XE", None, tables)
+            OracleEngine.refuse_uncapturable_cdc_tables(
+                SourceLink::alone("oracle://u:p@127.0.0.1:1/XE", None),
+                tables,
+            )
         };
         vet(&[]).expect("no captured table reads no catalog");
         let err = vet(&["orders".to_string()]).expect_err("a captured table connects");
@@ -256,6 +257,7 @@ mod capture_vetting_tests {
 #[cfg(test)]
 mod load_probe_tests {
     use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
     use crate::source::oracle::interface::OracleEngine;
 
     /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
@@ -263,12 +265,18 @@ mod load_probe_tests {
     fn the_load_probe_answers_of_this_engine() {
         assert!(
             OracleEngine
-                .readable_columns("oracle://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .readable_columns(
+                    SourceLink::alone("oracle://u:p@127.0.0.1:1/app", None),
+                    &["t".to_string()]
+                )
                 .is_err()
         );
         assert!(
             OracleEngine
-                .capture_instance_relation("oracle://u:p@127.0.0.1:1/app", None, "ci")
+                .capture_instance_relation(
+                    SourceLink::alone("oracle://u:p@127.0.0.1:1/app", None),
+                    "ci"
+                )
                 .is_none()
         );
     }

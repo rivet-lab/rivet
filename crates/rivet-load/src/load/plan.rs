@@ -296,6 +296,7 @@ impl LoadPlan {
         if let Some(why) = &self.refusal {
             crate::rivet_bail!(crate::error::codes::LOAD_LOOKALIKE_COLUMN, "{why}");
         }
+        crate::load::admit_table_name(&self.table)?;
         if seeded!(
             "reserved-column-checked-on-the-unpinned-plan-only",
             false,
@@ -374,7 +375,7 @@ pub fn resolve_load_prefix(
     export_name: &str,
     bucket: &str,
 ) -> Result<String> {
-    let raw_prefix = dest.prefix.as_deref().unwrap_or("");
+    let (_, raw_prefix) = dest.bucket_and_prefix();
     let raw_base = raw_prefix.split("{partition}").next().unwrap_or(raw_prefix);
     if raw_base.contains("{date}") {
         crate::rivet_bail!(
@@ -390,7 +391,7 @@ pub fn resolve_load_prefix(
     }
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(export_name);
     let expanded = crate::destination::placeholder::expand_destination(dest.clone(), &ctx);
-    let prefix = expanded.prefix.as_deref().unwrap_or("");
+    let (_, prefix) = expanded.bucket_and_prefix();
     let base = prefix.split("{partition}").next().unwrap_or(prefix);
     if base.contains('{') {
         crate::rivet_bail!(
@@ -626,7 +627,7 @@ fn recorded_export<'c>(
 
 /// The bucket the load reads the files of export `name` from.
 fn bucket_of<'d>(dest: &'d crate::config::DestinationConfig, name: &str) -> Result<&'d str> {
-    dest.bucket.as_deref().ok_or_else(|| {
+    dest.bucket_and_prefix().0.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_DESTINATION_SETTING_MISSING,
             format!(
@@ -647,12 +648,11 @@ fn refuse_unreadable_destination(
         crate::rivet_bail!(
             crate::error::codes::LOAD_DESTINATION_TYPE_UNSUPPORTED,
             "export `{}` has `load:` but its destination is `type: {}` — a {} load \
-             reads GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
-             ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
-             or drop the load block.",
+             reads {}",
             export.name,
             dest.destination_type.label(),
-            load.target.name()
+            load.target.name(),
+            load.target.readable_destinations()
         );
     }
     Ok(())
@@ -806,7 +806,10 @@ pub fn admit_load_shape(
 ) -> Result<()> {
     build_plans_keyed(cfg, load, reports, keys, SpecFit::Strict, targets)?
         .iter()
-        .try_for_each(LoadPlan::refused)
+        .try_for_each(|plan| {
+            plan.refused()?;
+            crate::load::admit_column_types(&plan.table, &plan.specs)
+        })
 }
 
 /// A column's (Parquet name, warehouse name).
@@ -1312,14 +1315,28 @@ fn made_beside(
 }
 
 /// The refusal of load targets `a` and `b` that both write the warehouse object `object`.
-fn target_collision(object: &str, a: &str, b: &str) -> anyhow::Error {
+fn target_collision(
+    warehouse: &dyn crate::load::target::Warehouse,
+    object: &str,
+    (a, b): (&str, &str),
+) -> anyhow::Error {
+    let one_name = if a != b && warehouse.table_identity(a) == warehouse.table_identity(b) {
+        format!(
+            ": {} does not tell table names apart by letter case",
+            warehouse.label()
+        )
+    } else {
+        String::new()
+    };
     crate::error::coded(
         crate::error::codes::LOAD_TARGET_COLLISION,
         format!(
             "two exports resolve to the same warehouse object `{object}` (load targets `{a}` \
-         and `{b}`) — each would clobber the other (a full OVERWRITE vs a \
-         cdc/incremental append share the object and its ledger). Give each export \
-         its own `table:` or destination."
+             and `{b}`){one_name} — each would clobber the other (a full OVERWRITE vs a \
+             cdc/incremental append share the object and its ledger). An export with `query:` \
+             loads into a table named after its `name:`, so give it another one, and a \
+             `prefix:` of its own; or load one of the two with a config of its own whose `load:` \
+             block names another dataset, schema or database."
         ),
     )
 }
@@ -1333,32 +1350,42 @@ pub fn reject_duplicate_target_tables(
     for (t, mode) in plans {
         let beside = made_beside(warehouse, t, *mode);
         for o in std::iter::once(t.to_string()).chain(beside) {
-            if let Some(prior) = seen.insert(o.clone(), t) {
-                return Err(target_collision(&o, prior, t));
+            if let Some(prior) = seen.insert(warehouse.table_identity(&o), t) {
+                return Err(target_collision(warehouse, &o, (prior, t)));
             }
         }
     }
     Ok(())
 }
 
-/// Refuse a load that writes beside its table a name which an export of `cfg` outside the selection loads into.
+/// Refuse a load whose table, spelled another way, or a name it writes beside it is what an export of `cfg` outside the selection loads into.
 fn refuse_writing_over_an_unselected_target(
     cfg: &crate::config::Config,
     plans: &[LoadPlan],
 ) -> Result<()> {
     let declared = crate::config::declared_exports(cfg, None)?;
-    let targets: std::collections::HashSet<String> = declared
-        .iter()
-        .flat_map(|e| match e.multiplex_tables() {
+    let Some(first) = plans.first() else {
+        return Ok(());
+    };
+    let warehouse = first.targets.warehouse_of(&first.load.target);
+    let mut held: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for export in &declared {
+        let tables = match export.multiplex_tables() {
             Some(units) => units.iter().map(|u| folded_table(u)).collect(),
-            None => vec![folded_table(&source_table_of(e, None))],
-        })
-        .collect();
+            None => vec![folded_table(&source_table_of(export, None))],
+        };
+        for table in tables {
+            held.entry(warehouse.table_identity(&table))
+                .or_default()
+                .push(table);
+        }
+    }
     for plan in plans {
-        let warehouse = plan.targets.warehouse_of(&plan.load.target);
-        for name in made_beside(warehouse, &plan.table, plan.mode) {
-            if targets.contains(&name) {
-                return Err(target_collision(&name, &plan.table, &name));
+        let beside = made_beside(warehouse, &plan.table, plan.mode);
+        for name in std::iter::once(plan.table.clone()).chain(beside) {
+            let holders = held.get(&warehouse.table_identity(&name));
+            if let Some(other) = holders.and_then(|h| h.iter().find(|t| **t != plan.table)) {
+                return Err(target_collision(warehouse, &name, (&plan.table, other)));
             }
         }
     }

@@ -433,7 +433,7 @@ scenarios:
     cell: { test: a_load_over_https_trusts_a_private_ca_only_through_ca_file }
 
   - id: LoadSection.cleanup_source
-    what: "`load.cleanup_source`: After a successful load, delete the staged Parquet under the export prefix."
+    what: "`load.cleanup_source`: After a successful load, delete the staged Parquet under the export prefix. For `target: iceberg` the load deletes nothing: `rivet compact` deletes the table versions replaced over 5 days ago, and the files only they need."
     varies: none
     cell: { test: cleanup_and_gc_on_s3_spare_a_sibling_prefix }
 
@@ -508,7 +508,7 @@ scenarios:
     cell: { test: the_snowflake_load_fields_reach_the_effective_section }
 
   - id: LoadSection.target
-    what: "`load.target`: The warehouse: `bigquery`, `snowflake` or `clickhouse`."
+    what: "`load.target`: The warehouse: `bigquery`, `snowflake` or `clickhouse`; or `iceberg`, an Iceberg v3 table whose data files are the exported parts, its metadata written beside them."
     varies: none
     cell: { test: check_passes_a_clickhouse_database_the_server_holds }
 
@@ -1023,6 +1023,14 @@ scenarios:
     mssql: { test: exports_in_turn_open_no_connection_of_their_own_mssql }
     oracle: { test: exports_in_turn_open_no_connection_of_their_own_oracle }
     mongo: { test: exports_in_turn_open_no_connection_of_their_own_mongo }
+
+  - id: checks_share_connections
+    what: "a check of three exports of one config opens no source connection for each of them"
+    postgres: { test: a_check_opens_no_connection_for_each_export_postgres }
+    mysql: { test: a_check_opens_no_connection_for_each_export_mysql }
+    mssql: { test: a_check_opens_no_connection_for_each_export_mssql }
+    oracle: { test: a_check_opens_no_connection_for_each_export_oracle }
+    mongo: { test: a_check_opens_no_connection_for_each_export_mongo }
 
   - id: plain_export_on_a_postgres_state
     what: "a plain export whose state is on a PostgreSQL server judges its columns against the recorded ones, on the first run and on the next, and delivers every source row"

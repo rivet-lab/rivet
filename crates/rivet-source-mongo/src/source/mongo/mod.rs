@@ -19,7 +19,7 @@ use tokio::runtime::Runtime;
 use crate::config::{MongoConfig, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
 use crate::secret::Secret;
-use crate::source::batch_controller::Held;
+use crate::source::batch_controller::{AdaptiveBatchController, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
@@ -852,6 +852,7 @@ struct Documents<'a> {
     most: usize,
     held: Held<(String, String)>,
     total: usize,
+    pace: AdaptiveBatchController,
     sink: &'a mut dyn BatchSink,
 }
 
@@ -866,7 +867,7 @@ impl Documents<'_> {
         Ok(())
     }
 
-    /// Hands the documents held to the sink as one batch; none held are no batch.
+    /// Hands the documents held to the sink as one batch and pauses for them; none held are no batch.
     fn emit(&mut self) -> Result<()> {
         if self.held.rows().is_empty() {
             return Ok(());
@@ -882,7 +883,11 @@ impl Documents<'_> {
             .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         document_text::MongoCellSource(self.held.rows()).verify(&batch, &self.schema)?;
         self.held.clear();
-        self.sink.on_batch(&batch)
+        self.sink.on_batch(&batch)?;
+        if !seeded!("mongo-read-takes-no-pause", true, false) {
+            self.pace.throttle(batch.num_rows());
+        }
+        Ok(())
     }
 }
 
@@ -1160,6 +1165,7 @@ impl Source for MongoSource {
                 most: batch_rows,
                 held: Held::default(),
                 total: 0,
+                pace: AdaptiveBatchController::new(request.tuning, batch_rows),
                 sink,
             };
             let mut max_id: Option<Bson> = None;
@@ -1293,38 +1299,39 @@ fn harm_from_server_status(status: &Document) -> Vec<(String, i64)> {
         .collect()
 }
 
-/// Snapshot MongoDB's source-harm counters via `serverStatus`.
-pub fn max_connections(url: &str, tls: Option<&TlsConfig>) -> Option<u32> {
-    let session = MongoSession::connect(url, tls).ok()?;
-    session.block_on(async {
-        let status = session
-            .client()
-            .database("admin")
-            .run_command(mongodb::bson::doc! { "serverStatus": 1 })
-            .await
-            .ok()?;
-        let conns = status.get_document("connections").ok()?;
-        let avail = conns
-            .get_i32("available")
-            .ok()
-            .map(i64::from)
-            .or_else(|| conns.get_i64("available").ok())?;
-        u32::try_from(avail).ok()
-    })
-}
+impl MongoSession {
+    /// The connections the server can still take, from `serverStatus`; `None` when the account may not ask.
+    pub(crate) fn available_connections(&self) -> Option<u32> {
+        self.block_on(async {
+            let status = self
+                .client()
+                .database("admin")
+                .run_command(mongodb::bson::doc! { "serverStatus": 1 })
+                .await
+                .ok()?;
+            let conns = status.get_document("connections").ok()?;
+            let avail = conns
+                .get_i32("available")
+                .ok()
+                .map(i64::from)
+                .or_else(|| conns.get_i64("available").ok())?;
+            u32::try_from(avail).ok()
+        })
+    }
 
-pub fn estimated_count(url: &str, tls: Option<&TlsConfig>, collection: &str) -> Option<i64> {
-    let session = MongoSession::connect(url, tls).ok()?;
-    session.block_on(async {
-        let n = session
-            .client()
-            .database(session.db())
-            .collection::<Document>(collection)
-            .estimated_document_count()
-            .await
-            .ok()?;
-        i64::try_from(n).ok()
-    })
+    /// The server's own estimate of how many documents `collection` holds.
+    pub(crate) fn estimated_count(&self, collection: &str) -> Option<i64> {
+        self.block_on(async {
+            let n = self
+                .client()
+                .database(self.db())
+                .collection::<Document>(collection)
+                .estimated_document_count()
+                .await
+                .ok()?;
+            i64::try_from(n).ok()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1892,6 +1899,7 @@ mod error_code_tests {
 mod collection_identity_tests {
     use crate::config::TlsConfig;
     use crate::error::Result;
+    use crate::source::batch_controller::AdaptiveBatchController;
     use crate::source::batch_controller::Held;
     use crate::source::mongo::fake_server::FakeMongo;
     use crate::source::mongo::{
@@ -1934,6 +1942,13 @@ mod collection_identity_tests {
 
     /// The batches made of documents whose texts are `lens` bytes, at most `most` in one, and the documents counted.
     fn batches_of(most: usize, lens: &[usize]) -> (Vec<usize>, usize) {
+        paced_batches_of(0, most, lens)
+    }
+
+    /// [`batches_of`] with a pause of `throttle_ms` for each `most` documents.
+    fn paced_batches_of(throttle_ms: u64, most: usize, lens: &[usize]) -> (Vec<usize>, usize) {
+        let mut tuning = SourceTuning::from_config(None);
+        tuning.throttle_ms = throttle_ms;
         let field = |name| Field::new(name, DataType::Utf8, false);
         let mut rows = Rows::default();
         let mut out = Documents {
@@ -1941,6 +1956,7 @@ mod collection_identity_tests {
             most,
             held: Held::default(),
             total: 0,
+            pace: AdaptiveBatchController::new(&tuning, most),
             sink: &mut rows,
         };
         for len in lens {
@@ -1961,6 +1977,26 @@ mod collection_identity_tests {
         assert_eq!(batches_of(9, &[]), (vec![], 0));
     }
 
+    /// `throttle_ms` pauses an unpaged read for each batch, in proportion to its documents.
+    #[test]
+    fn a_batch_of_documents_is_followed_by_its_pause() {
+        let started = std::time::Instant::now();
+        assert_eq!(paced_batches_of(60, 2, &[1, 1, 1]), (vec![2, 1], 3));
+        let took = started.elapsed();
+        assert!(took >= std::time::Duration::from_millis(90), "{took:?}");
+
+        let fake = FakeMongo::serving(&FIRST, documents(4));
+        let mut tuning = SourceTuning::from_config(None);
+        (tuning.throttle_ms, tuning.batch_size) = (60, 2);
+        tuning.batch_size_memory_mb = None;
+        let started = std::time::Instant::now();
+        let (outcome, rows) = read_tuned(&mut source(&fake), None, &tuning);
+        outcome.expect("a paced read ends as any other");
+        assert_eq!(rows, 4);
+        let took = started.elapsed();
+        assert!(took >= std::time::Duration::from_millis(120), "{took:?}");
+    }
+
     fn documents(n: i32) -> Vec<Document> {
         (0..n).map(|i| doc! { "_id": i, "v": i }).collect()
     }
@@ -1970,9 +2006,17 @@ mod collection_identity_tests {
     }
 
     fn read(source: &mut MongoSource, page_limit: Option<usize>) -> (Result<()>, usize) {
-        let tuning = SourceTuning::from_config(None);
+        read_tuned(source, page_limit, &SourceTuning::from_config(None))
+    }
+
+    /// [`read`] under `tuning`.
+    fn read_tuned(
+        source: &mut MongoSource,
+        page_limit: Option<usize>,
+        tuning: &SourceTuning,
+    ) -> (Result<()>, usize) {
         let overrides = ColumnOverrides::default();
-        let mut request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides);
+        let mut request = ExportRequest::unwrapped("SELECT * FROM t", tuning, &overrides);
         request.page_limit = page_limit;
         let mut sink = Rows::default();
         let outcome = source.export(&request, &mut sink);

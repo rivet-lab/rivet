@@ -367,11 +367,15 @@ fn render_table(report: &ExportTypeReport, target: Option<ExportTarget>) -> Stri
         ln!(
             out,
             "Export: {}  [target: {}]",
-            report.display_name(),
+            crate::redact::one_line(&report.display_name()),
             tgt.label()
         );
     } else {
-        ln!(out, "Export: {}", report.display_name());
+        ln!(
+            out,
+            "Export: {}",
+            crate::redact::one_line(&report.display_name())
+        );
     }
 
     if target.is_some() {
@@ -709,6 +713,14 @@ mod tests {
         let text = render_table(&report, Some(ExportTarget::BigQuery));
         assert!(text.ends_with("\n  WARN: payload is lossy\n"), "{text}");
         assert!(text.contains("Export: e  [target: bigquery]"), "{text}");
+        let named = ExportTypeReport {
+            export: "a\nb".into(),
+            ..report
+        };
+        for target in [None, Some(ExportTarget::BigQuery)] {
+            let text = render_table(&named, target);
+            assert!(text.starts_with("\nExport: a\\nb"), "{text}");
+        }
         assert!(
             text.contains("  exact           JSON         warn ~"),
             "{text}"

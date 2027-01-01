@@ -4,15 +4,6 @@ use crate::common::need::{Mongo, Mssql, Mysql, Postgres, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(feature = "oracle"), allow(dead_code))]
-enum Eng {
-    Mysql,
-    Postgres,
-    Mssql,
-    Oracle,
-}
-
 #[derive(Clone, Copy)]
 enum Src {
     Varchar,
@@ -24,88 +15,46 @@ enum Src {
     Nummultirange,
 }
 
-impl Eng {
-    fn ty(self, s: Src) -> Option<&'static str> {
-        match (self, s) {
-            (Eng::Mysql, Src::Varchar) => Some("VARCHAR(64)"),
-            (Eng::Mysql, Src::Blob) => Some("BLOB"),
-            (Eng::Mysql, Src::Geometry) => Some("GEOMETRY"),
-            (Eng::Postgres, Src::Varchar) => Some("VARCHAR(64)"),
-            (Eng::Postgres, Src::Jsonpath) => Some("JSONPATH"),
-            (Eng::Postgres, Src::Numrange) => Some("NUMRANGE"),
-            (Eng::Postgres, Src::Tstzrange) => Some("TSTZRANGE"),
-            (Eng::Postgres, Src::Nummultirange) => Some("NUMMULTIRANGE"),
-            (Eng::Mssql, Src::Varchar) => Some("VARCHAR(64)"),
-            (Eng::Oracle, Src::Varchar) => Some("VARCHAR2(64)"),
-            _ => None,
-        }
-    }
-
-    fn literal(self, s: Src, text: &str) -> String {
-        match (self, s) {
-            (Eng::Mysql, Src::Geometry) => {
-                "ST_GeomFromText('GEOMETRYCOLLECTION(POINT(0 0))')".into()
-            }
-            (Eng::Mysql, Src::Blob) => format!("X'{}'", hex_of(text)),
-            _ => format!("'{}'", text.replace('\'', "''")),
-        }
-    }
-
-    fn col(self) -> &'static str {
-        if self == Eng::Oracle { "V" } else { "v" }
-    }
-
-    fn rig(self, table: &str) -> Rig {
-        match self {
-            Eng::Mysql => Rig::mysql_batch(table),
-            Eng::Postgres => Rig::pg_batch(table),
-            Eng::Mssql => Rig::mssql_batch(table),
-            Eng::Oracle => Rig::oracle_batch(table),
-        }
-    }
-
-    fn table(self, ty: &str, value: &str) -> (String, Box<dyn std::any::Any>) {
+/// The column type of `eng` that `s` names, or none.
+fn ty(eng: SqlEngine, s: Src) -> Option<&'static str> {
+    match (eng, s) {
+        (SqlEngine::Mysql, Src::Varchar) => Some("VARCHAR(64)"),
+        (SqlEngine::Mysql, Src::Blob) => Some("BLOB"),
+        (SqlEngine::Mysql, Src::Geometry) => Some("GEOMETRY"),
+        (SqlEngine::Pg, Src::Varchar) => Some("VARCHAR(64)"),
+        (SqlEngine::Pg, Src::Jsonpath) => Some("JSONPATH"),
+        (SqlEngine::Pg, Src::Numrange) => Some("NUMRANGE"),
+        (SqlEngine::Pg, Src::Tstzrange) => Some("TSTZRANGE"),
+        (SqlEngine::Pg, Src::Nummultirange) => Some("NUMMULTIRANGE"),
+        (SqlEngine::Mssql, Src::Varchar) => Some("VARCHAR(64)"),
         #[cfg(feature = "oracle")]
-        if let Eng::Oracle = self {
-            let t = OracleTable::create("jot_or", &format!("id INTEGER PRIMARY KEY, v {ty}"));
-            ora_exec(&format!(
-                "INSERT INTO {} (id, v) VALUES (1, {value})",
-                t.name()
-            ));
-            ora_exec(&format!(
-                "INSERT INTO {} (id, v) VALUES (2, NULL)",
-                t.name()
-            ));
-            return (t.name().to_string(), Box::new(t));
-        }
-        let table = unique_name("jot_x");
-        let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
-        let dml = format!("INSERT INTO {table} (id, v) VALUES (1, {value}), (2, NULL)");
-        let guard: Box<dyn std::any::Any> = match self {
-            Eng::Mysql => {
-                use mysql::prelude::Queryable;
-                let mut c = mysql_connect();
-                c.query_drop(ddl).unwrap();
-                let g = MysqlTable::adopt(table.clone());
-                c.query_drop(dml).unwrap();
-                Box::new(g)
-            }
-            Eng::Postgres => {
-                let mut c = pg_connect();
-                c.batch_execute(&ddl).unwrap();
-                let g = PgTable::adopt(table.clone());
-                c.batch_execute(&dml).unwrap();
-                Box::new(g)
-            }
-            Eng::Mssql | Eng::Oracle => {
-                mssql_exec(&ddl);
-                let g = MssqlTable::adopt(table.clone());
-                mssql_exec(&dml);
-                Box::new(g)
-            }
-        };
-        (table, guard)
+        (SqlEngine::Oracle, Src::Varchar) => Some("VARCHAR2(64)"),
+        _ => None,
     }
+}
+
+/// `text` as the SQL literal of a column of type `s`.
+fn literal(eng: SqlEngine, s: Src, text: &str) -> String {
+    match (eng, s) {
+        (SqlEngine::Mysql, Src::Geometry) => {
+            "ST_GeomFromText('GEOMETRYCOLLECTION(POINT(0 0))')".into()
+        }
+        (SqlEngine::Mysql, Src::Blob) => format!("X'{}'", hex_of(text)),
+        _ => format!("'{}'", text.replace('\'', "''")),
+    }
+}
+
+/// The delivered name of the column every table here declares as a bare `v`.
+fn column(e: SqlEngine) -> &'static str {
+    if e.folds_upper() { "V" } else { "v" }
+}
+
+/// A fresh table whose `v` holds `value` in row 1 and NULL in row 2, with its guard.
+fn table_of(e: SqlEngine, ty: &str, value: &str) -> (String, Box<dyn std::any::Any>) {
+    let (table, guard) = e.create("jot_x", &format!("id INT PRIMARY KEY, v {ty} NULL"));
+    e.exec(&format!("INSERT INTO {table} (id, v) VALUES (1, {value})"));
+    e.exec(&format!("INSERT INTO {table} (id, v) VALUES (2, NULL)"));
+    (table, guard)
 }
 
 fn hex_of(text: &str) -> String {
@@ -214,19 +163,19 @@ const EXPECTED: [[&str; 4]; 15] = [
     [W, NA, NA, NA],
     [W, NA, NA, NA],
     [W, NA, NA, NA],
-    [NA, U, NA, NA],
-    [NA, U, NA, NA],
-    [NA, D, NA, NA],
-    [NA, U, NA, NA],
-    [NA, U, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
+    [NA, W, NA, NA],
 ];
 
 /// What a run of `case` did, graded against the text inserted: delivered as it was, refused by code with no part written, or a delivery that is not the source.
-fn outcome(eng: Eng, case: &Case) -> Option<String> {
-    let ty = eng.ty(case.src)?;
-    let (table, _guard) = eng.table(ty, &eng.literal(case.src, case.text));
+fn outcome(eng: SqlEngine, case: &Case) -> Option<String> {
+    let ty = ty(eng, case.src)?;
+    let (table, _guard) = table_of(eng, ty, &literal(eng, case.src, case.text));
     let rig =
-        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: json}}", eng.col()));
+        readback_only(eng.rig(&table)).export_line(&format!("columns: {{{}: json}}", column(eng)));
     let out = rig.run();
     let parts = files_with_extension(&rig.out_dir(), "parquet").len();
     if !out.status.success() {
@@ -241,7 +190,7 @@ fn outcome(eng: Eng, case: &Case) -> Option<String> {
             out.status.code().unwrap_or(-1)
         ));
     }
-    let got = dir_parquet_display(&rig.out_dir(), eng.col());
+    let got = dir_parquet_display(&rig.out_dir(), column(eng));
     let held: Vec<&String> = got.iter().flatten().collect();
     if got.len() != 2 || held.len() != 1 {
         return Some(format!("WRONG {got:?}"));
@@ -257,12 +206,13 @@ fn outcome(eng: Eng, case: &Case) -> Option<String> {
     )
 }
 
-fn matrix(eng: Eng) {
+fn matrix(eng: SqlEngine) {
     let col = match eng {
-        Eng::Mysql => 0,
-        Eng::Postgres => 1,
-        Eng::Mssql => 2,
-        Eng::Oracle => 3,
+        SqlEngine::Mysql => 0,
+        SqlEngine::Pg => 1,
+        SqlEngine::Mssql => 2,
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => 3,
     };
     assert_eq!(CASES.len(), EXPECTED.len(), "every case has a pin");
     let mut bad = Vec::new();
@@ -287,21 +237,21 @@ fn matrix(eng: Eng) {
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_mysql() {
     let _mysql = needs::<Mysql>();
-    matrix(Eng::Mysql);
+    matrix(SqlEngine::Mysql);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_postgres() {
     let _pg = needs::<Postgres>();
-    matrix(Eng::Postgres);
+    matrix(SqlEngine::Pg);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_mssql() {
     let _mssql = needs::<Mssql>();
-    matrix(Eng::Mssql);
+    matrix(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
@@ -309,7 +259,7 @@ fn a_json_override_delivers_json_text_or_refuses_by_code_mssql() {
 #[ignore = "live: requires docker compose stand"]
 fn a_json_override_delivers_json_text_or_refuses_by_code_oracle() {
     let _oracle = needs::<crate::common::need::Oracle>();
-    matrix(Eng::Oracle);
+    matrix(SqlEngine::Oracle);
 }
 
 /// The refusal names the column, the declared type and the text remedy, and that remedy delivers the same value.
@@ -317,8 +267,8 @@ fn a_json_override_delivers_json_text_or_refuses_by_code_oracle() {
 #[ignore = "live: requires docker compose stand"]
 fn the_remedy_of_the_json_refusal_delivers_the_text_mysql() {
     let _mysql = needs::<Mysql>();
-    let eng = Eng::Mysql;
-    let (table, _guard) = eng.table("VARCHAR(64)", "'abc'");
+    let eng = SqlEngine::Mysql;
+    let (table, _guard) = table_of(eng, "VARCHAR(64)", "'abc'");
     let said = {
         let rig = readback_only(eng.rig(&table)).export_line("columns: {v: json}");
         String::from_utf8_lossy(&rig.run().stderr).into_owned()
@@ -345,58 +295,42 @@ fn nested(depth: usize) -> String {
     format!("{}1{}", "[".repeat(depth), "]".repeat(depth))
 }
 
-/// The text the server itself holds in `v` of `table`, by row id.
-fn server_json_text(eng: Eng, table: &str) -> Vec<Option<String>> {
-    match eng {
-        Eng::Postgres => pg_connect()
-            .query(&format!("SELECT v::text FROM {table} ORDER BY id"), &[])
-            .unwrap()
-            .iter()
-            .map(|r| r.get(0))
-            .collect(),
-        Eng::Mysql | Eng::Mssql | Eng::Oracle => {
-            use mysql::prelude::Queryable;
-            let rows: Vec<mysql::Row> = mysql_connect()
-                .query(format!("SELECT CAST(v AS CHAR) FROM {table} ORDER BY id"))
-                .unwrap();
-            rows.into_iter()
-                .map(|mut r| r.take::<Option<String>, _>(0).unwrap())
-                .collect()
-        }
-    }
+/// The text PostgreSQL itself holds in `v` of `table`, by row id.
+fn pg_json_text(table: &str) -> Vec<Option<String>> {
+    pg_connect()
+        .query(&format!("SELECT v::text FROM {table} ORDER BY id"), &[])
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// The text MySQL itself holds in `v` of `table`, by row id.
+fn mysql_json_text(table: &str) -> Vec<Option<String>> {
+    use mysql::prelude::Queryable;
+    let rows: Vec<mysql::Row> = mysql_connect()
+        .query(format!("SELECT CAST(v AS CHAR) FROM {table} ORDER BY id"))
+        .unwrap();
+    rows.into_iter()
+        .map(|mut r| r.take::<Option<String>, _>(0).unwrap())
+        .collect()
 }
 
 /// A native JSON column, undeclared and declared `json`, is delivered as the server's own text of it, whatever its depth or numbers.
-fn native_json(eng: Eng, ty: &str, values: &[String]) {
+fn native_json(eng: SqlEngine, held: fn(&str) -> Vec<Option<String>>, ty: &str, values: &[String]) {
     for declared in [false, true] {
-        let table = unique_name("jot_n");
-        let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
-        let rows = values
-            .iter()
-            .enumerate()
-            .map(|(k, v)| format!("({}, '{}')", k + 1, v.replace('\'', "''")))
-            .chain([format!("({}, NULL)", values.len() + 1)])
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _guard: Box<dyn std::any::Any> = match eng {
-            Eng::Postgres => {
-                let mut c = pg_connect();
-                c.batch_execute(&ddl).unwrap();
-                let g = PgTable::adopt(table.clone());
-                c.batch_execute(&format!("INSERT INTO {table} (id, v) VALUES {rows}"))
-                    .unwrap();
-                Box::new(g)
-            }
-            Eng::Mysql | Eng::Mssql | Eng::Oracle => {
-                use mysql::prelude::Queryable;
-                let mut c = mysql_connect();
-                c.query_drop(&ddl).unwrap();
-                let g = MysqlTable::adopt(table.clone());
-                c.query_drop(format!("INSERT INTO {table} (id, v) VALUES {rows}"))
-                    .unwrap();
-                Box::new(g)
-            }
-        };
+        let (table, _guard) = eng.create("jot_n", &format!("id INT PRIMARY KEY, v {ty} NULL"));
+        for (k, v) in values.iter().enumerate() {
+            let text = eng.text_literal(Some(v));
+            eng.exec(&format!(
+                "INSERT INTO {table} (id, v) VALUES ({}, {text})",
+                k + 1
+            ));
+        }
+        eng.exec(&format!(
+            "INSERT INTO {table} (id, v) VALUES ({}, NULL)",
+            values.len() + 1
+        ));
         let mut rig = readback_only(eng.rig(&table));
         if declared {
             rig = rig.export_line("columns: {v: json}");
@@ -408,7 +342,7 @@ fn native_json(eng: Eng, ty: &str, values: &[String]) {
             String::from_utf8_lossy(&out.stderr)
         );
         let mut got = dir_parquet_display(&rig.out_dir(), "v");
-        let want = server_json_text(eng, &table);
+        let want = held(&table);
         let normal = |t: &Option<String>| {
             t.as_ref()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
@@ -438,8 +372,8 @@ fn a_native_json_column_is_delivered_whole_declared_or_not_postgres() {
         nested(200),
         "5".to_string(),
     ];
-    native_json(Eng::Postgres, "jsonb", &values);
-    native_json(Eng::Postgres, "json", &values);
+    native_json(SqlEngine::Pg, pg_json_text, "jsonb", &values);
+    native_json(SqlEngine::Pg, pg_json_text, "json", &values);
 }
 
 /// MySQL JSON columns, undeclared and declared `json`, are delivered as the server holds them.
@@ -452,7 +386,7 @@ fn a_native_json_column_is_delivered_whole_declared_or_not_mysql() {
         nested(NESTED),
         "5".to_string(),
     ];
-    native_json(Eng::Mysql, "JSON", &values);
+    native_json(SqlEngine::Mysql, mysql_json_text, "JSON", &values);
 }
 
 /// A MongoDB export holds no text column a `json` declaration could retype: `_id: json` is refused by its pair, and the `document` column, declared `json`, holds JSON on every row.

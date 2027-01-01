@@ -30,8 +30,8 @@ impl SlotPositions<'_> {
         )
     }
 
-    /// Record `lsn` as the last position rivet confirmed on `slot` for `stream`.
-    pub fn record(&self, stream: &SlotStream, slot: &str, lsn: &str) -> Result<()> {
+    /// Record `position` as the last position rivet confirmed on `slot` for `stream`.
+    pub fn record(&self, stream: &SlotStream, slot: &str, position: &str) -> Result<()> {
         self.store.db.execute(
             "INSERT INTO cdc_slot_position (export_name, source, destination, slot, lsn)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -43,7 +43,7 @@ impl SlotPositions<'_> {
                 stream.source.as_str().into(),
                 stream.destination.as_str().into(),
                 slot.into(),
-                lsn.into(),
+                position.into(),
             ],
         )?;
         Ok(())

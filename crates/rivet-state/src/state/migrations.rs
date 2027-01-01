@@ -520,6 +520,34 @@ const MIGRATIONS: &[(i64, &str)] = &[
             PRIMARY KEY (export_name, source, destination)
         );",
     ),
+    (
+        44,
+        "ALTER TABLE export_progression RENAME TO export_progression_v43;
+        CREATE TABLE export_progression (
+            export_name TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT '',
+            last_committed_strategy TEXT,
+            last_committed_cursor TEXT,
+            last_committed_chunk_index INTEGER,
+            last_committed_run_id TEXT,
+            last_committed_at TEXT,
+            last_verified_strategy TEXT,
+            last_verified_cursor TEXT,
+            last_verified_chunk_index INTEGER,
+            last_verified_run_id TEXT,
+            last_verified_at TEXT,
+            PRIMARY KEY (export_name, source)
+        );
+        INSERT INTO export_progression
+            (export_name, last_committed_strategy, last_committed_cursor, last_committed_chunk_index,
+                last_committed_run_id, last_committed_at, last_verified_strategy, last_verified_cursor,
+                last_verified_chunk_index, last_verified_run_id, last_verified_at)
+            SELECT export_name, last_committed_strategy, last_committed_cursor, last_committed_chunk_index,
+                last_committed_run_id, last_committed_at, last_verified_strategy, last_verified_cursor,
+                last_verified_chunk_index, last_verified_run_id, last_verified_at
+            FROM export_progression_v43;
+        DROP TABLE export_progression_v43;",
+    ),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -990,6 +1018,12 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
             PRIMARY KEY (export_name, source, destination)
         );",
     ),
+    (
+        44,
+        "ALTER TABLE export_progression ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+        ALTER TABLE export_progression DROP CONSTRAINT IF EXISTS export_progression_pkey;
+        ALTER TABLE export_progression ADD PRIMARY KEY (export_name, source);",
+    ),
 ];
 
 /// What the rows of one state table record.
@@ -1241,28 +1275,47 @@ fn pg_state_table_names() -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// The schema holding the pre-migration copy of a v`old` PostgreSQL state.
-fn pg_backup_schema(old: i64) -> String {
-    format!("rivet_state_backup_v{old}")
+/// The schema holding the pre-migration copy of the v`old` state in `client`'s current schema, named by that schema's oid.
+fn pg_backup_schema(
+    client: &mut impl postgres::GenericClient,
+    old: i64,
+) -> std::result::Result<String, postgres::Error> {
+    let state: u32 = client
+        .query_one(
+            "SELECT oid FROM pg_namespace WHERE nspname = current_schema()",
+            &[],
+        )?
+        .try_get(0)?;
+    Ok(seeded!(
+        "state-copy-shared-by-the-database",
+        format!("rivet_state_backup_v{old}"),
+        format!("rivet_state_backup_v{old}_{state}")
+    ))
 }
 
-/// Copy every state table into `rivet_state_backup_v<old>` inside the migration transaction; an existing copy is kept, a copy that cannot be written aborts the migration.
+/// The step `what` of copying the v`old` state into `schema` met `e`.
+fn copy_failed(what: &str, old: i64, schema: &str, e: &postgres::Error) -> anyhow::Error {
+    crate::error::coded_from(
+        crate::error::codes::STATE_BACKUP_FAILED,
+        &POSTGRES,
+        format!(
+            "state(pg): could not write a copy of the v{old} state into schema `{schema}` \
+             before migrating it to v{SCHEMA_VERSION} ({what}: {}). Nothing was migrated; \
+             the state is as the previous rivet left it. Give the state role CREATE on the \
+             database (or free the space) and run again, or keep running the previous release.",
+            crate::state::pg_detail(e)
+        ),
+        e,
+    )
+}
+
+/// Copy every state table into [`pg_backup_schema`] inside the migration transaction; an existing copy is kept, a copy that cannot be written aborts the migration.
 fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i64) -> Result<()> {
-    let schema = pg_backup_schema(old);
-    let failed = |what: &str, e: &postgres::Error| {
-        crate::error::coded_from(
-            crate::error::codes::STATE_BACKUP_FAILED,
-            &POSTGRES,
-            format!(
-                "state(pg): could not write a copy of the v{old} state into schema `{schema}` \
-                 before migrating it to v{SCHEMA_VERSION} ({what}: {}). Nothing was migrated; \
-                 the state is as the previous rivet left it. Give the state role CREATE on the \
-                 database (or free the space) and run again, or keep running the previous release.",
-                crate::state::pg_detail(e)
-            ),
-            e,
-        )
-    };
+    let schema = pg_backup_schema(client, old).map_err(|e| {
+        let schema = format!("rivet_state_backup_v{old}");
+        copy_failed("find the schema of the state", old, &schema, &e)
+    })?;
+    let failed = |what: &str, e: &postgres::Error| copy_failed(what, old, &schema, e);
     let exists: bool = client
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)",
@@ -1847,6 +1900,7 @@ mod tests {
             (34, "keyset_range"),
             (38, "export_load_spec"),
             (42, "loaded_source_run"),
+            (44, "export_progression"),
         ];
         for &(v, sql) in MIGRATIONS {
             if let Some(pg_tables) = pg.get(&v) {
@@ -2210,8 +2264,11 @@ mod tests {
                 vec!["r1:p1".into()]
             };
             assert_eq!(rows, want, "{schema}");
+            let copy = pg_backup_schema(&mut client, 36).unwrap();
             client
-                .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"))
+                .batch_execute(&format!(
+                    "DROP SCHEMA {schema} CASCADE; DROP SCHEMA IF EXISTS {copy} CASCADE;"
+                ))
                 .unwrap();
         }
     }
@@ -2320,8 +2377,11 @@ mod tests {
             .map(|r| r.get::<_, String>(0))
             .collect();
         assert_eq!(rows, vec!["r0:none".to_string(), "r1:1".to_string()]);
+        let copy = pg_backup_schema(&mut client, 39).unwrap();
         client
-            .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE;"))
+            .batch_execute(&format!(
+                "DROP SCHEMA {schema} CASCADE; DROP SCHEMA {copy} CASCADE;"
+            ))
             .unwrap();
     }
 
@@ -2632,7 +2692,6 @@ mod tests {
         client
             .batch_execute(
                 "DROP SCHEMA IF EXISTS rivet_upgrade_test CASCADE; \
-                 DROP SCHEMA IF EXISTS rivet_state_backup_v18 CASCADE; \
                  CREATE SCHEMA rivet_upgrade_test; SET search_path TO rivet_upgrade_test;",
             )
             .unwrap();
@@ -2685,11 +2744,11 @@ mod tests {
             "pre-upgrade cursor must survive the migration"
         );
 
+        let copy = pg_backup_schema(&mut client, 18).unwrap();
         client
-            .batch_execute(
-                "DROP SCHEMA IF EXISTS rivet_upgrade_test CASCADE; \
-                 DROP SCHEMA IF EXISTS rivet_state_backup_v18 CASCADE;",
-            )
+            .batch_execute(&format!(
+                "DROP SCHEMA rivet_upgrade_test CASCADE; DROP SCHEMA {copy} CASCADE;"
+            ))
             .unwrap();
     }
 
@@ -2705,7 +2764,6 @@ mod tests {
         client
             .batch_execute(
                 "DROP SCHEMA IF EXISTS rivet_v32_replay_test CASCADE; \
-                 DROP SCHEMA IF EXISTS rivet_state_backup_v31 CASCADE; \
                  CREATE SCHEMA rivet_v32_replay_test; SET search_path TO rivet_v32_replay_test; \
                  CREATE TABLE rivet_schema_version (version BIGINT NOT NULL);",
             )
@@ -2753,11 +2811,11 @@ mod tests {
             unresolved, 0,
             "every run row still resolves to its spec version"
         );
+        let copy = pg_backup_schema(&mut client, 31).unwrap();
         client
-            .batch_execute(
-                "DROP SCHEMA IF EXISTS rivet_v32_replay_test CASCADE; \
-                 DROP SCHEMA IF EXISTS rivet_state_backup_v31 CASCADE;",
-            )
+            .batch_execute(&format!(
+                "DROP SCHEMA rivet_v32_replay_test CASCADE; DROP SCHEMA {copy} CASCADE;"
+            ))
             .unwrap();
     }
 
@@ -2950,7 +3008,6 @@ mod tests {
             assert!(pg.iter().any(|n| n == t), "{t} missing from {pg:?}");
         }
         assert!(pg.len() >= 20, "{pg:?}");
-        assert_eq!(pg_backup_schema(32), "rivet_state_backup_v32");
     }
 
     /// The copy is the state as the previous release left it.
@@ -3115,12 +3172,8 @@ mod tests {
         };
         let old = SCHEMA_VERSION - 1;
         let mut client = connect_pg(&url).expect("connect pg state");
-        let reset = format!(
-            "DROP SCHEMA IF EXISTS rivet_commit_test CASCADE; \
-             DROP SCHEMA IF EXISTS {} CASCADE;",
-            pg_backup_schema(old)
-        );
-        client.batch_execute(&reset).unwrap();
+        let reset = "DROP SCHEMA IF EXISTS rivet_commit_test CASCADE;";
+        client.batch_execute(reset).unwrap();
         client
             .batch_execute(
                 "CREATE SCHEMA rivet_commit_test; SET search_path TO rivet_commit_test; \
@@ -3147,15 +3200,16 @@ mod tests {
 
         crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", 1);
         assert!(e.to_string().contains("commit refused"), "{e}");
+        let copy = pg_backup_schema(&mut client, old).unwrap();
         let left = client
             .query_one(
                 "SELECT (SELECT MAX(version) FROM rivet_schema_version), \
                  (SELECT COUNT(*) FROM pg_namespace WHERE nspname = $1)",
-                &[&pg_backup_schema(old)],
+                &[&copy],
             )
             .unwrap();
         assert_eq!((left.get::<_, i64>(0), left.get::<_, i64>(1)), (old, 0));
-        client.batch_execute(&reset).unwrap();
+        client.batch_execute(reset).unwrap();
     }
 
     /// A schema version that cannot be read, or old version rows that cannot be deleted, stop the migration by code.
@@ -3292,13 +3346,13 @@ mod tests {
         }
         let mut client = connect_pg(&url).expect("connect pg state");
         let reset = "DROP SCHEMA IF EXISTS rivet_wayback_test CASCADE; \
-                     DROP SCHEMA IF EXISTS rivet_state_backup_v32 CASCADE;";
-        let stage = |client: &mut postgres::Client, metrics_rows: i64| {
+                     DROP SCHEMA IF EXISTS rivet_wayback_other CASCADE;";
+        let stage = |client: &mut postgres::Client, schema: &str, metrics_rows: i64| {
             client
-                .batch_execute(
-                    "CREATE SCHEMA rivet_wayback_test; SET search_path TO rivet_wayback_test; \
-                     CREATE TABLE rivet_schema_version (version BIGINT NOT NULL);",
-                )
+                .batch_execute(&format!(
+                    "CREATE SCHEMA IF NOT EXISTS {schema}; SET search_path TO {schema}; \
+                     CREATE TABLE rivet_schema_version (version BIGINT NOT NULL);"
+                ))
                 .unwrap();
             for &(ver, sql) in PG_MIGRATIONS {
                 if ver <= 32 {
@@ -3318,7 +3372,7 @@ mod tests {
                 .unwrap();
         };
         client.batch_execute(reset).unwrap();
-        stage(&mut client, 3);
+        stage(&mut client, "rivet_wayback_test", 3);
         let tables = |client: &mut postgres::Client, schema: &str| -> Vec<(String, i64)> {
             let names: Vec<String> = client
                 .query(
@@ -3345,14 +3399,15 @@ mod tests {
 
         migrate_pg(&mut client).expect("v32 -> HEAD on a populated db");
 
-        let copy = tables(&mut client, "rivet_state_backup_v32");
+        let copy = pg_backup_schema(&mut client, 32).unwrap();
         assert_eq!(
-            copy, before,
+            tables(&mut client, &copy),
+            before,
             "the copy holds every table with the old version's row counts"
         );
         let ver: i64 = client
             .query_one(
-                "SELECT MAX(version) FROM rivet_state_backup_v32.rivet_schema_version",
+                &format!("SELECT MAX(version) FROM {copy}.rivet_schema_version"),
                 &[],
             )
             .unwrap()
@@ -3360,8 +3415,10 @@ mod tests {
         assert_eq!(ver, 32, "the copy is the v32 state");
         let stream_cols: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'rivet_state_backup_v32' \
-                 AND table_name = 'export_state' AND column_name = 'stream'",
+                &format!(
+                    "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = '{copy}' \
+                     AND table_name = 'export_state' AND column_name = 'stream'"
+                ),
                 &[],
             )
             .unwrap()
@@ -3372,8 +3429,10 @@ mod tests {
         );
         let pkeys: i64 = client
             .query_one(
-                "SELECT COUNT(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid \
-                 WHERE c.relnamespace = 'rivet_state_backup_v32'::regnamespace AND i.indisunique",
+                &format!(
+                    "SELECT COUNT(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid \
+                     WHERE c.relnamespace = '{copy}'::regnamespace AND i.indisunique"
+                ),
                 &[],
             )
             .unwrap()
@@ -3384,19 +3443,21 @@ mod tests {
         );
         let seq: String = client
             .query_one(
-                "SELECT pg_get_serial_sequence('rivet_state_backup_v32.export_metrics', 'id')",
+                &format!("SELECT pg_get_serial_sequence('{copy}.export_metrics', 'id')"),
                 &[],
             )
             .unwrap()
             .get(0);
         assert!(
-            seq.starts_with("rivet_state_backup_v32."),
+            seq.starts_with(&format!("{copy}.")),
             "the copy's serial column has its own sequence: {seq}"
         );
         let next: i64 = client
             .query_one(
-                "INSERT INTO rivet_state_backup_v32.export_metrics (export_name, run_at, duration_ms, total_rows, status) \
-                 VALUES ('orders', 't', 1, 0, 'ok') RETURNING id",
+                &format!(
+                    "INSERT INTO {copy}.export_metrics (export_name, run_at, duration_ms, total_rows, status) \
+                     VALUES ('orders', 't', 1, 0, 'ok') RETURNING id"
+                ),
                 &[],
             )
             .unwrap()
@@ -3406,24 +3467,44 @@ mod tests {
             "the copy's sequence continues where the state's was"
         );
 
+        let metrics = |client: &mut postgres::Client, schema: &str| -> i64 {
+            client
+                .query_one(
+                    &format!("SELECT COUNT(*) FROM {schema}.export_metrics"),
+                    &[],
+                )
+                .unwrap()
+                .get(0)
+        };
+        let held: Vec<String> = tables(&mut client, "rivet_wayback_test")
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
         client
-            .batch_execute("DROP SCHEMA rivet_wayback_test CASCADE;")
+            .batch_execute(&format!("DROP TABLE {} CASCADE;", held.join(", ")))
             .unwrap();
-        stage(&mut client, 7);
+        stage(&mut client, "rivet_wayback_test", 7);
         migrate_pg(&mut client).expect("a second v32 -> HEAD beside an existing copy");
-        let kept: i64 = client
-            .query_one(
-                "SELECT COUNT(*) FROM rivet_state_backup_v32.export_metrics",
-                &[],
-            )
-            .unwrap()
-            .get(0);
         assert_eq!(
-            kept, 4,
+            metrics(&mut client, &copy),
+            4,
             "the earlier copy is kept, not replaced by the 7-row state"
         );
 
-        client.batch_execute(reset).unwrap();
+        stage(&mut client, "rivet_wayback_other", 5);
+        migrate_pg(&mut client).expect("another state of the database");
+        let others = pg_backup_schema(&mut client, 32).unwrap();
+        assert_eq!(
+            (metrics(&mut client, &others), metrics(&mut client, &copy)),
+            (5, 4),
+            "a second state in one database has a copy of its own"
+        );
+
+        client
+            .batch_execute(&format!(
+                "{reset} DROP SCHEMA {copy} CASCADE; DROP SCHEMA {others} CASCADE;"
+            ))
+            .unwrap();
     }
 
     /// A role that cannot CREATE on the database cannot write the copy.
@@ -3451,7 +3532,6 @@ mod tests {
         let role_name = format!("rivet_wayback_nocreate_{}", std::process::id());
         let reset = format!(
             "DROP SCHEMA IF EXISTS {role_name} CASCADE; \
-             DROP SCHEMA IF EXISTS rivet_state_backup_v30 CASCADE; \
              DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role_name}') \
              THEN EXECUTE 'DROP OWNED BY {role_name}'; END IF; END $$; \
              DROP ROLE IF EXISTS {role_name};"
@@ -3496,8 +3576,9 @@ mod tests {
 
         crate::error::assert_coded(&e, "RIVET_STATE_BACKUP_FAILED", 1);
         let said = format!("{e:#}");
+        let copy = pg_backup_schema(&mut admin, 30).unwrap();
         assert!(
-            said.contains("rivet_state_backup_v30"),
+            said.contains(&copy),
             "names the schema it could not write: {said}"
         );
         assert!(said.contains("Nothing was migrated"), "{said}");
@@ -3522,8 +3603,8 @@ mod tests {
         assert_eq!(stream_cols, 0, "no DDL ran");
         let copies: i64 = admin
             .query_one(
-                "SELECT COUNT(*) FROM pg_namespace WHERE nspname = 'rivet_state_backup_v30'",
-                &[],
+                "SELECT COUNT(*) FROM pg_namespace WHERE nspname = $1",
+                &[&copy],
             )
             .unwrap()
             .get(0);
@@ -3689,10 +3770,11 @@ mod tests {
                 .get(0)
         };
 
+        let copy = pg_backup_schema(&mut client, old).unwrap();
         let copies = |c: &mut postgres::Client| -> i64 {
             c.query_one(
                 "SELECT COUNT(*) FROM pg_namespace WHERE nspname = $1",
-                &[&pg_backup_schema(old)],
+                &[&copy],
             )
             .unwrap()
             .get(0)

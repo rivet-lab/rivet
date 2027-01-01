@@ -19,6 +19,7 @@ mod preflight;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
 use crate::scalar::to_f64;
+use crate::source::engine_interface::SourceLink;
 pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod fake_server;
@@ -67,6 +68,7 @@ pub struct MysqlSource {
     at: String,
     proxy_kind: MysqlProxyKind,
     session: std::sync::Arc<SessionPlan>,
+    described: crate::source::catalog::LastDescribed<Vec<mysql::Column>>,
 }
 
 /// Pool options that prevent eager pre-connection.
@@ -129,8 +131,9 @@ impl MysqlSource {
         warn_proxy_kind(proxy_kind);
         Self {
             pool,
-            at: dial::address(url),
+            at: crate::source::silence::address(url),
             proxy_kind,
+            described: Default::default(),
             session: std::sync::Arc::new(SessionPlan {
                 keeps_session,
                 ..Default::default()
@@ -141,6 +144,29 @@ impl MysqlSource {
     /// Connect with no transport security (legacy path).
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_own(url, None)
+    }
+
+    /// What `question` reads over the connection kept to `source`, or a new one, which is left for the next question.
+    pub(crate) fn asked<T>(
+        source: SourceLink<'_>,
+        question: impl FnOnce(&mut mysql::Conn) -> Result<T>,
+    ) -> Result<T> {
+        let src = seeded!(
+            "cdc-question-on-a-connection-of-its-own",
+            Self::connect_with_tls(source.url, source.tls),
+            Self::lent(source)
+        )?;
+        let told = src.ask(|conn| question(conn.as_mut()))?;
+        source.kept.give(Box::new(src));
+        Ok(told)
+    }
+
+    /// The connection kept to `source`, or a new one.
+    pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
+        match source.kept_as() {
+            Some(src) => Ok(src),
+            None => Self::connect_with_tls(source.url, source.tls),
+        }
     }
 
     /// Connect honoring the user's [`TlsConfig`].
@@ -216,14 +242,18 @@ impl MysqlSource {
     }
 }
 
-/// The largest packet the driver splits its own writes at, given so it does not ask the server.
-const CLIENT_MAX_ALLOWED_PACKET: usize = 64 * 1024 * 1024;
+/// The largest packet the driver takes or sends, the protocol's own maximum, given so it does not ask the server.
+const CLIENT_MAX_ALLOWED_PACKET: usize = 1024 * 1024 * 1024;
 
 /// Options under which the driver's handshake reads no `@@` variable (`@@socket`, `@@max_allowed_packet`).
 fn session_opts(builder: OptsBuilder) -> OptsBuilder {
     builder
         .prefer_socket(false)
-        .max_allowed_packet(Some(CLIENT_MAX_ALLOWED_PACKET))
+        .max_allowed_packet(Some(seeded!(
+            "mysql-client-packet-of-64-mib",
+            CLIENT_MAX_ALLOWED_PACKET / 16,
+            CLIENT_MAX_ALLOWED_PACKET
+        )))
 }
 
 /// Apply an enforced [`TlsConfig`] to the driver's SSL options; anything else stays plaintext.
@@ -321,20 +351,6 @@ fn mappings_of(
             Ok(mysql_mapping(&source, rivet))
         })
         .collect()
-}
-
-/// Whether `column` of `query` may hold NULL: the `NOT NULL` flag the server sets on the described column.
-pub(crate) fn column_nullable_on(
-    conn: &mut mysql::PooledConn,
-    query: &str,
-    column: &str,
-    statement_timeout_s: u64,
-) -> Result<Option<bool>> {
-    let columns = derived_columns(conn, query, statement_timeout_s)?;
-    Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
-        !c.flags()
-            .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
-    }))
 }
 
 /// The database a bare table name is read in: the one the URL opened, `None` when it named none.
@@ -858,8 +874,7 @@ mod slot_tests {
 mod session_set_tests {
     use crate::mysql::proxy::MysqlProxyKind;
     use crate::mysql::{
-        CLIENT_MAX_ALLOWED_PACKET, MysqlSource, ServerDefaults, SessionLimits, session_opts,
-        session_sets, wanted_sql_mode,
+        MysqlSource, ServerDefaults, SessionLimits, session_opts, session_sets, wanted_sql_mode,
     };
     use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts};
 
@@ -918,8 +933,7 @@ mod session_set_tests {
     fn the_session_options_ask_the_server_for_no_variable() {
         let opts = Opts::from(session_opts(OptsBuilder::new()));
         assert!(!opts.get_prefer_socket());
-        assert_eq!(opts.get_max_allowed_packet(), Some(64 * 1024 * 1024));
-        assert_eq!(CLIENT_MAX_ALLOWED_PACKET, 67_108_864);
+        assert_eq!(opts.get_max_allowed_packet(), Some(1_073_741_824));
     }
 
     /// A source over rivet's own pool keeps each connection's settings, so a reused connection is not set again.
@@ -1089,7 +1103,10 @@ impl Catalog for MysqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
-        self.within_limits(|conn, seconds| type_mappings_on(conn, query, column_overrides, seconds))
+        let columns = self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?;
+        let mappings = mappings_of(&columns, column_overrides);
+        self.described.keep(query, columns);
+        mappings
     }
 
     fn statement_mappings(
@@ -1105,19 +1122,13 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
-        let schema = schema.map_or("DATABASE()".to_string(), |s| {
-            format!("'{}'", s.replace('\'', "''"))
-        });
-        let sql = format!(
-            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
-             AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
-            name.replace('\'', "''")
-        );
+        let sql = "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
+             AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-            guard.conn().query(sql).my()
+            guard.conn().exec(sql, (schema, name)).my()
         })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
@@ -1130,7 +1141,14 @@ impl Catalog for MysqlSource {
     }
 
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        self.within_limits(|conn, seconds| column_nullable_on(conn, query, column, seconds))
+        let columns = match self.described.take(query) {
+            Some(columns) => columns,
+            None => self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?,
+        };
+        Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
+            !c.flags()
+                .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
+        }))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {

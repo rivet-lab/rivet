@@ -1,6 +1,7 @@
 //! The parallel keyset runner: ranges read by workers, each on its own connection.
 
 use crate::error::Result;
+use crate::pipeline::chunked::attempt;
 use crate::pipeline::keyset::anchor::{reads_from_first_key, resume_anchor};
 use crate::pipeline::keyset::boundaries::{ranges_for, sample_key_boundaries, sampled_relation};
 use crate::pipeline::keyset::pages::{
@@ -10,7 +11,7 @@ use crate::pipeline::keyset::ranges::{
     KeyBounds, StoredRange, highest_range_max, lead_bounds, lo_hi_pairs, partition_ranges,
     ranges_to_resume, record_range_max, rows_past, seeded_range_max, stored_ranges,
 };
-use crate::pipeline::unit_driver::{PageSpec, drive_page};
+use crate::pipeline::unit_driver::{PageSpec, read_page, seal_page};
 use crate::pipeline::{RunSummary, chunked, commit, fan_in, frame, summary};
 use crate::plan::{IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::scalar::to_i64;
@@ -55,7 +56,16 @@ fn range_source(
             return Ok(open);
         }
     }
-    let mut fresh = idle.engines.create_source(&plan.source)?;
+    fresh_range_source(idle.engines, plan, incarnation)
+}
+
+/// A new connection to read a range on, which reads the relation under `incarnation`.
+fn fresh_range_source(
+    engines: crate::source::engine_interface::Engines,
+    plan: &ResolvedRunPlan,
+    incarnation: Option<&str>,
+) -> Result<Box<dyn Source>> {
+    let mut fresh = engines.create_source(&plan.source)?;
     if let Some(incarnation) = seeded!("mongo-parallel-worker-pins-its-own-uuid", None, incarnation)
     {
         fresh.pin_incarnation(sampled_relation(plan)?, incarnation);
@@ -131,6 +141,7 @@ struct RangeWorker<'a> {
     first_key: &'a std::sync::Mutex<Option<String>>,
     max_keys: &'a std::sync::Mutex<Vec<Option<String>>>,
     idle: &'a chunked::IdleSources,
+    tally: &'a attempt::RetryTally,
     /// What the run reads its relation as, for every connection a worker opens.
     incarnation: Option<&'a str>,
     permits: &'a crate::resource::Semaphore,
@@ -145,7 +156,7 @@ impl RangeWorker<'_> {
             plan, key, size, ..
         } = self.pages;
         let _slot = crate::pipeline::governor::TaskPermit::acquire(self.slots);
-        let mut src = range_source(self.idle, plan, self.incarnation)?;
+        let mut held: Option<Box<dyn Source>> = None;
         let mut cursor = lo;
         let mut pages = 0usize;
         let mut max_key: Option<String> = None;
@@ -158,7 +169,7 @@ impl RangeWorker<'_> {
                 crate::test_hook::maybe_error_at_index("keyset_parallel_worker_midrange", nth)?;
             }
             let bounds = (cursor.as_deref(), hi.as_deref());
-            let page = self.page(&mut *src, (ridx, nth, pages), bounds, &mut range_parts)?;
+            let page = self.page(&mut held, (ridx, nth, pages), bounds, &mut range_parts)?;
             let Some(page) = page else { break };
             self.fan.observe(page.observed);
             max_key = page.next_cursor.clone().or(max_key);
@@ -184,7 +195,7 @@ impl RangeWorker<'_> {
                 None => break,
             }
         }
-        if seeded!("keyset-connection-per-range", false, true) {
+        if let Some(src) = held.filter(|_| seeded!("keyset-connection-per-range", false, true)) {
             self.idle.give(src);
         }
         if let Some((state_ref, run_id)) = self.checkpoint {
@@ -199,10 +210,20 @@ impl RangeWorker<'_> {
         Ok(())
     }
 
-    /// Read one page of the range and hand its parts on, also those of a page that failed.
+    /// A connection for `attempt` at a page: one in use or idle on the first, a fresh one on a retry.
+    fn open(&self, attempt: u32) -> Result<Box<dyn Source>> {
+        let plan = self.pages.plan;
+        if attempt::reuses_idle_connection(attempt) {
+            range_source(self.idle, plan, self.incarnation)
+        } else {
+            fresh_range_source(self.idle.engines, plan, self.incarnation)
+        }
+    }
+
+    /// Read one page of the range with its retries, over the connection `held` keeps between pages, and hand its parts on, also those of a page whose write failed.
     fn page(
         &self,
-        src: &mut dyn Source,
+        held: &mut Option<Box<dyn Source>>,
         (ridx, nth, page): (usize, i64, usize),
         (cursor, upper): (Option<&str>, Option<&str>),
         range_parts: &mut Vec<crate::state::KeysetRangePart>,
@@ -218,7 +239,16 @@ impl RangeWorker<'_> {
             cursor,
             upper,
         };
-        let (parts, read) = drive_page(src, p.plan, spec, p.dest, &base);
+        let mut in_use = held.take();
+        let read = attempt::run_with_retries(
+            p.plan,
+            &format!("range {ridx}, page {page}"),
+            self.tally,
+            |a| in_use.take().map_or_else(|| self.open(a), Ok),
+            |src| read_page(&mut **src, p.plan, spec),
+            |src| *held = Some(src),
+        );
+        let (parts, read) = seal_page(read, p.plan, p.dest, &base);
         for part in parts {
             range_parts.push(part.range_part());
             self.fan.part(commit::UnitId::Range(nth), part);
@@ -353,6 +383,7 @@ fn read_ranges(
     let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
 
     let idle = chunked::IdleSources::new(engines);
+    let tally = attempt::RetryTally::default();
     std::thread::scope(|scope| {
         governor.spawn_into(
             scope,
@@ -378,6 +409,7 @@ fn read_ranges(
                 first_key: &range_first,
                 max_keys: &range_max,
                 idle: &idle,
+                tally: &tally,
                 incarnation,
                 permits: &semaphore,
                 slots: &slots,
@@ -387,6 +419,7 @@ fn read_ranges(
         }
     });
 
+    tally.fold_into(summary);
     let file_log_state = if kp.checkpoint { None } else { state };
     fan.finish(
         plan,

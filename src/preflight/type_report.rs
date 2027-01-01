@@ -9,9 +9,10 @@ pub use crate::plan::type_probe::OnUnresolvedCapture;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::type_probe::{
-    CapturedUnit, ReadAs, ReportUnit, SourceReach, capture_load_units, connect_source, is_stream,
+    CapturedUnit, ReadAs, ReportUnit, SourceReach, capture_load_units, is_stream, on_source,
     probe_mappings, refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
 };
+use crate::source::engine_interface::{KeptConnections, SourceLink};
 use crate::types::{ColumnOverrides, policy::TypePolicy, target::ExportTarget};
 
 /// Refuses an export whose `columns:` overrides the run's converter refuses on the first row of a unit, on a connection it opens.
@@ -21,28 +22,21 @@ pub(crate) fn refuse_override_wire_mismatch(
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
+    kept: &dyn KeptConnections,
 ) -> Result<()> {
     if column_overrides.is_empty() {
         return Ok(());
     }
     let url = config.source.resolve_url()?;
     let url = url.expose();
-    let mut src = connect_source(
-        SourceReach {
-            engines: crate::engines::of,
-            url,
-            tls: config.source.tls.as_ref(),
-        },
-        config,
-    )?;
-    refuse_override_wire_mismatch_on(
-        src.as_mut(),
-        config,
-        export,
-        column_overrides,
-        config_dir,
-        params,
-    )
+    let tls = config.source.tls.as_ref();
+    let reach = SourceReach {
+        engines: crate::engines::of,
+        link: SourceLink { url, tls, kept },
+    };
+    on_source(reach, config, |src| {
+        refuse_override_wire_mismatch_on(src, config, export, column_overrides, config_dir, params)
+    })
 }
 
 /// Where a report is being collected FROM, and on whose behalf.
@@ -51,6 +45,7 @@ pub struct ReportContext<'a> {
     pub config_dir: &'a std::path::Path,
     pub params: Option<&'a std::collections::BTreeMap<String, String>>,
     pub on_unresolved: OnUnresolvedCapture,
+    pub kept: &'a dyn KeptConnections,
 }
 
 /// Collect type mappings for one export from a live connection.
@@ -66,25 +61,19 @@ pub fn collect_reports(
         config_dir,
         params,
         on_unresolved,
+        kept,
     } = ctx;
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let tls = config.source.tls.as_ref();
     let reach = SourceReach {
         engines: crate::engines::of,
-        url,
-        tls,
+        link: SourceLink { url, tls, kept },
     };
     let units = resolved_units(reach, config, export, config_dir, params, on_unresolved)?;
-    let mut src = connect_source(reach, config)?;
-    reports_through(
-        src.as_mut(),
-        export,
-        units,
-        column_overrides,
-        policy,
-        target,
-    )
+    on_source(reach, config, |src| {
+        reports_through(src, export, units, column_overrides, policy, target)
+    })
 }
 
 /// The reports of `units` read through `src`; a stream unit whose table the change stream cannot capture is refused before its probe.
@@ -136,6 +125,7 @@ pub(crate) fn load_units(
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
+    kept: &dyn KeptConnections,
 ) -> Result<Vec<CapturedUnit>> {
     if config.load.is_none() {
         return Ok(Vec::new());
@@ -147,6 +137,7 @@ pub(crate) fn load_units(
         column_overrides,
         config_dir,
         params,
+        kept,
     )
 }
 
@@ -200,6 +191,8 @@ mod tests {
     use crate::plan::type_probe::report_units;
     use crate::preflight::type_report;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::source::engine_interface::NothingKept;
+    use crate::source::engine_interface::SourceLink;
 
     /// The per-table partition of one table of a stream is held to that table's own columns, in every warehouse, by the code and the words of the load.
     #[test]
@@ -512,7 +505,14 @@ exports:
 "#;
 
     fn probe(config: &Config, export: &ExportConfig, overrides: &ColumnOverrides) -> Result<()> {
-        refuse_override_wire_mismatch(config, export, overrides, std::path::Path::new("."), None)
+        refuse_override_wire_mismatch(
+            config,
+            export,
+            overrides,
+            std::path::Path::new("."),
+            None,
+            &NothingKept,
+        )
     }
 
     #[test]
@@ -534,6 +534,7 @@ exports:
             &ColumnOverrides::new(),
             std::path::Path::new("."),
             None,
+            &NothingKept,
         );
         assert!(got.is_err(), "an unreachable source admits no load key");
     }
@@ -547,6 +548,7 @@ exports:
             config_dir: std::path::Path::new("."),
             params: None,
             on_unresolved: OnUnresolvedCapture::Fail,
+            kept: &NothingKept,
         };
         let overrides = ColumnOverrides::new();
         let policy = TypePolicy::default();
@@ -967,8 +969,7 @@ exports:
     fn units_of(config: &Config, url: &str) -> Result<Vec<UnitRow>> {
         let reach = SourceReach {
             engines: crate::engines::of,
-            url,
-            tls: None,
+            link: SourceLink::alone(url, None),
         };
         let units = resolved_units(
             reach,
@@ -1033,8 +1034,9 @@ exports:
     #[test]
     fn the_grants_of_a_report_are_read_by_the_engine_that_enforces_them() {
         let tables = vec!["orders".to_string()];
-        let read =
-            |t: SourceType, url: &str| crate::engines::of(t).readable_columns(url, None, &tables);
+        let read = |t: SourceType, url: &str| {
+            crate::engines::of(t).readable_columns(SourceLink::alone(url, None), &tables)
+        };
         read(SourceType::Mysql, DEAD_MYSQL).expect_err("mysql reads its server");
         #[cfg(feature = "oracle")]
         read(SourceType::Oracle, DEAD_ORACLE).expect_err("oracle reads its server");

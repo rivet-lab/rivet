@@ -244,7 +244,10 @@ pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
     let userinfo = authority.userinfo.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_SOURCE_URL_INVALID,
-            format!("mssql url missing user@host: {url}"),
+            format!(
+                "mssql url missing user@host: {url}. A `/`, `?` or `#` in the user or the \
+                 password is written %2F, %3F or %23"
+            ),
         )
     })?;
     let (user, password) = match userinfo.split_once(':') {
@@ -284,11 +287,27 @@ pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
     })
 }
 
+/// Refuse the parameters of `url`, which would be sent to the server as part of the database's name.
+fn refuse_url_parameters(url: &str) -> Result<()> {
+    let rest = crate::url_text::authority(url).map_or("", |a| a.rest);
+    let Some((_, parameters)) = rest.split_once('?') else {
+        return Ok(());
+    };
+    let first = parameters.split(['=', '&']).next().unwrap_or_default();
+    crate::rivet_bail!(
+        crate::error::codes::CONFIG_SOURCE_URL_INVALID,
+        "mssql: a sqlserver:// url takes no parameters, and this one has `?{first}`. Remove the \
+         `?` and everything after it: TLS is set by `tls:` of the source (`mode`, `ca_file`, \
+         `accept_invalid_certs`). A `?` in the database's own name is written `%3F`"
+    )
+}
+
 impl MssqlSource {
     /// Connect to SQL Server, honouring the shared `TlsConfig`.
     pub fn connect_with_tls(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         crate::source::require_tls_or_loopback(url, tls)?;
         let parts = parse_mssql_url(url)?;
+        refuse_url_parameters(url)?;
         let config = tiberius_config(
             &parts.host,
             parts.port,
@@ -332,11 +351,10 @@ impl MssqlSource {
         let kept = seeded!(
             "cdc-question-on-a-connection-of-its-own",
             None,
-            source.kept.take()
-        )
-        .map(|src: Box<dyn Source>| -> Box<dyn std::any::Any> { src });
-        match kept.and_then(|src| src.downcast::<Self>().ok()) {
-            Some(src) => Ok(*src),
+            source.kept_as()
+        );
+        match kept {
+            Some(src) => Ok(src),
             None => Self::connect_with_tls(source.url, source.tls),
         }
     }
@@ -1205,22 +1223,14 @@ impl MssqlSource {
     pub fn cdc_health(&mut self, capture_instance: Option<&str>) -> Result<MssqlCdcProbe> {
         let (rt, client) = self.session()?;
         rt.block_on(async {
-            let max: Option<String> = client
-                .query(
-                    "SELECT CONVERT(varchar(24), sys.fn_cdc_get_max_lsn(), 1)",
-                    &[],
-                )
-                .await
-                .ms()?
-                .into_row()
-                .await
-                .ms()?
-                .and_then(|r| r.get::<&str, _>(0).map(|s| s.to_string()));
-
             let instance = match capture_instance {
                 None => InstanceState::Missing,
                 Some(ci) => instance_state(client, ci).await?,
             };
+
+            let row = client.query(DATABASE_CDC_SQL, &[]).await.ms()?;
+            let row = row.into_row().await.ms()?;
+            let flag = |i: usize| is_set((row.as_ref()).and_then(|r| r.get(i)));
 
             let agent: Option<bool> = async {
                 let row = client
@@ -1240,8 +1250,12 @@ impl MssqlSource {
             .await;
 
             Ok(MssqlCdcProbe {
-                cdc_enabled: max.is_some(),
-                max_lsn_hex: max.clone(),
+                cdc_enabled: flag(seeded!(
+                    "mssql-doctor-reads-an-unscanned-log-as-cdc-off",
+                    1,
+                    0
+                )),
+                log_scanned: flag(1),
                 instance,
                 agent_running: agent,
             })
@@ -1249,11 +1263,22 @@ impl MssqlSource {
     }
 }
 
+/// Whether a 0 or 1 the server answered is a 1; no answer is no.
+fn is_set(answer: Option<i32>) -> bool {
+    answer == Some(1)
+}
+
+/// T-SQL: whether the catalog has CDC on for this database, and whether its capture job has recorded a scan.
+const DATABASE_CDC_SQL: &str = "SELECT \
+    (SELECT CONVERT(int, is_cdc_enabled) FROM sys.databases WHERE database_id = DB_ID()), \
+    CASE WHEN sys.fn_cdc_get_max_lsn() IS NULL THEN 0 ELSE 1 END";
+
 /// Result of [`MssqlSource::cdc_health`].
 pub struct MssqlCdcProbe {
+    /// Whether the catalog has change data capture on for the database.
     pub cdc_enabled: bool,
-    /// The database's current max LSN (`0x…` hex) — the `initial: snapshot` anchor position.
-    pub(crate) max_lsn_hex: Option<String>,
+    /// Whether the capture job has recorded a scan of the log, so that the database has a max LSN.
+    pub log_scanned: bool,
     /// What the catalog and the login's rights say of the capture instance.
     pub instance: InstanceState,
     /// `None` ⇒ could not verify (no `VIEW SERVER STATE`).
@@ -1957,7 +1982,12 @@ mod tls_posture_tests {
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
-    use crate::mssql::{time_limit, within};
+    use crate::mssql::{is_set, time_limit, within};
+
+    #[test]
+    fn a_flag_is_set_only_by_a_one() {
+        assert_eq!([Some(1), Some(0), None].map(is_set), [true, false, false]);
+    }
 
     /// A limit of 0 seconds is no limit, and a read past its limit has no answer.
     #[test]
@@ -2212,6 +2242,32 @@ mod tests {
             .err()
             .expect("no userinfo is refused, not read from the query");
         assert!(err.to_string().contains("missing user@host"), "{err}");
+    }
+
+    /// A parameter is refused by name before the server is dialled, and its value is not repeated.
+    #[test]
+    fn a_url_with_parameters_is_refused_before_it_is_dialled() {
+        let dial = |tail: &str| {
+            let url = format!("sqlserver://sa:pw@127.0.0.1:1/rivet{tail}");
+            crate::mssql::MssqlSource::connect_with_tls(&url, None)
+                .err()
+                .unwrap()
+        };
+        let refused = dial("?trustServerCertificate=s3cret&x=1");
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(crate::error::codes::CONFIG_SOURCE_URL_INVALID)
+        );
+        let text = refused.to_string();
+        assert!(text.contains("`?trustServerCertificate`"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        for tail in ["", "%3Fx"] {
+            assert_ne!(
+                crate::error::code_of(&dial(tail)),
+                Some(crate::error::codes::CONFIG_SOURCE_URL_INVALID),
+                "{tail}"
+            );
+        }
     }
 
     struct Parts(String, u16, String, String, String);

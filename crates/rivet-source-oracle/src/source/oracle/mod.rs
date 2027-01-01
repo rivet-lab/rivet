@@ -29,7 +29,9 @@ use crate::error::{ConnectCause, Result};
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
+use crate::source::engine_interface::SourceLink;
 use crate::source::query::{BuiltQuery, build_export_query};
+use crate::source::silence::Server;
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
@@ -278,13 +280,10 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         .ora()?
         .set_stmtcachesize(0)
         .set_transport_connect_timeout(Some(crate::source::TCP_WAIT));
-    let conn = crate::source::source_answered(
-        SourceType::Oracle,
-        url,
-        crate::source::LOGIN_WAIT,
-        move || oracledb::connect(config),
-    )?
-    .map_err(|e| dial_failed(url, &e))?;
+    let again = config.clone();
+    let server = Server::at(url, move |at| login(at, again.clone()).map(drop));
+    let conn = login(url, config)?;
+    crate::source::silence::watch_connections_to(parts.port, &server);
     conn.execute(SESSION_PIN, &[]).ora()?;
     let signed_year: &[&str] = seeded!(
         "oracle-session-signed-year-pin",
@@ -295,6 +294,15 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         conn.execute(sql, &[]).ora()?;
     }
     Ok(conn)
+}
+
+/// Log in to the server at `url`, which `config` names.
+fn login(url: &str, config: oracledb::Config) -> Result<Connection> {
+    let wait = crate::source::LOGIN_WAIT;
+    crate::source::source_answered(SourceType::Oracle, url, wait, move || {
+        oracledb::connect(config)
+    })?
+    .map_err(|e| dial_failed(url, &e))
 }
 
 /// The error of a dial of `url` that the driver ended with `e`.
@@ -511,6 +519,8 @@ struct Projection {
     finer: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
     empty_flags: Vec<Option<usize>>,
+    /// The description of `sql`, when it is the export query as it stands.
+    metas: Option<Vec<Metadata>>,
 }
 
 impl Projection {
@@ -525,6 +535,7 @@ impl Projection {
 
 pub struct OracleSource {
     conn: Connection,
+    described: crate::source::catalog::LastDescribed<(Projection, Vec<Metadata>)>,
 }
 
 /// The described columns finer than a microsecond by name.
@@ -542,9 +553,29 @@ fn is_finer_timestamp(native: &str, scale: i8) -> bool {
 }
 
 impl OracleSource {
+    /// What `question` reads over the connection kept to `source`, or a new one, which is left for the next question.
+    pub(crate) fn asked<T>(
+        source: SourceLink<'_>,
+        question: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let mut src = Self::lent(source)?;
+        let told = question(&mut src)?;
+        source.kept.give(Box::new(src));
+        Ok(told)
+    }
+
+    /// The connection kept to `source`, or a new one.
+    pub(crate) fn lent(source: SourceLink<'_>) -> Result<Self> {
+        match source.kept_as() {
+            Some(src) => Ok(src),
+            None => Self::connect_with_tls(source.url, source.tls),
+        }
+    }
+
     /// Connect to `oracle://user:pass@host:port/service`, honouring the shared TLS config.
     pub fn connect_with_tls(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         Ok(Self {
+            described: Default::default(),
             conn: connect(url, tls)?,
         })
     }
@@ -615,6 +646,16 @@ impl OracleSource {
         Ok(stmt.out_metadata().to_vec())
     }
 
+    /// `query` re-projected, with the description of the statement rivet fetches for it.
+    fn fetched(&self, query: &str) -> Result<(Projection, Vec<Metadata>)> {
+        let mut projection = self.projected(query)?;
+        let metas = match projection.metas.take() {
+            Some(metas) => metas,
+            None => self.describe(&projection.sql)?,
+        };
+        Ok((projection, metas))
+    }
+
     /// `query` re-projected so every column is one the row decoder reads correctly.
     fn projected(&self, query: &str) -> Result<Projection> {
         let metas = self.describe(query)?;
@@ -658,6 +699,7 @@ impl OracleSource {
             date_columns,
             finer: finer_timestamps(&metas),
             empty_flags,
+            metas: (!rewritten).then_some(metas),
         })
     }
 }
@@ -1064,6 +1106,17 @@ const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
        AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
      ORDER BY cc.position";
 
+/// The columns `keys`, read by [`KEYS_SQL`], gives for the keys of `kind`, in key order.
+fn columns_of_kind<'a>(
+    kind: &str,
+    keys: impl IntoIterator<Item = &'a Vec<Option<String>>>,
+) -> Vec<String> {
+    keys.into_iter()
+        .filter(|r| r.first().is_some_and(|k| k.as_deref() == Some(kind)))
+        .filter_map(|r| r.get(1)?.clone())
+        .collect()
+}
+
 /// The owner (`None` for a bare name) and table of `name` as the catalog spells them; `None` for a name of more parts.
 fn owner_and_table(name: &[crate::sql::NamePart]) -> Option<(Option<String>, String)> {
     let spelled = |part: &crate::sql::NamePart| match part.quoted {
@@ -1104,13 +1157,14 @@ impl Catalog for OracleSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        let projection = self.projected(query)?;
-        let metas = self.describe(&projection.sql)?;
-        arrow_convert::oracle_type_mappings(
+        let (projection, metas) = self.fetched(query)?;
+        let mappings = arrow_convert::oracle_type_mappings(
             described_columns(&metas, projection.native.len())?,
             &projection.native,
             column_overrides,
-        )
+        );
+        self.described.keep(query, (projection, metas));
+        mappings
     }
 
     fn statement_mappings(
@@ -1125,12 +1179,8 @@ impl Catalog for OracleSource {
         let Some((owner, name)) = owner_and_table(&captured_relation(table.as_written())) else {
             return Ok(None);
         };
-        let key = rows_about(&self.conn, KEYS_SQL, owner.as_deref(), &name)?
-            .into_iter()
-            .filter(|r| r.first().is_some_and(|kind| kind.as_deref() == Some("P")))
-            .filter_map(|r| r.into_iter().nth(1).flatten())
-            .collect();
-        Ok(crate::source::non_empty_keys(key))
+        let keys = rows_about(&self.conn, KEYS_SQL, owner.as_deref(), &name)?;
+        Ok(crate::source::non_empty_keys(columns_of_kind("P", &keys)))
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
@@ -1228,8 +1278,10 @@ impl Catalog for OracleSource {
 impl OracleSource {
     /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
     fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        let projection = self.projected(query)?;
-        let metas = self.describe(&projection.sql)?;
+        let (projection, metas) = match self.described.take(query) {
+            Some(fetched) => fetched,
+            None => self.fetched(query)?,
+        };
         let described = metas
             .iter()
             .take(projection.native.len())
@@ -1242,7 +1294,8 @@ impl OracleSource {
         ) {
             return Ok(described);
         }
-        let Some(parts) = crate::sql::single_relation(query, false).filter(|p| p.len() <= 2) else {
+        let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Oracle, query);
+        let Some(parts) = crate::sql::single_relation(&read, false).filter(|p| p.len() <= 2) else {
             return Ok(None);
         };
         let qualified = parts

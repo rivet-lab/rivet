@@ -189,45 +189,6 @@ fn cdc_captures_json_as_valid_json() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_delivers_a_column_added_to_the_source() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_drift");
-    let _drop = Table(tbl.clone());
-    let mut c = conn();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let ckpt = d.path().join("cdc.ckpt");
-    Rig::mysql_cdc(&tbl)
-        .checkpoint_path(ckpt.clone())
-        .pin_binlog_here();
-
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 10)"))
-        .unwrap();
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out1));
-    let f1: std::collections::HashMap<_, _> = parquet_fields(&out1).into_iter().collect();
-    assert!(!f1.contains_key("w"), "run 1 predates the added column");
-
-    c.query_drop(format!("ALTER TABLE {tbl} ADD COLUMN w VARCHAR(20)"))
-        .unwrap();
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (2, 20, 'hello')"))
-        .unwrap();
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out2));
-    let f2: std::collections::HashMap<_, _> = parquet_fields(&out2).into_iter().collect();
-    assert!(
-        f2.contains_key("w"),
-        "run 2 must re-resolve and pick up the column added between runs"
-    );
-    assert_eq!(parquet_one_string(&out2, "w"), "hello");
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn cdc_throughput_drains_a_large_backlog() {
     let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     const N: i64 = 5_000;
@@ -276,40 +237,6 @@ fn cdc_throughput_drains_a_large_backlog() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_orders_the_changes_of_one_transaction() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    const N: i64 = 200;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_seq");
-    let _drop = Table(tbl.clone());
-    let mut c = conn();
-    c.query_drop(format!(
-        "CREATE TABLE {tbl} (id INT PRIMARY KEY, counter BIGINT)"
-    ))
-    .unwrap();
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 0)"))
-        .unwrap();
-    let ckpt = d.path().join("cdc.ckpt");
-    Rig::mysql_cdc(&tbl)
-        .checkpoint_path(ckpt.clone())
-        .pin_binlog_here();
-
-    c.query_drop("START TRANSACTION").unwrap();
-    for i in 1..=N {
-        c.query_drop(format!("UPDATE {tbl} SET counter = {i} WHERE id = 1"))
-            .unwrap();
-    }
-    c.query_drop("COMMIT").unwrap();
-
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out));
-
-    assert_intra_transaction_seq(&out, N);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn cdc_sum_reconciles_across_intra_txn_updates() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
@@ -353,89 +280,6 @@ fn cdc_sum_reconciles_across_intra_txn_updates() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_idle_first_run_then_change_is_captured() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_idle_bin");
-    let mut c = conn();
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-
-    let ckpt = d.path().join("cdc.ckpt");
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out1));
-    assert_eq!(manifest_rows(&out1), 0, "idle run 1 captures nothing");
-    assert!(
-        ckpt.exists(),
-        "an idle first run must still pin the open position to the checkpoint"
-    );
-
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 100)"))
-        .unwrap();
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out2));
-    assert_eq!(
-        manifest_rows(&out2),
-        1,
-        "the change between an idle run and the next run must be captured, not skipped"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(1, "insert".to_string())],
-        "the captured parquet must hold exactly THE change (a count of 1 could be a wrong row)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
-fn mysql_cdc_crash_before_the_ack_is_reread_on_resume() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_crash");
-    let _drop = Table(tbl.clone());
-    let mut c = conn();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let ckpt = d.path().join("cdc.ckpt");
-    Rig::mysql_cdc(&tbl)
-        .checkpoint_path(ckpt.clone())
-        .pin_binlog_here();
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"))
-        .unwrap();
-
-    let crash_out = d.path().join("crash");
-    std::fs::create_dir_all(&crash_out).unwrap();
-    let crashed = cdc_rig(&tbl, &ckpt, &crash_out).run_args_env(
-        &[],
-        &[("RIVET_TEST_PANIC_AT", "cdc_after_flush_before_ack")],
-    );
-    assert!(
-        !crashed.status.success(),
-        "the injected crash must fail run 1"
-    );
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out2));
-    assert_eq!(
-        manifest_rows(&out2),
-        2,
-        "resume after a crash before the checkpoint re-reads both changes (no loss)"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(1, "insert".to_string()), (2, "insert".to_string())],
-        "the re-read parquet must hold exactly the un-acked changes"
-    );
-}
-
 fn pg_cdc_config(
     d: &tempfile::TempDir,
     tbl: &str,
@@ -445,140 +289,6 @@ fn pg_cdc_config(
     Rig::pg_cdc(tbl, slot)
         .dest_path(out.to_path_buf())
         .config_in(d.path())
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_resume_captures_only_new_changes() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_pg");
-    let slot = unique_name("rivet_regr_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    anchor_slot(&mut c, &slot, &[&tbl]);
-
-    c.execute(&format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"), &[])
-        .unwrap();
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out1));
-    assert_eq!(manifest_rows(&out1), 2, "run 1 drains the 2 changes");
-
-    c.execute(&format!("INSERT INTO {tbl} VALUES (3,30),(4,40)"), &[])
-        .unwrap();
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out2));
-    assert_eq!(
-        manifest_rows(&out2),
-        2,
-        "resume drains only the 2 new changes (slot advanced, no re-read)"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(3, "insert".to_string()), (4, "insert".to_string())],
-        "the resumed parquet must hold exactly the NEW changes (count 2 cannot tell new-2 from wrong-2)"
-    );
-}
-
-/// A steady-state PostgreSQL CDC run opens at most two source connections: the run's own and the change stream's.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    let (forward, via) = respelled_source(&postgres_cdc.url());
-    let mut scn = CdcScenario::pg_with("conns_pg", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-        r.source_url(&via)
-    });
-    let opened = scn.steady_state_connections(&forward);
-    assert_eq!(
-        opened, 2,
-        "a steady-state PostgreSQL CDC run opens one connection for the run, one for the change stream, and no third"
-    );
-}
-
-/// A steady-state MySQL CDC run opens at most the two source connections the release before it opened.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let (forward, via) = respelled_source(&mysql_cdc.url());
-    let mut scn = CdcScenario::mysql_with("conns_my", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-        r.source_url(&via)
-    });
-    let opened = scn.steady_state_connections(&forward);
-    assert!(
-        (1..=2).contains(&opened),
-        "a steady-state MySQL CDC run opens the run's own connection and the stream's, got {opened}"
-    );
-}
-
-/// A steady-state SQL Server CDC run opens at most the two source connections the release before it opened.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let (forward, via) = respelled_source(&mssql_cdc.url());
-    let mut scn = CdcScenario::mssql_with("conns_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
-        r.source_url(&via)
-    });
-    let opened = scn.steady_state_connections(&forward);
-    assert!(
-        (1..=2).contains(&opened),
-        "a steady-state SQL Server CDC run opens the run's own connection and the stream's, got {opened}"
-    );
-}
-
-/// A steady-state MongoDB CDC run opens at most the six source connections the release before it opened.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mongo_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let _mongo_rs = needs::<MongoRs>();
-    let (forward, _) = respelled_source(&mongo_rs_url());
-    let mut scn = CdcScenario::mongo_with("conns_mg", |r, _| r.source_url_through(&forward));
-    let opened = scn.steady_state_connections(&forward);
-    assert!(
-        (1..=6).contains(&opened),
-        "a steady-state MongoDB CDC run opens at most six source connections, got {opened}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_orders_the_changes_of_one_transaction() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
-    const N: i64 = 200;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_pg_seq");
-    let slot = unique_name("rivet_seq_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, counter BIGINT); \
-         ALTER TABLE {tbl} REPLICA IDENTITY FULL; INSERT INTO {tbl} VALUES (1, 0)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    anchor_slot(&mut c, &slot, &[&tbl]);
-
-    c.batch_execute(&format!(
-        "DO $$ BEGIN FOR i IN 1..{N} LOOP UPDATE {tbl} SET counter = i WHERE id = 1; END LOOP; END $$"
-    ))
-    .unwrap();
-
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out));
-
-    assert_intra_transaction_seq(&out, N);
 }
 
 #[test]
@@ -1058,10 +768,8 @@ fn pg_cdc_domain_columns_decode_as_their_base_type_and_match_batch() {
     assert_cdc_matches_batch(&out, &batch_out);
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_update_and_delete_carry_the_row() {
-    let _mysql_cdc = needs::<MysqlCdc>();
+/// MySQL's typed columns after an UPDATE equal a batch export of the row, and a DELETE carries the typed key.
+pub(crate) fn typed_columns_of_an_update_and_a_delete_mysql() {
     CdcScenario::mysql(
         "cdc_updel_my",
         "id INT PRIMARY KEY, amount DECIMAL(18,4), dt DATETIME(6), \
@@ -1078,10 +786,8 @@ fn mysql_cdc_update_and_delete_carry_the_row() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_update_and_delete_carry_the_row() {
-    let postgres_cdc = needs::<PostgresCdc>();
+/// PostgreSQL's typed columns after an UPDATE equal a batch export of the row, and a DELETE carries the typed key.
+pub(crate) fn typed_columns_of_an_update_and_a_delete_pg() {
     CdcScenario::pg_with(
         "cdc_updel_pg",
         "id BIGINT PRIMARY KEY, amount NUMERIC(18,2), ts TIMESTAMPTZ, u UUID, \
@@ -1096,7 +802,7 @@ fn postgres_cdc_update_and_delete_carry_the_row() {
          tags=ARRAY['with,comma', NULL], nums=ARRAY[7, NULL, 9], \
          iv=INTERVAL '1 year 2 mons 3 days', note='üñíçødé v2'",
         arrow::array::Int64Array::from(vec![1]),
-        |tbl, out| pg_full_rig(tbl, &postgres_cdc.url(), out),
+        |tbl, out| pg_full_rig(tbl, postgres_cdc_url(), out),
     );
 }
 
@@ -1419,70 +1125,6 @@ fn cdc_multi_table_same_column_name_different_types_resolve_per_table() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_initial_snapshot_covers_preexisting_rows() {
-    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_init_my");
-    let mut c = conn();
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"))
-        .unwrap();
-
-    let out = d.path().join("out");
-    let ckpt = d.path().join("cdc.ckpt");
-    std::fs::create_dir_all(&out).unwrap();
-    let rig = Rig::mysql_cdc(&tbl)
-        .cdc_line("initial: snapshot")
-        .checkpoint_path(ckpt.clone())
-        .dest_path(out.clone());
-    let cfg = rig.config_path();
-
-    run_rivet_ok(&cfg);
-    let snap = out.join("snapshot");
-    assert_eq!(
-        manifest_rows(&snap),
-        2,
-        "pre-existing rows land in snapshot/"
-    );
-    assert_eq!(manifest_rows(&out), 0, "nothing to drain yet");
-    assert_eq!(
-        duckdb_dir_parquet_id_set(&snap)
-            .into_iter()
-            .collect::<Vec<i64>>(),
-        vec![1, 2],
-        "snapshot parquet must hold exactly the pre-existing ids (independent re-read)"
-    );
-    let snap_parts = || {
-        std::fs::read_dir(&snap)
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|x| x == "parquet")
-            })
-            .count()
-    };
-    assert_eq!(snap_parts(), 1);
-
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (3,30)"))
-        .unwrap();
-    run_rivet_ok(&cfg);
-    assert_eq!(manifest_rows(&out), 1, "the post-snapshot change streams");
-    assert_eq!(
-        cdc_id_ops(&out),
-        vec![(3, "insert".to_string())],
-        "streamed parquet must hold exactly the post-snapshot change (not just a count of 1)"
-    );
-    assert_eq!(snap_parts(), 1, "run 2 must NOT re-snapshot");
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn cdc_initial_snapshot_leg_drops_batch_meta_columns_for_load_parity() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
@@ -1585,85 +1227,6 @@ fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
     assert!(
         stderr.contains(&expected),
         "the refusal must name the snapshot it found, and only that:\n{stderr}"
-    );
-}
-
-/// The slot-created warning's remedy, followed as printed.
-#[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn postgres_cdc_rebaseline_remedy_recovers_the_lost_rows() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
-    let tbl = unique_name("cdc_slotgap");
-    let slot = unique_name("rivet_slotgap");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    let mut rig = Rig::pg_cdc(&tbl, &slot);
-    rig.run_ok();
-    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"))
-        .unwrap();
-    rig.run_ok();
-    c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
-        .unwrap();
-    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (2, 20)"))
-        .unwrap();
-    let said = rig.run_ok_capture_known_defect(
-        "undelivered rows",
-        "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline \
-         is re-created with only a warning, so the row written in the gap is lost until the \
-         warning's re-baseline runs",
-    );
-    assert!(
-        said.contains(&format!("pg cdc: creating replication slot '{slot}'"))
-            && said.contains(REBASELINE_REMEDY),
-        "the re-created slot warns with the re-baseline remedy:\n{said}"
-    );
-    follow_rebaseline_remedy(&mut rig, false);
-    assert_eq!(
-        dir_parquet_id_set(&rig.out_dir().join("snapshot")),
-        [1, 2].into(),
-        "the remedy's baseline holds the row written while the slot was gone"
-    );
-}
-
-/// A slot lost under a completed baseline.
-#[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn postgres_cdc_log_gone_before_the_first_changes_run_is_refused() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
-    let tbl = unique_name("cdc_slotref");
-    let slot = unique_name("rivet_slotref");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
-         INSERT INTO {tbl} VALUES (1, 10)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    let mut rig = Rig::pg_cdc(&tbl, &slot).cdc_line("initial: snapshot");
-    rig.run_ok();
-    c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
-        .unwrap();
-    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (2, 20)"))
-        .unwrap();
-    let said = rig.run_expect_fail();
-    assert!(
-        said.contains("is missing but this export's snapshot is on record")
-            && said.contains(REBASELINE_REMEDY),
-        "the refusal names the re-baseline remedy:\n{said}"
-    );
-    follow_rebaseline_remedy(&mut rig, true);
-    assert_eq!(
-        dir_parquet_id_set(&rig.out_dir().join("snapshot")),
-        [1, 2].into(),
-        "the re-read baseline holds the row written while the slot was gone"
     );
 }
 
@@ -1909,34 +1472,6 @@ fn a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(kind: S
     a_table_put_back_is_refused_until_rebaselined(trio.rig, [a, b, c], &mut *trio.exec);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn postgres_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
-    let _postgres_cdc = needs::<PostgresCdc>();
-    let (t, _guards, mut c) = pg_trio("cdc_switch");
-    let slot = unique_name("rivet_switch_slot");
-    let _slot = Slot::new(slot.clone());
-    a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
-        Rig::pg_cdc(&t[0], &slot),
-        [&t[0], &t[1]],
-        &|r, t| r.repoint(t),
-        &mut |t, op| c.batch_execute(&op.sql(t)).unwrap(),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
-fn mysql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let (t, _guards, mut c) = mysql_trio("cdc_switch");
-    a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
-        Rig::mysql_cdc(&t[0]),
-        [&t[0], &t[1]],
-        &|r, t| r.repoint(t),
-        &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
-    );
-}
-
 /// Unchanged: a table added to `tables:` that the stream never captured gets its baseline.
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
@@ -1988,8 +1523,8 @@ fn pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier() {
     }
 }
 
-/// A changes-only stream `s` that ran once and whose checkpoint is deleted is refused by code on two runs, and the re-baseline remedy it prints delivers the row written meanwhile; returns the rig for the caller to grade its snapshot.
-pub(crate) fn missing_checkpoint_remedy_rebaselines(mut s: CdcScenario) -> Rig {
+/// A changes-only stream `s` that ran once and whose checkpoint is deleted is refused by code on two runs, and the re-baseline remedy it prints delivers the row written meanwhile; returns the stream for the caller to grade its snapshot.
+pub(crate) fn missing_checkpoint_remedy_rebaselines(mut s: CdcScenario) -> CdcScenario {
     s.insert(1);
     s.rig.run_ok();
     std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
@@ -2006,7 +1541,7 @@ pub(crate) fn missing_checkpoint_remedy_rebaselines(mut s: CdcScenario) -> Rig {
     );
     assert_refused(&s.rig.run_args(&[]), want);
     follow_rebaseline_remedy(&mut s.rig, false);
-    s.rig
+    s
 }
 
 /// The printed re-baseline remedy for a lost changes-only checkpoint re-reads the missed row.
@@ -2017,7 +1552,7 @@ fn mysql_missing_checkpoint_refusal_on_a_changes_only_stream_remedy_recovers_the
     let _mysql_cdc = needs::<MysqlCdc>();
     let s = CdcScenario::mysql_with("cdc_ckgap", "id INT PRIMARY KEY, v BIGINT", |r, _| r);
     s.rig.run_ok();
-    let rig = missing_checkpoint_remedy_rebaselines(s);
+    let rig = missing_checkpoint_remedy_rebaselines(s).rig;
     assert_eq!(
         dir_parquet_id_set(&rig.out_dir().join("snapshot")),
         [1, 2].into(),
@@ -2049,32 +1584,6 @@ fn mysql_state_reset_lifts_a_lost_checkpoint_refusal() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let mut s = CdcScenario::mysql_with("cdc_ckrst", "id INT PRIMARY KEY, v BIGINT", |r, _| r);
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
-}
-
-/// A checkpoint lost under a completed baseline.
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
-fn mysql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let mut s = CdcScenario::mysql_with("cdc_ckref", "id INT PRIMARY KEY, v BIGINT", |r, _| {
-        r.cdc_line("initial: snapshot")
-    });
-    s.insert(1);
-    s.rig.run_ok();
-    std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
-    s.insert(2);
-    let said = s.rig.run_expect_fail();
-    assert!(
-        said.contains("is missing but prior-run evidence exists")
-            && said.contains(REBASELINE_REMEDY),
-        "the refusal names the re-baseline remedy:\n{said}"
-    );
-    follow_rebaseline_remedy(&mut s.rig, true);
-    assert_eq!(
-        dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
-        [1, 2].into(),
-        "the re-read baseline holds the row written while the checkpoint was gone"
-    );
 }
 
 #[test]
@@ -2262,52 +1771,6 @@ fn cdc_initial_snapshot_of_an_empty_table_converges_despite_skip_empty() {
         "run 2 must not re-snapshot"
     );
     assert_eq!(manifest_rows(&out), 1, "the change streams normally");
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_initial_snapshot_covers_preexisting_rows() {
-    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_init_pg");
-    let slot = unique_name("rivet_init_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
-         INSERT INTO {tbl} VALUES (1,10),(2,20)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let rig = Rig::pg_cdc(&tbl, &slot)
-        .cdc_line("initial: snapshot")
-        .dest_path(out.clone());
-    let cfg = rig.config_path();
-
-    run_rivet_ok(&cfg);
-    assert_eq!(manifest_rows(&out.join("snapshot")), 2);
-    assert_eq!(
-        duckdb_dir_parquet_id_set(&out.join("snapshot"))
-            .into_iter()
-            .collect::<Vec<i64>>(),
-        vec![1, 2],
-        "snapshot parquet must hold exactly the pre-existing ids (independent re-read)"
-    );
-    assert_eq!(manifest_rows(&out), 0);
-
-    c.execute(&format!("INSERT INTO {tbl} VALUES (3,30)"), &[])
-        .unwrap();
-    run_rivet_ok(&cfg);
-    assert_eq!(manifest_rows(&out), 1, "the post-snapshot change streams");
-    assert_eq!(
-        cdc_id_ops(&out),
-        vec![(3, "insert".to_string())],
-        "streamed parquet must hold exactly the post-snapshot change (not just a count of 1)"
-    );
 }
 
 #[test]
@@ -2860,37 +2323,6 @@ fn cdc_multi_table_to_gcs_lands_per_table_prefixes() {
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_log_gone_before_the_first_changes_run_is_refused() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_1236");
-    let mut c = conn();
-    c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-
-    let ckpt = d.path().join("cdc.ckpt");
-    std::fs::write(&ckpt, r#"{"file":"binlog.999999","pos":4}"#).unwrap();
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 10)"))
-        .unwrap();
-
-    let out_dir = d.path().join("out");
-    std::fs::create_dir_all(&out_dir).unwrap();
-    let cfg = cdc_config(&d, &tbl, &ckpt, &out_dir);
-    let out = run_rivet_env(&["run", "--config", cfg.to_str().unwrap()], &[]);
-    assert!(
-        !out.status.success(),
-        "resuming from a purged/missing binlog must FAIL, not silently re-anchor"
-    );
-    assert!(
-        !out_dir.join("_SUCCESS").exists(),
-        "no _SUCCESS may be written for the failed run"
-    );
-}
-
 /// A checkpoint past the end of the server's binlog, as after a crash that lost the tail of the log, is the log-gap refusal and moves nothing.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -3180,101 +2612,6 @@ fn doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots() {
     assert_eq!(
         report["all_ok"], true,
         "small foreign slot must not fail doctor"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_idle_first_run_then_change_is_captured() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_pgidle");
-    let slot = unique_name("rivet_idle_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out1));
-    assert_eq!(manifest_rows(&out1), 0, "idle run 1 drains nothing");
-
-    c.execute(&format!("INSERT INTO {tbl} VALUES (1,10)"), &[])
-        .unwrap();
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out2));
-    assert_eq!(
-        manifest_rows(&out2),
-        1,
-        "the change between an idle run and the next run must be captured, not skipped"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(1, "insert".to_string())],
-        "the captured parquet must hold exactly THE change (a count of 1 could be a wrong row)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_crash_before_the_ack_is_reread_on_resume() {
-    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_pgcrash");
-    let slot = unique_name("rivet_crash_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    anchor_slot(&mut c, &slot, &[&tbl]);
-    c.execute(&format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"), &[])
-        .unwrap();
-
-    let crash_out = d.path().join("crash");
-    std::fs::create_dir_all(&crash_out).unwrap();
-    let crashed = run_rivet_env(
-        &[
-            "run",
-            "--config",
-            pg_cdc_config(&d, &tbl, &slot, &crash_out).to_str().unwrap(),
-        ],
-        &[("RIVET_TEST_PANIC_AT", "cdc_after_flush_before_ack")],
-    );
-    assert!(
-        !crashed.status.success(),
-        "the injected crash must fail run 1"
-    );
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out2));
-    assert_eq!(
-        manifest_rows(&out2),
-        2,
-        "the slot stayed put across the crash → resume re-reads both (no loss)"
-    );
-    let mut read_by_duckdb = duckdb_dir_parquet_ids(&out2);
-    read_by_duckdb.sort_unstable();
-    assert_eq!(
-        read_by_duckdb,
-        vec![1, 2],
-        "DuckDB reads each un-acked change once"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(1, "insert".to_string()), (2, "insert".to_string())],
-        "the re-read parquet must hold exactly the un-acked changes"
     );
 }
 
@@ -3608,50 +2945,6 @@ fn pg_cdc_column_types_match_batch_export() {
 
 #[test]
 #[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
-fn mysql_cdc_resume_captures_only_new_changes() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_regr");
-    let _drop = Table(tbl.clone());
-    let mut c = conn();
-    c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-
-    let ckpt = d.path().join("cdc.ckpt");
-    Rig::mysql_cdc(&tbl)
-        .checkpoint_path(ckpt.clone())
-        .pin_binlog_here();
-
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"))
-        .unwrap();
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out1));
-    assert_eq!(
-        manifest_rows(&out1),
-        2,
-        "run 1 should capture the 2 new changes"
-    );
-
-    c.query_drop(format!("INSERT INTO {tbl} VALUES (3,30),(4,40)"))
-        .unwrap();
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out2));
-    assert_eq!(
-        manifest_rows(&out2),
-        2,
-        "resume must capture exactly the 2 changes since the checkpoint (no gap, no dup)"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(3, "insert".to_string()), (4, "insert".to_string())],
-        "the resumed parquet must hold exactly the NEW changes (count 2 cannot tell new-2 from wrong-2)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql (binlog ROW + REPLICATION grant)"]
 fn cdc_run_is_recorded_in_state_db() {
     let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
     let tbl = unique_name("rivet_cdc_regr");
@@ -3710,48 +3003,6 @@ fn cdc_run_is_recorded_in_state_db() {
         journal.contains("RunCompleted") && journal.contains("FileWritten"),
         "cdc journal must carry FileWritten + RunCompleted, got: {journal}"
     );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_delivers_a_column_added_to_the_source() {
-    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("rivet_cdc_pgdrift");
-    let slot = unique_name("rivet_drift_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    anchor_slot(&mut c, &slot, &[&tbl]);
-
-    c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
-        .unwrap();
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out1));
-    assert!(
-        !duckdb_dir_parquet_has_column(&out1, "w"),
-        "run 1 predates the added column"
-    );
-
-    c.batch_execute(&format!(
-        "ALTER TABLE {tbl} ADD COLUMN w TEXT; INSERT INTO {tbl} VALUES (2, 20, 'hello')"
-    ))
-    .unwrap();
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &out2));
-    assert!(
-        duckdb_dir_parquet_has_column(&out2, "w"),
-        "run 2 must re-resolve and pick up the column added between runs"
-    );
-    assert_eq!(parquet_one_string(&out2, "w"), "hello");
 }
 
 #[test]
@@ -3860,129 +3111,6 @@ fn cdc_until_current_terminates_under_sustained_writes() {
             ids.len()
         );
     }
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_cdc_until_current_open_bound_two_runs_lose_nothing() {
-    let (postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
-    use postgres::NoTls;
-    let tbl = unique_name("rivet_cdc_pgob");
-    let slot = unique_name("rivet_ob_slot");
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    anchor_slot(&mut c, &slot, &[&tbl]);
-
-    for i in 0..30i64 {
-        c.execute(&format!("INSERT INTO {tbl} VALUES ({i},{i})"), &[])
-            .unwrap();
-    }
-
-    let tbl_bg = tbl.clone();
-    let bg_url = postgres_cdc.url();
-    let mut bg = BgWriter::spawn(move |stop_bg| {
-        let mut w = postgres::Client::connect(&bg_url, NoTls).expect("bg connect");
-        let mut i = 10_000i64;
-        while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-            let vals: Vec<String> = (i..i + 10).map(|k| format!("({k},{k})")).collect();
-            let _ = w.batch_execute(&format!("INSERT INTO {tbl_bg} VALUES {}", vals.join(",")));
-            i += 10;
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    });
-
-    let rig = Rig::pg_cdc(&tbl, &slot).cdc("rollover: 5");
-    let cfg = rig.config_path();
-    let elapsed = run_rivet_bounded(&cfg, std::time::Duration::from_secs(30));
-    bg.stop();
-    assert!(
-        elapsed.is_some(),
-        "run 1 must terminate at the open-time WAL bound under sustained writes \
-         (killed at the 30s ceiling ⇒ the drain chased the moving head)"
-    );
-
-    let rig2 = Rig::pg_cdc(&tbl, &slot).dest_path(rig.out_dir());
-    let elapsed2 = run_rivet_bounded(&rig2.config_path(), std::time::Duration::from_secs(60));
-    assert!(
-        elapsed2.is_some(),
-        "run 2 (no writers) must drain the tail and exit"
-    );
-
-    let got: std::collections::BTreeSet<i64> = duckdb_dir_parquet_i64(&rig.out_dir(), "id")
-        .into_iter()
-        .collect();
-    let want: std::collections::BTreeSet<i64> = c
-        .query(&format!("SELECT id FROM {tbl}"), &[])
-        .unwrap()
-        .iter()
-        .map(|r| r.get::<_, i64>(0))
-        .collect();
-    assert_eq!(
-        got, want,
-        "run1 ∪ run2 must hold exactly the source's committed ids — the bound \
-         defers the tail to run 2, never drops it"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_until_current_open_bound_two_runs_lose_nothing() {
-    let (_mysql_cdc, _duckdb) = needs::<(MysqlCdc, DuckDb)>();
-    let tbl = unique_name("rivet_cdc_myob");
-    let _drop = Table(tbl.clone());
-    let mut c = conn();
-    c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let rig = Rig::mysql_cdc(&tbl);
-    rig.pin_binlog_here();
-
-    let vals: Vec<String> = (0..30).map(|i| format!("({i},{i})")).collect();
-    c.query_drop(format!("INSERT INTO {tbl} VALUES {}", vals.join(",")))
-        .unwrap();
-
-    let tbl_bg = tbl.clone();
-    let mut bg = BgWriter::spawn(move |stop_bg| {
-        let mut w = conn();
-        let mut i = 10_000i64;
-        while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = w.query_drop(format!("INSERT INTO {tbl_bg} VALUES ({i},{i})"));
-            i += 1;
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    });
-
-    let cfg = rig.config_path();
-    let elapsed = run_rivet_bounded(&cfg, std::time::Duration::from_secs(30));
-    bg.stop();
-    assert!(
-        elapsed.is_some(),
-        "run 1 must terminate under sustained writes (NON_BLOCK EOF; killed at 30s)"
-    );
-
-    let elapsed2 = run_rivet_bounded(&cfg, std::time::Duration::from_secs(60));
-    assert!(
-        elapsed2.is_some(),
-        "run 2 (no writers) must drain the tail and exit"
-    );
-
-    let got: std::collections::BTreeSet<i64> = duckdb_dir_parquet_i64(&rig.out_dir(), "id")
-        .into_iter()
-        .collect();
-    let want: std::collections::BTreeSet<i64> = c
-        .query_map(format!("SELECT id FROM {tbl}"), |id: i64| id)
-        .unwrap()
-        .into_iter()
-        .collect();
-    assert_eq!(
-        got, want,
-        "run1 ∪ run2 must hold exactly the source's committed ids — the bound \
-         defers the tail to run 2, never drops it"
-    );
 }
 
 /// A throwaway PostgreSQL database on the CDC server.

@@ -27,8 +27,11 @@ fn tables_to_bind(plan: &ResolvedRunPlan) -> Vec<Vec<NamePart>> {
     {
         return Vec::new();
     }
+    let Ok(engine) = plan.sql_engine() else {
+        return Vec::new();
+    };
     let mut names: Vec<Vec<NamePart>> = Vec::new();
-    for name in crate::sql::relations_read(&plan.base_query) {
+    for name in crate::sql::relations_read(&crate::sql::shared_text(engine, &plan.base_query)) {
         if name.len() <= 2 && names.len() < NAMES_ASKED && !names.contains(&name) {
             names.push(name);
         }
@@ -361,6 +364,22 @@ mod tests {
         }
         for engine in [Mysql, Mongo] {
             assert!(tables_to_bind(&sql_plan(engine, keyset(true, true))).is_empty());
+        }
+    }
+
+    /// A table named only inside a string of the engine is not bound.
+    #[test]
+    fn a_table_named_inside_a_string_is_not_bound() {
+        use crate::config::SourceType::{Oracle, Postgres};
+        for (engine, query) in [
+            (Postgres, "SELECT $$it's from w x$$ FROM t"),
+            (Oracle, "SELECT q'[it's from w x]' FROM t"),
+        ] {
+            let mut plan = sql_plan(engine, keyset(true, true));
+            plan.base_query = query.into();
+            let names = tables_to_bind(&plan);
+            assert_eq!(names.len(), 1, "{names:?}");
+            assert_eq!(names[0][0].name, "t");
         }
     }
 

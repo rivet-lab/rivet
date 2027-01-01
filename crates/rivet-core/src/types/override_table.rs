@@ -139,70 +139,41 @@ fn narrows(src: &RivetType, t: Kind) -> bool {
     }
 }
 
-/// Whether a column of this kind delivers text that is never JSON: a date, a time, a stamp, a uuid or an interval.
+/// Whether a column of this kind delivers text that is never JSON: a date, a time, a stamp, a uuid, an interval, or an array, whose `{1,2}` is no JSON array.
 fn is_never_json(s: Kind) -> bool {
     matches!(
         s,
-        Date | Time | Naive | Utc | NaiveNs | UtcNs | Uuid | Interval
+        Date | Time | Naive | Utc | NaiveNs | UtcNs | Uuid | Interval | List
     )
 }
 
-const NEVER_JSON_NATIVE: &[&str] = &[
-    "inet",
-    "cidr",
-    "macaddr",
-    "macaddr8",
-    "timetz",
-    "point",
-    "line",
-    "lseg",
-    "box",
-    "path",
-    "polygon",
-    "circle",
-    "int4range",
-    "int8range",
-    "daterange",
-    "tsvector",
-    "tsquery",
-    "pg_lsn",
-    "tid",
-    "record",
-    "txid_snapshot",
-    "pg_snapshot",
-    "money",
-    "aclitem",
-    "pg_node_tree",
-    "gtsvector",
-    "pg_mcv_list",
-    "pg_brin_bloom_summary",
-    "pg_brin_minmax_multi_summary",
-    "hstore",
-    "cube",
-    "isbn",
-    "isbn13",
-    "issn",
-    "ismn",
-    "ean13",
-    "geometry",
-    "geography",
-    "box2d",
-    "box3d",
-    "raster",
-    "sparsevec",
+/// The PostgreSQL types with no Arrow mapping whose server text is the value's own JSON: a number, a text type that can hold a document, an extended statistic, a pgvector.
+const JSON_TEXT_NATIVE: &[&str] = &[
+    "numeric",
+    "xid",
+    "xid8",
+    "cid",
+    "char",
+    "citext",
+    "refcursor",
+    "unknown",
+    "pg_ndistinct",
+    "pg_dependencies",
+    "vector",
+    "halfvec",
 ];
 
 /// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
 pub const PG_COMPOSITE_REASON: &str = "no Rivet mapping for this PostgreSQL composite type";
 
-/// The reason a PostgreSQL type with no Arrow mapping carries; the never-JSON names are read only under it.
+/// The reason a PostgreSQL type with no Arrow mapping carries; the names whose text can be JSON are read only under it.
 pub const PG_UNMAPPED_REASON: &str = "no Rivet mapping for this PostgreSQL type";
 
-/// Whether `t` is a PostgreSQL type no Rivet mapping covers whose server text is never JSON: a network address, a geometric value, `int4range`, `int8range` or `daterange`, a text-search value, `money`, `aclitem`, `pg_node_tree`, a planner statistics type, `hstore`, `cube`, an ISBN or ISSN family type, a PostGIS or `sparsevec` value, a composite, a record, a snapshot.
+/// Whether `t` is a PostgreSQL type no Rivet mapping covers whose server text is not the value's JSON: every one but `JSON_TEXT_NATIVE`, a range whose `[1,5]` parses as an array and a bit string whose `101` parses as a number included.
 fn is_never_json_native(t: &RivetType) -> bool {
     matches!(t, RivetType::Unsupported { native_type, reason }
         if reason == PG_COMPOSITE_REASON
-            || reason == PG_UNMAPPED_REASON && NEVER_JSON_NATIVE.contains(&native_type.as_str()))
+            || reason == PG_UNMAPPED_REASON && !JSON_TEXT_NATIVE.contains(&native_type.as_str()))
         && seeded!("unmapped-never-json-read-as-json", false, true)
 }
 
@@ -467,7 +438,7 @@ mod tests {
     use crate::types::engine_types::{EngineTypes, UnreadTypes};
     use crate::types::kind::CommonKind;
     use crate::types::override_table::{
-        Kind, NEVER_JSON_NATIVE, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, columns_declared_text,
+        JSON_TEXT_NATIVE, Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, columns_declared_text,
         first_declared_text, is_never_json_mapping, is_never_json_type, override_is_read,
         refusal_message, refuse_unread_stream_text, shared_refusal, text_remedy,
     };
@@ -504,6 +475,21 @@ mod tests {
         );
     }
 
+    const NEVER_JSON: &[&str] = &[
+        "inet",
+        "int4range",
+        "numrange",
+        "tsrange",
+        "tstzrange",
+        "nummultirange",
+        "bit",
+        "varbit",
+        "jsonpath",
+        "regclass",
+        "ltree",
+        "a_type_no_page_names",
+    ];
+
     fn unmapped(native: &str) -> RivetType {
         RivetType::Unsupported {
             native_type: native.into(),
@@ -519,7 +505,7 @@ mod tests {
             "no mapping",
             "",
         ] {
-            for native in NEVER_JSON_NATIVE {
+            for native in NEVER_JSON {
                 let src = RivetType::Unsupported {
                     native_type: (*native).into(),
                     reason: reason.into(),
@@ -791,7 +777,7 @@ mod tests {
 
     #[test]
     fn an_unmapped_type_whose_text_is_never_json_is_not_read_as_json_whatever_the_table_says() {
-        for native in NEVER_JSON_NATIVE {
+        for native in NEVER_JSON {
             let src = unmapped(native);
             assert!(
                 !override_is_read(&ReadsAll, native, &src, &RivetType::Json),
@@ -815,10 +801,7 @@ mod tests {
             )
             .1
         };
-        assert_eq!(
-            remedy(NEVER_JSON_NATIVE[0]),
-            "Instead: remove the override."
-        );
+        assert_eq!(remedy(NEVER_JSON[0]), "Instead: remove the override.");
         assert!(remedy("xid").contains("CAST the column"));
     }
 
@@ -835,25 +818,11 @@ mod tests {
             &pair,
             &RivetType::Json
         ));
-        assert!(!is_never_json_type(&unmapped("my_pair")));
     }
 
     #[test]
     fn an_unmapped_type_whose_text_can_be_json_is_not_classified_as_never_json() {
-        for native in [
-            "jsonpath",
-            "numrange",
-            "tsrange",
-            "tstzrange",
-            "int4multirange",
-            "xid",
-            "xid8",
-            "bit",
-            "char",
-            "regtype",
-            "unknown",
-            "numeric",
-        ] {
+        for native in JSON_TEXT_NATIVE {
             assert!(!is_never_json_type(&unmapped(native)), "{native}");
         }
     }

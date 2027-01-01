@@ -199,10 +199,12 @@ fn reconcile_chunked_inner(
             .map(|t| t.chunk_index)
             .max();
         if let Some(idx) = highest
-            && let Err(e) =
-                state
-                    .progression()
-                    .record_verified_chunked(&plan.export_name, idx, &run_id)
+            && let Err(e) = state.progression().record_verified_chunked(
+                &plan.export_name,
+                &plan.source.state_key(),
+                idx,
+                &run_id,
+            )
         {
             log::warn!(
                 "export '{}': verified boundary update failed: {:#}",
@@ -301,8 +303,16 @@ fn write_report_pretty(
     report: &ReconcileReport,
 ) -> std::io::Result<()> {
     writeln!(w)?;
-    writeln!(w, "  Export    : {}", report.export_name)?;
-    writeln!(w, "  Run       : {}", report.run_id)?;
+    writeln!(
+        w,
+        "  Export    : {}",
+        crate::redact::one_line(&report.export_name)
+    )?;
+    writeln!(
+        w,
+        "  Run       : {}",
+        crate::redact::one_line(&report.run_id)
+    )?;
     writeln!(w, "  Strategy  : {}", report.strategy)?;
     writeln!(
         w,

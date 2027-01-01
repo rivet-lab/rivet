@@ -110,6 +110,7 @@ impl LoadSpecs<'_> {
         let key_origin = primary_key_json.as_ref().map(|_| "run".to_string());
         let now = chrono::Utc::now().to_rfc3339();
         self.store.db.transaction(|| {
+            self.claim_unscoped(export_name, unit, source)?;
             self.store.db.execute(
                 "INSERT INTO export_load_spec
                      (export_name, unit, columns_json, primary_key_json, key_origin,
@@ -175,6 +176,43 @@ impl LoadSpecs<'_> {
             )?;
             Ok(())
         })
+    }
+
+    /// Give the spec recorded before sources were to `source`, unless another source recorded one of its own.
+    fn claim_unscoped(&self, export_name: &str, unit: Option<&str>, source: &str) -> Result<()> {
+        let unit = unit.unwrap_or("");
+        let others = self.store.db.query_opt(
+            "SELECT COUNT(*) FROM export_load_spec \
+             WHERE export_name = ?1 AND unit = ?2 AND source NOT IN (?3, '')",
+            &[export_name.into(), unit.into(), source.into()],
+            |r| r.i64(0),
+        )?;
+        if source.is_empty() || others != Some(0) || seeded!("unscoped-spec-is-lent", true, false) {
+            return Ok(());
+        }
+        let key = [export_name.into(), unit.into(), source.into()];
+        let unscoped = "export_name = ?1 AND unit = ?2 AND source = ''";
+        self.store.db.execute(
+            &format!(
+                "UPDATE export_load_spec SET key_origin = 'init', primary_key_json = \
+                 (SELECT primary_key_json FROM export_load_spec WHERE {unscoped}) \
+                 WHERE export_name = ?1 AND unit = ?2 AND source = ?3 AND primary_key_json IS NULL \
+                 AND EXISTS (SELECT 1 FROM export_load_spec WHERE {unscoped} AND key_origin = 'init')"
+            ),
+            &key,
+        )?;
+        self.store.db.execute(
+            &format!(
+                "UPDATE export_load_spec SET source = ?3 WHERE {unscoped} AND NOT EXISTS \
+                 (SELECT 1 FROM export_load_spec WHERE export_name = ?1 AND unit = ?2 AND source = ?3)"
+            ),
+            &key,
+        )?;
+        self.store.db.execute(
+            &format!("DELETE FROM export_load_spec WHERE {unscoped} AND ?3 <> ''"),
+            &key,
+        )?;
+        Ok(())
     }
 
     /// The spec `run_id` recorded for one unit — `None` for a run that predates the per-run table or recorded nothing.
@@ -1020,6 +1058,42 @@ mod tests {
             .unwrap();
         assert_eq!(key("mssql://h:1433/c"), Some(vec!["c_id".to_string()]));
         assert_eq!(key("mysql://h:3306/a"), Some(vec!["code".to_string()]));
+    }
+
+    /// The key `rivet init` recorded for no source goes to the only source that runs, and is lent to no other one after that.
+    #[test]
+    fn a_key_of_no_source_goes_to_the_only_source_that_runs() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            for ran_before in ["", "a", "ab"] {
+                let name = format!("unscoped_{}_{ran_before}", std::process::id());
+                let run = |source: &str| {
+                    let cols = [col("id", RivetType::Int64)];
+                    s.load_specs()
+                        .record_load_spec(&name, None, source, &cols, None, &name)
+                        .unwrap()
+                };
+                let borrowed = |source: &str| {
+                    let spec = s
+                        .load_specs()
+                        .load_spec_of_run_with_init_key(&name, None, source, &name);
+                    spec.unwrap().unwrap().primary_key.is_some()
+                };
+                ran_before.matches(char::is_alphabetic).for_each(run);
+                s.load_specs()
+                    .record_primary_key(&name, None, "", &["id".to_string()])
+                    .unwrap();
+                run("a");
+                run("b");
+                let of_two = ran_before == "ab";
+                assert_eq!(
+                    (borrowed("a"), borrowed("b")),
+                    (true, of_two),
+                    "{ran_before:?}"
+                );
+            }
+        }
     }
 
     /// Two `rivet init` runs of one export name on two sources keep a key each.

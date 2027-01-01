@@ -22,7 +22,7 @@ struct OracleProbe {
 /// Connect once for every export.
 pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
     Ok(Box::new(OracleProbe {
-        conn: OracleSource::connect_with_tls(source.url, source.tls)?,
+        conn: OracleSource::lent(source.link)?,
         grants: source.grants,
     }))
 }
@@ -30,6 +30,10 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 impl ExportProbe for OracleProbe {
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
         facts_oracle(&mut self.conn, export, self.grants)
+    }
+
+    fn into_source(self: Box<Self>) -> Option<Box<dyn Source>> {
+        Some(Box::new(self.conn))
     }
 }
 
@@ -78,9 +82,10 @@ fn facts_oracle(
         return Err(fail);
     }
 
+    let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Oracle, base_query);
     let base_table_owned = strip_select_star_from(base_query)
         .map(std::borrow::Cow::Borrowed)
-        .or_else(|| table_from_simple_query(base_query));
+        .or_else(|| table_from_simple_query(&read));
     let base_table = base_table_owned.as_deref();
     let whole_table = strip_select_star_from(base_query);
     let unfiltered_table = whole_table_relation(base_table, base_query);
@@ -188,9 +193,9 @@ fn key_columns(export: &ExportConfig) -> Vec<&str> {
         .chunk_column
         .iter()
         .chain(chunk_key)
-        .chain(&export.cursor_column)
-        .chain(&export.cursor_fallback_column)
         .map(String::as_str)
+        .chain(export.read_cursor())
+        .chain(export.cursor_fallback_column.as_deref())
         .collect()
 }
 
@@ -289,6 +294,7 @@ fn index_probe_sql(qualified: &str, column: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::engine_interface::SourceLink;
     use crate::source::oracle;
 
     use crate::config::ExportConfig;
@@ -370,6 +376,8 @@ mod tests {
         e.chunk_by_key = Some("K".into());
         e.cursor_column = Some("U".into());
         e.cursor_fallback_column = Some("F".into());
+        assert_eq!(key_columns(&e), vec!["C", "K", "F"]);
+        e.mode = crate::config::ExportMode::Incremental;
         assert_eq!(key_columns(&e), vec!["C", "K", "U", "F"]);
     }
 
@@ -448,8 +456,7 @@ mod tests {
     fn a_probe_of_an_unreachable_source_is_refused_with_or_without_grants() {
         for grants in [false, true] {
             let source = ProbedSource {
-                url: "oracle://u:p@127.0.0.1:1/XE",
-                tls: None,
+                link: SourceLink::alone("oracle://u:p@127.0.0.1:1/XE", None),
                 mongo: None,
                 grants,
             };

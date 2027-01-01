@@ -23,12 +23,13 @@ fn seam_resolve_column(t: ExportTarget, input: TargetInput<'_>) -> TargetColumnS
 }
 
 // The four warehouse variants rivet-pro matches on.
-fn seam_variants() -> [ExportTarget; 4] {
+fn seam_variants() -> [ExportTarget; 5] {
     [
         ExportTarget::DuckDb,
         ExportTarget::BigQuery,
         ExportTarget::Snowflake,
         ExportTarget::ClickHouse,
+        ExportTarget::Iceberg,
     ]
 }
 
@@ -55,7 +56,7 @@ fn first_party_extension_seam_is_stable() {
     // tests included — keeps the dead_code lint from firing on the helpers.
     const _: fn(ExportTarget, &[TypeMapping]) -> Vec<TargetColumnSpec> = seam_resolve_table;
     const _: fn(ExportTarget, TargetInput<'_>) -> TargetColumnSpec = seam_resolve_column;
-    assert_eq!(seam_variants().len(), 4);
+    assert_eq!(seam_variants().len(), 5);
     // The ADC loader probe: it must COMPILE against the seam and must not
     // panic on a machine with no ADC file (it returns Ok(None) there).
     const _: fn() -> anyhow::Result<Option<AdcUserTokenLoader>> = seam_adc_loader;

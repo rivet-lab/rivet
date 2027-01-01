@@ -72,6 +72,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
 
     /// The names a load of `table` creates beside it for its own work, so no export may target them.
     fn scratch_tables(&self, table: &str, mode: LoadMode) -> Vec<String>;
+
+    /// The name this warehouse files a table written as `table` under: two spellings with one answer are one table.
+    fn table_identity(&self, table: &str) -> String;
 }
 
 /// The target choice the `rivet` bin assembles (ADR-0044 Rule 7): the warehouse, the loader and the check's question each `load:` target names.

@@ -8,7 +8,7 @@
 # Every other row runs once: it opens with the warehouse it is about, names one test and claims only what it asserts. The BigQuery live tests skip without an account.
 
 axis: LoadTargetKind
-engines: [bigquery, snowflake, clickhouse]
+engines: [bigquery, snowflake, clickhouse, iceberg]
 
 scenarios:
   - id: partition_column_bool
@@ -16,108 +16,126 @@ scenarios:
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_int16
     what: "a `column` partition over a column read as `int16` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_int32
     what: "a `column` partition over a column read as `int32` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_int64
     what: "a `column` partition over a column read as `int64` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_float32
     what: "a `column` partition over a column read as `float32` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_float64
     what: "a `column` partition over a column read as `float64` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_decimal
     what: "a `column` partition over a column read as `decimal` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_date
     what: "a `column` partition over a column read as `date` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_timestamp
     what: "a `column` partition over a column read as `timestamp` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_timestamp_tz
     what: "a `column` partition over a column read as `timestamp_tz` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_text
     what: "a `column` partition over a column read as `text` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_binary
     what: "a `column` partition over a column read as `binary` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_json
     what: "a `column` partition over a column read as `json` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_time
     what: "a `column` partition over a column read as `time` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_uuid
     what: "a `column` partition over a column read as `uuid` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_column_interval
     what: "a `column` partition over a column read as `interval` has its expression or is refused by code, at every granularity and in every load mode"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_range
     what: "a `range` partition has its expression over an integer column and is refused by code over every other kind, or on a warehouse with no integer ranges"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: partition_ingestion
     what: "an `ingestion` partition has its expression at every granularity, or is refused by code on a warehouse with no load-time partitions"
     bigquery: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     snowflake: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
     clickhouse: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
+    iceberg: { test: every_partition_form_has_its_expression_or_a_coded_refusal }
 
   - id: timestamp_lands_bigquery
     what: "BigQuery: a table partitioned by a TIMESTAMP column at every granularity has that partition in its metadata"

@@ -86,7 +86,12 @@ fn doctor_run_plan(
         config,
         |export, overrides| {
             crate::preflight::type_report::refuse_override_wire_mismatch(
-                config, export, overrides, dir, None,
+                config,
+                export,
+                overrides,
+                dir,
+                None,
+                &crate::source::engine_interface::NothingKept,
             )
         },
     ));
@@ -285,8 +290,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             publication: None,
             capture_instance: a.capture_instance,
             engine: source_type,
-            canonical_json: false,
-            verify_json: false,
+            mongo: None,
             configured_tables: a.table.clone(),
             keyed_tables: Vec::new(),
             resolved_grants: None,
@@ -403,7 +407,8 @@ fn dispatch_check(
     if let Some(name) = export.as_deref() {
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
-    let plans = batch_plans(&config, export.as_deref(), p.as_ref(), strict)?;
+    let sessions = crate::pipeline::sessions::RunSessions::of_questions(ENGINES);
+    let plans = batch_plans(&sessions, &config, export.as_deref(), p.as_ref(), strict)?;
     let checked = preflight::check(
         &config,
         export.as_deref(),
@@ -414,7 +419,9 @@ fn dispatch_check(
         tgt,
         &planned_strategies(&plans),
         crate::targets::admit_load_shape,
+        &sessions,
     );
+    drop(sessions);
     let type_clean = match checked {
         Ok(clean) => clean,
         Err(probe) => {
@@ -504,14 +511,15 @@ type BatchPlan = (String, Result<crate::pipeline::planning::AdmittedExport>);
 
 /// Every selected batch export planned by the function `run` executes, `--strict` as given.
 fn batch_plans(
+    sessions: &crate::pipeline::sessions::RunSessions,
     config_path: &str,
     export_name: Option<&str>,
     params: Option<&std::collections::BTreeMap<String, String>>,
     strict: bool,
 ) -> Result<Vec<BatchPlan>> {
     let config = Config::load_with_params(config_path, params)?;
-    crate::pipeline::planning::plan_run(
-        ENGINES,
+    crate::pipeline::planning::plan_run_over(
+        sessions,
         &config,
         config_path,
         export_name,
@@ -1039,7 +1047,12 @@ fn show_runs(config: &str, running_only: bool, last: usize, json: bool) -> Resul
         };
         println!(
             "{:<28} {:<20} {:<11} {:<25} {:<25} {}",
-            r.run_id, r.export_name, r.status, r.started_at, finished, r.prefix
+            crate::redact::one_line(&r.run_id),
+            crate::redact::one_line(&r.export_name),
+            r.status,
+            r.started_at,
+            finished,
+            crate::redact::one_line(&r.prefix)
         );
     }
     if running_only {
@@ -1101,19 +1114,14 @@ fn vacuum_cmd(config: &str) -> Result<()> {
 fn finish_run_cmd(config: &str, run_id: &str) -> Result<()> {
     use crate::state::FinishOutcome;
     require_config_file(config)?;
-    let store = StateStore::open(config)?;
-    match store
-        .runs()
-        .finish_run_checked(run_id, &chrono::Utc::now().to_rfc3339())?
-    {
+    match pipeline::finish_run(config, run_id)? {
         FinishOutcome::Stamped => {
             println!(
                 "run '{run_id}' stamped `interrupted` — the ledger no longer counts it as \
                  writing. If the export writes to a CLOUD destination, its crash left a \
                  `running` marker in the bucket too; the next `rivet load` over this state \
                  DB retires that marker in its gc pass (a load from another host cannot, \
-                 and keeps sparing conservatively). Only stamp runs you KNOW are dead: a \
-                 LIVE co-located run stamped here loses its ledger-side gc protection."
+                 and keeps sparing conservatively)."
             );
             Ok(())
         }
@@ -1323,7 +1331,14 @@ mod check_plan_compatibility_tests {
              \x20   format: parquet\n    destination:\n      type: local\n      path: ./out\n",
         )
         .unwrap();
-        let plans = dispatch::batch_plans(cfg.to_str().unwrap(), None, None, false).unwrap();
+        let plans = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            cfg.to_str().unwrap(),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert!(dispatch::planned_strategies(&plans).is_empty());
         let err = dispatch::report_plan_compatibility(plans, false)
             .expect_err("an unbuildable plan must fail `check`");
@@ -1435,7 +1450,14 @@ mod subcommand_error_tests {
         )
         .unwrap();
         let path = cfg.to_str().unwrap();
-        let plans = dispatch::batch_plans(path, None, None, false).unwrap();
+        let plans = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            path,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         let names: Vec<&str> = plans.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["ranged", "whole", "stream"]);
         assert!(plans[2].1.is_err());
@@ -1450,7 +1472,14 @@ mod subcommand_error_tests {
         ));
         let refused = dispatch::report_plan_compatibility(plans, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
-        let one = dispatch::batch_plans(path, Some("whole"), None, false).unwrap();
+        let one = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            path,
+            Some("whole"),
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].0, "whole");
     }
@@ -1471,8 +1500,14 @@ mod subcommand_error_tests {
         )
         .unwrap();
         let built = |name: &str| {
-            let plans =
-                dispatch::batch_plans(cfg.to_str().unwrap(), Some(name), None, false).unwrap();
+            let plans = dispatch::batch_plans(
+                &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+                cfg.to_str().unwrap(),
+                Some(name),
+                None,
+                false,
+            )
+            .unwrap();
             plans.into_iter().next().unwrap()
         };
         let refusal = || ("shared".to_string(), Err(test_anyhow!("override refused")));
@@ -1508,11 +1543,25 @@ mod subcommand_error_tests {
         let names = |plans: &[dispatch::BatchPlan]| -> Vec<String> {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
-        let whole = dispatch::batch_plans(path, None, None, false).unwrap();
+        let whole = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            path,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(names(&whole), ["whole", "stream"]);
         let refused = dispatch::report_plan_compatibility(whole, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
-        let named = dispatch::batch_plans(path, Some("base"), None, false).unwrap();
+        let named = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            path,
+            Some("base"),
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(names(&named), ["base"]);
     }
 
@@ -1538,7 +1587,14 @@ mod subcommand_error_tests {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
         let pending = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "a.yaml");
-        let plans = dispatch::batch_plans(&pending, None, None, false).unwrap();
+        let plans = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &pending,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(names(&plans), ["s"]);
         let config = crate::config::Config::load_with_params(&pending, None).unwrap();
         let none = crate::pipeline::planning::plan_run(
@@ -1553,12 +1609,26 @@ mod subcommand_error_tests {
         .unwrap();
         assert!(none.is_empty());
         let stream_only = write("{ slot: s, checkpoint: ./c.ckpt }", "b.yaml");
-        let asked = dispatch::batch_plans(&stream_only, None, None, false).unwrap();
+        let asked = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &stream_only,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(names(&asked), ["s"]);
         std::fs::create_dir_all(dir.path().join("out/snapshot")).unwrap();
         std::fs::write(dir.path().join("out/snapshot/_SUCCESS"), b"{}").unwrap();
         let done = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "c.yaml");
-        let asked = dispatch::batch_plans(&done, None, None, false).unwrap();
+        let asked = dispatch::batch_plans(
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &done,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(names(&asked), ["s"]);
     }
 

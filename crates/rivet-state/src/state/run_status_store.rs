@@ -291,12 +291,17 @@ impl Runs<'_> {
         )
     }
 
-    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts.
+    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts, and one of a run refused before it began (an empty `mode`) does not.
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
         let newest = self.store.db.query_opt(
             &format!(
-                "SELECT status FROM export_metrics WHERE {} ORDER BY id DESC LIMIT 1",
-                scoped_metrics(own_runs())
+                "SELECT status FROM export_metrics WHERE {} {} ORDER BY id DESC LIMIT 1",
+                scoped_metrics(own_runs()),
+                seeded!(
+                    "refusal-counted-as-a-failed-run",
+                    "",
+                    "AND (mode IS NULL OR mode <> '')"
+                )
             ),
             &[scope.export.into(), scope.source.into()],
             |r| r.text(0),
@@ -378,17 +383,13 @@ impl Runs<'_> {
         ))
     }
 
-    /// The source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
-    pub(super) fn source_of_run(&self, run_id: &str) -> Result<Option<String>> {
-        Ok(self
-            .store
-            .db
-            .query_opt(
-                "SELECT source FROM run_status WHERE run_id = ?1",
-                &[run_id.into()],
-                |r| r.opt_text(0),
-            )?
-            .flatten())
+    /// The export and the source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
+    pub fn scope_of_run(&self, run_id: &str) -> Result<Option<(String, String)>> {
+        self.store.db.query_opt(
+            "SELECT export_name, source FROM run_status WHERE run_id = ?1 AND source IS NOT NULL",
+            &[run_id.into()],
+            |r| (r.text(0), r.text(1)),
+        )
     }
 
     /// Whether a run of `scope` finished `success` at the destination `uri`.
@@ -619,11 +620,18 @@ impl Runs<'_> {
 
     /// The `rivet state finish-run` escape hatch.
     pub fn finish_run_checked(&self, run_id: &str, finished_at: &str) -> Result<FinishOutcome> {
-        let n = self.store.db.execute(
-            "UPDATE run_status SET status = 'interrupted', finished_at = ?2
-             WHERE run_id = ?1 AND status = 'running'",
-            &[run_id.into(), finished_at.into()],
-        )?;
+        let n = self.store.db.transaction(|| {
+            self.store.db.execute(
+                "UPDATE export_metrics SET status = 'interrupted'
+                 WHERE run_id = ?1 AND status = 'running'",
+                &[run_id.into()],
+            )?;
+            self.store.db.execute(
+                "UPDATE run_status SET status = 'interrupted', finished_at = ?2
+                 WHERE run_id = ?1 AND status = 'running'",
+                &[run_id.into(), finished_at.into()],
+            )
+        })?;
         if n > 0 {
             return Ok(FinishOutcome::Stamped);
         }
@@ -1223,6 +1231,29 @@ mod tests {
         }
     }
 
+    /// The record of a run refused before it began (an empty `mode`) neither makes the last run failed nor hides one that did fail.
+    #[test]
+    fn a_refused_run_is_not_the_last_failed_run() {
+        let s = StateStore::open_in_memory().unwrap();
+        let at = RunScope::new("orders", "pg://a/db");
+        let refused = |run: &str| {
+            let row = crate::state::MetricRow {
+                export_name: at.export.into(),
+                run_id: run.into(),
+                status: "failed".into(),
+                mode: Some(String::new()),
+                ..Default::default()
+            };
+            s.metrics().record_metric_full(&row).unwrap();
+        };
+        seed_metric(&s, "done", "success");
+        refused("no1");
+        assert!(!s.runs().last_run_failed(at).unwrap());
+        seed_metric(&s, "broke", "failed");
+        refused("no2");
+        assert!(s.runs().last_run_failed(at).unwrap());
+    }
+
     /// A metric row whose run has no status row still counts toward `last_run_failed`, as it did before sources were scoped.
     #[test]
     fn a_failed_metric_of_a_run_the_ledger_never_recorded_counts_for_every_source() {
@@ -1355,6 +1386,24 @@ mod tests {
         assert_eq!(rows[0].run_id, "r1");
         assert_eq!(rows[0].status, "interrupted");
         assert!(s.runs().recent_run_status(10, true).unwrap().is_empty());
+    }
+
+    /// Closing a run closes its metric row and no other run's.
+    #[test]
+    fn a_closed_run_leaves_no_running_metric() {
+        let s = StateStore::open_in_memory().unwrap();
+        for run in ["r1", "r2"] {
+            seed_run(&s, run, Some("pg/a"), "running", "2026-08-21T00:00:00Z");
+            seed_metric(&s, run, "running");
+        }
+        s.runs()
+            .finish_run_checked("r1", "2026-08-21T01:00:00Z")
+            .unwrap();
+        let status = |run: &str| {
+            let row = s.metrics().get_metric_by_run_id(run).unwrap();
+            row.unwrap().status
+        };
+        assert_eq!([status("r1"), status("r2")], ["interrupted", "running"]);
     }
 
     /// Round-10 mutants: `run_status_of` stubbed to Some("xyzzy") survived.

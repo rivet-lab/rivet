@@ -116,7 +116,8 @@ table export_metrics
   index export_metrics_one_running_per_run unique=1 partial=1 on (run_id) sql CREATE UNIQUE INDEX export_metrics_one_running_per_run ON export_metrics(run_id) WHERE status = 'running'
   index idx_export_metrics_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_export_metrics_export ON export_metrics(export_name, id DESC)
 table export_progression
-  column export_name TEXT notnull=0 default=None pk=1
+  column export_name TEXT notnull=1 default=None pk=1
+  column source TEXT notnull=1 default='' pk=2
   column last_committed_strategy TEXT notnull=0 default=None pk=0
   column last_committed_cursor TEXT notnull=0 default=None pk=0
   column last_committed_chunk_index INTEGER notnull=0 default=None pk=0
@@ -127,8 +128,8 @@ table export_progression
   column last_verified_chunk_index INTEGER notnull=0 default=None pk=0
   column last_verified_run_id TEXT notnull=0 default=None pk=0
   column last_verified_at TEXT notnull=0 default=None pk=0
-  sql CREATE TABLE export_progression ( export_name TEXT PRIMARY KEY, last_committed_strategy TEXT, last_committed_cursor TEXT, last_committed_chunk_index INTEGER, last_committed_run_id TEXT, last_committed_at TEXT, last_verified_strategy TEXT, last_verified_cursor TEXT, last_verified_chunk_index INTEGER, last_verified_run_id TEXT, last_verified_at TEXT )
-  index <auto pk> unique=1 partial=0 on (export_name) sql -
+  sql CREATE TABLE export_progression ( export_name TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', last_committed_strategy TEXT, last_committed_cursor TEXT, last_committed_chunk_index INTEGER, last_committed_run_id TEXT, last_committed_at TEXT, last_verified_strategy TEXT, last_verified_cursor TEXT, last_verified_chunk_index INTEGER, last_verified_run_id TEXT, last_verified_at TEXT, PRIMARY KEY (export_name, source) )
+  index <auto pk> unique=1 partial=0 on (export_name,source) sql -
 table export_schema
   column export_name TEXT notnull=0 default=None pk=1
   column columns_json TEXT notnull=1 default=None pk=0
@@ -292,4 +293,4 @@ table strategy_snapshot
   column probe_w INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
   index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
-schema_version 43
+schema_version 44

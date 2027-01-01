@@ -68,9 +68,18 @@ pub(super) fn each_row(
     ))
 }
 
-/// `text` as a T-SQL string literal.
+/// `text` as a T-SQL string literal that keeps every character.
 pub(super) fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    format!("N'{}'", text.replace('\'', "''"))
+}
+
+/// The function of `capture_instance` that returns its changes, quoted.
+pub(super) fn all_changes(capture_instance: &str) -> String {
+    let name = format!("fn_cdc_get_all_changes_{capture_instance}");
+    format!(
+        "cdc.{}",
+        crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, &name)
+    )
 }
 
 /// T-SQL that sets `@source`, `@changes` and `@role` to the table, the change table and the gating role of the instance `instance` (a literal or a parameter); all NULL when there is none.
@@ -144,6 +153,6 @@ mod tests {
 
     #[test]
     fn a_quote_in_an_instance_name_is_doubled() {
-        assert_eq!(instance_catalog::literal("a'b"), "'a''b'");
+        assert_eq!(instance_catalog::literal("a'b"), "N'a''b'");
     }
 }

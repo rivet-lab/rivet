@@ -419,6 +419,25 @@ fn raise_deferred(poison: &Option<String>) -> Result<()> {
     Ok(())
 }
 
+/// The primary keys the open of a stream read of its catalog, by the configured name of the table.
+#[derive(Debug)]
+pub struct OpenedKeys(Option<std::collections::HashMap<String, Vec<String>>>);
+
+impl OpenedKeys {
+    /// Of a stream whose open asks for no key.
+    pub const NOT_READ: Self = Self(None);
+
+    /// The key columns of each table in key order, empty for a table without a key.
+    pub fn of(read: impl IntoIterator<Item = (String, Vec<String>)>) -> Self {
+        Self(Some(read.into_iter().collect()))
+    }
+
+    /// The key read of `configured`; `None` leaves it to [`crate::source::catalog::Catalog::primary_key`].
+    pub fn told(&self, configured: &str) -> Option<Vec<String>> {
+        self.0.as_ref()?.get(configured).cloned()
+    }
+}
+
 /// The seam every engine reader satisfies: a blocking pull of canonical changes.
 pub trait ChangeStream {
     /// The next change; `None` when the stream has ended, or waits for more log ([`ChangeStream::waiting`]).
@@ -438,6 +457,9 @@ pub trait ChangeStream {
 
     /// The relation this stream's events will actually name, when the engine knows it from a CATALOG rather than from the configured string.
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)>;
+
+    /// The primary keys the open of this stream read.
+    fn opened_keys(&self) -> &OpenedKeys;
 
     /// `columns_from: grants`: the columns of `configured` this run may deliver; `None` = all.
     fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns>;
@@ -644,10 +666,8 @@ pub struct CdcOpts {
     pub publication: Option<String>,
     /// SQL Server capture instance (required for `sqlserver://`).
     pub capture_instance: Option<String>,
-    /// Whether a MongoDB document is written as canonical Extended JSON.
-    pub canonical_json: bool,
-    /// Whether a MongoDB document is read back from its text and compared.
-    pub verify_json: bool,
+    /// The `source.mongo:` block as the config holds it.
+    pub mongo: Option<crate::config::MongoConfig>,
     /// The `table:` values the CONFIG asked for.
     pub configured_tables: Vec<String>,
     /// The MongoDB collections a keyed `load:` merges by `_id`.
@@ -671,8 +691,7 @@ impl CdcOpts {
             slot: crate::config::DEFAULT_PG_SLOT.to_string(),
             publication: None,
             capture_instance: None,
-            canonical_json: false,
-            verify_json: false,
+            mongo: None,
             configured_tables: tables,
             keyed_tables: Vec::new(),
             resolved_grants: None,
@@ -1972,6 +1991,10 @@ mod mod_decisions {
                 Vec::new()
             }
 
+            fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+                &crate::source::cdc::OpenedKeys::NOT_READ
+            }
+
             fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
                 None
             }
@@ -1995,6 +2018,11 @@ mod mod_decisions {
              empty strings — is a claim about a catalog the adapter never read."
         );
         assert_eq!(Unresolving.resolved_identity(""), None);
+        assert_eq!(
+            Unresolving.opened_keys().told("anything"),
+            None,
+            "the catalog is asked for the key"
+        );
     }
 
     /// `__seq` is the intra-transaction ordinal the load's dedup sorts by, together with `__pos`.
@@ -2492,6 +2520,10 @@ mod tests {
                 Ok(())
             }
 
+            fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+                &crate::source::cdc::OpenedKeys::NOT_READ
+            }
+
             fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
                 None
             }
@@ -2845,6 +2877,10 @@ mod tests {
             Ok(())
         }
 
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
+        }
+
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
             None
         }
@@ -2925,6 +2961,10 @@ mod tests {
 
         fn retention_warnings(&mut self) -> Vec<String> {
             Vec::new()
+        }
+
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
         }
 
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
@@ -3087,6 +3127,10 @@ mod tests {
             Ok(())
         }
 
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
+        }
+
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
             None
         }
@@ -3131,6 +3175,10 @@ mod tests {
 
         fn ack(&mut self, _position: &Position) -> Result<()> {
             Ok(())
+        }
+
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
         }
 
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
@@ -3518,6 +3566,10 @@ mod tests {
             Ok(())
         }
 
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
+        }
+
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
             None
         }
@@ -3835,6 +3887,11 @@ mod override_table_tests {
         assert!(routed(column("date", RivetType::Date), RivetType::Json));
         assert!(routed(time.clone(), RivetType::Json));
         assert!(routed(column("bytea", RivetType::Binary), RivetType::Json));
+        let array = RivetType::List {
+            inner: Box::new(RivetType::Int32),
+        };
+        assert!(routed(column("_int4", array.clone()), RivetType::Json));
+        assert!(!routed(column("_int4", array), RivetType::Text));
         assert!(!routed(column("date", RivetType::Date), RivetType::Text));
         assert!(!routed(time, RivetType::Text));
         for can_be_json in [

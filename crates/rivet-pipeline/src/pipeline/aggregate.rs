@@ -337,13 +337,28 @@ fn throughput_pair(e: &RunAggregateEntry, prev: &ExportMetric) -> ThroughputPair
     }
 }
 
-/// Pretty-print the aggregate after all per-export blocks.
-pub(super) fn print(agg: &RunAggregate) {
-    eprintln!();
-    eprintln!("════════════════════════════════════════════════════════");
-    eprintln!("  Run summary ({} exports)", agg.total_exports);
-    eprintln!("════════════════════════════════════════════════════════");
-    eprintln!("  id:          {}", agg.run_aggregate_id);
+/// Add one formatted line to a text under construction.
+macro_rules! ln {
+    ($out:ident, $($arg:tt)*) => {{
+        $out.push_str(&format!($($arg)*));
+        $out.push('\n');
+    }};
+}
+
+/// The aggregate as the block shown after all per-export blocks.
+pub(super) fn text(agg: &RunAggregate) -> String {
+    let mut out = String::new();
+    out.push('\n');
+    ln!(
+        out,
+        "════════════════════════════════════════════════════════"
+    );
+    ln!(out, "  Run summary ({} exports)", agg.total_exports);
+    ln!(
+        out,
+        "════════════════════════════════════════════════════════"
+    );
+    ln!(out, "  id:          {}", agg.run_aggregate_id);
     let mut status_line = format!(
         "{} success · {} failed",
         agg.success_count, agg.failed_count
@@ -351,56 +366,66 @@ pub(super) fn print(agg: &RunAggregate) {
     if agg.skipped_count > 0 {
         status_line.push_str(&format!(" · {} skipped", agg.skipped_count));
     }
-    eprintln!("  status:      {}", status_line);
-    eprintln!("  rows:        {}", agg.total_rows);
-    eprintln!("  files:       {}", agg.total_files);
+    ln!(out, "  status:      {}", status_line);
+    ln!(out, "  rows:        {}", agg.total_rows);
+    ln!(out, "  files:       {}", agg.total_files);
     if agg.total_bytes_read > 0 {
-        eprintln!("  bytes read:  {}", format_bytes(agg.total_bytes_read));
+        ln!(out, "  bytes read:  {}", format_bytes(agg.total_bytes_read));
     }
     if agg.total_bytes > 0 {
-        eprintln!("  bytes writ:  {}", format_bytes(agg.total_bytes));
+        ln!(out, "  bytes writ:  {}", format_bytes(agg.total_bytes));
     }
-    eprintln!(
+    ln!(
+        out,
         "  duration:    {} (wall clock)",
         format_duration(agg.duration_ms)
     );
     if let Some(v) =
         crate::destination::transient_retries_summary(crate::destination::transient_retries_total())
     {
-        eprintln!("  dest retries: {v}");
+        ln!(out, "  dest retries: {v}");
     }
     if agg.duration_ms > 0 && agg.total_rows > 0 {
         let rps = to_f64(agg.total_rows) * 1000.0 / to_f64(agg.duration_ms);
-        eprintln!("  throughput:  {} rows/s", format_rate(rps));
+        ln!(out, "  throughput:  {} rows/s", format_rate(rps));
     }
-    eprintln!("  mode:        {}", agg.parallel_mode);
+    ln!(out, "  mode:        {}", agg.parallel_mode);
     if let Some(cp) = &agg.config_path {
-        eprintln!("  config:      {}", cp);
+        ln!(out, "  config:      {}", cp);
     }
-    if agg.failed_count > 0 {
-        eprintln!();
-        eprintln!("  failed exports:");
-        let mut chunked_recovery: Vec<&str> = Vec::new();
-        for e in agg.per_export.iter().filter(|e| e.status == "failed") {
-            let msg = e
-                .error_message
-                .as_deref()
-                .unwrap_or("(no error message recorded)");
-            let (cause, has_chunked_hint) = strip_chunked_recovery_hint(msg);
-            if has_chunked_hint {
-                chunked_recovery.push(e.export_name.as_str());
-            }
-            eprintln!("    - {}: {}", e.export_name, truncate(cause, 200));
-        }
-        if !chunked_recovery.is_empty() {
-            print_chunked_recovery(&chunked_recovery, agg.config_path.as_deref());
-        }
-    }
+    out.push_str(&failed_text(agg));
+    out
 }
 
-/// Print one consolidated recovery block for the failed chunked exports.
-fn print_chunked_recovery(exports: &[&str], config_path: Option<&str>) {
-    eprint!("{}", chunked_recovery_text(exports, config_path));
+/// The failed exports of the aggregate with their causes, and one recovery block for the chunked ones; empty when none failed.
+fn failed_text(agg: &RunAggregate) -> String {
+    let mut out = String::new();
+    let mut chunked_recovery: Vec<&str> = Vec::new();
+    for e in agg.per_export.iter().filter(|e| e.status == "failed") {
+        if out.is_empty() {
+            out.push_str("\n  failed exports:\n");
+        }
+        let msg = e
+            .error_message
+            .as_deref()
+            .unwrap_or("(no error message recorded)");
+        let (cause, has_chunked_hint) = strip_chunked_recovery_hint(msg);
+        if has_chunked_hint {
+            chunked_recovery.push(e.export_name.as_str());
+        }
+        out.push_str(&format!(
+            "    - {}: {}\n",
+            crate::redact::one_line(&e.export_name),
+            truncate(cause, 200)
+        ));
+    }
+    if !chunked_recovery.is_empty() {
+        out.push_str(&chunked_recovery_text(
+            &chunked_recovery,
+            agg.config_path.as_deref(),
+        ));
+    }
+    out
 }
 
 /// The recovery block: a plain run resumes each interrupted checkpoint.
@@ -597,6 +622,13 @@ pub(super) fn collect_child_entries(
             None => {}
         }
 
+        if let (Some(e), Some(why)) = (&mut entry, child_failures.get(export.name.as_str()))
+            && e.status != "failed"
+            && seeded!("failed-child-counted-as-success", false, true)
+        {
+            e.status = "failed".into();
+            e.error_message.get_or_insert_with(|| why.clone());
+        }
         out.push(entry.unwrap_or_else(|| {
             RunAggregateEntry {
                 snapshot_rows: 0,
@@ -895,6 +927,31 @@ mod tests {
         );
     }
 
+    /// A child that exited non-zero over a delivered run is counted failed, by the reason its row keeps or else by its exit.
+    #[test]
+    fn a_failed_child_of_a_delivered_run_is_not_counted_success() {
+        let failures = BTreeMap::from([("pg_cdc".to_string(), "exited with status 3".to_string())]);
+        let export = cdc_export("cdc: { initial: snapshot }\n");
+        for (kept, told) in [
+            (None, "exited with status 3"),
+            (Some("[RIVET_X] why"), "[RIVET_X] why"),
+        ] {
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            finished_metric(&state, "pg_cdc", 3, 1);
+            state.metrics().set_run_error("pg_cdc_run", kept).unwrap();
+            let entry = |failures| {
+                let reports = report_of(&[finished("pg_cdc", 3)]);
+                collect_child_entries(&state, &[&export], failures, &reports).remove(0)
+            };
+            let e = entry(&failures);
+            assert_eq!(
+                (e.status.as_str(), e.rows, e.error_message.as_deref()),
+                ("failed", 3, Some(told))
+            );
+            assert_eq!(entry(&BTreeMap::new()).status, "success");
+        }
+    }
+
     /// A child's entry is the row of the run it reported, even when another holder wrote a newer row of the name.
     #[test]
     fn a_childs_entry_is_the_row_of_the_run_it_reported() {
@@ -984,6 +1041,8 @@ mod tests {
         let p = throughput_pair(&e, &prev);
         assert_eq!((p.cur_rows, p.prev_rows), (3, prev.total_rows));
     }
+    use crate::pipeline::aggregate::failed_text;
+    use crate::pipeline::aggregate::text;
     use crate::pipeline::aggregate::{
         ChildReport, ChildReports, Incomparable, ThroughputPair, build, chunked_recovery_text,
         collect_child_entries, entry_from_summary, format_duration, format_rate, incomparable,
@@ -1092,6 +1151,69 @@ mod tests {
             agg.run_aggregate_id.starts_with("agg_"),
             "id should start with `agg_`, got {}",
             agg.run_aggregate_id
+        );
+    }
+
+    #[test]
+    fn the_block_of_a_run_shows_only_what_the_run_had() {
+        let now = Utc::now();
+        let rule = "════════════════════════════════════════════════════════";
+        let block = |agg: &RunAggregate| {
+            let text = text(agg);
+            text.lines()
+                .filter(|l| !l.starts_with("  dest retries"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        };
+        let mut agg = build(
+            vec![entry("a", "success", 0, 0, 0)],
+            now,
+            now,
+            None,
+            "sequential",
+        );
+        agg.run_aggregate_id = "agg_1".into();
+        agg.total_bytes_read = 0;
+        assert_eq!(
+            block(&agg),
+            format!(
+                "\n{rule}\n  Run summary (1 exports)\n{rule}\n  id:          agg_1\n  status:      1 success · 0 failed\n  rows:        0\n  files:       0\n  duration:    0ms (wall clock)\n  mode:        sequential\n"
+            )
+        );
+        agg.duration_ms = 2000;
+        assert!(!block(&agg).contains("throughput"));
+        agg.duration_ms = 0;
+        agg.total_rows = 10;
+        assert!(!block(&agg).contains("throughput"));
+        agg.duration_ms = 2000;
+        agg.skipped_count = 1;
+        agg.total_bytes_read = 1024;
+        agg.total_bytes = 2048;
+        agg.config_path = Some("c.yaml".into());
+        let full = block(&agg);
+        for line in [
+            " · 0 failed · 1 skipped\n",
+            "  bytes read:  1.0 KB\n",
+            "  bytes writ:  2.0 KB\n",
+            "  throughput:  5 rows/s\n",
+            "  config:      c.yaml\n",
+        ] {
+            assert!(full.contains(line), "{line:?} in {full}");
+        }
+    }
+
+    #[test]
+    fn a_failed_export_is_one_line_with_its_cause() {
+        let now = Utc::now();
+        let text = |entries| failed_text(&build(entries, now, now, Some("c.yaml"), "sequential"));
+        assert_eq!(text(vec![entry("a", "success", 1, 1, 1)]), "");
+        let mut first = entry("a\nb", "failed", 0, 0, 0);
+        first.error_message = Some("no route".into());
+        let mut second = entry("c", "failed", 0, 0, 0);
+        second.error_message = None;
+        assert_eq!(
+            text(vec![first, entry("ok", "success", 1, 1, 1), second]),
+            "\n  failed exports:\n    - a\\nb: no route\n    - c: (no error message recorded)\n"
         );
     }
 

@@ -494,6 +494,10 @@ impl TargetLoader for SnowflakeLoader {
         None
     }
 
+    fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
+        None
+    }
+
     fn renames(&self) -> Option<&dyn crate::load::renamed::RenameControl> {
         None
     }
@@ -1023,6 +1027,7 @@ impl crate::load::target::Warehouse for Snowflake {
             TargetType::BigQuery(_)
             | TargetType::ClickHouse(_)
             | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
             | TargetType::Unmapped => None,
         }
     }
@@ -1087,6 +1092,14 @@ impl crate::load::target::Warehouse for Snowflake {
 
     fn asks_with_the_destination_credential(&self) -> bool {
         false
+    }
+
+    fn table_identity(&self, table: &str) -> String {
+        seeded!(
+            "snowflake-tables-told-apart-by-case",
+            table.to_string(),
+            table.to_uppercase()
+        )
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {

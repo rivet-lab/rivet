@@ -101,7 +101,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_CHUNK_WINDOWS_BROKEN` | refusal | 5 | `rivet state reset-chunks -c <config> --export <name>` abandons the run; the next run plans the export again and reads every key |
 | `RIVET_STATE_LEASE_KEEPER_UNAVAILABLE` | environment | 2 if its cause is transient, else 1 | free a connection on the state database (rivet holds one per worker plus one for the lease keeper), raise the open-file limit, or lower `--pool`, then run again; nothing ran under the lease |
 | `RIVET_STATE_LEASE_LOST` | busy | 2 | wait for the other `rivet load` or `rivet compact` of that table to end, then run again; nothing was written to the warehouse |
-| `RIVET_STATE_RUN_LEASE_LOST` | busy | 2 | run the export again: another run took over its lease while this one was stalled, and this run published no manifest and no `_SUCCESS` |
+| `RIVET_STATE_RUN_LEASE_LOST` | busy | 2 | run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS` |
 | `RIVET_PLAN_SOURCE_UNREADABLE` | environment | 2 if its cause is transient, else 1 | fix what the message names (the connection, the credentials, or the table the export reads), then run `rivet plan` again |
 | `RIVET_SOURCE_COLLECTION_NOT_FOUND` | environment | 1 | correct the export's `table:` (a dotted collection name is written whole), or create the collection |
 | `RIVET_SOURCE_TABLE_NOT_FOUND` | environment | 1 | correct the export's `table:` (or the relation its `query:` reads), or remove the export from `exports:` if the table was dropped on purpose |
@@ -119,7 +119,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_PRIMARY_KEY_MISSING` | usage | 1 | declare the key under the export's `load:` block, e.g. `pk: [id]` |
 | `RIVET_LOAD_RESERVED_COLUMN` | usage | 1 | rename or exclude the column in the export's query, or load the table with `mode: full` |
 | `RIVET_LOAD_LOOKALIKE_COLUMN` | usage | 1 | rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names |
-| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give each export its own `table:` or destination |
+| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own |
 | `RIVET_LOAD_STAGING_PREFIX_INVALID` | usage | 1 | set a non-empty `destination.prefix` with no `{date}` or `{run_id}` above `{partition}`, and a literal segment before `{partition}` |
 | `RIVET_LOAD_DESTINATION_TYPE_UNSUPPORTED` | usage | 1 | stage the export to a destination the target reads (GCS; ClickHouse also S3 and Azure), or drop the `load:` block |
 | `RIVET_LOAD_PARTITION_BUDGET_EXCEEDED` | usage | 1 | partition by a coarser `granularity`, or export a narrower range per run, as the message names |
@@ -258,6 +258,8 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_ACCEPT_PARTITIONED` | usage | 1 | `rivet state reset -c <config> --export <export>` starts every partition of the export over with a full pass; `state accept` keeps the progress of an export that is not partitioned, and of a partitioned one only moves what another spelling of the source holds |
 | `RIVET_STATE_COPY_TARGET_MISSING` | usage | 1 | pass `--to postgresql://…`, or set RIVET_STATE_URL to the PostgreSQL state |
 | `RIVET_STATE_COPY_TARGET_NOT_EMPTY` | refusal | 5 | copy into a PostgreSQL database (or schema) that holds no rivet state |
+| `RIVET_STATE_COPY_BESIDE_LIVE_RUN` | busy | 2 | wait for the run or load the message names, or stop it, then copy again; nothing was copied |
+| `RIVET_STATE_COPIED_AWAY` | refusal | 5 | set RIVET_STATE_URL to the PostgreSQL state the message names; to go back to the file, delete the mark the message names |
 | `RIVET_STATE_COPY_COUNT_MISMATCH` | integrity | 3 | nothing was committed; keep using the SQLite state and report the table the message names |
 | `RIVET_STATE_MIGRATION_LOCKED` | environment | 2 | wait for the other rivet process migrating this state database, or the program that keeps it open, to finish, then run again |
 | `RIVET_INTERNAL_DEST_INVARIANT` | internal | 6 | a destination invariant did not hold — a bug; report it with the message |

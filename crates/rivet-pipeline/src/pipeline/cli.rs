@@ -207,8 +207,8 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
     for s in &states {
         println!(
             "{:<30} {:<40} {}",
-            s.export_name,
-            s.last_cursor_value.as_deref().unwrap_or("-"),
+            crate::redact::one_line(&s.export_name),
+            crate::redact::one_line(s.last_cursor_value.as_deref().unwrap_or("-")),
             s.last_run_at.as_deref().unwrap_or("-"),
         );
     }
@@ -221,7 +221,9 @@ pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<
     let state = open_for_export(&config, config_path, export_name)?;
     let entries = select_progression(
         &config,
-        state.progression().list_progression()?,
+        state
+            .progression()
+            .list_progression(&config.source.state_key())?,
         export_name,
     );
     let has_any = entries
@@ -252,7 +254,12 @@ pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<
         };
         println!(
             "{:<30} {:<12} {:<30} {:<25} {:<12} {:<30}",
-            p.export_name, c_mode, c_val, c_at, v_mode, v_val
+            crate::redact::one_line(&p.export_name),
+            c_mode,
+            crate::redact::one_line(&c_val),
+            c_at,
+            v_mode,
+            crate::redact::one_line(&v_val)
         );
     }
     Ok(())
@@ -763,7 +770,14 @@ pub fn show_metrics(
         let run_id = m.run_id.as_deref().unwrap_or(&m.run_at);
         println!(
             "{:<20} {:<10} {:>10} {:>10} {:>8} {:>6} {:>10} {}",
-            m.export_name, m.status, m.total_rows, duration, rss, m.files_produced, bytes, run_id
+            crate::redact::one_line(&m.export_name),
+            m.status,
+            m.total_rows,
+            duration,
+            rss,
+            m.files_produced,
+            bytes,
+            crate::redact::one_line(run_id)
         );
         if let Some(err) = &m.error_message {
             println!("  Error: {}", err);
@@ -825,15 +839,35 @@ pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()
     } else {
         None
     };
-    let n = state
-        .chunk_runs()
-        .reset_chunk_checkpoint(export_name, &source)?;
-    state.progression().delete_progression(export_name)?;
-    println!(
-        "Removed {} chunk run record(s) for export '{}'.",
-        n, export_name
-    );
+    remove_chunk_checkpoint(&state, export_name, &source)
+}
+
+/// Remove the chunk checkpoint of `export` on `source` and the boundary its chunks committed.
+fn remove_chunk_checkpoint(state: &StateStore, export: &str, source: &str) -> Result<()> {
+    let n = state.chunk_runs().reset_chunk_checkpoint(export, source)?;
+    state.progression().delete_progression(export, source)?;
+    println!("Removed {n} chunk run record(s) for export '{export}'.");
     Ok(())
+}
+
+/// Close the run `run_id` for `rivet state finish-run`, refused while a live process holds the lease of its export.
+pub fn finish_run(config_path: &str, run_id: &str) -> Result<crate::state::FinishOutcome> {
+    let state = StateStore::open(config_path)?;
+    let what = format!("close run '{run_id}'");
+    let running = state.runs().run_status_of(run_id)?.as_deref() == Some("running");
+    let _held = match state.runs().scope_of_run(run_id)? {
+        Some((export, source))
+            if running && seeded!("finish-run-closes-a-live-run", false, true) =>
+        {
+            Some(chunked::claim_export_progress(
+                &state, &export, &source, &what,
+            )?)
+        }
+        _ => None,
+    };
+    state
+        .runs()
+        .finish_run_checked(run_id, &chrono::Utc::now().to_rfc3339())
 }
 
 /// The source `state reset-chunks` removes checkpoints of, or the refusal when `config`'s source does not resolve.
@@ -911,8 +945,7 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
             };
             Some(held)
         };
-        let n = state.chunk_runs().reset_chunk_checkpoint(&name, &source)?;
-        println!("Removed {} chunk run record(s) for export '{}'.", n, name);
+        remove_chunk_checkpoint(&state, &name, &source)?;
     }
     Ok(())
 }
@@ -969,8 +1002,8 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
         println!("No chunk checkpoint data for export '{}'.", export_name);
         return Ok(());
     };
-    println!("export:     {}", export_name);
-    println!("run_id:     {}", run_id);
+    println!("export:     {}", crate::redact::one_line(export_name));
+    println!("run_id:     {}", crate::redact::one_line(&run_id));
     println!("plan_hash:  {}", plan_hash);
     println!("status:     {}", status);
     println!("updated_at: {}", updated_at);
@@ -1061,16 +1094,16 @@ pub fn show_journal(
         };
         println!(
             "\n{icon} {export}  {status}  {dur}",
-            export = journal.export_name,
+            export = crate::redact::one_line(&journal.export_name),
             status = status_str,
             dur = duration_str,
         );
-        println!("  run_id: {}", journal.run_id);
+        println!("  run_id: {}", crate::redact::one_line(&journal.run_id));
         if let Some(message) = acceptance(journal) {
             println!("  accepted: {message}");
         }
 
-        print_files(journal);
+        print!("{}", files_text(journal));
 
         print_findings(journal);
     }
@@ -1078,53 +1111,37 @@ pub fn show_journal(
     Ok(())
 }
 
-/// Print the files a run wrote.
-fn print_files(journal: &crate::journal::RunJournal) {
+/// How much a run wrote and one line for each file; empty when it wrote none.
+fn files_text(journal: &crate::journal::RunJournal) -> String {
     let files = journal.files();
-    if !files.is_empty() {
-        let total_rows: i64 = files
-            .iter()
-            .filter_map(|e| {
-                if let RunEvent::FileWritten { rows, .. } = &e.event {
-                    Some(*rows)
-                } else {
-                    None
-                }
-            })
-            .sum();
-        let total_bytes: u64 = files
-            .iter()
-            .filter_map(|e| {
-                if let RunEvent::FileWritten { bytes, .. } = &e.event {
-                    Some(*bytes)
-                } else {
-                    None
-                }
-            })
-            .sum();
-        println!(
-            "  files:  {}  rows: {}  size: {}",
-            files.len(),
-            total_rows,
-            format_bytes(total_bytes),
-        );
-        for e in &files {
-            if let RunEvent::FileWritten {
-                file_name,
+    let (mut total_rows, mut total_bytes, mut lines) = (0, 0, String::new());
+    for e in &files {
+        if let RunEvent::FileWritten {
+            file_name,
+            rows,
+            bytes,
+            ..
+        } = &e.event
+        {
+            total_rows += rows;
+            total_bytes += bytes;
+            lines.push_str(&format!(
+                "    - {}  ({} rows, {})\n",
+                crate::redact::one_line(file_name),
                 rows,
-                bytes,
-                ..
-            } = &e.event
-            {
-                println!(
-                    "    - {}  ({} rows, {})",
-                    file_name,
-                    rows,
-                    format_bytes(*bytes),
-                );
-            }
+                format_bytes(*bytes),
+            ));
         }
     }
+    if files.is_empty() {
+        return lines;
+    }
+    format!(
+        "  files:  {}  rows: {}  size: {}\n{lines}",
+        files.len(),
+        total_rows,
+        format_bytes(total_bytes),
+    )
 }
 
 /// Print the retries, quality issues, schema changes and error of a run.
@@ -1201,8 +1218,8 @@ pub(crate) fn files_row(
 ) -> String {
     format!(
         "{:<w$} {:<w$} {:>8} {:>10} {}",
-        run_id,
-        file_name,
+        crate::redact::one_line(run_id),
+        crate::redact::one_line(file_name),
         rows,
         bytes,
         created_at,
@@ -1212,6 +1229,8 @@ pub(crate) fn files_row(
 
 #[cfg(test)]
 mod tests {
+    use crate::pipeline::cli::files_text;
+    use crate::pipeline::finish_run;
     use crate::state::FilePart;
 
     use crate::config::Config;
@@ -1333,6 +1352,27 @@ exports:
     fn boundary_value_dash_when_neither_set() {
         let b = make_boundary(None, None);
         assert_eq!(boundary_value(&b), "-");
+    }
+
+    #[test]
+    fn a_file_named_with_a_line_break_is_one_row() {
+        let mut journal = RunJournal::new("r", "e");
+        assert_eq!(files_text(&journal), "");
+        for (file_name, rows, bytes) in [("a\nb.parquet", 2, 4), ("c.parquet", 3, 5)] {
+            journal.record(RunEvent::FileWritten {
+                file_name: file_name.into(),
+                rows,
+                bytes,
+                part_index: 0,
+            });
+        }
+        assert_eq!(
+            files_text(&journal),
+            "  files:  2  rows: 5  size: 9 B\n    - a\\nb.parquet  (2 rows, 4 B)\n    - c.parquet  (3 rows, 5 B)\n"
+        );
+        let row = files_row("a\nb_1", "a\nb.parquet", 1, "1 B", "now");
+        assert_eq!(row.lines().count(), 1, "{row}");
+        assert!(row.contains(r"a\nb_1") && row.contains(r"a\nb.parquet"));
     }
 
     #[test]
@@ -1773,7 +1813,7 @@ exports:
             state.cursors().update_legacy(name, "7").unwrap();
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
         (dir, config_path, state)
@@ -1834,7 +1874,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a").unwrap();
         assert_eq!(held_names(&state), ["a__x", "ab__2026-01-01", "p"]);
-        let progression = state.progression().list_progression().unwrap();
+        let progression = state.progression().list_progression("").unwrap();
         let names: Vec<&str> = progression.iter().map(|p| p.export_name.as_str()).collect();
         assert_eq!(names, ["a__x", "ab__2026-01-01", "p"]);
     }
@@ -1845,7 +1885,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&held);
         reset_state(&config_path, "a__2026-01-02").unwrap();
         assert_eq!(held_names(&state), ["a__2026-01-01", "ab__2026-01-01"]);
-        assert_eq!(state.progression().list_progression().unwrap().len(), 2);
+        assert_eq!(state.progression().list_progression("").unwrap().len(), 2);
     }
 
     #[test]
@@ -1938,7 +1978,7 @@ exports:
             state.cursors().update_legacy(name, "7").unwrap();
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
         let held = || {
@@ -2045,7 +2085,7 @@ exports:
         if boundary {
             state
                 .progression()
-                .record_committed_incremental(name, "7", "run")
+                .record_committed_incremental(name, "", "7", "run")
                 .unwrap();
         }
     }
@@ -2095,7 +2135,7 @@ exports:
         );
         let kept: Vec<String> = state
             .progression()
-            .list_progression()
+            .list_progression("")
             .unwrap()
             .into_iter()
             .map(|p| p.export_name)
@@ -2142,7 +2182,7 @@ exports:
         let shown = |export: Option<&str>| -> Vec<String> {
             select_progression(
                 &config,
-                state.progression().list_progression().unwrap(),
+                state.progression().list_progression("").unwrap(),
                 export,
             )
             .into_iter()
@@ -2209,7 +2249,7 @@ exports:
         let other = "postgres://other.host:5432/db";
         state
             .progression()
-            .record_committed_chunked("a", 1, "r")
+            .record_committed_chunked("a", "", 1, "r")
             .unwrap();
         for (name, from) in [("a__2026-01-01", source.as_str()), ("a__2026-01-02", other)] {
             state
@@ -2225,13 +2265,13 @@ exports:
             state.cursors().reset(name, from).unwrap();
             state
                 .progression()
-                .record_committed_chunked(name, 3, "r")
+                .record_committed_chunked(name, "", 3, "r")
                 .unwrap();
         }
         reset_state(&config_path, "a").unwrap();
         let kept: Vec<String> = state
             .progression()
-            .list_progression()
+            .list_progression("")
             .unwrap()
             .into_iter()
             .map(|p| p.export_name)
@@ -2767,10 +2807,22 @@ exports:
             .unwrap()
             .expect("the live run's lease");
 
+        run.runs()
+            .begin_run_under_lease("r_tx", "transactions", &source, "out", "2026-09-01")
+            .unwrap();
+        run.progression()
+            .record_committed_chunked("transactions", &source, 4, "r_tx")
+            .unwrap();
+        let committed = || {
+            let held = run.progression().get_progression("transactions", &source);
+            held.unwrap().committed.is_some()
+        };
+
         for cycle in 0..2 {
             for refused in [
                 reset_state(&config_path, "transactions"),
                 reset_chunk_checkpoint(&config_path, "transactions"),
+                finish_run(&config_path, "r_tx").map(|_| ()),
             ] {
                 let err = refused.expect_err("a reset against a live run");
                 assert_eq!(
@@ -2792,10 +2844,27 @@ exports:
                 2,
                 "cycle {cycle}: the live run keeps its cursor row"
             );
+            assert!(
+                committed(),
+                "cycle {cycle}: the live run keeps its boundary"
+            );
         }
 
         drop(held);
+        use crate::state::FinishOutcome;
+        assert_eq!(
+            finish_run(&config_path, "r_tx").unwrap(),
+            FinishOutcome::Stamped
+        );
+        let taken = crate::pipeline::chunked::try_run_lease(&run, "transactions", &source);
+        assert_eq!(
+            finish_run(&config_path, "r_tx").unwrap(),
+            FinishOutcome::AlreadyTerminal("interrupted".into()),
+            "a closed run is told as closed while another one holds the lease"
+        );
+        drop(taken);
         reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        assert!(!committed(), "the boundary goes with the checkpoint");
         assert!(
             run.chunk_runs()
                 .find_in_progress_chunk_run("transactions")
@@ -2999,7 +3068,7 @@ exports:
         let state = open_state(&dir);
         state
             .progression()
-            .record_committed_incremental("orders", "2025-06-01", "run_001")
+            .record_committed_incremental("orders", "", "2025-06-01", "run_001")
             .unwrap();
         drop(state);
         assert!(show_progression(&config_path, Some("orders")).is_ok());

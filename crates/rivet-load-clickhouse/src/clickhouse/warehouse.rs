@@ -114,6 +114,7 @@ impl Warehouse for ClickHouse {
             TargetType::BigQuery(_)
             | TargetType::Snowflake(_)
             | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
             | TargetType::Unmapped => None,
         }
     }
@@ -182,6 +183,10 @@ impl Warehouse for ClickHouse {
 
     fn asks_with_the_destination_credential(&self) -> bool {
         false
+    }
+
+    fn table_identity(&self, table: &str) -> String {
+        table.to_string()
     }
 
     fn scratch_tables(&self, table: &str, _: crate::load::plan::LoadMode) -> Vec<String> {

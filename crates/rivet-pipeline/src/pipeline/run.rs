@@ -11,6 +11,7 @@ use crate::pipeline::pool;
 use crate::pipeline::split;
 use crate::state::StateStore;
 
+use crate::pipeline::job::refused::{self, none_started};
 use crate::pipeline::run_set::RunSet;
 use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::summary::RunSummary;
@@ -399,10 +400,6 @@ fn run_in_children(
     opts: &RunOptions<'_>,
     (summary_output, json_output): (Option<&Path>, bool),
 ) -> Result<()> {
-    if let Err(e) = StateStore::open(config_path) {
-        return Err(e.context("state: failed to initialize state DB before spawning children"));
-    }
-
     let (run_harm, started_at) = RunHarmBracket::open(opts.engines, source);
     let (result, child_failures, stderr_dump, child_reports) =
         parallel_children::run_exports_as_child_processes(
@@ -434,7 +431,7 @@ fn run_in_children(
                 Some(config_path),
                 run_mode_label(exports.len(), true),
             );
-            aggregate::print(&agg);
+            eprint!("{}", aggregate::text(&agg));
             self_check_throughput(
                 &state,
                 &agg.per_export,
@@ -516,6 +513,21 @@ fn run_in_turn(
     })
 }
 
+/// The directory of the config at `config_path`.
+fn dir_of(config_path: &str) -> std::path::PathBuf {
+    let dir = Path::new(config_path).parent();
+    dir.unwrap_or(Path::new(".")).to_path_buf()
+}
+
+/// What the record and the notification of a refused run of `export` name.
+fn ends_of<'a>(config: &'a Config, export: &'a ExportConfig) -> refused::Ends<'a> {
+    refused::Ends {
+        source: &config.source,
+        destination: &export.destination,
+        notifications: config.notifications.as_ref(),
+    }
+}
+
 /// `rivet run`: every export of the config, or the one named; `parallel` holds `--parallel-exports` and `--parallel-export-processes`, `output` the summary file and `--json`.
 pub fn run(
     config_path: &str,
@@ -529,13 +541,13 @@ pub fn run(
     warn_force_without_resume(asked.force, asked.resume);
     let config = Config::load_with_params(config_path, params)?;
 
-    let config_dir = Path::new(config_path)
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
+    let config_dir = dir_of(config_path);
 
-    let run_set = RunSet::select(&config, export_name)?;
-    let expanded = run_set.in_process(engines, &config.source, &config_dir, params)?;
+    let stopped = |e| none_started(&config, export_name, e);
+    let run_set = RunSet::select(&config, export_name).map_err(stopped)?;
+    let expanded = run_set
+        .in_process(engines, &config.source, &config_dir, params)
+        .map_err(stopped)?;
     let exports: Vec<&ExportConfig> = expanded.iter().collect();
 
     let (run_parallel, parallel_snapshots) = run_concurrency(FanOut {
@@ -563,6 +575,9 @@ pub fn run(
 
     if let Some(children_ok) = children_ok {
         let source = &config.source;
+        StateStore::open(config_path).map_err(|e| {
+            stopped(e.context("state: failed to initialize state DB before spawning children"))
+        })?;
         return run_in_children(
             children_ok,
             config_path,
@@ -581,12 +596,14 @@ pub fn run(
         job::run_export_job(config_path, &config, export, state, &config_dir, &opts)
     };
     let done = if run_parallel {
-        run_on_threads(config_path, engines, &config.source, &exports, run_one)?
+        run_on_threads(config_path, engines, &config.source, &exports, run_one)
     } else {
-        run_in_turn(config_path, &exports, started_at, run_one)?
-    };
+        run_in_turn(config_path, &exports, started_at, run_one)
+    }
+    .map_err(stopped)?;
     let (mut summaries, mut failures) = (Vec::with_capacity(exports.len()), Vec::new());
-    for (res, summary) in done.outcomes {
+    for ((res, mut summary), export) in done.outcomes.into_iter().zip(&exports) {
+        refused::close(None, ends_of(&config, export), &res, &mut summary);
         failures.extend(res.err());
         summaries.push(summary);
     }
@@ -730,13 +747,11 @@ pub(crate) fn run_waves(
     json_output: bool,
 ) -> Result<()> {
     let config = Config::load_with_params(config_path, None)?;
-    let config_dir = Path::new(config_path)
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
+    let config_dir = dir_of(config_path);
     let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
 
-    let run_set = RunSet::select(&config, None)?;
+    let stopped = |e| none_started(&config, None, e);
+    let run_set = RunSet::select(&config, None).map_err(stopped)?;
     let children = run_set.child_processes(parallel_cli).unwrap_or_else(|why| {
         log::warn!("{why}");
         None
@@ -746,7 +761,9 @@ pub(crate) fn run_waves(
         None => seeded!(
             "apply-skips-partition-expansion",
             config.exports.clone(),
-            run_set.in_process(engines, &config.source, &config_dir, None)?
+            run_set
+                .in_process(engines, &config.source, &config_dir, None)
+                .map_err(stopped)?
         ),
     };
     let children_ok = children.map(|(ok, _)| ok);
@@ -762,7 +779,7 @@ pub(crate) fn run_waves(
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 
-    let state = StateStore::open(config_path)?;
+    let state = StateStore::open(config_path).map_err(stopped)?;
     let (run_harm, started_at) =
         match parallel.then(|| RunHarmBracket::open(engines, &config.source)) {
             Some((bracket, window_start)) => (Some(bracket), window_start),
@@ -876,7 +893,7 @@ fn finish_run_tail(
         machine_document_requested(summary_output, json_output),
     );
     if plan.aggregate {
-        aggregate::print(&agg);
+        eprint!("{}", aggregate::text(&agg));
     }
     match state {
         Ok(state) => {
@@ -1353,7 +1370,8 @@ fn pool_worker(w: &PoolWorker<'_>) {
             (claimed_at - started_at).num_milliseconds(),
             (chrono::Utc::now() - started_at).num_milliseconds(),
         );
-        let (res, summary) = pair;
+        let (res, mut summary) = pair;
+        refused::close(None, ends_of(config, export), &res, &mut summary);
         collected
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1511,14 +1529,13 @@ pub(crate) fn run_pool(
     let m = m.max(1);
     let (engines, resume) = (opts.engines, opts.resume);
     let config = Config::load_with_params(config_path, None)?;
-    let config_dir = Path::new(config_path)
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
-    let state = StateStore::open(config_path)?;
+    let config_dir = dir_of(config_path);
+    let stopped = |e| none_started(&config, None, e);
+    let state = StateStore::open(config_path).map_err(stopped)?;
 
     let Some(mut effective) =
-        select_pool_exports(engines, &config, &config_dir, split, resume, &state)?
+        select_pool_exports(engines, &config, &config_dir, split, resume, &state)
+            .map_err(stopped)?
     else {
         return Ok(());
     };
@@ -1531,14 +1548,14 @@ pub(crate) fn run_pool(
         config_dir: &config_dir,
         state: &state,
     };
-    let realized = split_the_giant(engines, &mut effective, split_ctx)?;
+    let realized = split_the_giant(engines, &mut effective, split_ctx).map_err(stopped)?;
 
     let mut done_units = Vec::new();
     if per_unit_skip_applies(split, resume) {
         done_units = split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
         if effective.is_empty() {
             if let Some(r) = &realized {
-                finalize::repair_missing_split_marker(&r.dest, &r.family)?;
+                finalize::repair_missing_split_marker(&r.dest, &r.family).map_err(stopped)?;
             }
             log::warn!("{}", nothing_to_run_message(realized.is_some()));
             return Ok(());
@@ -3507,3 +3524,73 @@ mod wave_grouping_tests {
 }
 
 pub(crate) use crate::error::representative_failure_idx;
+
+#[cfg(test)]
+mod run_end_tests {
+    use crate::pipeline::run::{
+        Ended, RunModes, RunOptions, dir_of, finish_run_tail, run_in_children,
+    };
+    use crate::pipeline::run_set::RunSet;
+
+    /// Relative destinations resolve beside the config.
+    #[test]
+    fn the_directory_of_a_config_is_its_parent() {
+        assert_eq!(
+            dir_of("/etc/rivet/a.yaml"),
+            std::path::Path::new("/etc/rivet")
+        );
+    }
+
+    #[test]
+    fn children_are_not_started_over_a_state_that_does_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".rivet_state.db"),
+            "not a sqlite database ".repeat(60),
+        )
+        .unwrap();
+        let path = dir.path().join("rivet.yaml");
+        let config = crate::config::Config::from_yaml("source: { type: postgres, url: 'postgresql://h/d' }\nexports: [{ name: a, query: 'SELECT 1', format: csv, destination: { type: local, path: ./out } }]\n").unwrap();
+        let set = RunSet::select(&config, None).unwrap();
+        let (children_ok, exports) = set.child_processes(true).unwrap().unwrap();
+        let err = run_in_children(
+            children_ok,
+            path.to_str().unwrap(),
+            &config.source,
+            dir.path(),
+            &exports,
+            &RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            (None, false),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("before spawning children"));
+    }
+
+    #[test]
+    fn a_failure_of_the_run_comes_back_from_its_tail() {
+        let now = chrono::Utc::now();
+        let ended = Ended {
+            entries: Vec::new(),
+            started_at: now,
+            finished_at: now,
+            modes: RunModes::uniform("sequential"),
+        };
+        let unopened = crate::error::coded(crate::error::codes::INTERNAL_RUN_INVARIANT, "no state");
+        let err = finish_run_tail(
+            Err(&unopened),
+            "rivet.yaml",
+            ended,
+            None,
+            (
+                vec![crate::error::coded(
+                    crate::error::codes::INTERNAL_RUN_INVARIANT,
+                    "the export broke",
+                )],
+                "",
+            ),
+            (None, false),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("the export broke"));
+    }
+}

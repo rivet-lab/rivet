@@ -2,14 +2,14 @@
 
 pub mod load {
     pub use crate::load::{
-        Append, Ask, CdcLoadReport, ChangelogDrift, ChangelogTarget, CompactReport, GcsStore,
-        JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind, Ownership, Refused,
-        ShapeControl, TargetLoader, adopt_full_load_table, adoptable, before_write,
-        check_loaded_rows, check_staged_rows, column_list, create_current_view,
-        ensure_safe_load_uris, ensure_target_own, is_safe_load_ident, no_attempt_made, open_store,
-        probe_load_target, probe_with, refuse_stale_buffer, refused, rows_added, run_load,
-        run_load_buffer, run_load_cdc, run_load_incremental, scheme_of, split_object_uri, truncate,
-        validate_specs, warehouse_http_code, warehouse_http_error,
+        Append, Ask, COMPACTED_PREFIX, CdcLoadReport, ChangelogDrift, ChangelogTarget,
+        CompactReport, GcsStore, JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind,
+        Ownership, Refused, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table,
+        adoptable, before_write, check_loaded_rows, check_staged_rows, column_list,
+        create_current_view, ensure_safe_load_uris, ensure_target_own, is_safe_load_ident,
+        no_attempt_made, open_store, probe_load_target, probe_with, refuse_stale_buffer, refused,
+        rows_added, run_load, run_load_buffer, run_load_cdc, run_load_incremental, scheme_of,
+        split_object_uri, truncate, validate_specs, warehouse_http_code, warehouse_http_error,
     };
     pub mod cdc {
         pub use crate::load::cdc::{
@@ -57,6 +57,11 @@ pub mod load {
     pub mod key_change {
         pub use crate::load::key_change::refuse_merge_by_another_key;
     }
+    pub mod merge {
+        pub use crate::load::merge::{
+            Exported, Merge, MergeControl, Merged, Rewritten, Swept, load_by_merge,
+        };
+    }
     pub mod missing_tables {
         pub use crate::load::missing_tables::refuse_missing_table;
     }
@@ -67,7 +72,7 @@ pub mod load {
         pub use crate::load::part_lists::{first_null_list, list_columns, null_list_remedy};
     }
     pub mod part_pos {
-        pub use crate::load::part_pos::head_positions;
+        pub use crate::load::part_pos::{column_batches, head_positions};
     }
     pub mod partition_budget {
         pub use crate::load::partition_budget::{

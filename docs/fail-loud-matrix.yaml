@@ -110,7 +110,7 @@ scenarios:
     cell: { test: a_declared_override_delivers_the_source_or_refuses_by_code_oracle }
 
   - id: json_override_over_text_that_is_not_json_is_refused
-    what: "a `columns: {c: json}` override over a text or character value (and a PostgreSQL jsonpath or range) that is not one JSON document → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) naming the column, never the value, with the `c: text` remedy that delivers the server's text; a full or incremental run stops before any write, a chunked run keeps the earlier chunks of that run without _SUCCESS; after the remedy an incremental run continues from the same state and a chunked --resume gives RIVET_STATE_RUN_SHAPE_CHANGED (exit 5); a MySQL blob or geometry is refused by type with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); JSON of any depth and number range delivers as before, and a native json column without an override is not re-read; a declared native PostgreSQL json holding a lone high surrogate escape (u+d800) is refused with exit 5, undeclared it is delivered (batch converter and CDC flush share one check)"
+    what: "a `columns: {c: json}` override over a text or character value that is not one JSON document → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) naming the column, never the value, with the `c: text` remedy that delivers the server's text; a full or incremental run stops before any write, a chunked run keeps the earlier chunks of that run without _SUCCESS; after the remedy an incremental run continues from the same state and a chunked --resume gives RIVET_STATE_RUN_SHAPE_CHANGED (exit 5); a MySQL blob or geometry is refused by type with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); JSON of any depth and number range delivers as before, and a native json column without an override is not re-read; a declared native PostgreSQL json holding a lone high surrogate escape (u+d800) is refused with exit 5, undeclared it is delivered (batch converter and CDC flush share one check)"
     code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
     varies: none
     cell: { test: a_json_override_delivers_json_text_or_refuses_by_code_postgres }
@@ -140,7 +140,7 @@ scenarios:
     cell: { test: a_json_override_delivers_json_text_or_refuses_by_code_oracle }
 
   - id: json_override_over_never_json_text_refused
-    what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; a PostgreSQL type with no Arrow mapping whose text is never JSON (inet, cidr, macaddr, macaddr8, timetz, geometric types, int4range, int8range, daterange, tsvector, tsquery, pg_lsn, tid, money, aclitem, pg_node_tree, gtsvector, pg_mcv_list, pg_brin_*_summary, hstore, cube, isbn, isbn13, issn, ismn, ean13, geometry, geography, box2d, box3d, raster, sparsevec, any composite type, record, txid_snapshot, pg_snapshot); on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary; MySQL bit, binary, varbinary and the blob family; Oracle RAW, LONG RAW and BLOB) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_json_text_is_delivered_on_the_stream_{postgres,mssql,oracle}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), and an Oracle LONG RAW and BLOB likewise (batch only), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before, and a json override over an integer, boolean, float or numeric column is delivered on the CDC stream as before and is not routed to the batch table, a PostgreSQL array stays refused at run (an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres); a type that can hold JSON is read value by value by json_override_over_text_that_is_not_json_is_refused"
+    what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; a PostgreSQL array; every PostgreSQL type with no Arrow mapping, composites, ranges and bit strings included, except the ones whose text is the value's own JSON (numeric, xid, xid8, cid, char, citext, refcursor, unknown, pg_ndistinct, pg_dependencies, pgvector vector and halfvec); on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary; MySQL bit, binary, varbinary and the blob family; Oracle RAW, LONG RAW and BLOB) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_json_text_is_delivered_on_the_stream_{postgres,mssql,oracle}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), and an Oracle LONG RAW and BLOB likewise (batch only), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before, and a json override over an integer, boolean, float or numeric column is delivered on the CDC stream as before and is not routed to the batch table, a PostgreSQL array is refused at check and at run on the stream too (an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres); a type that can hold JSON is read value by value by json_override_over_text_that_is_not_json_is_refused"
     code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     varies: none
     cell: { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres }
@@ -819,6 +819,24 @@ scenarios:
     varies: none
     cell: { test: a_state_copy_into_a_state_with_rows_is_refused_and_walked_out }
 
+  - id: refusal_state_copy_beside_live_run
+    what: "RIVET_STATE_COPY_BESIDE_LIVE_RUN: `rivet state copy` beside a live checkpointed run on the SQLite state it reads is refused as busy, into another target too, and leaves no mark; once the run has ended the copy passes, the file is refused and the copy takes the next run"
+    code: [RIVET_STATE_COPY_BESIDE_LIVE_RUN]
+    postgres: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_postgres }
+    mysql: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mysql }
+    mssql: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mssql }
+    oracle: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_oracle }
+    mongo: { test: a_state_copy_beside_a_live_run_is_refused_and_walked_out_mongo }
+
+  - id: refusal_state_copied_away
+    what: "RIVET_STATE_COPIED_AWAY: after `rivet state copy` a command without RIVET_STATE_URL, or with one that names the old file, is refused; the PostgreSQL state delivers, and so does the file once its mark is deleted; a copy that failed leaves the file in use"
+    code: [RIVET_STATE_COPIED_AWAY]
+    postgres: { test: a_run_on_a_copied_state_is_refused_and_walked_out_postgres }
+    mysql: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mysql }
+    mssql: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mssql }
+    oracle: { test: a_run_on_a_copied_state_is_refused_and_walked_out_oracle }
+    mongo: { test: a_run_on_a_copied_state_is_refused_and_walked_out_mongo }
+
   - id: refusal_source_session_time_zone_not_applied
     what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses"
     code: [RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED]
@@ -996,6 +1014,30 @@ scenarios:
     mysql: { test: an_incremental_load_over_a_dropped_table_mysql }
     mssql: { test: an_incremental_load_over_a_dropped_table_mssql }
     oracle: { test: an_incremental_load_over_a_dropped_table_oracle }
+
+  - id: state_put_back_from_an_older_copy__incremental
+    what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_after_an_older_state_postgres }
+    mysql: { test: an_incremental_load_after_an_older_state_mysql }
+    mssql: { test: an_incremental_load_after_an_older_state_mssql }
+    oracle: { test: an_incremental_load_after_an_older_state_oracle }
+
+  - id: state_put_back_from_an_older_copy__keyset_incremental
+    what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    needs: [mode_chunked]
+    postgres: { test: a_keyset_incremental_load_after_an_older_state_postgres }
+    mysql: { test: a_keyset_incremental_load_after_an_older_state_mysql }
+    mssql: { test: a_keyset_incremental_load_after_an_older_state_mssql }
+    oracle: { test: a_keyset_incremental_load_after_an_older_state_oracle }
+
+  - id: state_put_back_from_an_older_copy__resume
+    what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    varies: none
+    cell: { test: a_resume_load_after_an_older_state }
 
   - id: warehouse_table_dropped__keyset_incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of a `keyset_incremental` export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run, which stopped after its first page and was resumed, are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"

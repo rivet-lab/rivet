@@ -56,9 +56,11 @@ impl<S: std::borrow::Borrow<StateStore>> SlotPosition for StatePosition<S> {
         state.slot_positions().confirmed(&self.stream, &self.slot)
     }
 
-    fn record(&self, lsn: &str) -> Result<()> {
+    fn record(&self, position: &str) -> Result<()> {
         let state = self.state.borrow();
-        state.slot_positions().record(&self.stream, &self.slot, lsn)
+        state
+            .slot_positions()
+            .record(&self.stream, &self.slot, position)
     }
 }
 

@@ -34,6 +34,7 @@ _DROP_SCHEMA = re.compile(r"\bdrop\s+(?:database|schema)\s+(?:if\s+exists\s+)?",
 _TRUNCATE = re.compile(r"\btruncate\s+(?:table\s+)?", re.I)
 _DELETE = re.compile(r"\bdelete\s+(?:from\s+)?", re.I)
 _CREATE_TABLE = re.compile(r"\bcreate\s+(?:or\s+replace\s+)?(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?", re.I)
+_CREATE_VIEW = re.compile(r"\bcreate\s+(?:or\s+(?:replace|alter)\s+)?(?:materialized\s+)?view\s+", re.I)
 _USE = re.compile(r"use\s+", re.I)
 _BLOCK_OPEN = re.compile(r"\b(?:begin|declare)\b", re.I)
 _BLOCK_CLOSE = re.compile(r"^\s*end\s*(?:\w+)?\s*$", re.I)
@@ -135,7 +136,7 @@ def unquote(part: str) -> str:
 
 def default_schema(engine: str, url: str = "") -> str:
     """The schema an unqualified table lands in: Postgres `public`, SQL Server `dbo`, Oracle the URL user's own schema, "" on MySQL and Mongo where the database is the qualifier."""
-    return {"postgres": "public", "mssql": "dbo", "oracle": (urlsplit(url).username or "").lower(), "mysql": "", "mongo": ""}[engine]
+    return registry.dialect(engine)["default_schema"].replace("@user@", (urlsplit(url).username or "").lower())
 
 
 def table_name(spelled: str, default: str = "") -> tuple[str, str]:
@@ -314,6 +315,7 @@ class Seeded:
     tables: dict[str, Table] = dataclasses.field(default_factory=dict)
     columns: dict[str, list[str]] = dataclasses.field(default_factory=dict)
     created: set[str] = dataclasses.field(default_factory=set)
+    dropped: set[str] = dataclasses.field(default_factory=set)
     default: str = ""
     kinds: dict[str, dict[str, tuple[str, str]]] = dataclasses.field(default_factory=dict)
     cells: list[tuple[str, Table, tuple[str, ...], TextCell]] = dataclasses.field(default_factory=list)
@@ -369,6 +371,7 @@ class Seeded:
         found = _CREATE_TABLE.search(masked)
         key, _, at = name_at(masked, original, found.end(), self.default)
         self.created.add(key)
+        self.dropped.discard(key)
         if re.search(r"\bif\s+not\s+exists\s*$", found.group(0), re.I) and key in self.tables:
             return
         self.tables.pop(key, None)
@@ -388,11 +391,13 @@ class Seeded:
             key, _, _ = name_at(masked, original, m.end(), self.default)
             for t in [t for t in self.tables if t.startswith(key + ".")]:
                 del self.tables[t]
+            self.dropped |= {t for t in self.created if t.startswith(key + ".")}
             return
         at = _DROP_TABLE.search(masked).end()
         for part_m, part_o in split_top(masked[at:], original[at:]):
             key, _, _ = name_at(part_m, part_o, 0, self.default)
             self.tables.pop(key, None)
+            self.dropped.add(key)
 
     def truncate(self, masked: str, original: str) -> None:
         """A TRUNCATE empties a seeded table."""
@@ -628,6 +633,82 @@ def partly_held(plan: list[Role], engine: str, count: Callable[[str], "int | Non
     return out
 
 
+def defined_objects(files: list[str], engine: str) -> set[str]:
+    """The key of every table and view the seed files create and leave in place."""
+    seeded = run_seed(files, engine)
+    out = (seeded.created - seeded.dropped) | set(seeded.tables)
+    for path in seed_paths(files):
+        if path.suffix != ".js":
+            for masked, original in statements(path.read_text(encoding="utf-8"), engine == "mysql"):
+                if m := _CREATE_VIEW.search(masked):
+                    out.add(name_at(masked, original, m.end(), seeded.default)[0])
+    return out
+
+
+Objects = Callable[[str, str], "list[tuple[str, str]] | None"]
+
+
+def object_key(kind: str, name: str, engine: str, url: str) -> str:
+    """The key a listed relation is compared by: the seed's own key form, the entry's database left out on an engine whose database is the qualifier; any other kind by its kind and name."""
+    if kind != "relation":
+        return f"{kind} {name.lower()}"
+    key = name.lower()
+    database = urlsplit(url).path.lstrip("/").lower()
+    if engine == "mysql":
+        key = key.removeprefix(f"{database}.")
+    default = default_schema(engine)
+    return key.removeprefix(f"{default}.") if default else key
+
+
+_CREATE_OWNED = re.compile(rf"\bcreate\s+(database|schema|user|login)\s+(?:if\s+not\s+exists\s+)?({_IDENT}|{_LIT})", re.I)
+
+
+_JS_OWNED = re.compile(r"""\b(getSiblingDB)\(\s*["']([^"']+)|\b(?:createUser\(\s*\{\s*)(user)\s*:\s*["']([^"']+)""")
+_IMAGE_ACCOUNT = re.compile(r"(?:^|_)(?:USER|USERNAME)$")
+_IMAGE_DATABASE = re.compile(r"(?:^|_)(?:DB|DATABASE)$")
+_COMPOSE_DEFAULT = re.compile(r"\$\{(\w+):?-([^}]*)\}")
+
+
+def made_by_the_image(service: str, entry: dict) -> set[str]:
+    """`<kind> <name>` of each account and database the service's compose environment has its image create."""
+    env = registry.compose_environment(service, entry)
+    values = {k: _COMPOSE_DEFAULT.sub(lambda m: os.environ.get(m[1]) or m[2], v).lower() for k, v in env.items()}
+    return {f"account {v}" for k, v in values.items() if _IMAGE_ACCOUNT.search(k)} | {f"database {v}" for k, v in values.items() if _IMAGE_DATABASE.search(k)}
+
+
+def owned_by_the_stand(service: str, entry: dict) -> set[str]:
+    """`<kind> <name>` of each database and account the entry's own URL, compose environment, seed files and init files name."""
+    url = urlsplit(registry.url_of(entry))
+    out = {f"account {(url.username or '').lower()}", f"database {url.path.lstrip('/').lower() or 'rivet'}"} | made_by_the_image(service, entry)
+    for path in [*seed_paths(entry["seed"]["files"]), *registry.init_hooks(service, entry)]:
+        text = path.read_text(encoding="utf-8")
+        out |= {f"database {db.lower()}" if db else f"account {user.lower()}" for _, db, _, user in _JS_OWNED.findall(text)}
+        for kind, name in _CREATE_OWNED.findall(text):
+            out.add(f"{'database' if kind.lower() in ('database', 'schema') else 'account'} {unquote(name).strip(chr(39)).lower()}")
+    return out
+
+
+def outside_the_seed(objects: Objects, entries: dict[str, dict] | None = None, running: set[str] | None = None) -> tuple[list[str], int]:
+    """(problems, entries listed): every object a running seeded entry holds that its seed does not create and no object-name grammar owns."""
+    entries = registry.stand_entries() if entries is None else entries
+    problems, listed = [], 0
+    for service, seed in seeded_here(entries, running):
+        engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
+        held = objects(engine, url)
+        if held is None:
+            problems.append(f"{service}: its objects could not be listed")
+            continue
+        listed += 1
+        known = {object_key("relation", k, engine, url) for k in defined_objects(seed["files"], engine)}
+        if not known & {object_key(kind, name, engine, url) for kind, name in held}:
+            problems.append(f"{service}: the listing shows none of the objects its seed creates")
+        known |= owned_by_the_stand(service, entries[service])
+        for kind, name in held:
+            if object_key(kind, name, engine, url) not in known and registry.owner(name) is None:
+                problems.append(f"{service}: {kind} {name} is in no seed file and no test minted its name")
+    return problems, listed
+
+
 def seed_of(service: str, entries: dict[str, dict] | None = None) -> dict:
     """The `seed` of a stand entry: its files and read-back."""
     entries = registry.stand_entries() if entries is None else entries
@@ -860,9 +941,9 @@ def run_setup(service: str, entries: dict[str, dict], rows: Rows, script: Script
     (loaded if ok else problems).append(f"{service}: {name}" if ok else f"{service}: {name} was refused by the server")
 
 
-def compose_running() -> set[str]:
-    """The services of the root compose project that are running now."""
-    p = subprocess.run(["docker", "compose", "--profile", "*", "ps", "--services", "--status", "running"], cwd=ROOT, capture_output=True, text=True, check=True)
+def compose_running(file: str = "docker-compose.yaml", project: str = "rivet") -> set[str]:
+    """The services of the compose `project` of `file` that are running now."""
+    p = subprocess.run(["docker", "compose", "-p", project, "-f", file, "--profile", "*", "ps", "--services", "--status", "running"], cwd=ROOT, capture_output=True, text=True, check=True)
     return set(p.stdout.split())
 
 
@@ -1188,6 +1269,39 @@ def self_test_once() -> None:
         assert loaded and any(other[1] in p for p in problems), f"RED: {engine}: a load that cost another table a row is graded by the count from before it: {problems}"
 
 
+def self_test_outside() -> None:
+    """Grade `outside_the_seed` on the registry's own entries: a stand that holds the seed and a minted name is clean, and one more object of any kind is named."""
+    seeded = {s: e for s, e in registry.stand_entries().items() if e.get("seed")}
+    entries = {**{e["subject"]["engine"]: (s, e) for s, e in reversed(seeded.items())}, "again": ("mysql-stmt-80", seeded["mysql-stmt-80"])}
+    entries = dict(entries.values())
+    mysql = {s: e for s, e in entries.items() if s != "mysql-stmt-80" and e["subject"]["engine"] == "mysql"}
+
+    def spelled(engine: str, key: str) -> str:
+        """`key` as the engine's own listing prints it: qualified on an engine that has a default schema or database, in capitals on one that has neither."""
+        qualifier = default_schema(engine) or ("rivet" if engine == "mysql" else "")
+        return f"{qualifier}.{key}" if qualifier and "." not in key else key if qualifier else key.upper()
+
+    minted = registry.mint("rivet_probe")
+
+    def held(more: list[tuple[str, str]], less: bool = False) -> Objects:
+        """A stand that holds each entry's own seed objects as its engine spells them, a minted table and `more`."""
+        files = {registry.url_of(e): e["seed"]["files"] for e in entries.values()}
+        return lambda engine, url: [("relation", spelled(engine, k)) for k in ([] if less else [*defined_objects(files[url], engine), minted])] + more
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert outside_the_seed(held([]), entries) == ([], len(entries)), f"GREEN: a stand that holds its seed is refused: {outside_the_seed(held([]), entries)}"
+        for kind, name in (("relation", "left_behind"), ("slot", "bl_pg"), ("publication", "app_pub"), ("account", "rivet_lowpriv"), ("database", "rivet_sqlascii")):
+            problems, _ = outside_the_seed(held([(kind, name)]), entries)
+            assert len(problems) == len(entries) and all(f"{kind} {name} " in p for p in problems), f"RED: {kind} {name} beside the seed is not named: {problems}"
+        auth = {"mongo-auth": registry.stand_entries()["mongo-auth"]}
+        own = [("relation", k) for k in defined_objects(auth["mongo-auth"]["seed"]["files"], "mongo")] + [("account", "reader"), ("database", "harmdb"), ("database", "rivet")]
+        assert outside_the_seed(lambda e, u: own, auth) == ([], 1), "GREEN: the account and the database an init file makes are refused"
+        assert "account rivet" in owned_by_the_stand("mysql-reset", registry.stand_entries()["mysql-reset"]), "GREEN: the account the image makes is refused"
+        assert any("seed_k" in p for p in outside_the_seed(held([("relation", "seed_k")]), mysql)[0]), "RED: a helper table the seed drops at its end is read as the seed's own"
+        assert len(outside_the_seed(held([], less=True), entries)[0]) == len(entries), "RED: a listing without one seed object passes"
+        assert outside_the_seed(lambda e, u: None, entries)[1] == 0, "RED: a refused listing counts as an entry listed"
+
+
 def self_test_grade() -> None:
     """Grade `--load-absent`'s one read-back on the registry's own entries: the counts and the bytes of every running seeded entry, a fault a line, a partly held file refused with its remedy, and the exit by the grade."""
     import contextlib
@@ -1410,6 +1524,7 @@ def self_test() -> None:
     assert required_tables().get("memory_within_budget") == ("wide_rows",), "the memory cell's requirement is not read"
     self_test_loaders()
     self_test_grade()
+    self_test_outside()
     self_test_once()
     self_test_js()
     self_test_fresh()
@@ -1417,7 +1532,7 @@ def self_test() -> None:
 
 
 def main(argv: list[str]) -> int:
-    """`--read-back SERVICE...`, `--read-back-seeded`, `--load-absent [SERVICE...]`, `--expect SERVICE`, `--url SERVICE`, `--tables`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
+    """`--read-back SERVICE...`, `--read-back-seeded`, `--outside-the-seed`, `--load-absent [SERVICE...]`, `--expect SERVICE`, `--url SERVICE`, `--tables`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
     if "--self-test" in argv:
         self_test()
         return 0
@@ -1451,6 +1566,17 @@ def main(argv: list[str]) -> int:
             problems.append("no seeded entry is loaded on this stand")
         for p in problems:
             print(f"SEED NOT HELD: {p}")
+        return 1 if problems else 0
+    if "--outside-the-seed" in argv:
+        from dev.release_oracle import engines
+
+        stands = {(entry["file"], entry["project"]) for entry in registry.stand_entries().values()}
+        problems, listed = outside_the_seed(engines.objects, running=set().union(*(compose_running(*stand) for stand in stands)))
+        if not listed:
+            problems.append("no seeded entry runs on this stand")
+        for p in problems:
+            print(f"OUTSIDE THE SEED: {p}")
+        print(f"{listed} seeded entries listed")
         return 1 if problems else 0
     if "--read-back" in argv:
         from dev.release_oracle import engines

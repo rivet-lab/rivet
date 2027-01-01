@@ -1366,6 +1366,10 @@ impl ChangeStream for MongoChangeStream {
         Ok(())
     }
 
+    fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+        &crate::source::cdc::OpenedKeys::NOT_READ
+    }
+
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
         None
     }

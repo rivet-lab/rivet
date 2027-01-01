@@ -1,6 +1,7 @@
 //! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings, value literals and the source clock, the cursor bind marker, the count and row-estimate shapes, the uuid order and the era suffix, and the floors of the memory cap.
 
 use crate::engine::SourceType;
+use crate::sql::lexis::Lexis;
 
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub const PROBE_BATCH_SIZE: usize = 500;
@@ -110,6 +111,33 @@ impl SqlEngine {
             Self::Postgres => escape_pg_literal(value),
             Self::Mssql => mssql_cursor_literal(value, base_query, key_expr),
             Self::Oracle => escape_oracle_literal(value),
+        }
+    }
+
+    /// The comments and strings only this engine reads.
+    pub(crate) fn lexis(self) -> Lexis {
+        let shared = Lexis {
+            mysql_text: false,
+            postgres_strings: false,
+            oracle_q_strings: false,
+            flat_comments: false,
+        };
+        match self {
+            Self::Postgres => Lexis {
+                postgres_strings: true,
+                ..shared
+            },
+            Self::Mysql => Lexis {
+                mysql_text: true,
+                flat_comments: true,
+                ..shared
+            },
+            Self::Oracle => Lexis {
+                oracle_q_strings: true,
+                flat_comments: true,
+                ..shared
+            },
+            Self::Mssql => shared,
         }
     }
 }
@@ -222,11 +250,13 @@ pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<String> {
     }
 }
 
-/// Whether a uuid key is ordered as its text reads; SQL Server orders `uniqueidentifier` by its last bytes first.
-pub fn orders_uuid_as_text(engine: SqlEngine) -> bool {
+/// The bytes of a uuid key, as its text writes them, from the first this engine compares to the last.
+pub fn uuid_byte_order(engine: SqlEngine) -> &'static [usize; 16] {
     match engine {
-        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => true,
-        SqlEngine::Mssql => false,
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        }
+        SqlEngine::Mssql => &[10, 11, 12, 13, 14, 15, 8, 9, 7, 6, 5, 4, 3, 2, 1, 0],
     }
 }
 
@@ -406,12 +436,12 @@ fn mssql_text_literal(value: &str, base_query: &str, key_expr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::engine::SourceType;
+    use crate::sql::dialect::uuid_byte_order;
     use crate::sql::dialect::{
         SqlEngine, alias, before_year_one_suffix, bind_marker, cap_floors, comma_joined,
         default_batch_rows, derived, escape_mysql_literal, escape_oracle_literal,
-        escape_pg_literal, first_rows, mssql_cursor_literal, orders_uuid_as_text, page_limit,
-        quote_for_source, quote_ident, row_at, row_estimate_sql, sampler_estimate_sql,
-        spelled_dialect,
+        escape_pg_literal, first_rows, mssql_cursor_literal, page_limit, quote_for_source,
+        quote_ident, row_at, row_estimate_sql, sampler_estimate_sql, spelled_dialect,
     };
 
     #[test]
@@ -707,7 +737,7 @@ mod tests {
     #[test]
     fn only_sql_server_orders_a_uuid_otherwise_than_its_text() {
         assert_eq!(
-            SqlEngine::ALL.map(orders_uuid_as_text),
+            SqlEngine::ALL.map(|engine| uuid_byte_order(engine).is_sorted()),
             [true, true, false, true]
         );
     }

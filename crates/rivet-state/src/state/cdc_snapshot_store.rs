@@ -57,6 +57,26 @@ impl BaselineLog<'_> {
             > 0)
     }
 
+    /// Give a baseline recorded before destinations were to `prefix`, where `(export_name, table_name)` streams now, so that it answers for no other one.
+    pub fn claim_unplaced(&self, export_name: &str, table_name: &str, prefix: &str) -> Result<()> {
+        let key = [export_name.into(), table_name.into(), prefix.into()];
+        self.store.db.transaction(|| {
+            self.store.db.execute(
+                "UPDATE cdc_snapshot SET prefix = ?3 \
+                 WHERE export_name = ?1 AND table_name = ?2 AND prefix = '' \
+                 AND NOT EXISTS (SELECT 1 FROM cdc_snapshot \
+                                 WHERE export_name = ?1 AND table_name = ?2 AND prefix = ?3)",
+                &key,
+            )?;
+            self.store.db.execute(
+                "DELETE FROM cdc_snapshot \
+                 WHERE export_name = ?1 AND table_name = ?2 AND prefix = '' AND ?3 <> ''",
+                &key,
+            )
+        })?;
+        Ok(())
+    }
+
     /// The run that recorded `(export_name, table_name)`'s baseline under `prefix`.
     pub fn snapshot_run_id(
         &self,
@@ -274,6 +294,30 @@ mod tests {
                 .snapshot_done("users", "users", "b/pb/users/snapshot")
                 .unwrap()
         );
+    }
+
+    /// A baseline of no folder goes to the folder that claims it, keeps that folder's own record, and touches no other table.
+    #[test]
+    fn an_unplaced_baseline_goes_to_the_folder_that_claims_it() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            let e = format!("unplaced_{}", std::process::id());
+            let b = s.baselines();
+            let run_of = |folder: &str| b.snapshot_run_id(&e, "t", folder).unwrap();
+            b.mark_snapshot_done(&e, "t", "", "old").unwrap();
+            b.mark_snapshot_done(&e, "u", "", "old_u").unwrap();
+            b.claim_unplaced(&e, "t", "").unwrap();
+            assert_eq!(run_of("").as_deref(), Some("old"));
+            b.claim_unplaced(&e, "t", "one").unwrap();
+            assert_eq!(run_of("one").as_deref(), Some("old"));
+            assert!(!b.snapshot_done(&e, "t", "two").unwrap());
+            assert!(b.snapshot_done(&e, "u", "two").unwrap());
+            b.mark_snapshot_done(&e, "t", "", "older").unwrap();
+            b.claim_unplaced(&e, "t", "one").unwrap();
+            assert_eq!(run_of("one").as_deref(), Some("old"));
+            assert!(!b.snapshot_done(&e, "t", "two").unwrap());
+        }
     }
 
     fn names(t: &[&str]) -> Vec<String> {

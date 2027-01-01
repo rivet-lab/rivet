@@ -1,15 +1,16 @@
 //! What a change stream needs of its MySQL server, and where the server's log stands.
 
+use crate::mysql::MysqlSource;
+use crate::source::engine_interface::SourceLink;
 use mysql::prelude::Queryable as _;
 use serde_json::Value as Json;
 
-use crate::config::TlsConfig;
 use crate::error::{Result, codes};
 use crate::mysql::cdc::identity::BinlogEventAt;
 use crate::mysql::cdc::routing::folds_case;
 use crate::mysql::cdc::session::{
-    UNKNOWN_STATEMENT, answer_or_unknown, binlog_disabled, connect_conn, log_refusal,
-    refuse_compressed_binlog, refuse_replica_without_relog, server_error_code,
+    UNKNOWN_STATEMENT, answer_or_unknown, binlog_disabled, log_refusal, refuse_compressed_binlog,
+    refuse_replica_without_relog, server_error_code,
 };
 use crate::mysql::cdc_names::{check_configured_tables_are_routable, refuse_absent_tables_on};
 use crate::mysql::errors::{MYSQL, My as _};
@@ -78,22 +79,22 @@ pub(crate) fn refuse_nameless_binlog(conn: &mut mysql::Conn) -> Result<()> {
 
 /// The open's refusals (row metadata, compression, replica re-log, routing, row image), asked before any anchor or snapshot part is written.
 pub(crate) fn refuse_unmet_prerequisites(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     configured_tables: &[String],
     mode: DrainMode,
     columns_from_grants: bool,
 ) -> Result<()> {
-    let mut conn = connect_conn(url, tls)?;
-    refuse_unmet_prerequisites_on(&mut conn, configured_tables, mode)?;
-    crate::source::cdc::refuse_a_partial_image(
-        crate::config::SourceType::Mysql,
-        row_image_on(&mut conn)?,
-    )?;
-    if columns_from_grants {
-        return Ok(());
-    }
-    refuse_absent_tables_on(&mut conn, configured_tables)
+    MysqlSource::asked(source, |conn| {
+        refuse_unmet_prerequisites_on(conn, configured_tables, mode)?;
+        crate::source::cdc::refuse_a_partial_image(
+            crate::config::SourceType::Mysql,
+            row_image_on(conn)?,
+        )?;
+        if columns_from_grants {
+            return Ok(());
+        }
+        refuse_absent_tables_on(conn, configured_tables)
+    })
 }
 
 /// Every refusal of the open, asked on `conn` before the anchor is written or the dump starts.
@@ -128,8 +129,8 @@ pub(crate) fn refuse_an_unreadable_log(conn: &mut mysql::Conn, mode: DrainMode) 
 }
 
 /// Refuse a stream with no position yet whose login may not ask for one.
-pub(crate) fn refuse_an_unknown_start(url: &str, tls: Option<&TlsConfig>) -> Result<()> {
-    current_coordinates(&mut connect_conn(url, tls)?).map(drop)
+pub(crate) fn refuse_an_unknown_start(source: SourceLink<'_>) -> Result<()> {
+    MysqlSource::asked(source, |conn| current_coordinates(conn).map(drop))
 }
 
 /// The binlog row-image verdict, asked on a connection the caller holds.

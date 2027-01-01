@@ -197,7 +197,9 @@ The native column schema, target table, partition, and source URIs are all deriv
 
 ## `rivet compact`
 
-Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer — the billed step of the cycle `run → load → compact`, labelled `rivet_op:merge` per table
+Merge each base-and-buffer CDC table's `<table>__changes` buffer into its base table (`MERGE` by primary key: updates, inserts, deletes flagged as `__is_deleted`) and drop the buffer — the billed step of the cycle `run → load → compact`, labelled `rivet_op:merge` per table.
+
+For `target: iceberg`: write a file again without its hidden rows when they are more than 10% of it, and join small files; with `cleanup_source: true`, also delete the table versions replaced over 5 days ago and the files only they need.
 
 **Usage:** `rivet compact [OPTIONS] --config <CONFIG>`
 

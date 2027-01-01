@@ -15,7 +15,9 @@ use crate::mssql::arrow_convert::{
 };
 use crate::mssql::capture_lag::{Column, STEP, STEPS, Types, types_sql};
 use crate::mssql::computed_columns::{self, Captured};
-use crate::mssql::instance_catalog::{all_rows, captured_names, each_row, first_rows, literal};
+use crate::mssql::instance_catalog::{
+    all_changes, all_rows, captured_names, each_row, first_rows, literal,
+};
 use crate::mssql::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
@@ -337,7 +339,8 @@ fn poll_floor(ci: &str, from_expr: &str) -> String {
     format!(
         "DECLARE @from binary(10) = {from_expr}; \
          DECLARE @min binary(10) = (SELECT start_lsn FROM cdc.change_tables \
-             WHERE capture_instance = '{ci}');"
+             WHERE capture_instance = {});",
+        literal(ci)
     )
 }
 
@@ -427,6 +430,7 @@ fn fill_sql(p: Poll<'_>) -> String {
         Some(hex) => format!("0x{hex}"),
         None => "sys.fn_cdc_get_max_lsn()".to_string(),
     };
+    let changes = all_changes(ci);
     let floor = poll_floor(ci, from_expr);
     let refuse = refuse_below_floor();
     let lift = seeded!(
@@ -440,10 +444,10 @@ fn fill_sql(p: Poll<'_>) -> String {
          DECLARE @to binary(10) = NULL; \
          IF @from IS NOT NULL AND @max IS NOT NULL AND @from <= @max \
             SELECT @to = MAX(s) FROM (SELECT TOP ({batch}) __$start_lsn AS s \
-                FROM cdc.fn_cdc_get_all_changes_{ci}(@from, @max, N'all') \
+                FROM {changes}(@from, @max, N'all') \
                 ORDER BY __$start_lsn) q; \
          IF @to IS NOT NULL \
-            SELECT {columns} FROM cdc.fn_cdc_get_all_changes_{ci}(@from, @to, N'all') \
+            SELECT {columns} FROM {changes}(@from, @to, N'all') \
             ORDER BY __$start_lsn, __$seqval;"
     )
 }
@@ -730,7 +734,7 @@ pub fn source_object_of_capture_instance(
 }
 
 /// The table `capture_instance` captures; `None` when the database has no such instance.
-fn source_object_of(
+pub(crate) fn source_object_of(
     source: SourceLink<'_>,
     capture_instance: &str,
 ) -> Result<Option<(String, String)>> {
@@ -949,7 +953,7 @@ impl Window {
     fn poll_sql(&self, capture_instance: &str, columns: &str) -> String {
         let from_expr = match &self.from_lsn {
             Some(hex) => after(hex),
-            None => format!("sys.fn_cdc_get_min_lsn('{capture_instance}')"),
+            None => format!("sys.fn_cdc_get_min_lsn({})", literal(capture_instance)),
         };
         fill_sql(Poll {
             ci: capture_instance,
@@ -1005,17 +1009,6 @@ fn connect_to_resume(
     source: SourceLink<'_>,
     cfg: &MssqlCdcConfig,
 ) -> Result<(MssqlSource, Option<DbIdentity>)> {
-    if !cfg
-        .capture_instance
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
-            "invalid CDC capture instance name: {:?}",
-            cfg.capture_instance
-        );
-    }
     if let Some(lsn) = &cfg.from_lsn
         && (lsn.is_empty() || lsn.len() % 2 != 0 || !lsn.bytes().all(|b| b.is_ascii_hexdigit()))
     {
@@ -1067,7 +1060,7 @@ fn refuse_an_absent_table(session: &mut MssqlSource, tables: &[String]) -> Resul
         crate::source::cdc::validate_table_ident(table)?;
         let named = literal(table);
         let hidden = session.first_column(&format!(
-            "SELECT N'hidden' WHERE OBJECT_ID(N{named}) IS NULL"
+            "SELECT N'hidden' WHERE OBJECT_ID({named}) IS NULL"
         ))?;
         if hidden.is_empty() {
             continue;
@@ -1602,6 +1595,10 @@ impl ChangeStream for MssqlChangeStream {
     }
 
     /// The capture instance names its source object in `cdc.change_tables`, so this engine ALWAYS knows the real pair.
+    fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+        &crate::source::cdc::OpenedKeys::NOT_READ
+    }
+
     fn resolved_identity(&self, configured: &str) -> Option<(String, String)> {
         let Relation { schema, table, .. } = &self.relation;
         self.relation
@@ -1817,6 +1814,24 @@ fn cell_fallthrough(data: &ColumnData<'_>) -> Result<RivetValue> {
     )
 }
 
+/// Refuse to anchor a baseline in a database the catalog has CDC off for.
+fn refuse_cdc_off(enabled: bool) -> Result<()> {
+    if enabled {
+        return Ok(());
+    }
+    crate::rivet_bail!(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        "mssql cdc initial snapshot: CDC is not enabled on the database — enable it first \
+         (EXEC sys.sp_cdc_enable_db) so the anchor exists before the snapshot"
+    )
+}
+
+/// T-SQL: the position before every change instance `@P1` will hold when the capture job has not reached its start, otherwise the end of the scanned log.
+const ANCHOR_SQL: &str = "DECLARE @max binary(10) = sys.fn_cdc_get_max_lsn(); \
+    SELECT CONVERT(varchar(24), ISNULL((SELECT sys.fn_cdc_decrement_lsn(start_lsn) \
+        FROM cdc.change_tables WHERE capture_instance = @P1 AND (@max IS NULL OR start_lsn > @max)), \
+        @max), 1)";
+
 /// Persist the anchor for `cdc.initial: snapshot` to `ckpt`, BEFORE the snapshot read.
 pub(crate) fn pin_checkpoint_at_max_lsn(
     source: SourceLink<'_>,
@@ -1825,24 +1840,12 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
 ) -> Result<()> {
     let mut src = MssqlSource::lent(source)?;
     let probe = src.cdc_health(None)?;
-    if probe_max_lsn(&probe).is_none() {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_CDC_PREREQUISITE,
-            "mssql cdc initial snapshot: sys.fn_cdc_get_max_lsn() is NULL — enable CDC first \
-             (EXEC sys.sp_cdc_enable_db) so the anchor exists before the snapshot"
-        );
-    }
+    refuse_cdc_off(probe.cdc_enabled)?;
     let (rt, client) = src.session()?;
     let (identity, anchor) = rt.block_on(async {
         let identity = db_identity(client).await?;
         let anchor = client
-            .query(
-                "DECLARE @max binary(10) = sys.fn_cdc_get_max_lsn(); \
-                 SELECT CONVERT(varchar(24), ISNULL((SELECT sys.fn_cdc_decrement_lsn(start_lsn) \
-                     FROM cdc.change_tables WHERE capture_instance = @P1 AND start_lsn > @max), \
-                     @max), 1)",
-                &[&capture_instance],
-            )
+            .query(ANCHOR_SQL, &[&capture_instance])
             .await
             .ms()?
             .into_row()
@@ -1854,8 +1857,12 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
     src.leave(source);
     let anchor = anchor.ok_or_else(|| {
         crate::error::coded(
-            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-            "mssql cdc initial snapshot: the server returned no anchor LSN".to_string(),
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            format!(
+                "mssql cdc initial snapshot: the capture job has not scanned the log yet and \
+                 capture instance '{capture_instance}' has no start position — start the job \
+                 (EXEC sys.sp_cdc_start_job @job_type = N'capture') and run again"
+            ),
         )
     })?;
     with_identity(
@@ -1870,14 +1877,6 @@ fn bare_lsn(s: &str) -> String {
     s.trim_start_matches("0x")
         .trim_start_matches("0X")
         .to_ascii_lowercase()
-}
-
-/// The probe's max LSN as the bare hex the checkpoint stores (strip `0x`).
-fn probe_max_lsn(probe: &crate::mssql::MssqlCdcProbe) -> Option<String> {
-    if !probe.cdc_enabled {
-        return None;
-    }
-    probe.max_lsn_hex.as_deref().map(bare_lsn)
 }
 
 #[cfg(test)]
@@ -1963,15 +1962,18 @@ mod tests {
         assert_eq!(f(true, Some("0fff"), Some("ff")), None, "unequal widths");
     }
 
+    /// Only a database with CDC off refuses the anchor, by the prerequisite code.
+    #[test]
+    fn a_baseline_is_anchored_only_where_cdc_is_enabled() {
+        cdc::refuse_cdc_off(true).expect("CDC is enabled");
+        let refused = cdc::refuse_cdc_off(false).expect_err("CDC is off");
+        let code = crate::error::error_code(&refused);
+        assert_eq!(code, Some(crate::error::codes::SOURCE_CDC_PREREQUISITE.id));
+    }
+
     #[test]
     fn the_pinned_anchor_uses_the_event_lsn_case_so_warehouse_views_rank_it_right() {
-        let probe = crate::mssql::MssqlCdcProbe {
-            cdc_enabled: true,
-            max_lsn_hex: Some("0x0000002D000000D80194".into()),
-            instance: crate::mssql::InstanceState::Unscanned,
-            agent_running: None,
-        };
-        let anchor = cdc::probe_max_lsn(&probe).unwrap();
+        let anchor = cdc::bare_lsn("0x0000002D000000D80194");
         assert_eq!(
             anchor,
             crate::types::hex_bytes(&[0, 0, 0, 0x2d, 0, 0, 0, 0xd8, 0x01, 0x94])
@@ -2377,7 +2379,7 @@ mod tests {
         assert!(
             sql.contains(
                 "DECLARE @min binary(10) = (SELECT start_lsn FROM cdc.change_tables WHERE \
-                 capture_instance = 'dbo_orders');"
+                 capture_instance = N'dbo_orders');"
             ),
             "the guard reads the instance's start, which exists before the capture job reaches it: {sql}"
         );
@@ -2477,11 +2479,11 @@ mod tests {
     fn the_row_image_query_names_the_capture_instance_and_escapes_it() {
         let sql = row_image_sql("dbo_orders", None);
         assert!(
-            sql.contains("WHERE capture_instance = 'dbo_orders'"),
+            sql.contains("WHERE capture_instance = N'dbo_orders'"),
             "{sql}"
         );
         assert!(
-            row_image_sql("a'b", None).contains("capture_instance = 'a''b'"),
+            row_image_sql("a'b", None).contains("capture_instance = N'a''b'"),
             "a quote in the instance name is doubled"
         );
     }
@@ -2736,7 +2738,16 @@ mod window_tests {
             exhausted: false,
         };
         let first = window.poll_sql("dbo_t", "*");
-        assert!(first.contains("sys.fn_cdc_get_min_lsn('dbo_t')"), "{first}");
+        assert!(
+            first.contains("sys.fn_cdc_get_min_lsn(N'dbo_t')"),
+            "{first}"
+        );
+        let odd = window.poll_sql("a ]b'ß", "*");
+        assert!(
+            odd.contains("cdc.[fn_cdc_get_all_changes_a ]]b'ß](@from"),
+            "{odd}"
+        );
+        assert!(odd.contains("capture_instance = N'a ]b''ß')"), "{odd}");
         assert!(first.contains("0x0f") && first.contains('7'), "{first}");
         window.advance(Some("0a".into()));
         let next = window.poll_sql("dbo_t", "*");

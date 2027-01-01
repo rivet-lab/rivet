@@ -1025,64 +1025,6 @@ fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it(
     a_stop_after_the_column_roll_resumes_at_the_row_that_carried_it(scn, &exec);
 }
 
-/// MongoDB's form of a hot ADD COLUMN: documents written while the run is open carry a field
-/// the earlier ones lack. The change lands the whole document in `document`, so the field is in
-/// it, not dropped.
-#[test]
-#[ignore = "live: requires docker compose mongo replica set"]
-fn mongo_cdc_delivers_a_column_added_to_the_source() {
-    let _mongo = needs::<MongoRs>();
-    let db = unique_name("hot_field");
-    let m = MongoTest::connect(mongo_rs_port(), &db);
-    let _guard = MongoDbGuard {
-        port: mongo_rs_port(),
-        db: db.clone(),
-    };
-    m.create_empty_collection("t");
-    let mut rig = Rig::mongo_cdc("t")
-        .source_url(&MongoTest::url(mongo_rs_port(), &db))
-        .cdc("rollover: 1")
-        .cdc("max_events: 1000000");
-    m.insert_many("t", vec![mongodb::bson::doc! { "_id": 1, "v": 1 }]);
-    rig.run_ok();
-    m.insert_many("t", vec![mongodb::bson::doc! { "_id": 2, "v": 2 }]);
-    rig.replace_cdc_line("until_current", "until_current: false");
-    rig.replace_cdc_line("max_events", "max_events: 2");
-    let marker = rig.out_dir().join("..").join("hot-field.paused");
-    let marker_env = marker.display().to_string();
-    let child = rig.spawn_args_env(
-        &[],
-        &[
-            ("RIVET_TEST_PAUSE_AT", HOT_PAUSE),
-            ("RIVET_TEST_PAUSE_MARKER", &marker_env),
-        ],
-    );
-    let opened = std::time::Instant::now();
-    while !marker.is_file() {
-        assert!(
-            opened.elapsed() < std::time::Duration::from_secs(120),
-            "the open run never parked after its first part"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    m.insert_many(
-        "t",
-        vec![mongodb::bson::doc! { "_id": 3, "v": 3, "c": "three" }],
-    );
-    let out = child.wait_with_output().expect("reap the open run");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let docs = delivered_documents(&read_all_parts(&rig.out_dir()));
-    assert!(
-        docs.iter()
-            .any(|d| d.contains("\"c\"") && d.contains("three")),
-        "the new field is in the document: {docs:?}"
-    );
-}
-
 /// A PostgreSQL CDC stream is unchanged by a column with no Arrow type added to the table: the stream delivers the row and reads no drift under `fail`, as before.
 #[test]
 #[ignore = "live: requires docker compose stand"]

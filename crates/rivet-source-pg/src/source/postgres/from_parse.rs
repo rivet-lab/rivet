@@ -2,7 +2,8 @@
 
 /// The `<schema>.<table>` (or `<table>`) literal to cast to `regclass`: a part the query quoted stays quoted.
 pub(super) fn try_parse_pg_simple_from_regclass_literal(query: &str) -> Option<String> {
-    let parts = crate::sql::single_relation(query, true)?;
+    let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Postgres, query);
+    let parts = crate::sql::single_relation(&read, true)?;
     let segment = |p: &crate::sql::NamePart| match p.quoted {
         true => format!("\"{}\"", p.name.replace('"', "\"\"")),
         false => p.name.clone(),
@@ -26,6 +27,15 @@ mod tests {
     #[test]
     fn parse_simple_from_qualified() {
         let q = "SELECT id FROM public.orders WHERE 1=1";
+        assert_eq!(
+            try_parse_pg_simple_from_regclass_literal(q).as_deref(),
+            Some("public.orders")
+        );
+    }
+
+    #[test]
+    fn a_table_inside_an_escape_string_is_not_the_one_read() {
+        let q = r"SELECT E'it\'s from low w' AS n FROM public.orders";
         assert_eq!(
             try_parse_pg_simple_from_regclass_literal(q).as_deref(),
             Some("public.orders")

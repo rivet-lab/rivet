@@ -320,7 +320,9 @@ impl Config {
                     } => {
                         *ca_file = anchor.file("load: ca_file", ca_file)?;
                     }
-                    load::LoadTarget::Bigquery { .. } | load::LoadTarget::Clickhouse { .. } => {}
+                    load::LoadTarget::Bigquery { .. }
+                    | load::LoadTarget::Clickhouse { .. }
+                    | load::LoadTarget::Iceberg => {}
                 }
             }
         }
@@ -382,7 +384,7 @@ impl Config {
             }
         })?;
         config.validate()?;
-        name_older_settings(&config);
+        warn_about_settings(&config);
         Ok(config)
     }
 
@@ -398,6 +400,9 @@ impl Config {
         self.validate_cdc_resource_conflicts()?;
         self.validate_csv_exports_are_not_loaded()?;
         self.validate_load_overrides()?;
+        if let Some(load) = &self.load {
+            load.leaves_the_exported_files_be(&self.exports)?;
+        }
         self.validate_layout_has_a_compacting_warehouse()?;
         seeded!(
             "snowflake-cdc-base-without-baseline-accepted",
@@ -1202,10 +1207,39 @@ fn older_settings(config: &Config) -> Vec<String> {
     lines
 }
 
-/// Warn once a process about the settings of an older rivet `config` still names.
-fn name_older_settings(config: &Config) {
+/// One line for each export whose `cursor_column` its mode does not use.
+fn unused_cursors(config: &Config) -> Vec<String> {
+    let has_incremental = config
+        .source
+        .source_type
+        .answer(Capability::Mode(ExportMode::Incremental))
+        .refusal()
+        .is_none();
+    let remedy = if has_incremental {
+        "Set `mode: incremental` to export only the rows after the last value, or remove `cursor_column`"
+    } else {
+        "Remove `cursor_column`"
+    };
+    config
+        .exports
+        .iter()
+        .filter(|e| e.read_cursor().is_none())
+        .filter_map(|e| {
+            let column = e.cursor_column.as_deref()?;
+            Some(format!(
+                "export '{}': `cursor_column: {column}` is not used, because only \
+                 `mode: incremental` reads from a cursor. {remedy}.",
+                e.name
+            ))
+        })
+        .collect()
+}
+
+/// Warn once a process about the settings `config` names for an older rivet or for another mode.
+fn warn_about_settings(config: &Config) {
     static WARNED: std::sync::Once = std::sync::Once::new();
-    let lines = older_settings(config);
+    let mut lines = older_settings(config);
+    lines.extend(unused_cursors(config));
     if !lines.is_empty() {
         WARNED.call_once(|| {
             for line in &lines {

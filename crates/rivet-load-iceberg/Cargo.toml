@@ -1,0 +1,41 @@
+[package]
+name = "rivet-cli-load-iceberg"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/rivet-lab/rivet"
+description = "Rivet's Iceberg load target: the table metadata written over the exported Parquet files. Internal to rivet-cli, no stable API (ADR-0044)."
+
+[lib]
+name = "rivet_load_iceberg"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
+chrono = { version = "0.4", features = ["serde"] }
+crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-load = { workspace = true }
+roaring = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = "1"
+xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
+
+[dev-dependencies]
+rivet-config = { workspace = true, features = ["testkit"] }
+rivet-core = { workspace = true, features = ["testkit"] }
+rivet-load = { workspace = true, features = ["testkit"] }
+tempfile = "3"
+
+[features]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-load/seeded"]
+testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-load/testkit"]
+
+[lints]
+workspace = true
