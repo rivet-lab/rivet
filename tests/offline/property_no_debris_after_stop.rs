@@ -429,7 +429,7 @@ fn the_python_oracle_passes_its_own_self_test() {
 fn the_warehouse_axis_is_the_load_target_enum() {
     let scanned: BTreeSet<String> = enum_variants(
         &root(),
-        "crates/rivet-config/src/config/load.rs",
+        "crates/rivet-config/src/config/load_target.rs",
         "LoadTarget",
     )
     .iter()

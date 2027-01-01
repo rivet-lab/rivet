@@ -162,6 +162,7 @@ pub const PHASES: &[(&str, Phase)] = &[
     ("RIVET_LOAD_SOURCES_SHARED", Phase::Later(By::Command)),
     ("RIVET_LOAD_COLUMN_RESPELLED", Phase::Later(By::Command)),
     ("RIVET_LOAD_COLUMN_UNIT_CHANGED", Phase::Later(By::Command)),
+    ("RIVET_LOAD_COLUMN_TYPE_CHANGED", Phase::Later(By::Command)),
     ("RIVET_LOAD_TARGET_OBJECT_CONFLICT", Phase::Later(By::Command)),
     ("RIVET_LOAD_COMPACT_BASE_MISSING", Phase::Later(By::Command)),
     ("RIVET_LOAD_CHANGELOG_PARTITION_CHANGED", Phase::Later(By::Command)),
