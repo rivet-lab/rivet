@@ -8041,7 +8041,13 @@ fn resume_leaves_a_run_finished_a_day_later(fresh: impl Fn() -> Rig) {
     resume_leaves_a_later_day_in(
         fresh(),
         (
-            &|r, day| r.dest_gcs(UNREAD_BUCKET, &format!("{prefix}/{day}"), FAKE_GCS_ENDPOINT),
+            &|r, day| {
+                r.dest_gcs(
+                    UNREAD_BUCKET,
+                    &format!("{prefix}//{day}"),
+                    FAKE_GCS_ENDPOINT,
+                )
+            },
             &|day| {
                 let under = format!("{prefix}/{day}/");
                 let names = fake_gcs_names(UNREAD_BUCKET, &under);

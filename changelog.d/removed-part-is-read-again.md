@@ -17,3 +17,7 @@
   again and delivers them a second time. **What to do:** run such an export without `--resume` (a cursor export goes
   on from its cursor either way), and use `--resume` only after a crash or a loss. Files `rivet load` has loaded are
   not read again, also when `cleanup_source: true` removed them.
+- **A cloud `destination.prefix` with two slashes in a row (`exports//orders/`) hid every delivered file from rivet.**
+  The store writes the keys with one slash and rivet looked for two, so `--validate` and `rivet validate` called every
+  part missing, `--resume` refused, and the parts of a killed run stayed and were counted twice. rivet now reads the
+  prefix as the store spells it. **What to do:** nothing; the files stay where they are.
