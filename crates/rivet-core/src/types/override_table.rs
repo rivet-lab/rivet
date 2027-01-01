@@ -147,39 +147,9 @@ fn is_never_json(s: Kind) -> bool {
     )
 }
 
-/// The PostgreSQL types with no Arrow mapping whose server text is the value's own JSON: a number, a text type that can hold a document, an extended statistic, a pgvector.
-const JSON_TEXT_NATIVE: &[&str] = &[
-    "numeric",
-    "xid",
-    "xid8",
-    "cid",
-    "char",
-    "citext",
-    "refcursor",
-    "unknown",
-    "pg_ndistinct",
-    "pg_dependencies",
-    "vector",
-    "halfvec",
-];
-
-/// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
-pub const PG_COMPOSITE_REASON: &str = "no Rivet mapping for this PostgreSQL composite type";
-
-/// The reason a PostgreSQL type with no Arrow mapping carries; the names whose text can be JSON are read only under it.
-pub const PG_UNMAPPED_REASON: &str = "no Rivet mapping for this PostgreSQL type";
-
-/// Whether `t` is a PostgreSQL type no Rivet mapping covers whose server text is not the value's JSON: every one but `JSON_TEXT_NATIVE`, a range whose `[1,5]` parses as an array and a bit string whose `101` parses as a number included.
-fn is_never_json_native(t: &RivetType) -> bool {
-    matches!(t, RivetType::Unsupported { native_type, reason }
-        if reason == PG_COMPOSITE_REASON
-            || reason == PG_UNMAPPED_REASON && !JSON_TEXT_NATIVE.contains(&native_type.as_str()))
-        && seeded!("unmapped-never-json-read-as-json", false, true)
-}
-
 /// Whether a column autodetected as `t` delivers text that is never JSON.
-pub(crate) fn is_never_json_type(t: &RivetType) -> bool {
-    is_never_json(kind_of(t)) || is_never_json_native(t)
+fn is_never_json_type(types: &dyn EngineTypes, t: &RivetType) -> bool {
+    is_never_json(kind_of(t)) || types.is_never_json_unmapped(t)
 }
 
 /// Whether a native type is `xml` or an Oracle `xmltype`.
@@ -197,7 +167,7 @@ pub fn is_opaque_text_native(native: &str) -> bool {
 
 /// Whether a column read as `t` under native type `native` delivers text that is never JSON.
 fn is_never_json_column(types: &dyn EngineTypes, native: &str, t: &RivetType) -> bool {
-    is_never_json_type(t)
+    is_never_json_type(types, t)
         || is_opaque_text_native(native)
         || types.is_xml_document(native)
         || types.is_never_json_bytes(native, t)
@@ -205,7 +175,7 @@ fn is_never_json_column(types: &dyn EngineTypes, native: &str, t: &RivetType) ->
 
 /// Whether a json override over this column mapping is the table's pair on the CDC legs: a never-JSON type, an `xml`, UDT, `sql_variant` or XMLTYPE, bytes on any engine, a MySQL `bit`, or a MySQL `TIME` delivered as duration text.
 pub fn is_never_json_mapping(types: &dyn EngineTypes, m: &TypeMapping) -> bool {
-    is_never_json_type(&m.rivet_type)
+    is_never_json_type(types, &m.rivet_type)
         || is_opaque_text_native(&m.source_native_type)
         || is_xml_native(&m.source_native_type)
         || (m.rivet_type == RivetType::Binary
@@ -223,7 +193,7 @@ pub fn override_is_read(
 ) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
     if t == Json
-        && (is_never_json_native(src)
+        && (types.is_never_json_unmapped(src)
             || types.is_xml_document(native) && seeded!("json-override-over-xml-read", false, true))
     {
         return false;
@@ -399,7 +369,7 @@ fn shared_refusal(
             "Instead: declare `{column}: text` to deliver the column as text, or remove the override."
         )
         }
-        RivetType::Json if is_never_json_type(detected) => "Instead: remove the override.".to_string(),
+        RivetType::Json if is_never_json_type(types, detected) => "Instead: remove the override.".to_string(),
         RivetType::Bool
         | RivetType::Int16
         | RivetType::Int32
@@ -438,9 +408,9 @@ mod tests {
     use crate::types::engine_types::{EngineTypes, UnreadTypes};
     use crate::types::kind::CommonKind;
     use crate::types::override_table::{
-        JSON_TEXT_NATIVE, Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, columns_declared_text,
-        first_declared_text, is_never_json_mapping, is_never_json_type, override_is_read,
-        refusal_message, refuse_unread_stream_text, shared_refusal, text_remedy,
+        Kind, columns_declared_text, first_declared_text, is_never_json_mapping,
+        is_never_json_type, override_is_read, refusal_message, refuse_unread_stream_text,
+        shared_refusal, text_remedy,
     };
     use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 
@@ -475,43 +445,18 @@ mod tests {
         );
     }
 
-    const NEVER_JSON: &[&str] = &[
-        "inet",
-        "int4range",
-        "numrange",
-        "tsrange",
-        "tstzrange",
-        "nummultirange",
-        "bit",
-        "varbit",
-        "jsonpath",
-        "regclass",
-        "ltree",
-        "a_type_no_page_names",
-    ];
+    /// The native type the test engines name as one whose text is never JSON.
+    const NEVER: &str = "never";
+
+    /// Whether `t` is the unmapped type `NEVER`.
+    fn is_never(t: &RivetType) -> bool {
+        matches!(t, RivetType::Unsupported { native_type, .. } if native_type == NEVER)
+    }
 
     fn unmapped(native: &str) -> RivetType {
         RivetType::Unsupported {
             native_type: native.into(),
-            reason: PG_UNMAPPED_REASON.into(),
-        }
-    }
-
-    #[test]
-    fn a_never_json_name_under_another_engines_reason_is_not_classified() {
-        for reason in [
-            "no Rivet mapping for this MySQL type",
-            "no Rivet mapping for this SQL Server type",
-            "no mapping",
-            "",
-        ] {
-            for native in NEVER_JSON {
-                let src = RivetType::Unsupported {
-                    native_type: (*native).into(),
-                    reason: reason.into(),
-                };
-                assert!(!is_never_json_type(&src), "{native} under `{reason}`");
-            }
+            reason: "no mapping".into(),
         }
     }
 
@@ -602,6 +547,10 @@ mod tests {
             false
         }
 
+        fn is_never_json_unmapped(&self, t: &RivetType) -> bool {
+            is_never(t)
+        }
+
         fn is_xml_document(&self, _native: &str) -> bool {
             false
         }
@@ -679,6 +628,10 @@ mod tests {
 
         fn is_never_json_bytes(&self, _native: &str, _t: &RivetType) -> bool {
             false
+        }
+
+        fn is_never_json_unmapped(&self, t: &RivetType) -> bool {
+            is_never(t)
         }
 
         fn is_xml_document(&self, _native: &str) -> bool {
@@ -785,13 +738,14 @@ mod tests {
 
     #[test]
     fn an_unmapped_type_whose_text_is_never_json_is_not_read_as_json_whatever_the_table_says() {
-        for native in NEVER_JSON {
+        for (native, read) in [(NEVER, false), ("other", true)] {
             let src = unmapped(native);
-            assert!(
-                !override_is_read(&ReadsAll, native, &src, &RivetType::Json),
+            assert_eq!(
+                override_is_read(&ReadsAll, native, &src, &RivetType::Json),
+                read,
                 "{native} -> json"
             );
-            assert!(is_never_json_type(&src), "{native}");
+            assert_eq!(is_never_json_type(&ReadsAll, &src), !read, "{native}");
         }
     }
 
@@ -800,39 +754,10 @@ mod tests {
     fn a_refused_json_override_names_the_remedy_that_can_work() {
         let remedy = |native: &str| {
             let src = unmapped(native);
-            shared_refusal(
-                &UnreadTypes(SourceType::Postgres),
-                "c",
-                native,
-                &src,
-                &RivetType::Json,
-            )
-            .1
+            shared_refusal(&RefusesDates, "c", native, &src, &RivetType::Json).1
         };
-        assert_eq!(remedy(NEVER_JSON[0]), "Instead: remove the override.");
-        assert!(remedy("xid").contains("CAST the column"));
-    }
-
-    #[test]
-    fn a_composite_is_never_json_whatever_it_is_named() {
-        let pair = RivetType::Unsupported {
-            native_type: "my_pair".into(),
-            reason: PG_COMPOSITE_REASON.into(),
-        };
-        assert!(is_never_json_type(&pair));
-        assert!(!override_is_read(
-            &ReadsAll,
-            "my_pair",
-            &pair,
-            &RivetType::Json
-        ));
-    }
-
-    #[test]
-    fn an_unmapped_type_whose_text_can_be_json_is_not_classified_as_never_json() {
-        for native in JSON_TEXT_NATIVE {
-            assert!(!is_never_json_type(&unmapped(native)), "{native}");
-        }
+        assert_eq!(remedy(NEVER), "Instead: remove the override.");
+        assert!(remedy("other").contains("CAST the column"));
     }
 
     /// A refused nanosecond declaration names the microsecond type of its own zone to declare instead.

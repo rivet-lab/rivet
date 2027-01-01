@@ -8,6 +8,28 @@ use crate::types::{EngineTypes, RivetType, TypeMapping};
 
 use crate::source::postgres::PostgresEngine;
 
+/// The PostgreSQL types with no Arrow mapping whose server text is the value's own JSON: a number, a text type that can hold a document, an extended statistic, a pgvector.
+const JSON_TEXT_NATIVE: &[&str] = &[
+    "numeric",
+    "xid",
+    "xid8",
+    "cid",
+    "char",
+    "citext",
+    "refcursor",
+    "unknown",
+    "pg_ndistinct",
+    "pg_dependencies",
+    "vector",
+    "halfvec",
+];
+
+/// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
+pub(super) const PG_COMPOSITE_REASON: &str = "no Rivet mapping for this PostgreSQL composite type";
+
+/// The reason a PostgreSQL type with no Arrow mapping carries; the names whose text can be JSON are read only under it.
+pub(super) const PG_UNMAPPED_REASON: &str = "no Rivet mapping for this PostgreSQL type";
+
 impl EngineTypes for PostgresEngine {
     fn engine_name(&self) -> &dyn std::fmt::Debug {
         &SourceType::Postgres
@@ -56,6 +78,10 @@ impl EngineTypes for PostgresEngine {
         false
     }
 
+    fn is_never_json_unmapped(&self, t: &RivetType) -> bool {
+        is_never_json_unmapped(t)
+    }
+
     fn is_xml_document(&self, native: &str) -> bool {
         is_xml_native(native)
     }
@@ -88,6 +114,14 @@ impl EngineTypes for PostgresEngine {
     fn stopped_delete(&self, _columns: &[TypeMapping]) -> Option<String> {
         None
     }
+}
+
+/// Whether `t` is a PostgreSQL type no Rivet mapping covers whose server text is not the value's JSON: every one but `JSON_TEXT_NATIVE`, a range whose `[1,5]` parses as an array and a bit string whose `101` parses as a number included.
+fn is_never_json_unmapped(t: &RivetType) -> bool {
+    matches!(t, RivetType::Unsupported { native_type, reason }
+        if reason == PG_COMPOSITE_REASON
+            || reason == PG_UNMAPPED_REASON && !JSON_TEXT_NATIVE.contains(&native_type.as_str()))
+        && seeded!("unmapped-never-json-read-as-json", false, true)
 }
 
 /// Whether the batch reader delivers a `src` column declared text as the server's own text, which a change stream renders in its own form.
@@ -140,9 +174,10 @@ fn postgres_reads(src: Kind, tgt: Kind) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::source::postgres::PostgresEngine;
-    use crate::types::override_table::{
-        PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, override_is_read, resolve_column,
+    use crate::source::postgres::engine_types::{
+        JSON_TEXT_NATIVE, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON,
     };
+    use crate::types::override_table::{override_is_read, resolve_column};
     use crate::types::{ColumnOverrides, EngineTypes, RivetType};
 
     /// The text of the refusal `resolve_column` raises for a pair the table does not read.
@@ -163,6 +198,60 @@ mod tests {
         RivetType::Unsupported {
             native_type: native.into(),
             reason: PG_UNMAPPED_REASON.into(),
+        }
+    }
+
+    const NEVER_JSON: &[&str] = &[
+        "inet",
+        "int4range",
+        "numrange",
+        "tsrange",
+        "tstzrange",
+        "nummultirange",
+        "bit",
+        "varbit",
+        "jsonpath",
+        "regclass",
+        "ltree",
+        "a_type_no_page_names",
+    ];
+
+    /// An unmapped type is never JSON unless its text can hold a document, and it is not read as json.
+    #[test]
+    fn an_unmapped_type_is_never_json_unless_its_text_can_be_a_document() {
+        for (natives, never) in [(NEVER_JSON, true), (JSON_TEXT_NATIVE, false)] {
+            for native in natives {
+                let src = unmapped(native);
+                assert_eq!(
+                    PostgresEngine.is_never_json_unmapped(&src),
+                    never,
+                    "{native}"
+                );
+                let read = override_is_read(&PostgresEngine, native, &src, &RivetType::Json);
+                assert_eq!(read, !never, "{native} -> json");
+            }
+        }
+    }
+
+    /// A never-JSON name under a reason that is not PostgreSQL's own is not classified.
+    #[test]
+    fn a_never_json_name_under_another_reason_is_not_classified() {
+        for reason in [
+            "no Rivet mapping for this MySQL type",
+            "no Rivet mapping for this SQL Server type",
+            "no mapping",
+            "",
+        ] {
+            for native in NEVER_JSON {
+                let src = RivetType::Unsupported {
+                    native_type: (*native).into(),
+                    reason: reason.into(),
+                };
+                assert!(
+                    !PostgresEngine.is_never_json_unmapped(&src),
+                    "{native} under `{reason}`"
+                );
+            }
         }
     }
 
@@ -216,6 +305,7 @@ mod tests {
             native_type: "my_pair".into(),
             reason: PG_COMPOSITE_REASON.into(),
         };
+        assert!(PostgresEngine.is_never_json_unmapped(&pair));
         assert!(!override_is_read(
             &PostgresEngine,
             "my_pair",

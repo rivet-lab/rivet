@@ -37,6 +37,9 @@ pub trait EngineTypes: Sync {
     /// Whether a column read as `t` under `native` is delivered as raw bytes or a bit pattern, never JSON text.
     fn is_never_json_bytes(&self, native: &str, t: &RivetType) -> bool;
 
+    /// Whether `t` is a type of this engine no Rivet mapping covers whose server text is never JSON.
+    fn is_never_json_unmapped(&self, t: &RivetType) -> bool;
+
     /// Whether a column declared `native` is an XML document.
     fn is_xml_document(&self, native: &str) -> bool;
 
@@ -105,6 +108,10 @@ impl EngineTypes for UnreadTypes {
     }
 
     fn is_never_json_bytes(&self, _native: &str, _t: &RivetType) -> bool {
+        false
+    }
+
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
         false
     }
 

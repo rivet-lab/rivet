@@ -48,6 +48,10 @@ impl EngineTypes for MongoEngine {
         false
     }
 
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
+        false
+    }
+
     fn is_xml_document(&self, _native: &str) -> bool {
         false
     }

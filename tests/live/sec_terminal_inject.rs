@@ -179,3 +179,40 @@ fn sec_parallel_db_error_escapes_stripped() {
         String::from_utf8_lossy(&stderr),
     );
 }
+
+/// A table whose name holds a line break prints no line of its own in a report: `run` shows one heading per export. Fix cell of #2113.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_line_break_in_an_export_name_forges_no_line_of_a_report() {
+    let _pg = needs::<Postgres>();
+    let table = seed_pg_numeric_table(3);
+    let forged = "\u{2500}\u{2500} good \u{2500}\u{2500}";
+    let dir = tempfile::tempdir().expect("config dir");
+    let cfg = dir.path().join("rivet.yaml");
+    let text = format!(
+        "source: {{ type: postgres, url: '{POSTGRES_URL}' }}\nexports:\n  - {{ name: \"bad\\n{forged}\\n  status:    OK\", \
+         query: 'SELECT * FROM {}', mode: full, format: parquet, destination: {{ type: local, path: '{}' }} }}\n",
+        table.name(),
+        dir.path().join("out").display()
+    );
+    std::fs::write(&cfg, text).expect("write the config");
+    let config = cfg.to_str().unwrap();
+    for argv in [
+        &["check", "-c", config],
+        &["run", "-c", config],
+        &["metrics", "-c", config],
+    ] {
+        let command = argv[0];
+        let out = run_rivet_env(argv, &[]);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{command}: {said}");
+        assert!(
+            !said.lines().any(|l| l.trim() == forged),
+            "{command}: {said}"
+        );
+    }
+}
