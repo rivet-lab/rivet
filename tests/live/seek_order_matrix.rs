@@ -284,12 +284,12 @@ fn order_equals_seek_oracle() {
     grade(SqlEngine::Oracle);
 }
 
-/// A composite-key run over a `DATETIME` that the previous release (`RIVET_PREV_RELEASE_BIN`) left unfinished, read one page after another or by ranges: this build delivers every row once.
+/// A composite-key run over a `DATETIME` that the previous release (`RIVET_PREV_RELEASE_BIN`) left unfinished, read one page after another or by ranges: this build finishes it, graded against the source by the rig oracle.
 #[test]
 #[ignore = "live: requires docker compose stand + RIVET_PREV_RELEASE_BIN"]
-fn a_run_an_older_seek_left_unfinished_delivers_every_row_once() {
+fn a_datetime_run_the_previous_release_left_unfinished_is_finished_by_this_build() {
     let engine = SqlEngine::Mssql;
-    engine.alive_with::<need::DuckDb>();
+    engine.alive();
     for (workers, stop) in [
         (1, "after_keyset_page:2"),
         (2, "keyset_parallel_range_committed:0"),
@@ -311,11 +311,12 @@ fn a_run_an_older_seek_left_unfinished_delivers_every_row_once() {
         let stopped = old.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", stop)]);
         assert!(!stopped.status.success(), "the old run was not interrupted");
         rig.run_ok();
-        let once = "CASE WHEN count(*) = count(DISTINCT (k, id)) THEN count(*) ELSE -1 END";
+        let (ids, rows) = ids_and_rows(&read_all_parts(&rig.out_dir()));
+        let all = 2 * TICKS.len();
         assert_eq!(
-            duckdb_declared_dir_scalar(&rig.out_dir(), once),
-            i64::try_from(2 * TICKS.len()).unwrap(),
-            "{workers} worker(s): every row once"
+            (ids.len(), rows),
+            (all, all),
+            "{workers} worker(s): {ids:?}"
         );
     }
 }

@@ -9241,7 +9241,7 @@ seeds:
     engines:
       mssql:
         switch: resume-trusts-pages-of-an-older-seek
-        cells: [a_run_an_older_seek_left_unfinished_delivers_every_row_once, "lib:only_an_older_run_over_a_sql_server_instant_starts_again"]
+        cells: [a_datetime_run_the_previous_release_left_unfinished_is_finished_by_this_build, "lib:only_an_older_run_over_a_sql_server_instant_starts_again"]
       postgres:
         na: "a PostgreSQL seek always compared whole microseconds"
       mysql:
