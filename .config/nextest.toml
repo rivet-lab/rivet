@@ -467,6 +467,7 @@ test(=live_cdc_oracledb::oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_del
 test(=live_cdc_oracledb::oracle_cdc_corrupt_checkpoint_fails_loud_not_silently_absent) or
 test(=live_cdc_oracledb::oracle_cdc_date_declared_text_is_the_batch_text) or
 test(=live_cdc_oracledb::oracle_cdc_first_snapshot_that_failed_validate_is_taken_again) or
+test(=live_cdc_oracledb::oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined) or
 test(=live_cdc_oracledb::oracle_cdc_initial_snapshot_is_refused_before_any_write) or
 test(=live_cdc_oracledb::oracle_cdc_lost_checkpoint_is_refused_not_reanchored) or
 test(=live_cdc_oracledb::oracle_cdc_memory_does_not_grow_with_the_transaction) or

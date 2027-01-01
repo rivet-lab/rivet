@@ -314,6 +314,19 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// The refusal of a captured text with half of a surrogate pair.
+pub(super) fn no_utf8_form((owner, table, name): (&str, &str, &str)) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
+        format!(
+            "oracle cdc: `{owner}.{table}`.{name} holds a text with half of a surrogate pair, so \
+             it has no UTF-8 form, and rivet does not replace characters. Correct the value at \
+             the source. The redo log still holds the old one: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    )
+}
+
 /// One cell LogMiner printed, or why it has no faithful value.
 pub(super) fn mined_cell(
     raw: Option<&str>,

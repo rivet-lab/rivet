@@ -18,7 +18,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns,
 };
-use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text};
+use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, no_utf8_form, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
 use crate::source::oracle::cdc::logs::{
     LogFile, missing_redo, prove_not_reused, read_past, register_logs, spend_remine,
@@ -27,7 +27,7 @@ use crate::source::oracle::cdc::position::{
     OraIdentity, Scns, frontier_is_due, resumed_from, with_identity,
 };
 use crate::source::oracle::cdc::query::container;
-use crate::source::oracle::cdc::redo_text::{UnreadText, images};
+use crate::source::oracle::cdc::redo_text::{NoUtf8, Printed, UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
     Ask, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value, contents_sql, image_sides,
@@ -523,8 +523,14 @@ fn row_values(
     for (j, (name, kind)) in t.columns.iter().enumerate() {
         let (redo, undo) = match &mut read {
             Some(images) => (images.take(j, Side::Redo), images.take(j, Side::Undo)),
-            None => called(row, j)?,
+            None => {
+                let (redo, undo) = called(row, j)?;
+                (redo.map(Ok), undo.map(Ok))
+            }
         };
+        let (redo, undo) = Option::<Printed>::transpose(redo)
+            .and_then(|redo| Ok((redo, undo.transpose()?)))
+            .map_err(|NoUtf8| no_utf8_form((owner, table, name)))?;
         let (b, a) = image_sides(op, (redo.is_some(), undo.is_some())).ok_or_else(|| {
             crate::source::cdc::checkpoint_identity::undecodable(format!(
                 "oracle cdc: a {op:?} of `{owner}.{table}` carries no value for {name} — its \

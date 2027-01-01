@@ -8756,6 +8756,14 @@ define_scenarios! {
         codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External { file: "tests/live/live_mongo.rs", test: "a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field" }),
     };
+    SabotageRefusalSourceCdcCellUnsupportedForHalfOfASurrogatePair => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_cell_unsupported_for_half_of_a_surrogate_pair",
+        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The Oracle cell is a captured NVARCHAR2 with half of a surrogate pair: refused twice by the name of its column and never delivered with a replaced character, still refused once the value is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
+        body: Body::External(External { file: "tests/live/live_cdc_oracledb.rs", test: "oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined" }),
+    };
     SabotageRefusalSourceCdcCellUnsupportedForADocumentWithABrokenText => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
