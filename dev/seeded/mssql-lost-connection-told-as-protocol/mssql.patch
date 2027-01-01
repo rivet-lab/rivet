@@ -1,0 +1,33 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5345,7 +5345,7 @@ dependencies = [
+ [[package]]
+ name = "tiberius"
+ version = "0.13.0"
+-source = "git+https://github.com/rivet-lab/tiberius?rev=71de9823add2b25eee08f0665702c63a90d81b12#71de9823add2b25eee08f0665702c63a90d81b12"
++source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
+ dependencies = [
+  "async-trait",
+  "asynchronous-codec",
+@@ -5375,7 +5375,7 @@ dependencies = [
+ [[package]]
+ name = "tiberius-macros"
+ version = "0.1.0"
+-source = "git+https://github.com/rivet-lab/tiberius?rev=71de9823add2b25eee08f0665702c63a90d81b12#71de9823add2b25eee08f0665702c63a90d81b12"
++source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -262,7 +262,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
+ [patch.crates-io]
+ mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "8e24e41d2faa73eff8e2e48ad8595d777cf269ff" }
+ mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
+-tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "71de9823add2b25eee08f0665702c63a90d81b12" }
++tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "bc05293d3415c781ddec2a178e62c86f0f5ed722" }
+ opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
+ 
+ [[bench]]
