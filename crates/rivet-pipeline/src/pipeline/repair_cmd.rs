@@ -109,7 +109,7 @@ pub fn run_repair_command(
     }
     every_chunk.with_context(|| {
         format!(
-            "repair: {} of {} chunks of '{export_name}' could not be exported again, and `rivet repair --execute` still owes them; the first error",
+            "repair: {} of {} chunks of '{export_name}' could not be exported again and are still owed: repair again without `--report`, or from a new `rivet reconcile` report; the first error",
             report.summary.failed, report.summary.planned
         )
     })
