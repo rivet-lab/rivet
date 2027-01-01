@@ -2,6 +2,7 @@
 
 use crate::config::{Config, ExportConfig, SchemaDriftPolicy};
 use crate::error::{Result, codes};
+use crate::load::target::Warehouse;
 use crate::manifest::ColumnRename;
 use crate::pipeline::cdc::CaptureMeta;
 use crate::pipeline::cdc_admission::{Stream, refuse_a_removed_table};
@@ -39,6 +40,8 @@ pub(super) struct Asked<'a> {
     /// The statements that altered the table since the stream last read it.
     pub alters: Alters<'a>,
     pub types: &'a dyn EngineTypes,
+    /// The warehouse the export loads into.
+    pub warehouse: Option<&'static dyn Warehouse>,
     /// The marks of the table's columns when the run has just been told them; `None` asks the catalog.
     pub marks: Option<Vec<ColumnMark>>,
 }
@@ -154,8 +157,8 @@ impl Asked<'_> {
         let lands = !under_grants
             && known.only_appended(&columns, &moves)
             && self
-                .target()
-                .is_none_or(|target| target.fills_an_added_column());
+                .warehouse
+                .is_none_or(|warehouse| warehouse.fills_an_added_column());
         let mut unknown = Vec::new();
         for f in filled {
             let fill = f
@@ -175,16 +178,11 @@ impl Asked<'_> {
         })
     }
 
-    /// The warehouse the export loads into.
-    fn target(&self) -> Option<crate::config::load::LoadTargetKind> {
-        let load = self.config.load.as_ref();
-        load.map(|load| load.target.kind())
-    }
-
     /// The renames of `moves` a load carries, and the columns nothing after this run would correct.
     fn sort(&self, known: &Known, moves: &Moves, columns: &[SchemaColumn]) -> Sorted {
-        let target = self.target();
-        let carried = target.is_none_or(|target| target.renames_a_column())
+        let carried = self
+            .warehouse
+            .is_none_or(|warehouse| warehouse.renames_a_column())
             || seeded!("cdc-rename-passes-where-no-load-carries-it", true, false);
         let of = |names: &[String], why: Stale| -> Vec<(String, Stale)> {
             names.iter().map(|name| (name.clone(), why)).collect()
@@ -197,8 +195,8 @@ impl Asked<'_> {
             let (Some(before), Some(now)) = (before, now) else {
                 return false;
             };
-            match target {
-                Some(target) => !target.stops_at_a_retype(&before.data_type, &now.data_type),
+            match self.warehouse {
+                Some(warehouse) => !warehouse.stops_at_a_retype(&before.data_type, &now.data_type),
                 None => before.data_type == now.data_type,
             }
         };
@@ -607,6 +605,7 @@ fn look_ahead(
             overrides: &of_table,
             alters: &|| logged_alters(stream, &target.read),
             types: open.types(),
+            warehouse: stream.warehouses.of_config(config),
             marks: None,
         };
         let settled = asked.settle(resolver.source().catalog(), &known, &mappings)?;
@@ -787,7 +786,7 @@ mod tests {
         .unwrap();
         let state = StateStore::open_in_memory().unwrap();
         let stream = Stream::alone(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config,
             &config.exports[0],
             "c.yaml",
@@ -860,6 +859,7 @@ mod tests {
             overrides,
             alters: &|| Ok(Vec::new()),
             types: types(),
+            warehouse: crate::pipeline::TEST_ASSEMBLY.warehouses.of_config(&config),
             marks: None,
         };
         let settled = asked.settle(&mut catalog, &known(state, now), now).unwrap();
@@ -1010,6 +1010,7 @@ mod tests {
             overrides: &ColumnOverrides::new(),
             alters: &|| Ok(alters.to_vec()),
             types: types(),
+            warehouse: crate::pipeline::TEST_ASSEMBLY.warehouses.of_config(&config),
             marks: None,
         };
         let mut catalog = ScriptedCatalog::default().marks(marks);

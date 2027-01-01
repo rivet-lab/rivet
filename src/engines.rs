@@ -482,7 +482,8 @@ mod doctor_answers_tests {
             let expected = match source_type {
                 SourceType::Mssql => Some("VIEW SERVER STATE"),
                 SourceType::Oracle => Some("V$SYSSTAT"),
-                SourceType::Postgres | SourceType::Mysql | SourceType::Mongo => None,
+                SourceType::Mongo => Some("serverStatus"),
+                SourceType::Postgres | SourceType::Mysql => None,
             };
             assert_eq!(note.is_some(), expected.is_some(), "{name}");
             if let (Some(note), Some(word)) = (note, expected) {

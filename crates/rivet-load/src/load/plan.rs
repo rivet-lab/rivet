@@ -2,7 +2,7 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::target;
-use crate::load::target::Targets;
+use crate::load::target::{Targets, Warehouse};
 use crate::types::target::{TargetColumnSpec, TargetType};
 use anyhow::{Context, OrCode as _, Result};
 
@@ -293,6 +293,11 @@ pub struct LoadPlan {
 }
 
 impl LoadPlan {
+    /// The warehouse this table loads into.
+    pub fn warehouse(&self) -> &'static dyn Warehouse {
+        self.targets.warehouse_of(&self.load.target)
+    }
+
     /// This table's plan-time refusal, as its own error.
     pub fn refused(&self) -> Result<()> {
         if let Some(why) = &self.refusal {
@@ -642,11 +647,12 @@ fn bucket_of<'d>(dest: &'d crate::config::DestinationConfig, name: &str) -> Resu
 
 /// Refuse an export staged where the warehouse does not read.
 fn refuse_unreadable_destination(
+    warehouse: &dyn Warehouse,
     load: &LoadSection,
     export: &crate::config::ExportConfig,
 ) -> Result<()> {
     let dest = &export.destination;
-    if !load.target.reads_from(dest.destination_type) {
+    if !warehouse.reads_from(dest.destination_type) {
         crate::rivet_bail!(
             crate::error::codes::LOAD_DESTINATION_TYPE_UNSUPPORTED,
             "export `{}` has `load:` but its destination is `type: {}` — a {} load \
@@ -654,7 +660,7 @@ fn refuse_unreadable_destination(
             export.name,
             dest.destination_type.label(),
             load.target.name(),
-            load.target.readable_destinations()
+            warehouse.readable_destinations()
         );
     }
     Ok(())
@@ -688,7 +694,8 @@ fn build_plan_of(
     let table = warehouse_table_name(&source_table, &export.name);
 
     let dest = &export.destination;
-    refuse_unreadable_destination(load, export)?;
+    let warehouse = targets.warehouse_of(&load.target);
+    refuse_unreadable_destination(warehouse, load, export)?;
     let bucket = bucket_of(dest, &export.name)?;
     let base_prefix = resolve_load_prefix(dest, &export.name, bucket)?;
     let gcs_prefix = match &report.table {
@@ -704,7 +711,7 @@ fn build_plan_of(
         .collect::<Result<_>>()?;
 
     let source_table = unit.as_deref().or(export.table.as_deref());
-    let fold = fold_lookalike_columns(&export.name, load, &mut specs, |file, latin| {
+    let fold = fold_lookalike_columns(&export.name, warehouse, &mut specs, |file, latin| {
         rename_note(cfg.source.source_type, export, source_table, (file, latin))
     });
     let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
@@ -850,7 +857,7 @@ pub fn lookalike_spelling_changes(pinned: &[&str], older: &[&str]) -> Vec<(Strin
 /// Renames each column whose Cyrillic look-alikes fold to a plain identifier, warning once per column.
 pub fn fold_lookalike_columns(
     export: &str,
-    load: &LoadSection,
+    warehouse: &dyn Warehouse,
     specs: &mut [TargetColumnSpec],
     action: impl Fn(&str, &str) -> String,
 ) -> Result<(Vec<Rename>, Vec<String>)> {
@@ -866,7 +873,7 @@ pub fn fold_lookalike_columns(
     if renames.is_empty() {
         return Ok((renames, Vec::new()));
     }
-    if !load.target.renames_lookalikes() {
+    if !warehouse.renames_lookalikes() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_LOOKALIKE_COLUMN,
             "export `{export}`: column(s) {} have Cyrillic look-alike letters; only a BigQuery \
@@ -1371,7 +1378,7 @@ fn refuse_writing_over_an_unselected_target(
     let Some(first) = plans.first() else {
         return Ok(());
     };
-    let warehouse = first.targets.warehouse_of(&first.load.target);
+    let warehouse = first.warehouse();
     let mut held: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     for export in &declared {
         let tables = match export.multiplex_tables() {

@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use crate::config::snowflake_account;
+use crate::config::load_target::{
+    BaseSupport, LoadTarget, LoadTargetKind, refuse_foreign_fields, target_of,
+};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
@@ -50,7 +52,7 @@ impl JsonSchema for LoadSection {
 /// The block as written: `target` plus the union of every warehouse's fields.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RawLoadSection {
+pub(super) struct RawLoadSection {
     /// The warehouse: `bigquery`, `snowflake` or `clickhouse`; or `iceberg`, an Iceberg v3 table
     /// whose data files are the exported parts, its metadata written beside them.
     pub target: LoadTargetKind,
@@ -144,219 +146,13 @@ struct RawLoadSection {
     pub partition: Option<PartitionSpec>,
 }
 
-crate::engine::enum_with_all! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-    #[serde(rename_all = "lowercase")]
-    pub enum LoadTargetKind {
-        Bigquery,
-        Snowflake,
-        Clickhouse,
-        Iceberg,
-    }
-}
-
-impl LoadTargetKind {
-    /// The warehouse name as spelled in `load: target:`.
-    pub fn label(self) -> &'static str {
-        match self {
-            LoadTargetKind::Bigquery => "bigquery",
-            LoadTargetKind::Snowflake => "snowflake",
-            LoadTargetKind::Clickhouse => "clickhouse",
-            LoadTargetKind::Iceberg => "iceberg",
-        }
-    }
-
-    /// The one spelling of the server `address` names, without its scheme, login and path; empty where a table's full name says which server holds it, and for an address no client could dial.
-    pub fn server_key(self, address: &str) -> String {
-        match self {
-            LoadTargetKind::Bigquery | LoadTargetKind::Iceberg => String::new(),
-            LoadTargetKind::Snowflake => crate::config::snowflake_account::Account::parse(address)
-                .map(|a| a.name().to_string())
-                .unwrap_or_default(),
-            LoadTargetKind::Clickhouse => clickhouse_server(address).unwrap_or_default(),
-        }
-    }
-
-    /// Whether `rivet load` can show a value in rows loaded before their column was added.
-    pub fn fills_an_added_column(self) -> bool {
-        match self {
-            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Iceberg => false,
-            LoadTargetKind::Clickhouse => true,
-        }
-    }
-
-    /// Whether `rivet load` gives a column of the loaded tables the name the source renamed it to.
-    pub fn renames_a_column(self) -> bool {
-        match self {
-            LoadTargetKind::Snowflake | LoadTargetKind::Iceberg => false,
-            LoadTargetKind::Bigquery | LoadTargetKind::Clickhouse => true,
-        }
-    }
-
-    /// Whether `rivet load` stops by itself at a column whose type `was` and is `now`, both as a schema baseline records them.
-    pub fn stops_at_a_retype(self, was: &str, now: &str) -> bool {
-        let stamp = |label: &str| label.starts_with("Timestamp");
-        match self {
-            LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Iceberg => false,
-            LoadTargetKind::Clickhouse => was != now && !(stamp(was) && stamp(now)),
-        }
-    }
-}
-
-/// The ports ClickHouse and a proxy before it answer HTTP and HTTPS on, which name no other server.
-const CLICKHOUSE_HTTP_PORTS: [u16; 4] = [80, 443, 8123, 8443];
-
-/// The host of a ClickHouse URL, or of one written without its scheme, and its port when it is not a usual one.
-fn clickhouse_server(address: &str) -> Option<String> {
-    let address = address.trim();
-    let url = match address.contains("://") {
-        true => reqwest::Url::parse(address),
-        false => reqwest::Url::parse(&format!("http://{address}")),
-    }
-    .ok()?;
-    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    Some(
-        match url
-            .port()
-            .filter(|port| !CLICKHOUSE_HTTP_PORTS.contains(port))
-        {
-            Some(port) => format!("{host}:{port}"),
-            None => host,
-        },
-    )
-}
-
-/// Refuse a `load:` block that names another warehouse's field or misses one of its own target's.
-fn refuse_foreign_fields(r: &RawLoadSection) -> Result<(), String> {
-    let name = r.target.label();
-    let fields: [(&str, bool, &[LoadTargetKind]); 11] = [
-        ("project", r.project.is_some(), &[LoadTargetKind::Bigquery]),
-        ("dataset", r.dataset.is_some(), &[LoadTargetKind::Bigquery]),
-        ("account", r.account.is_some(), &[LoadTargetKind::Snowflake]),
-        (
-            "private_key_path",
-            r.private_key_path.is_some(),
-            &[LoadTargetKind::Snowflake],
-        ),
-        (
-            "warehouse",
-            r.warehouse.is_some(),
-            &[LoadTargetKind::Snowflake],
-        ),
-        (
-            "database",
-            r.database.is_some(),
-            &[LoadTargetKind::Snowflake, LoadTargetKind::Clickhouse],
-        ),
-        ("schema", r.schema.is_some(), &[LoadTargetKind::Snowflake]),
-        (
-            "storage_integration",
-            r.storage_integration.is_some(),
-            &[LoadTargetKind::Snowflake],
-        ),
-        ("url", r.url.is_some(), &[LoadTargetKind::Clickhouse]),
-        (
-            "user",
-            r.user.is_some(),
-            &[LoadTargetKind::Snowflake, LoadTargetKind::Clickhouse],
-        ),
-        (
-            "password_env",
-            r.password_env.is_some(),
-            &[LoadTargetKind::Clickhouse],
-        ),
-    ];
-    let optional: [(&str, bool, &[LoadTargetKind]); 3] = [
-        ("role", r.role.is_some(), &[LoadTargetKind::Snowflake]),
-        (
-            "named_collection",
-            r.named_collection.is_some(),
-            &[LoadTargetKind::Clickhouse],
-        ),
-        (
-            "ca_file",
-            r.ca_file.is_some(),
-            &[LoadTargetKind::Clickhouse],
-        ),
-    ];
-    if r.allow_plaintext.is_some() && r.target != LoadTargetKind::Clickhouse {
-        crate::config::ConfigRule::CrossWarehouseLoadField.note();
-        return Err(format!(
-            "`load:` targets `{}` but carries `allow_plaintext`, a `clickhouse` field — remove it \
-             (it would be silently ignored, masking a mis-configured load)",
-            r.target.label()
-        ));
-    }
-    let foreign = fields
-        .iter()
-        .chain(optional.iter())
-        .find(|(_, set, of)| *set && !of.contains(&r.target));
-    if let Some((field, _, of)) = foreign {
-        let other = of.iter().map(|k| k.label()).collect::<Vec<_>>().join("`/`");
-        crate::config::ConfigRule::CrossWarehouseLoadField.note();
-        return Err(format!(
-            "`load:` targets `{name}` but carries `{field}`, a `{other}` field — remove it \
-             (it would be silently ignored, masking a mis-configured load)"
-        ));
-    }
-    let missing = fields
-        .iter()
-        .find(|(_, set, of)| !*set && of.contains(&r.target));
-    if let Some((field, _, _)) = missing {
-        return Err(format!("`load:` targets `{name}` but has no `{field}`"));
-    }
-    Ok(())
-}
-
 impl TryFrom<RawLoadSection> for LoadSection {
     type Error = String;
 
     /// The target's own fields must be present and the other warehouse's absent.
     fn try_from(r: RawLoadSection) -> Result<Self, String> {
         refuse_foreign_fields(&r)?;
-        let take = |v: &Option<String>| v.clone().unwrap_or_default();
-        let target = match r.target {
-            LoadTargetKind::Bigquery => LoadTarget::Bigquery {
-                project: take(&r.project),
-                dataset: take(&r.dataset),
-            },
-            LoadTargetKind::Snowflake => {
-                let account = take(&r.account);
-                if let Err(why) = snowflake_account::Account::parse(&account) {
-                    return Err(format!("`load.account`: {why}"));
-                }
-                LoadTarget::Snowflake {
-                    account,
-                    user: take(&r.user),
-                    private_key_path: take(&r.private_key_path),
-                    role: r.role.clone(),
-                    warehouse: take(&r.warehouse),
-                    database: take(&r.database),
-                    schema: take(&r.schema),
-                    storage_integration: take(&r.storage_integration),
-                }
-            }
-            LoadTargetKind::Clickhouse => {
-                if let Some(nc) = r.named_collection.as_deref()
-                    && !crate::types::ident::is_safe_load_ident(nc)
-                {
-                    return Err(format!(
-                        "`load.named_collection` `{}` is not a plain identifier",
-                        nc.escape_default()
-                    ));
-                }
-                LoadTarget::Clickhouse {
-                    url: r.url.clone().unwrap_or_default(),
-                    database: take(&r.database),
-                    user: take(&r.user),
-                    password_env: take(&r.password_env),
-                    named_collection: r.named_collection.clone(),
-                    ca_file: r.ca_file.clone(),
-                    allow_plaintext: r.allow_plaintext.unwrap_or(false),
-                }
-            }
-            LoadTargetKind::Iceberg => LoadTarget::Iceberg,
-        };
+        let target = target_of(&r)?;
         Ok(LoadSection {
             target,
             cleanup_source: r.cleanup_source,
@@ -386,7 +182,7 @@ impl LoadSection {
         &self,
         exports: &[crate::config::ExportConfig],
     ) -> crate::error::Result<()> {
-        if !self.target.keeps_the_exported_files() {
+        if self.target.base_support() != BaseSupport::TheFiles {
             return Ok(());
         }
         for e in exports {
@@ -472,154 +268,6 @@ impl LoadSection {
             eff.deleted_flag = Some(d);
         }
         eff
-    }
-}
-
-/// A warehouse and its connection config.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoadTarget {
-    Bigquery {
-        project: String,
-        dataset: String,
-    },
-    Snowflake {
-        account: String,
-        user: String,
-        private_key_path: String,
-        role: Option<String>,
-        warehouse: String,
-        database: String,
-        schema: String,
-        storage_integration: String,
-    },
-    Clickhouse {
-        url: crate::secret::Secret,
-        database: String,
-        user: String,
-        password_env: String,
-        named_collection: Option<String>,
-        ca_file: Option<String>,
-        allow_plaintext: bool,
-    },
-    /// A table made of the exported files themselves, its metadata beside them.
-    Iceberg,
-}
-
-/// How far a warehouse takes the base-and-buffer layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BaseSupport {
-    /// No compaction: the changelog and its view are the only layout.
-    Never,
-    /// A base for every incremental and CDC export unless `load.layout.
-    Default,
-    /// A written `base_buffer`, or a stream's `backfill:`, makes the base.
-    Derived,
-}
-
-impl LoadTarget {
-    /// The target name the type resolver is keyed on (`ExportTarget::parse`).
-    pub fn name(&self) -> &'static str {
-        self.kind().label()
-    }
-
-    /// The warehouse without its connection.
-    pub fn kind(&self) -> LoadTargetKind {
-        match self {
-            LoadTarget::Bigquery { .. } => LoadTargetKind::Bigquery,
-            LoadTarget::Snowflake { .. } => LoadTargetKind::Snowflake,
-            LoadTarget::Clickhouse { .. } => LoadTargetKind::Clickhouse,
-            LoadTarget::Iceberg => LoadTargetKind::Iceberg,
-        }
-    }
-
-    /// The place the load writes to, as the warehouse names it.
-    pub fn place(&self) -> String {
-        match self {
-            LoadTarget::Bigquery { project, dataset } => {
-                format!("BigQuery dataset `{project}:{dataset}`")
-            }
-            LoadTarget::Snowflake {
-                database, schema, ..
-            } => format!("Snowflake schema `{database}.{schema}`"),
-            LoadTarget::Clickhouse { database, .. } => format!("ClickHouse database `{database}`"),
-            LoadTarget::Iceberg => "Iceberg tables over the exported files".to_string(),
-        }
-    }
-
-    /// How far this warehouse takes a base and a buffer.
-    pub fn base_support(&self) -> BaseSupport {
-        match self {
-            LoadTarget::Bigquery { .. } => BaseSupport::Derived,
-            LoadTarget::Snowflake { .. } => BaseSupport::Default,
-            LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg => BaseSupport::Never,
-        }
-    }
-
-    /// Whether `rivet compact` can merge a buffer into a base on this warehouse.
-    pub fn compacts(&self) -> bool {
-        self.base_support() != BaseSupport::Never
-    }
-
-    /// Whether this warehouse names each job or statement rivet runs (a BigQuery job id, a ClickHouse query id).
-    pub fn names_jobs(&self) -> bool {
-        matches!(
-            self,
-            LoadTarget::Bigquery { .. } | LoadTarget::Clickhouse { .. }
-        )
-    }
-
-    /// Whether a load into this warehouse can read an export staged on `dest`.
-    pub fn reads_from(&self, dest: crate::config::DestinationType) -> bool {
-        use crate::config::DestinationType;
-        match self {
-            LoadTarget::Clickhouse { .. } => matches!(
-                dest,
-                DestinationType::Gcs | DestinationType::S3 | DestinationType::Azure
-            ),
-            LoadTarget::Bigquery { .. } | LoadTarget::Snowflake { .. } => {
-                dest == DestinationType::Gcs
-            }
-            LoadTarget::Iceberg => matches!(
-                dest,
-                DestinationType::Local | DestinationType::Gcs | DestinationType::S3
-            ),
-        }
-    }
-
-    /// Where a load into this warehouse reads the exported files, as a refusal lists it.
-    pub fn readable_destinations(&self) -> &'static str {
-        match self {
-            LoadTarget::Bigquery { .. }
-            | LoadTarget::Snowflake { .. }
-            | LoadTarget::Clickhouse { .. } => {
-                "GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
-                 ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
-                 or drop the load block."
-            }
-            LoadTarget::Iceberg => {
-                "a local directory, S3 or GCS. Export to one of them, or drop the load block."
-            }
-        }
-    }
-
-    /// Whether the loaded table is made of the exported files, so nothing may delete them after a load.
-    pub fn keeps_the_exported_files(&self) -> bool {
-        match self {
-            LoadTarget::Bigquery { .. }
-            | LoadTarget::Snowflake { .. }
-            | LoadTarget::Clickhouse { .. } => false,
-            LoadTarget::Iceberg => true,
-        }
-    }
-
-    /// Whether a load renames a column spelled with look-alike letters (only BigQuery's does).
-    pub fn renames_lookalikes(&self) -> bool {
-        matches!(self, LoadTarget::Bigquery { .. })
-    }
-
-    /// Whether one load job may write only a bounded number of partitions (BigQuery: 4,000).
-    pub fn budgets_partitions(&self) -> bool {
-        matches!(self, LoadTarget::Bigquery { .. })
     }
 }
 
@@ -989,9 +637,10 @@ fn partition_override<'de, D: serde::Deserializer<'de>>(
 #[cfg(test)]
 mod tests {
     use crate::config::load::{
-        Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LoadOverride, LoadSection, LoadTarget,
-        LoadTargetKind, PartitionForm, PartitionSpec,
+        Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LoadOverride, LoadSection, PartitionForm,
+        PartitionSpec,
     };
+    use crate::config::load_target::{LoadTarget, LoadTargetKind};
 
     /// An hourly table fills its 10,000 partitions in 416 whole days.
     #[test]
@@ -1009,49 +658,6 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         section(v).unwrap()
-    }
-
-    /// Each target names where it writes and which exports it reads.
-    #[test]
-    fn a_target_names_its_place_and_what_it_reads() {
-        let at = |v| section(v).unwrap().target;
-        let iceberg = at(serde_json::json!({ "target": "iceberg" }));
-        let bq = bigquery(serde_json::json!({})).target;
-        assert_eq!(iceberg.place(), "Iceberg tables over the exported files");
-        assert_eq!(bq.place(), "BigQuery dataset `p:d`");
-        assert!(
-            iceberg
-                .readable_destinations()
-                .starts_with("a local directory, S3 or GCS")
-        );
-        assert!(bq.readable_destinations().starts_with("GCS only"));
-        let kinds = LoadTargetKind::ALL.into_iter();
-        let renames: Vec<_> = kinds.filter(|k| k.renames_a_column()).collect();
-        assert_eq!(
-            renames,
-            [LoadTargetKind::Bigquery, LoadTargetKind::Clickhouse]
-        );
-        let kinds = LoadTargetKind::ALL.into_iter();
-        let fills: Vec<_> = kinds.filter(|k| k.fills_an_added_column()).collect();
-        assert_eq!(fills, [LoadTargetKind::Clickhouse]);
-    }
-
-    /// ClickHouse sees another type; the timestamps are one type to it.
-    #[test]
-    fn a_load_stops_at_a_retype_only_where_the_warehouse_type_changes() {
-        const MICROS: &str = "Timestamp(Microsecond, None)";
-        const NANOS: &str = "Timestamp(Nanosecond, None)";
-        for (was, now, stops) in [
-            ("Int32", "Int64", true),
-            ("Int32", "Int32", false),
-            (MICROS, NANOS, false),
-            (MICROS, "Utf8", true),
-            ("Utf8", MICROS, true),
-        ] {
-            let clickhouse = LoadTargetKind::Clickhouse.stops_at_a_retype(was, now);
-            assert_eq!(clickhouse, stops, "{was} to {now}");
-            assert!(!LoadTargetKind::Bigquery.stops_at_a_retype(was, now));
-        }
     }
 
     #[test]
@@ -1395,67 +1001,7 @@ mod tests {
 #[cfg(test)]
 mod partition_form_tests {
 
-    /// Each warehouse capability, per target, against values written here — not derived from the methods.
-    #[test]
-    fn warehouse_capabilities_are_what_each_target_can_do() {
-        use crate::config::DestinationType;
-        let bq = LoadTarget::Bigquery {
-            project: "p".into(),
-            dataset: "d".into(),
-        };
-        let sf = LoadTarget::Snowflake {
-            account: "a".into(),
-            user: "u".into(),
-            private_key_path: "/k.p8".into(),
-            role: None,
-            warehouse: "w".into(),
-            database: "d".into(),
-            schema: "s".into(),
-            storage_integration: "i".into(),
-        };
-        let ch = LoadTarget::Clickhouse {
-            url: "u".into(),
-            database: "d".into(),
-            user: "u".into(),
-            password_env: "P".into(),
-            named_collection: None,
-            ca_file: None,
-            allow_plaintext: false,
-        };
-        assert_eq!(
-            [bq.compacts(), sf.compacts(), ch.compacts()],
-            [true, true, false]
-        );
-        assert_eq!(
-            [bq.names_jobs(), sf.names_jobs(), ch.names_jobs()],
-            [true, false, true],
-            "the Snowflake loader records no statement handle"
-        );
-        assert_eq!(
-            [
-                bq.renames_lookalikes(),
-                sf.renames_lookalikes(),
-                ch.renames_lookalikes()
-            ],
-            [true, false, false]
-        );
-        assert_eq!(
-            [
-                bq.budgets_partitions(),
-                sf.budgets_partitions(),
-                ch.budgets_partitions()
-            ],
-            [true, false, false]
-        );
-        for t in [&bq, &sf] {
-            assert!(t.reads_from(DestinationType::Gcs));
-            assert!(!t.reads_from(DestinationType::S3) && !t.reads_from(DestinationType::Azure));
-        }
-        assert!(ch.reads_from(DestinationType::Gcs) && ch.reads_from(DestinationType::S3));
-        assert!(ch.reads_from(DestinationType::Azure) && !ch.reads_from(DestinationType::Local));
-    }
-
-    use crate::config::load::{Granularity, LoadTarget, PartitionForm};
+    use crate::config::load::{Granularity, PartitionForm};
 
     /// The column each `partition:` form keys on.
     #[test]
@@ -1476,47 +1022,6 @@ mod partition_form_tests {
             PartitionForm::Ingestion(Granularity::Day).column(),
             None,
             "ingestion time is not a source column"
-        );
-    }
-}
-
-#[cfg(test)]
-mod server_key_tests {
-    use crate::config::load::LoadTargetKind::{Bigquery, Clickhouse, Snowflake};
-
-    /// One server has one key however its address is written, and two servers have two.
-    #[test]
-    fn a_server_has_one_key_however_its_address_is_written() {
-        for (address, key) in [
-            ("http://ch-a:8123", "ch-a"),
-            ("https://CH-A.:8443/", "ch-a"),
-            ("https://ch-a", "ch-a"),
-            ("http://ch-a", "ch-a"),
-            ("http://user:p%40ss@ch-a:8123/?database=x", "ch-a"),
-            ("ch-a", "ch-a"),
-            (" ch-a:8123 ", "ch-a"),
-            ("http://ch-a:18123", "ch-a:18123"),
-            ("ch-a:18123", "ch-a:18123"),
-            ("http://[::1]:9000", "[::1]:9000"),
-            ("http://ch_b:8123", "ch_b"),
-            ("", ""),
-            ("http://", ""),
-        ] {
-            assert_eq!(Clickhouse.server_key(address), key, "{address}");
-        }
-        for (address, key) in [
-            ("MyOrg-Acct", "myorg-acct"),
-            ("myorg-my_acct", "myorg-my-acct"),
-            ("https://myorg-acct.snowflakecomputing.com", "myorg-acct"),
-            ("xy12345.us-east-1", "xy12345.us-east-1"),
-            ("not an account", ""),
-        ] {
-            assert_eq!(Snowflake.server_key(address), key, "{address}");
-        }
-        assert_eq!(
-            Bigquery.server_key("project"),
-            "",
-            "a table's name holds it"
         );
     }
 }

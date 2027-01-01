@@ -1,7 +1,7 @@
 //! The engine capability seam: each capability is one total `match` over `SourceType`, read by config check, init, plan, run and load.
 
 use crate::config::cdc::{CdcExportConfig, CdcResource, DEFAULT_MYSQL_SERVER_ID, DEFAULT_PG_SLOT};
-use crate::config::load::LoadTargetKind;
+use crate::config::load_target::LoadTargetKind;
 use crate::config::{ExportMode, MongoConfig};
 use crate::engine::SourceType;
 use crate::error::{Code, ConnectHints, codes};
@@ -883,7 +883,7 @@ mod tests {
         TableNames, cdc_resources, table_names, url_form,
     };
     use crate::config::cdc::{CdcExportConfig, CdcResource};
-    use crate::config::load::LoadTargetKind;
+    use crate::config::load_target::LoadTargetKind;
     use crate::engine::SourceType;
     use crate::error::codes;
     use crate::runner::BatchRunner;

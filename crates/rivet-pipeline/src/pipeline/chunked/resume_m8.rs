@@ -427,6 +427,7 @@ impl Pass<'_> {
 
 /// Reconcile a resumed run's chunk tasks with the parts its destination holds.
 pub(crate) fn apply_m8_resume_decisions(
+    warehouses: crate::load::target::Warehouses,
     state: &StateStore,
     run_id: &str,
     plan: &ResolvedRunPlan,
@@ -481,7 +482,7 @@ pub(crate) fn apply_m8_resume_decisions(
         }
     };
 
-    let resume_plan = build_resume_plan(&manifest, &listing);
+    let resume_plan = build_resume_plan(warehouses, &manifest, &listing);
     let mut stats = M8Stats::default();
     if summary.schema_fingerprint.is_none()
         && manifest.schema_fingerprint != crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE
@@ -696,6 +697,7 @@ fn quarantine_move(
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::pipeline::chunked::part_keys;
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::test_support::test_plan;
     use crate::state::FilePart;
 
@@ -1160,7 +1162,8 @@ pub(crate) mod tests {
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
 
-        let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        let stats = apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+            .unwrap();
 
         let mut stays = vec![done.clone(), foreign];
         stays.sort();
@@ -1431,7 +1434,8 @@ pub(crate) mod tests {
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
         assert!(summary.schema_fingerprint.is_none(), "fixture precondition");
 
-        let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        let stats = apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+            .unwrap();
 
         assert_eq!(stats.skipped, 1, "part A (intact) is skipped");
         assert_eq!(
@@ -1525,7 +1529,8 @@ pub(crate) mod tests {
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
 
-        let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        let stats = apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+            .unwrap();
 
         assert_eq!(stats.skipped, 2, "BOTH siblings are intact → both skipped");
         assert_eq!(
@@ -1611,7 +1616,7 @@ pub(crate) mod tests {
         let plan = m8_plan(dir.path());
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
-        apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary).unwrap();
 
         let declared: Vec<&str> = summary
             .manifest_parts
@@ -1693,7 +1698,7 @@ pub(crate) mod tests {
         let plan = m8_plan(dir.path());
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
-        apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary).unwrap();
 
         assert!(
             dir.path().join("part-x.parquet").exists(),
@@ -1739,7 +1744,7 @@ pub(crate) mod tests {
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
         summary.schema_fingerprint = Some("xxh3:1111111111111111".into());
-        apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary).unwrap();
         assert_eq!(
             summary.schema_fingerprint.as_deref(),
             Some("xxh3:1111111111111111"),
@@ -1778,7 +1783,8 @@ pub(crate) mod tests {
         let plan = m8_plan(dir.path());
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
-        let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        let stats = apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+            .unwrap();
 
         assert_eq!(
             stats,
@@ -1977,7 +1983,9 @@ pub(crate) mod tests {
                 run_id,
                 String::from("orders"),
             );
-            let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+            let stats =
+                apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+                    .unwrap();
 
             assert!(
                 summary.manifest_parts.iter().all(|p| p.path != gone),
@@ -2102,7 +2110,8 @@ pub(crate) mod tests {
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
 
-        let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        let stats = apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+            .unwrap();
 
         let mut declared: Vec<&str> = summary
             .manifest_parts
@@ -2187,7 +2196,8 @@ pub(crate) mod tests {
         let mut summary =
             crate::pipeline::summary::RunSummary::stub_for_testing(run_id, String::from("orders"));
 
-        let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+        let stats = apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+            .unwrap();
 
         assert!(summary.manifest_parts.is_empty());
         assert_eq!(stats.reset_for_rewrite, 1);
@@ -2232,7 +2242,9 @@ pub(crate) mod tests {
             );
             commit::adopt_part(&mut summary, m8_part(unlogged, 10, 5)).unwrap();
 
-            let stats = apply_m8_resume_decisions(&state, run_id, &plan, &mut summary).unwrap();
+            let stats =
+                apply_m8_resume_decisions(TEST_WAREHOUSES, &state, run_id, &plan, &mut summary)
+                    .unwrap();
 
             summary.files_committed += 1;
             assert_eq!(summary.files_committed_here(), 1, "{manifest_run:?}");

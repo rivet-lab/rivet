@@ -629,6 +629,14 @@ defects:
     oracle: { na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds" }
     mongo: { caught_by: ["a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo"] }
 
+  - id: mongo-doctor-calls-a-mongos-standalone
+    what: "a preflight check fails a deployment the run reads, because it knows one of the two kinds that serve the stream"
+    postgres: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mysql: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mssql: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    oracle: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mongo: { caught_by: ["lib:a_hello_answer_names_the_deployment"] }
+
   - id: mongo-cdc-absent-collection-passes
     what: "a change stream over a relation the source does not hold reports success with zero rows on every run"
     postgres: { na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)" }
@@ -1079,6 +1087,22 @@ defects:
     mysql: { caught_by: ["a_partition_removed_from_a_captured_table_stops_the_stream_mysql", "a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql", "lib:a_partition_of_a_captured_table_that_loses_or_gains_rows_without_a_row_event_is_refused", "lib:every_server_fixture_agrees_with_the_reader_without_the_policy"] }
     mssql: { caught_by: ["mssql_cdc_refuses_a_switch_that_moves_rows_without_change_rows", "lib:the_first_switch_of_the_history_is_the_stop"] }
     oracle: { caught_by: ["oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes"] }
+    mongo: { na: "the change stream carries no statement text: this path is never reached" }
+
+  - id: cdc-tablespace-change-not-refused
+    what: "an ALTER TABLE ... DISCARD TABLESPACE or IMPORT TABLESPACE of a captured MySQL table or of its partitions is not read by the log reader: the rows it takes out and brings in have no row events, so the run exits 0, the old rows stay live in the destination and the new ones never arrive"
+    postgres: { na: "PostgreSQL has no statement that replaces the file of a table" }
+    mysql: { caught_by: ["a_partition_removed_from_a_captured_table_stops_the_stream_mysql", "lib:a_partition_of_a_captured_table_that_loses_or_gains_rows_without_a_row_event_is_refused"] }
+    mssql: { na: "SQL Server has no statement that replaces the file of a table" }
+    oracle: { na: "an Oracle tablespace is plugged in with its tables as new objects, never under a table that exists" }
+    mongo: { na: "the change stream carries no statement text: this path is never reached" }
+
+  - id: mysql-cdc-bare-name-means-any-database
+    what: "a captured table configured by its bare name is compared with the statements and the unreadable events of every database, so a TRUNCATE, DROP or tablespace change of a table of that name in another database stops a healthy stream"
+    postgres: { na: "a slot carries the changes of one database and every event names its schema, and no statement text is compared" }
+    mysql: { caught_by: ["the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql", "lib:a_bare_name_reads_one_database"] }
+    mssql: { na: "a capture instance belongs to one table of one database, and no statement text is compared by name" }
+    oracle: { na: "a bare name is resolved to its owner before LogMiner is asked, and a redo record is matched by the object" }
     mongo: { na: "the change stream carries no statement text: this path is never reached" }
 
   - id: mysql-enum-label-escapes-unread
