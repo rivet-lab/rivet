@@ -588,7 +588,8 @@ pub(crate) fn type_table() -> OracleTable {
          n_big NUMBER(18), bf BINARY_FLOAT, bd BINARY_DOUBLE, d DATE, ts TIMESTAMP(6), \
          ts9 TIMESTAMP(9), tstz TIMESTAMP(6) WITH TIME ZONE, \
          tsltz TIMESTAMP(6) WITH LOCAL TIME ZONE, vc VARCHAR2(100 CHAR), nvc NVARCHAR2(50), \
-         ch CHAR(5 CHAR), rw RAW(16)",
+         ch CHAR(5 CHAR), rw RAW(16), iy INTERVAL YEAR(4) TO MONTH, \
+         ids INTERVAL DAY(4) TO SECOND(9), rid ROWID",
     )
 }
 
@@ -600,17 +601,21 @@ pub(crate) fn seed_types(table: &str) {
          TO_TIMESTAMP('2024-02-29 13:14:15.123456789','YYYY-MM-DD HH24:MI:SS.FF'), \
          TO_TIMESTAMP_TZ('2024-02-29 10:00:00.5 +02:00','YYYY-MM-DD HH24:MI:SS.FF TZH:TZM'), \
          TO_TIMESTAMP_TZ('2024-02-29 10:00:00 -03:00','YYYY-MM-DD HH24:MI:SS TZH:TZM'), \
-         'it''s, \"q\"', N'unicode ✓', 'ab', HEXTORAW('00FF10')",
+         'it''s, \"q\"', N'unicode ✓', 'ab', HEXTORAW('00FF10'), \
+         INTERVAL '-1200-3' YEAR(4) TO MONTH, \
+         INTERVAL '-5 04:03:02.123456' DAY(4) TO SECOND(9), CHARTOROWID('AAAR3sAAEAAAACXA+/')",
         "2, 12345678901234567890.123456789, 1234567890123456789012345678.0123456789, \
          -999999999, -999999999999999999, BINARY_FLOAT_NAN, BINARY_DOUBLE_INFINITY, \
          TO_DATE('0001-01-01','YYYY-MM-DD'), \
          TO_TIMESTAMP('9999-12-31 23:59:59.999999','YYYY-MM-DD HH24:MI:SS.FF'), NULL, \
          TO_TIMESTAMP_TZ('2024-07-01 10:00:00 Europe/Berlin','YYYY-MM-DD HH24:MI:SS TZR'), \
-         NULL, '   ', NULL, 'x', HEXTORAW('01')",
+         NULL, '   ', NULL, 'x', HEXTORAW('01'), INTERVAL '0-0' YEAR TO MONTH, \
+         INTERVAL '0 00:00:00' DAY TO SECOND, CHARTOROWID('0000000F.0003.0001')",
         "3, 1E124, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '', N'日本語', \
-         NULL, NULL",
+         NULL, NULL, NULL, NULL, NULL",
         "4, -0.000000000000000000000000000000000000001, 0.5, 0, 0, -0.1, 0.1, NULL, NULL, \
-         NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+         NULL, NULL, NULL, NULL, NULL, NULL, NULL, INTERVAL '-0-1' YEAR TO MONTH, \
+         INTERVAL '1 00:00:00.000001' DAY TO SECOND, CHARTOROWID('12ABCDEF.0123.03FF')",
     ] {
         ora_exec(&format!("INSERT INTO {table} VALUES ({row})"));
     }
@@ -1272,29 +1277,33 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
-/// A NUMBER infinity in the stream stops the run by code and names its column, on a retry too.
+/// A NUMBER infinity or an interval finer than a microsecond in the stream stops the run by the batch export's code and names its column, on a retry too.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_number_infinity_is_refused_by_code() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let mut s = graded(
-        "ora_inf",
-        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
-    );
-    s.rig.run_ok();
-    s.insert(1);
-    s.rig.run_ok();
-    let (t, infinity) = (s.table.clone(), "UTL_RAW.CAST_TO_NUMBER('FF65')");
-    s.sql(&format!("UPDATE {t} SET f = {infinity} WHERE id = 1"));
-    for _ in 0..2 {
-        let err = s.rig.run_expect_fail();
-        assert!(
-            err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("`.F holds"),
-            "{err}"
+    let fine = "INTERVAL '-1 02:03:04.000000005' DAY TO SECOND(9)";
+    for (column, value) in [("f", "UTL_RAW.CAST_TO_NUMBER('FF65')"), ("d", fine)] {
+        let mut s = graded(
+            &format!("ora_inf_{column}"),
+            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT, d INTERVAL DAY TO SECOND(9)",
         );
+        s.rig.run_ok();
+        s.insert(1);
+        s.rig.run_ok();
+        let t = s.table.clone();
+        s.sql(&format!("UPDATE {t} SET {column} = {value} WHERE id = 1"));
+        let named = format!("`.{} holds", column.to_uppercase());
+        for _ in 0..2 {
+            let err = s.rig.run_expect_fail();
+            assert!(
+                err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains(&named),
+                "{err}"
+            );
+        }
+        s.rig
+            .assert_complete("ID", 1, "only the row both modes can write is delivered");
     }
-    s.rig
-        .assert_complete("ID", 1, "only the finite row is delivered");
 }
 
 #[test]
@@ -1302,16 +1311,16 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
 fn oracle_cdc_a_lob_column_is_refused_by_name() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB");
+    let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB, u UROWID");
     let rig = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out"));
     let checked = rig.cli(&["check"]);
     let said = String::from_utf8_lossy(&checked.stderr);
     assert!(
-        !checked.status.success() && said.contains("BODY CLOB"),
+        !checked.status.success() && said.contains("BODY CLOB, U UROWID"),
         "check names the column before a run does: {said}"
     );
     let err = rig.run_expect_fail();
-    assert!(err.contains("BODY CLOB"), "{err}");
+    assert!(err.contains("BODY CLOB, U UROWID"), "{err}");
 }
 
 #[test]

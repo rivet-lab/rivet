@@ -112,7 +112,7 @@ stops the query at the budget.
 | `INTERVAL YEAR TO MONTH` / `DAY TO SECOND` | ISO 8601 duration text |
 | `VARCHAR2`, `NVARCHAR2`, `CHAR`, `NCHAR`, `CLOB`, `NCLOB`, `LONG` | Utf8 (a zero-length LOB stays `''`, not NULL) |
 | `RAW`, `LONG RAW`, `BLOB` | Binary |
-| `JSON`, `XMLTYPE`, `VECTOR`, `ROWID` | text, serialized on the server |
+| `JSON`, `XMLTYPE`, `VECTOR`, `ROWID`, `UROWID` | text, serialized on the server |
 
 Refused with the column named (live-tested on a VARRAY and an object type): user-defined object
 types, collections and `ANYDATA`. In a `query:`, select an object type's scalar attributes
@@ -147,6 +147,8 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
 - An `INTERVAL DAY TO SECOND(7..9)` value with a sub-microsecond fraction is refused with
   `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column; a value that holds only
   microseconds is delivered as before. Select `TO_CHAR(col) AS col` to export the exact text.
+  A change stream refuses the same value with the same code; there is no query to change, so round
+  the column at the source and re-baseline the stream.
 - A `NUMBER` or `FLOAT` value of Oracle's infinity (what FLOAT arithmetic that overflows
   9.99E125 stores), and an exact `1E125`, which the client prints with the same bytes, are refused
   with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column. Select
@@ -161,8 +163,8 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   the table dropped, alone or with its cluster, or renamed away)
   is refused after the changes before it are delivered and checkpointed, and every
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
-  (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR and RAW columns and refuses a table
-  with any other type by name.
+  (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR, RAW, INTERVAL and ROWID columns and refuses a table
+  with any other type by name (`UROWID` too: LogMiner returns no value for it).
 - Tested against Oracle AI Database 26ai Free on every change, and against Oracle 21c XE by
   hand (2026-12-24: the live batch and CDC tests, loads into ClickHouse and BigQuery, and a CDC
   comparison with Debezium). 19c has no freely pullable image and is untested.

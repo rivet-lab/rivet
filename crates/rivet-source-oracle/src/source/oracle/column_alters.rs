@@ -267,7 +267,7 @@ const ONE_WORD_TYPES: &[&str] = &[
     "VECTOR",
 ];
 
-/// Whether every value of a column of the type `from` is the same after the server altered it to `to`: it refuses to cut a value, but pads a CHAR and rounds a fraction of a second.
+/// Whether every value of a column of the type `from` is the same after the server altered it to `to`: it refuses to cut a value or an interval's precision, but pads a CHAR and rounds a fraction of a second.
 pub(super) fn keeps_values(from: &str, to: &str) -> bool {
     let fraction = |name: &str| {
         let (digits, zone) = name.strip_prefix("TIMESTAMP(")?.split_once(')')?;
@@ -276,7 +276,10 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
     if let (Some((had, zone)), Some((has, to_zone))) = (fraction(from), fraction(to)) {
         return had <= has && zone == to_zone;
     }
+    let interval = |unit: &str| [from, to].iter().all(|name| name.starts_with(unit));
     from == to
+        || interval("INTERVAL YEAR")
+        || interval("INTERVAL DAY")
         || match from {
             "DATE" => fraction(to).is_some_and(|(_, zone)| zone.is_empty()),
             "LONG" => to == "CLOB" || to == "NCLOB",
@@ -456,6 +459,11 @@ mod tests {
             ("TIMESTAMP(3) WITH TIME", "TIMESTAMP(3) WITH TIME"),
             ("LONG", "CLOB"),
             ("LONG RAW", "BLOB"),
+            ("INTERVAL YEAR(2) TO MONTH", "INTERVAL YEAR ( 4 ) TO MONTH"),
+            (
+                "INTERVAL DAY(2) TO SECOND(6)",
+                "INTERVAL DAY(4) TO SECOND(9)",
+            ),
         ] {
             assert!(keeps_values(from, to), "{from} to {to}");
         }
@@ -468,6 +476,7 @@ mod tests {
             ("TIMESTAMP(6)", "TIMESTAMP(6) WITH LOCAL"),
             ("DATE", "TIMESTAMP(6) WITH TIME"),
             ("LONG", "BLOB"),
+            ("INTERVAL YEAR(2) TO MONTH", "INTERVAL DAY(2) TO SECOND(6)"),
         ] {
             assert!(!keeps_values(from, to), "{from} to {to}");
         }
