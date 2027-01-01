@@ -38,12 +38,92 @@ pub enum Moment {
     DuringRun(&'static str),
     /// Right before each message a run sends its source, one run for each.
     AtEachMessage,
+    /// With the run held in the middle of the answer that carries its rows, more than a megabyte of them.
+    MidRead,
     /// With the run's manifest and `_SUCCESS` in the store and its end not in the state yet: the store keeps its answer back.
     BeforeRunEnds,
     /// Between the run and its load.
     BeforeLoad,
     /// With the load held after the first part it read.
     DuringLoad,
+    /// With `rivet compact` held in the middle of a file of an Iceberg table.
+    DuringCompact,
+}
+
+/// What one cell walks: a change, and the part of a cycle it meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Walk {
+    /// The steps of a run and its load.
+    Steps(Change),
+    /// What a run and its source say to each other.
+    OnTheWire(Change),
+    /// The compaction of the Iceberg table of an export that adds to it.
+    InACompact(Change),
+}
+
+impl Walk {
+    /// Every walk, in ledger order: a source that lives on is met on the wire and beside a compaction too.
+    pub fn all() -> Vec<Walk> {
+        let steps = Change::ALL.map(Walk::Steps);
+        let living = || Change::ALL.into_iter().filter(|c| c.is_the_source_living());
+        let wire = living().map(Walk::OnTheWire);
+        let compact = living().map(Walk::InACompact);
+        steps.into_iter().chain(wire).chain(compact).collect()
+    }
+
+    /// The change of the walk.
+    pub const fn change(self) -> Change {
+        match self {
+            Walk::Steps(change) | Walk::OnTheWire(change) | Walk::InACompact(change) => change,
+        }
+    }
+
+    /// The moments the walk can meet an export of `class` at.
+    pub fn at(self, class: ModeClass) -> Vec<Moment> {
+        match self {
+            Walk::Steps(change) => change.at(class),
+            Walk::OnTheWire(_) => vec![Moment::AtEachMessage, Moment::MidRead],
+            Walk::InACompact(_) => match class {
+                ModeClass::Cursor | ModeClass::Cdc => vec![Moment::DuringCompact],
+                ModeClass::Snapshot
+                | ModeClass::CheckpointedPaging
+                | ModeClass::UncheckpointedPaging
+                | ModeClass::SplitUnit => Vec::new(),
+            },
+        }
+    }
+
+    /// The row of the walk: `around_part_gone`.
+    pub fn row_id(self) -> String {
+        match self {
+            Walk::Steps(change) => format!("around_{}", change.label()),
+            Walk::OnTheWire(change) => format!("around_{}_on_the_wire", change.label()),
+            Walk::InACompact(change) => format!("around_{}_in_a_compact", change.label()),
+        }
+    }
+
+    /// What the row promises.
+    pub fn what(self) -> String {
+        let (change, steps) = self.change().told();
+        if matches!(self, Walk::InACompact(_)) {
+            return format!(
+                "{change}, run and loaded while `rivet compact` is in the middle of a file, over every class that adds to its table: the Iceberg table holds the source, and the compaction does not stop"
+            );
+        }
+        let moments = match self {
+            Walk::Steps(_) => steps,
+            Walk::OnTheWire(_) | Walk::InACompact(_) => {
+                "before each message a run sends its source, and in the middle of a long read"
+            }
+        };
+        let ends = match self.change().ends() {
+            Ends::Delivers => {
+                "ClickHouse holds the source once the source is silent, and no run and no load stops"
+            }
+            Ends::DeliversOrStops => "ClickHouse holds the source, or rivet stops by a code twice",
+        };
+        format!("{change} {moments}, over every mode class: {ends}")
+    }
 }
 
 /// The pause point of a load into ClickHouse every mode class passes.
@@ -86,8 +166,20 @@ impl Change {
         Change::FirstLoad,
     ];
 
-    /// The moments the change can meet an export of `class`.
-    pub fn at(self, class: ModeClass) -> Vec<Moment> {
+    /// Whether the change is the life of the source itself, which goes on whatever rivet does.
+    const fn is_the_source_living(self) -> bool {
+        match self {
+            Change::RowWritten => true,
+            Change::TransactionCommitted
+            | Change::PartGone
+            | Change::PartCut
+            | Change::TableDropped
+            | Change::FirstLoad => false,
+        }
+    }
+
+    /// The steps of a cycle the change can meet an export of `class` at.
+    fn at(self, class: ModeClass) -> Vec<Moment> {
         match self {
             Change::RowWritten => {
                 let during = run_holds(class).into_iter().map(Moment::DuringRun);
@@ -96,11 +188,9 @@ impl Change {
                     Moment::BeforeLoad,
                     Moment::DuringLoad,
                 ];
-                let asked = matches!(class, ModeClass::Cdc).then_some(Moment::AtEachMessage);
                 [Moment::BeforeRun]
                     .into_iter()
                     .chain(during)
-                    .chain(asked)
                     .chain(ends)
                     .collect()
             }
@@ -142,17 +232,12 @@ impl Change {
         }
     }
 
-    /// The row of the change: `around_part_gone`.
-    pub fn row_id(self) -> String {
-        format!("around_{}", self.label())
-    }
-
-    /// What the row promises.
-    pub fn what(self) -> String {
-        let (change, moments) = match self {
+    /// The change, and the steps it is made at, as a row tells them.
+    const fn told(self) -> (&'static str, &'static str) {
+        match self {
             Change::RowWritten => (
                 "one row added at the source and nothing after it",
-                "before a run, at each phase of it, before each message a stream's run sends its source, between its manifest and its end, before its load and during it",
+                "before a run, at each phase of it, between its manifest and its end, before its load and during it",
             ),
             Change::TransactionCommitted => (
                 "a transaction open since before a stream's run committed",
@@ -171,14 +256,7 @@ impl Change {
                 "the warehouse table dropped",
                 "before a run, before its load and during it",
             ),
-        };
-        let ends = match self.ends() {
-            Ends::Delivers => {
-                "ClickHouse holds the source once the source is silent, and no run and no load stops"
-            }
-            Ends::DeliversOrStops => "ClickHouse holds the source, or rivet stops by a code twice",
-        };
-        format!("{change} {moments}, over every mode class: {ends}")
+        }
     }
 
     /// The engines the change can happen on.
