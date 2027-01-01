@@ -794,7 +794,7 @@ Notes:
   carries only the changed columns, so the change cannot represent the row; rivet
   refuses such a table and prints the statement above.
 - **Tables rivet refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
-  INTERVAL, BOOLEAN, VECTOR, ROWID or an object type; a name over 30 bytes; and,
+  BOOLEAN, VECTOR, UROWID or an object type; a name over 30 bytes; and,
   before 23ai, an identity column (LogMiner ignores those tables entirely).
 - **Each run commits one empty transaction** (no table is written) and waits for the
   log writer, so commits made with `COMMIT WRITE NOWAIT` are on disk before they are mined.
