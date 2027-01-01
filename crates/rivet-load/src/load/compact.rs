@@ -202,7 +202,7 @@ pub fn compact_gate_of(
         return Ok(());
     }
     let base_fqtn = loader.fqtn(table);
-    let ownership = ownership_of(state, &target_of(loader, table), "compact");
+    let ownership = ownership_of(state, &target_of(loader, state, table), "compact");
     match compact_gate(
         loader.object_kind(table)?,
         ownership,
@@ -277,8 +277,12 @@ impl TableCompactions<'_> {
     ) -> Result<TableDone> {
         let pinned = pin_plan_to_its_run(plan, state, self.cfg, "compact")?;
         let loader = pinned.targets.build_loader(&pinned, self.run_id, journal);
-        let target = target_of(&*loader, &pinned.table);
-        let lease = take_table_lease(state, &target)?;
+        let target = target_of(&*loader, state, &pinned.table);
+        let lease = take_table_lease(
+            state,
+            &target,
+            &loader.warehouse().table_identity(&target.table),
+        )?;
         if let Some(table) = loader.merges() {
             let done = self.rewrite(&pinned, table, (state, &target), &lease);
             if let Some(s) = state {
@@ -768,7 +772,7 @@ mod rewrite_tests {
             engine: None,
         };
         let target = TargetTable::new("", at);
-        let lease = take_table_lease(Some(state), &target).unwrap();
+        let lease = take_table_lease(Some(state), &target, &target.table).unwrap();
         one.rewrite(&plan, table, (Some(state), &target), &lease)
     }
 

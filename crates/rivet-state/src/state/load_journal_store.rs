@@ -172,6 +172,22 @@ impl Loads<'_> {
         })
     }
 
+    /// Record as failed every load into `target` left as `writing`: the caller holds the table's lease, so no process is writing it.
+    pub fn close_dead(&self, target: &TargetTable) -> Result<()> {
+        if seeded!("dead-load-left-writing", true, false) {
+            return Ok(());
+        }
+        self.store.db.execute(
+            &format!(
+                "UPDATE load_run SET status = '{}' WHERE {OF_TARGET} AND status = '{}'",
+                LoadStatus::Failed.as_str(),
+                LoadStatus::Writing.as_str(),
+            ),
+            &target.params(),
+        )?;
+        Ok(())
+    }
+
     /// Write `target`'s server into the rows of its table that name none.
     fn name_the_server(&self, target: &TargetTable) -> Result<()> {
         self.set_server(target, "")
@@ -563,6 +579,57 @@ mod tests {
             rows_loaded: rows,
             status: status.into(),
             finished_at: format!("2026-01-01T00:00:0{}Z", load_id.len() % 10),
+        }
+    }
+
+    /// Closing what a dead process left touches the open loads of that table on that server, and no other row.
+    #[test]
+    fn a_dead_load_is_closed_in_both_state_backends() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            let name = |t: &str| format!("p.d.{t}_{}", std::process::id());
+            let on = |server: &str, t: &str| TargetTable::new(server, name(t));
+            for (id, target, status) in [
+                ("open", on("a", "dead"), "writing"),
+                ("done", on("a", "dead"), "success"),
+                ("refused", on("a", "dead"), "refused"),
+                ("unnamed", on("", "dead"), "writing"),
+                ("elsewhere", on("b", "dead"), "writing"),
+                ("other", on("a", "alive"), "writing"),
+            ] {
+                let mut r = rec(
+                    &format!("{id}_{}", std::process::id()),
+                    "",
+                    &["r1"],
+                    1,
+                    status,
+                );
+                r.target = target;
+                s.loads().store_load(&r).unwrap();
+            }
+            s.loads().close_dead(&on("a", "dead")).unwrap();
+            let held = |target: TargetTable| {
+                let rows = s.loads().recent_loads_of(&target, 9).unwrap();
+                let mut held: Vec<String> = rows
+                    .iter()
+                    .map(|r| {
+                        let id = r.load_id.split('_').next().unwrap_or_default();
+                        format!("{id} {}", r.status)
+                    })
+                    .collect();
+                held.sort();
+                held
+            };
+            let own = [
+                "done success",
+                "open failed",
+                "refused refused",
+                "unnamed failed",
+            ];
+            assert_eq!(held(on("a", "dead")), own);
+            assert!(held(on("b", "dead")).contains(&"elsewhere writing".to_string()));
+            assert_eq!(held(on("a", "alive")), ["other writing"]);
         }
     }
 
