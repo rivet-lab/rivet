@@ -966,7 +966,6 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let outputs = capture_outputs(config, export, &wired, &all_overrides);
-    let now = chrono::Utc::now().to_rfc3339();
 
     if cdc.runs_until_stopped() {
         warn_of_the_continuous_model(config);
@@ -990,11 +989,10 @@ fn run_cdc_inner(
             warehouse: warehouses.of_config(config),
             marks,
         };
-        let judged = asked
-            .judge((state, &mut held), (export, table, &at), cols, catalog)
-            .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, later))?;
         read.typed_by(table, cols);
-        Ok(judged)
+        asked
+            .judge((state, &mut held), (export, table, &at), cols, catalog)
+            .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, later))
     };
     let captured = run_capture(
         engines,
@@ -1028,7 +1026,7 @@ fn run_cdc_inner(
             rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
             rollover_memory_bytes: cdc_rollover_memory_bytes(cdc.rollover_memory_mb),
             run_id: run_id.to_string(),
-            started_at: now,
+            started_at: chrono::Utc::now().to_rfc3339(),
             state: Some(state),
             kept: stream.kept,
             schema_gate: Some(&schema_gate),
