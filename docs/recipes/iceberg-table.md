@@ -86,22 +86,33 @@ SELECT count(*) FROM iceberg_scan('/data/raw/orders');
 -- ClickHouse
 SELECT count() FROM icebergLocal('/var/lib/clickhouse/user_files/orders');
 
+-- Trino: once per table, in a catalog with `iceberg.register-table-procedure.enabled=true`
+CALL iceberg.system.register_table(schema_name => 'raw', table_name => 'orders',
+  table_location => 's3://bucket/raw/orders');
+
 -- BigQuery: the address of one version, the newest `v<N>.metadata.json`
 CREATE EXTERNAL TABLE ds.orders
 OPTIONS (format = 'ICEBERG', uris = ['gs://bucket/raw/orders/metadata/v3.metadata.json']);
 ```
 
-BigQuery stays on the version the table was created with: point it at the new file after a `rivet load`
-or a `rivet compact`. With `cleanup_source: true` a version's files are gone 5 days after it was replaced.
+In Spark, with the `iceberg-spark-runtime` package of its version:
+`spark.read.format("iceberg").load("/data/raw/orders")`.
+
+BigQuery and Trino stay on the version the table was created or registered with. After a `rivet load` or a
+`rivet compact` point BigQuery at the new file; in Trino call `system.unregister_table`, which deletes no
+data, and register the table again. With `cleanup_source: true` a version's files are gone 5 days after it was replaced.
 
 | Reader | Checked |
 |---|---|
 | DuckDB 1.5.5, 2.0.1 | reads every mode |
 | ClickHouse 26.10, 26.12 | reads every mode; a NULL list reads as `[]` |
+| Trino 484 | reads every mode, nanoseconds and lists included |
+| Spark 3.5, 4.0, 4.1 with Iceberg 1.12.0 | reads every mode, lists included; refuses the whole table over one `time` or nanosecond column, see the limits |
 | BigQuery, from real GCS (2027-01-01) | reads a change stream's table with deletion vectors, before and after `rivet compact`; eleven common column types compared, no lists or nanoseconds |
 | ClickHouse 25.8, 26.3 | refuse a table with deletion vectors; do not use them for a full export either: 25.8 cannot read a `uuid` column and 26.3 returns its bytes in the wrong order without an error |
 
-A reader needs Iceberg v3. Others have not been tried. S3 was checked on a local emulator only.
+A reader needs Iceberg v3. Others have not been tried. S3 was checked on a local emulator only,
+and Spark on local files only.
 
 ## Known limits
 
@@ -117,11 +128,14 @@ A reader needs Iceberg v3. Others have not been tried. S3 was checked on a local
 - **Three types have no place in Iceberg**, so `rivet check` and `rivet load` refuse them with
   `RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`: an unsigned 64-bit integer (declare `decimal(20,0)` under
   `columns:`), a decimal of more than 38 digits (declare `text`) and a SQL Server `TIME(7)` (declare
-  `time` or `text`).
+  `time`, or convert it to text in the export's `query:`).
 - **A timestamp finer than a microsecond is written as Iceberg's nanosecond type**, which some readers
   lack: DuckDB 1.5.5 opens no table that has such a column with a time zone (SQL Server
   `DATETIMEOFFSET(7)`), DuckDB 2.0.1 does, and BigQuery's documentation lists the nanosecond types as
   not supported. Declare the column `timestamp` or `timestamp_tz` under `columns:` for such a reader.
+- **Spark has no type for a time of day.** One such column and Spark opens no column of the table. Export it
+  as text: `CAST` it in the export's `query:`, or on PostgreSQL declare `text` under `columns:`. A
+  `mode: cdc` export has no `query:`, so a change stream of MySQL or SQL Server with such a column is not for Spark.
 - **A renamed column is refused.** Export into a new prefix.
 - **Azure is refused.**
 - **Another program must not write the table.** rivet reads back only what it wrote.
