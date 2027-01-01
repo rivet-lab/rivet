@@ -4,6 +4,7 @@ pub(crate) mod account_grants;
 pub(crate) mod cells;
 pub(crate) mod ddl;
 pub(crate) mod identity;
+pub(crate) mod json_text;
 pub(crate) mod place;
 pub(crate) mod query_refusal;
 pub(crate) mod routing;
@@ -16,7 +17,7 @@ use crate::mysql::MysqlSource;
 use crate::mysql::cdc::account_grants::{
     GrantWatch, grants_re_read_due, readable_on, refuse_grants_moved_since_resolved,
 };
-use crate::mysql::cdc::cells::render_row;
+use crate::mysql::cdc::cells::render_images;
 use crate::mysql::cdc::ddl::{event_mode, is_commit_statement};
 use crate::mysql::cdc::identity::{CheckpointIdentity, commit_verdict};
 use crate::mysql::cdc::place::{
@@ -29,8 +30,8 @@ use crate::mysql::cdc::query_refusal::{
 use crate::mysql::cdc::routing::Scope;
 use crate::mysql::cdc::rows_event::{
     TableMaps, compressed_payload_refusal, first_captured, images_into_utf8, kept_of,
-    nameless_rows_refusal, opaque_json_poison, refuse_partial_images, rows_operation,
-    undecodable_rows_event_refusal,
+    nameless_rows_refusal, refuse_partial_images, rows_operation, undecodable_rows_event_refusal,
+    unreadable_json_poison,
 };
 use crate::mysql::cdc::session::{Dial, binlog_read_error, connect_conn};
 use crate::mysql::cdc_names::refuse_absent_tables_on;
@@ -605,7 +606,7 @@ impl MysqlChangeStream {
         let at = format_args!("{}:{log_pos}", self.place.file);
         for row in re.rows(&tme) {
             let (before, after) = row.or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
-            let mut images = [before.map(render_row), after.map(render_row)];
+            let mut images = render_images(before, after);
             if captured {
                 refuse_partial_images(&images, all_names.len(), named)?;
             }
@@ -632,7 +633,7 @@ impl MysqlChangeStream {
                     op,
                     schema: schema.clone(),
                     table: table.clone(),
-                    poison: opaque_json_poison(&undecodable, &names, &schema, &table),
+                    poison: unreadable_json_poison(&undecodable, &names, &schema, &table),
                     before: before.map(|(v, _)| v),
                     after: after.map(|(v, _)| v),
                     position: position.clone(),

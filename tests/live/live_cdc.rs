@@ -5374,101 +5374,70 @@ fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     assert_eq!(rest, (4..=6).collect(), "the next run delivers tx2");
 }
 
-/// A PARTIAL_JSON binlog must be REFUSED, not silently skipped.
+/// A partial JSON update is delivered as the whole document after it, in the text a second client reads from the server after the same statement.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_pj");
-    let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
-    let mut writer = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
-    use mysql::prelude::Queryable as _;
-    writer
-        .query_drop("SET SESSION binlog_row_value_options = 'PARTIAL_JSON'")
-        .expect("set partial json on this session only");
+fn mysql_cdc_delivers_a_partial_json_update_as_the_whole_document() {
+    needs::<MysqlCdc>();
+    let cols = "id INT PRIMARY KEY, v INT, doc JSON, side JSON";
+    let mut scn = CdcScenario::mysql("cdc_pj", cols);
+    scn.sql("SET SESSION binlog_row_value_options = 'PARTIAL_JSON'");
+    let t = scn.table.clone();
+    scn.sql(&format!(
+        "INSERT INTO {t} VALUES (1, 0, JSON_OBJECT('a', JSON_ARRAY(1, CAST(2.50 AS DECIMAL(5,2)), 3), \
+         'bbb', 1, 'k k', JSON_OBJECT('d', DATE'2024-02-29'), 'pad', REPEAT('x', 400)), '[1, 2]')"
+    ));
+    let changes = [
+        "doc = JSON_SET(doc, '$.a[0]', CAST(-0.10 AS DECIMAL(5,2)))",
+        "doc = JSON_SET(doc, '$.a[last]', TIME'10:11:12.5')",
+        "doc = JSON_SET(doc, '$.a[last-1]', NULL)",
+        "doc = JSON_SET(doc, '$.a[9]', 'end')",
+        "doc = JSON_SET(doc, '$.a[last-9]', 'start')",
+        "doc = JSON_SET(doc, '$.zz', 1, '$.\"q r\"', 2, '$.\u{e9}', 3, '$.\"a.b[0]\"', 4)",
+        "doc = JSON_SET(doc, '$.\"k k\".e', JSON_ARRAY(TRUE, 1e19), '$.\"k k\".d', 1.0e0)",
+        "doc = JSON_SET(doc, '$.bbb[1]', 2)",
+        "doc = JSON_REMOVE(doc, '$.a[last]', '$.a[0]', '$.\"k k\".d')",
+        "doc = JSON_REPLACE(doc, '$.a', JSON_OBJECT()), side = JSON_SET(side, '$[1]', 'two')",
+        "side = JSON_SET(side, '$[0]', CAST(x'00ff' AS BINARY))",
+        "doc = JSON_SET(doc, '$', 7)",
+    ];
+    let mut want = std::collections::BTreeSet::new();
+    for (at, change) in changes.iter().enumerate() {
+        scn.sql(&format!("UPDATE {t} SET v = {}, {change}", at + 1));
+        want.extend(json_texts(&t, "CONCAT(v, '|', doc, '|', side)"));
+    }
+    scn.rig.run_ok();
+    let mut got = delivered_texts(&read_all_parts(&scn.rig.out_dir()), &["v", "doc", "side"]);
+    got.retain(|row| !row.starts_with("0|"));
+    assert_eq!(want.len(), changes.len());
+    assert_eq!(got, want);
+}
 
-    writer
-        .query_drop(format!("DROP TABLE IF EXISTS {tbl}"))
-        .unwrap();
-    writer
-        .query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, doc JSON)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-    writer
-        .query_drop(format!(
-            "INSERT INTO {tbl} VALUES (1, JSON_OBJECT('a', 1, 'pad', REPEAT('x', 400)))"
-        ))
-        .unwrap();
-
-    let ck = d.path().join("pj.ckpt");
-    let rig = || {
-        Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ck.clone())
-            .dest_path(d.path().join("out"))
+/// The delivered rows, each as the texts of `columns` with a bar between them.
+fn delivered_texts(
+    parts: &[arrow::array::RecordBatch],
+    columns: &[&str],
+) -> std::collections::BTreeSet<String> {
+    let text = |part: &arrow::array::RecordBatch, row: usize| {
+        let cell = |name: &&str| {
+            let column = part.column_by_name(name).expect("a delivered column");
+            arrow::util::display::array_value_to_string(column, row).expect("a printable cell")
+        };
+        columns.iter().map(cell).collect::<Vec<_>>().join("|")
     };
-    rig().run_ok();
-
-    writer
-        .query_drop(format!(
-            "UPDATE {tbl} SET doc = JSON_SET(doc, '$.a', 2) WHERE id = 1"
-        ))
-        .unwrap();
-
-    let msg = rig().run_expect_fail();
-    assert!(
-        msg.contains("partial-JSON"),
-        "the run must REFUSE and name the shape it met. Silently skipping the diff \
-         loses the update while the checkpoint advances past it — a subset loss no \
-         count check can see. Got: {msg}"
-    );
-    assert!(
-        msg.contains("binlog_row_value_options"),
-        "the message must name the SETTING to change — it is the only remediation an \
-         operator gets: {msg}"
-    );
-    assert!(
-        msg.contains("re-read"),
-        "the message must say the un-acked span is re-read; an operator who believes \
-         the data is already gone has no reason to fix the source and re-run: {msg}"
-    );
-
-    let other = unique_name("cdc_pj_other");
-    writer
-        .query_drop(format!("DROP TABLE IF EXISTS {other}"))
-        .unwrap();
-    writer
-        .query_drop(format!("CREATE TABLE {other} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _other_guard = Table(other.clone());
-    let other_ck = d.path().join("other.ckpt");
-    let other_rig = || {
-        Rig::mysql_cdc(&other)
-            .checkpoint_path(other_ck.clone())
-            .dest_path(d.path().join("out_other"))
-    };
-    other_rig().run_ok();
-
-    writer
-        .query_drop(format!(
-            "UPDATE {tbl} SET doc = JSON_SET(doc, '$.a', 3) WHERE id = 1"
-        ))
-        .unwrap();
-    writer
-        .query_drop(format!("INSERT INTO {other} VALUES (7, 70)"))
-        .unwrap();
-
-    let rows: usize = other_rig()
-        .run_and_read()
+    parts
         .iter()
-        .map(|b| b.num_rows())
-        .sum();
-    assert_eq!(
-        rows, 1,
-        "an export that does NOT capture the partial-JSON table must complete and \
-         capture its own change — the undecodable event belongs to another table, \
-         and the routing filter would have dropped it anyway"
-    );
+        .flat_map(|part| (0..part.num_rows()).map(move |row| text(part, row)))
+        .collect()
+}
+
+/// The server's own text of `what` over the rows of `table`.
+fn json_texts(table: &str, what: &str) -> std::collections::BTreeSet<String> {
+    conn()
+        .query::<String, _>(format!("SELECT {what} FROM {table}"))
+        .expect("the server's text")
+        .into_iter()
+        .collect()
 }
 
 /// Sets a global MySQL variable on the server at `root_url` and restores the prior value on drop.
@@ -7375,60 +7344,40 @@ fn an_existing_working_directory_checkpoint_is_not_stranded_by_the_new_resolutio
     );
 }
 
-/// One opaque leaf must not discard the whole JSON document.
+/// Every kind of value inside a JSON document is delivered by an insert, an update and a delete as the server prints it.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_json_opaque_leaf_is_refused_loudly_and_only_for_the_captured_table() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let mut c = conn();
-    let tbl = unique_name("rivet_jsop").to_lowercase();
-    let bystander = format!("{tbl}_other");
-    c.query_drop(format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, doc JSON); \
-         DROP TABLE IF EXISTS {bystander}; \
-         CREATE TABLE {bystander} (id BIGINT PRIMARY KEY, doc JSON)"
-    ))
-    .expect("create tables");
-    let _t = MysqlCdcTable(tbl.clone());
-    let _b = MysqlCdcTable(bystander.clone());
-
-    let out = tempfile::tempdir().expect("out dir");
-    let rig = Rig::mysql_cdc(&tbl).dest_path(out.path().to_path_buf());
-    rig.run_ok();
-
-    c.query_drop(format!(
-        "INSERT INTO {bystander} VALUES (1, JSON_OBJECT('amt', CAST(1.50 AS DECIMAL(10,2)))); \
-         INSERT INTO {tbl} VALUES (1, '{{\"sku\": \"A1\"}}')"
-    ))
-    .expect("seed");
-    rig.run_ok();
-    let delivered: usize = read_all_parts(out.path())
-        .iter()
-        .map(|b| b.num_rows())
-        .sum();
-    assert_eq!(
-        delivered, 1,
-        "an opaque leaf in an UNCAPTURED table must not affect this run — the binlog \
-         dump is server-wide, so a refusal there would wedge capture of every table \
-         that merely shares the stream"
-    );
-
-    c.query_drop(format!(
-        "INSERT INTO {tbl} VALUES (2, JSON_OBJECT('amt', CAST(9.99 AS DECIMAL(10,2))))"
-    ))
-    .expect("seed opaque");
-    let said = rig.run_expect_fail();
-    assert!(
-        said.contains("doc"),
-        "the refusal must name the COLUMN — an operator cannot act on 'some JSON \
-         somewhere'. Got:\n{said}"
-    );
-    assert!(
-        said.contains(REBASELINE_REMEDY),
-        "and hand over what actually works: the server renders this document \
-         correctly for a snapshot read, so the stream's re-baseline is the way out. \
-         Got:\n{said}"
-    );
+fn a_json_document_of_every_leaf_is_delivered_as_the_server_prints_it() {
+    needs::<MysqlCdc>();
+    let mut scn = CdcScenario::mysql("rivet_jsop", "id BIGINT PRIMARY KEY, doc JSON");
+    let t = scn.table.clone();
+    let leaves = [
+        "CAST(9.90 AS DECIMAL(10,2)), CAST(-0.05 AS DECIMAL(10,2)), CAST(0 AS DECIMAL(9,3)), CAST(REPEAT('9', 35) AS DECIMAL(65,30))",
+        "DATE'0001-01-01', DATE'9999-12-31', TIMESTAMP'2024-01-02 03:04:05.6', TIMESTAMP'1000-01-01 00:00:00'",
+        "TIME'10:11:12', TIME'-00:00:00.5', TIME'31:59:59.999999'",
+        "CAST(x'' AS BINARY), CAST(REPEAT(x'61', 57) AS BINARY), CAST(REPEAT(x'61', 58) AS BINARY), CAST(REPEAT(x'ff', 200) AS BINARY)",
+        "ST_GeomFromText('POINT(1 2)'), JSON_OBJECT('zz', 1, 'a', NULL, '\u{e9}', TRUE, '', FALSE), JSON_ARRAY(), JSON_OBJECT()",
+        r#"-32769, 32768, 4294967296, 18446744073709551615, 1e15, -0.0e0, 5e-324, 'a\\\\b"c\nd'"#,
+        "REPEAT('y', 70000), CAST(1.50 AS DECIMAL(3,2)), 70000, -70000, JSON_OBJECT('k', DATE'2024-02-29')",
+    ];
+    for (id, leaf) in leaves.iter().enumerate() {
+        scn.sql(&format!(
+            "INSERT INTO {t} VALUES ({id}, JSON_ARRAY({leaf}))"
+        ));
+    }
+    scn.sql(&format!(
+        "INSERT INTO {t} VALUES (90, CAST(CAST(1.50 AS DECIMAL(3,2)) AS JSON))"
+    ));
+    let inserted = json_texts(&t, "doc");
+    let delivered = |scn: &CdcScenario| -> std::collections::BTreeSet<String> {
+        scn.rig.run_ok();
+        delivered_texts(&read_all_parts(&scn.rig.out_dir()), &["doc"])
+    };
+    assert_eq!(delivered(&scn), inserted);
+    scn.sql(&format!("UPDATE {t} SET doc = JSON_OBJECT('now', doc)"));
+    let updated = json_texts(&t, "doc");
+    scn.sql(&format!("DELETE FROM {t}"));
+    assert_eq!(delivered(&scn), &inserted | &updated);
 }
 
 /// An idle cycle must not blind `validate --depth full`.

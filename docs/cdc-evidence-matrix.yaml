@@ -1707,6 +1707,22 @@ defects:
     oracle: { na: "a RAW under `text` is the server's own hex text on both exports" }
     mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
 
+  - id: mysql-cdc-json-opaque-leaf-refused
+    what: "a MySQL JSON document that holds a DECIMAL, a date, a time or bytes stops the change stream, where the batch export delivers MySQL's own text of the document"
+    postgres: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mysql: { caught_by: ["a_stream_value_is_the_batch_value_mysql", "a_json_document_of_every_leaf_is_delivered_as_the_server_prints_it", "lib:a_json_value_of_each_kind_prints_as_mysql_prints_it"] }
+    mssql: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    oracle: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
+
+  - id: mysql-cdc-partial-json-not-applied
+    what: "an UPDATE logged as a partial JSON change (binlog_row_value_options = PARTIAL_JSON) is delivered with the document as it was before the change, exit 0"
+    postgres: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mysql: { caught_by: ["mysql_cdc_delivers_a_partial_json_update_as_the_whole_document", "lib:a_partial_update_changes_the_document_as_mysql_does"] }
+    mssql: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    oracle: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
+
   - id: mysql-cdc-json-double-respelled
     what: "a double inside a MySQL JSON document is spelled by the serializer on the change stream (1e+19, 1e-7) where the batch export delivers MySQL's own text of the document (1e19, 0.0000001), so one document has two texts"
     postgres: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
