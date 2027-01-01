@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use anyhow::Context as _;
+
 use crate::config::destination;
 use crate::secret::SecretBytes;
 
@@ -53,6 +55,8 @@ pub fn google_key(field: &str, path: &str) -> crate::error::Result<SecretBytes> 
                 .into(),
         ));
     };
+    crate::gcp_auth::require_private_endpoints(&bytes)
+        .with_context(|| format!("{field} '{path}'"))?;
     if key.get("type").and_then(|t| t.as_str()) == Some(kind) {
         return Ok(bytes);
     }

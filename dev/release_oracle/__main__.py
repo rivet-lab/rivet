@@ -57,6 +57,7 @@ from . import (
     blessed_flow,
     cdc,
     cdc_schema_drift,
+    cdc_versions,
     clickhouse_load,
     concurrency,
     failure,
@@ -478,13 +479,14 @@ def _gate_kind_self_test() -> None:
         assert gate_kind(parse_args(["--half", HOSTED])) == REDUCED_GATE, "a half without seeded recall is no half of a full gate"
         hosted = argv_of("release-oracle-hosted-half")
         assert gate_kind(parse_args(hosted)) == half_gate(HOSTED), "`make release-oracle-hosted-half` is not the hosted half"
+        total = len(OWN_RUNNERS) + 1
         for i in range(4):
-            assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/7"])) == HOSTED_SHARD_GATE, f"slice {i}/7 does not write the slice record kind"
-        assert gate_kind(parse_args([*hosted, "--live-shard", "1/7", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
+            assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/{total}"])) == HOSTED_SHARD_GATE, f"slice {i}/{total} does not write the slice record kind"
+        assert gate_kind(parse_args([*hosted, "--live-shard", f"1/{total}", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
         workflow = (ROOT / ".github" / "workflows" / "gate-hosted.yml").read_text()
         taken = ["--prebuilt", "f", "--prebuilt-sha256", "0" * 64, "--engine-parallel", "2", "--version-parallel", "2"]
         assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256 --engine-parallel 2 --version-parallel 2"' in workflow, "the hosted workflow does not run the graded target"
-        assert gate_kind(parse_args([*hosted, "--live-shard", "1/7", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
+        assert gate_kind(parse_args([*hosted, "--live-shard", f"1/{total}", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
         for argv in (full, argv_of("release-oracle-island"), hosted):
             assert gate_kind(parse_args([*argv, "--hosted", *taken])) == REDUCED_GATE, f"a binary built elsewhere still makes a tag record: {argv}"
         _switch_is_recorded_knob_check(GRADING_KNOBS)
@@ -1031,6 +1033,7 @@ def _halves_self_test() -> None:
 
     seeds = sorted({r.seed for r in seeded.parse_manifest(read_yaml(seeded.MANIFEST))})
     assert seeds, "the seeded-recall manifest names no seed"
+    total = len(OWN_RUNNERS) + 1
     for argv in ([], ["--no-cloud"], ["--no-clean"]):
         ns = parse_args(argv)
         table = gate_stages(ns)
@@ -1041,8 +1044,8 @@ def _halves_self_test() -> None:
         assert sorted(cuts[HOSTED] + cuts[DEVBOX]) == sorted(per_run), \
             f"the halves drop a stage: {sorted(set(per_run) - set(cuts[HOSTED]) - set(cuts[DEVBOX]))}"
         assert all(cuts[h] == [n for n in per_run if n in cuts[h]] for h in HALVES), "a half does not keep the table's order"
-        slices = [[st.name for st in selected_stages(parse_args([*argv, "--half", HOSTED, "--live-shard", f"{i}/7"]), table)] for i in range(8)]
-        live = live_slices(7)
+        slices = [[st.name for st in selected_stages(parse_args([*argv, "--half", HOSTED, "--live-shard", f"{i}/{total}"]), table)] for i in range(total + 1)]
+        live = live_slices(total)
         assert all((LIVE_HOSTED_STAGE in sl) is (1 <= i <= live) for i, sl in enumerate(slices)), "a live slice runs no live modules, or another slice runs them"
         assert [sorted(sl) for sl in slices[live + 1:]] == [sorted(own) for _, own in OWN_RUNNERS.values()], "an own runner does not run its stages and only them"
         assert sorted([LIVE_HOSTED_STAGE, *(n for sl in slices for n in sl if n != LIVE_HOSTED_STAGE)]) == sorted(cuts[HOSTED]), \
@@ -1055,7 +1058,7 @@ def _halves_self_test() -> None:
         if not argv:
             assert stage_names() == per_run and stage_names(["--half", HOSTED]) == cuts[HOSTED] and stage_names(["--half", DEVBOX]) == cuts[DEVBOX], \
                 "stage_names, which the two-halves tag reads, is not the cut a run makes"
-            assert [stage_names(["--half", HOSTED, "--live-shard", f"{i}/7"]) for i in range(8)] == slices, "stage_names does not cut a slice as a run does"
+            assert [stage_names(["--half", HOSTED, "--live-shard", f"{i}/{total}"]) for i in range(total + 1)] == slices, "stage_names does not cut a slice as a run does"
         island = [st.name for st in selected_stages(parse_args([*argv, "--island"]), table)]
         assert sorted(cuts[HOSTED] + cuts[DEVBOX] + island) == sorted(st.name for st in table), "the halves and the island are not the whole table"
     names = [st.name for st in selected_stages(parse_args([]), gate_stages(parse_args([])))]
@@ -1063,7 +1066,7 @@ def _halves_self_test() -> None:
     assert REPLICA_STAGE in names and REPLICA_STAGE in OWN_RUNNERS[REPLICAS][1], "the stage that reads replica topologies runs where the replicas are"
     dropped = {k: v for k, v in STAGE_HALF.items() if k != names[0]}
     assert LIVE_DEVBOX_STAGE in names and STAGE_HALF[LIVE_DEVBOX_STAGE] == DEVBOX and STAGE_HALF[LIVE_HOSTED_STAGE] == HOSTED, "the live modules have a part in each half"
-    for bad in ("8/7", "-1/7", "0/0", "1/3", "x", "1/"):
+    for bad in (f"{total + 1}/{total}", f"-1/{total}", "0/0", f"1/{len(OWN_RUNNERS)}", "x", "1/"):
         try:
             parse_live_shard(bad)
         except ValueError:
@@ -1496,6 +1499,7 @@ def _self_test() -> int:
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
+    cdc_versions.self_test()
     import contextlib
     import io
 
@@ -1526,7 +1530,7 @@ def _self_test() -> int:
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
     assert "pg18-batch" not in started["devbox"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("hosted", "whole")), \
         f"a profile the registry places in the hosted half is started only where that half runs: {started}"
-    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/13"])))) for i in (0, 1, 8)}
+    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/{len(OWN_RUNNERS) + 7}"])))) for i in (0, 1, 8)}
     assert sliced[0] == sliced[1] == started["hosted"] - {"pg18-batch"} and {"minio", "mongo-rs", "pg18-batch"} <= sliced[8] and "governor" not in sliced[8], \
         f"a slice's runner starts the profiles of its own stack and no other: {sliced}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
@@ -2604,6 +2608,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         *(serial(FULL_TIER + e, lambda led, e=e: property_no_silent_null.verify_no_silent_null_full(led, e),
                  *at(url, *(property_no_silent_null.SPATIAL_STANDS if e == "mysql" else ()))) for e, url in property_no_silent_null.STAND.items()),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
+        *(serial(f"{cdc_versions.STAGE}{s.engine} {tag}", lambda led, s=s, tag=tag: cdc_versions.verify_cdc_versions(led, s, tag), s.service)
+          for s in cdc_versions.declared() for tag in s.tags),
         serial("cdc differential", lambda led: cdc.verify_cdc_differential(led),
                *at(*(property_no_silent_null_cdc.CDC_STAND[e] for e in cdc.DIFFERENTIAL_ENGINES))),
         measured("release regression", regression.verify_release_regression, r"^release regression"),
