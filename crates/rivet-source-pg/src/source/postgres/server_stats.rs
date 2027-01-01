@@ -340,6 +340,7 @@ fn console_rows(url: &str, sql: &str) -> Result<ServerRows> {
 mod tests {
     use crate::source::postgres::server_stats::{checkpoint_sql, top_queries_sql};
 
+
     /// Every version of the extension is asked for the columns it has.
     #[test]
     fn the_top_queries_name_the_columns_of_the_installed_version() {
