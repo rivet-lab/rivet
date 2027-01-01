@@ -21,8 +21,6 @@ struct Retyped {
 pub(crate) struct UnitColumns {
     read: Vec<TypeMapping>,
     finer: Vec<String>,
-    /// The columns a later unit read as a wider type than an earlier one.
-    widened: Vec<String>,
     retyped: Vec<Retyped>,
 }
 
@@ -46,14 +44,9 @@ impl UnitColumns {
         for new in other.read {
             self.take(new);
         }
-        for (mine, theirs) in [
-            (&mut self.finer, other.finer),
-            (&mut self.widened, other.widened),
-        ] {
-            for name in theirs {
-                if !mine.contains(&name) {
-                    mine.push(name);
-                }
+        for name in other.finer {
+            if !self.finer.contains(&name) {
+                self.finer.push(name);
             }
         }
         for clash in other.retyped {
@@ -71,16 +64,10 @@ impl UnitColumns {
             self.read.push(new);
             return;
         };
-        if held.rivet_type == new.rivet_type && held.delivery == new.delivery {
-            return;
-        }
         let [was, now] = [&*held, &new].map(LoadSpecColumn::from_mapping);
         if was.reads_equal_as(&now) {
-            self.widened.push(new.column_name.clone());
             *held = new;
-        } else if now.reads_equal_as(&was) {
-            self.widened.push(new.column_name);
-        } else {
+        } else if !now.reads_equal_as(&was) {
             let mut types = [spelled(held), spelled(&new)];
             types.sort();
             let column = new.column_name;
@@ -120,19 +107,17 @@ impl UnitColumns {
         ))
     }
 
-    /// The columns the record `open` of the run does not hold as its units read them; NULL in the rows read before they came.
+    /// The columns the record `open` of the run does not hold as its units read them; one it lacks is NULL in the rows read before it came.
     fn beyond(self, open: &[TypeMapping]) -> Vec<TypeMapping> {
-        let Self { read, widened, .. } = self;
-        read.into_iter()
-            .filter(|m| {
-                widened.contains(&m.column_name)
-                    || !open.iter().any(|o| o.column_name == m.column_name)
-            })
-            .map(|m| TypeMapping {
-                nullable: true,
-                ..m
-            })
-            .collect()
+        let differs = |m: TypeMapping| {
+            let held = open.iter().find(|o| o.column_name == m.column_name);
+            let fits = held.is_some_and(|o| {
+                LoadSpecColumn::from_mapping(&m).reads_equal_as(&LoadSpecColumn::from_mapping(o))
+            });
+            let nullable = held.is_none_or(|o| o.nullable);
+            (!fits).then_some(TypeMapping { nullable, ..m })
+        };
+        self.read.into_iter().filter_map(differs).collect()
     }
 }
 
@@ -174,10 +159,14 @@ pub(super) fn record_unit_columns(
     put(open, later, |m| &m.column_name);
     let Some(state) = state else { return Ok(()) };
     let baseline = summary.pending_baselines.in_force(state, &plan.export_name);
-    let Some(mut columns) = baseline else {
+    let Some(held) = baseline else {
         return Ok(());
     };
+    let mut columns = held.clone();
     put(&mut columns, delivered, |c| &c.name);
+    if columns == held {
+        return Ok(());
+    }
     manifest_writer::record_run_columns_fingerprint(summary, &columns);
     schema_drift::check_and_persist(
         state,
@@ -272,7 +261,7 @@ mod tests {
             column("at", nanos, false),
         ];
         let want = vec![
-            ("id", RivetType::Int64.label(), true),
+            ("id", RivetType::Int64.label(), false),
             ("at", later[1].rivet_type.label(), true),
         ];
         for known in [false, true] {
@@ -293,6 +282,44 @@ mod tests {
                 assert_eq!(summary.schema_changed, changed, "told over a baseline");
             }
         }
+    }
+
+    /// A column retyped after the run opened and before its first page is recorded as every page read it, and one a page reads narrower stays.
+    #[test]
+    fn a_column_retyped_before_the_first_page_is_recorded_as_read() {
+        let plan = test_plan();
+        for (of, want) in [
+            (RivetType::Int64, RivetType::Int64),
+            (RivetType::Date, RivetType::Date),
+            (RivetType::Int16, RivetType::Int32),
+        ] {
+            let pages = vec![page(&plan, &[column("id", of, true)], &[])];
+            let (said, summary, _) = recorded(&plan, &TypePolicy::warn_only(), pages, true);
+            said.unwrap();
+            let open = summary.open_mappings.unwrap();
+            assert_eq!(shape(&open), [("id", want.label(), false)]);
+        }
+    }
+
+    /// Columns the drift check of the run already judged are not judged again, so what it said of them stays.
+    #[test]
+    fn a_change_the_run_already_told_is_not_told_as_none() {
+        let plan = test_plan();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut summary = RunSummary::new(&plan);
+        let read = [column("c2", RivetType::Int64, true)];
+        let columns = crate::pipeline::schema_drift::delivered_columns(&read);
+        state
+            .schemas()
+            .store_schema(&plan.export_name, &columns)
+            .unwrap();
+        summary.open_mappings = Some(Vec::new());
+        summary.schema_changed = Some(true);
+        let policy = TypePolicy::warn_only();
+        let units = page(&plan, &read, &[]);
+        record_unit_columns((&plan, Some(&state)), &policy, units, &mut summary).unwrap();
+        assert_eq!(summary.schema_changed, Some(true));
+        assert_eq!(summary.open_mappings.unwrap().len(), 1);
     }
 
     /// Pages that read what the run opened with change no record.
