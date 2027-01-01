@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..pytools import registry
-from . import live_modules, property_no_silent_null as nsn, property_no_silent_null_cdc as grid, stand_images, stand_needs
+from . import catalog_columns, live_modules, property_no_silent_null as nsn, property_no_silent_null_cdc as grid, stand_images, stand_needs
 from .core import HOSTED, ROOT, Ledger, Proc, SkipCause, docker, read_yaml, run
 from .scenarios import MATRIX, _run_live_modules
 from .stand_stacks import project_name
@@ -171,10 +171,11 @@ def verify_cdc_versions(led: Ledger, server: Server, tag: str) -> None:
 
 
 def grade(led: Ledger, server: Server, release: Release, cells: Sequence[str], env: dict[str, str], again: tuple[str, dict[str, str]] | None) -> None:
-    """Run `cells` on the started release, those that need the stand to themselves one at a time, then the engine's change-stream grid."""
+    """Hold the release's catalog against the known one, then run `cells`, those that need the stand to themselves one at a time, then the engine's change-stream grid."""
     stand_images.record_to_target()
     version = release.answered or release.version
     print(f"  cdc versions: {server.engine} {version} runs {server.repo}:{release.pin}", flush=True)
+    catalog_columns.verify_catalog_columns(led, server.engine, version)
     env = {**env, server.variable: release.pin}
     alone = set(live_modules.exclusive_tests())
     single = [c for c in cells if c.rsplit("::", 1)[-1] in alone]

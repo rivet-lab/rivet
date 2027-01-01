@@ -1,0 +1,202 @@
+# What rivet's answers about a table, a key and a NOT NULL were written for: the columns of each server's catalog and
+# the values of its coded columns, over every supported release. dev/release_oracle/catalog_columns.py holds each newest
+# release against it: a name it lacks is a FAIL until somebody has read what the new column or value says.
+
+postgres:
+  ask:
+    - |
+      SELECT '@@' || c.relname || '.' || a.attname || '@@' FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+      WHERE c.relnamespace = 'pg_catalog'::regnamespace AND c.relname IN ('pg_attribute', 'pg_class', 'pg_constraint', 'pg_index') AND a.attnum > 0
+    - |
+      SELECT DISTINCT '@@' || r.rel || '.' || v.key || '=' || v.value || '@@'
+      FROM (SELECT 'pg_attribute' rel, to_jsonb(t) j FROM pg_attribute t UNION ALL SELECT 'pg_class', to_jsonb(t) FROM pg_class t
+      UNION ALL SELECT 'pg_constraint', to_jsonb(t) FROM pg_constraint t) r, jsonb_each_text(r.j) v
+      WHERE EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = ('pg_catalog.' || r.rel)::regclass AND a.attname = v.key AND a.atttypid = '"char"'::regtype)
+  columns:
+    pg_attribute: >-
+      attacl attalign attbyval attcacheoff attcollation attcompression attfdwoptions attgenerated atthasdef
+      atthasmissing attidentity attinhcount attisdropped attislocal attlen attmissingval attname attndims
+      attnotnull attnum attoptions attrelid attstattarget attstorage atttypid atttypmod
+    pg_class: >-
+      oid relacl relallfrozen relallvisible relam relchecks relfilenode relforcerowsecurity relfrozenxid
+      relhasindex relhasrules relhassubclass relhastriggers relispartition relispopulated relisshared relkind
+      relminmxid relname relnamespace relnatts reloftype reloptions relowner relpages relpartbound
+      relpersistence relreplident relrewrite relrowsecurity reltablespace reltoastrelid reltuples reltype
+    pg_constraint: >-
+      conbin condeferrable condeferred conenforced conexclop confdelsetcols confdeltype conffeqop confkey
+      confmatchtype confrelid confupdtype conindid coninhcount conislocal conkey conname connamespace
+      connoinherit conparentid conperiod conpfeqop conppeqop conrelid contype contypid convalidated oid
+    pg_index: >-
+      indcheckxmin indclass indcollation indexprs indexrelid indimmediate indisclustered indisexclusion
+      indislive indisprimary indisready indisreplident indisunique indisvalid indkey indnatts indnkeyatts
+      indnullsnotdistinct indoption indpred indrelid
+  values:
+    pg_attribute.attalign: ["c", "d", "i", "s"]
+    pg_attribute.attcompression: ["", "l", "p"]
+    pg_attribute.attgenerated: ["", "s", "v"]
+    pg_attribute.attidentity: ["", "a", "d"]
+    pg_attribute.attstorage: ["e", "m", "p", "x"]
+    pg_class.relkind: ["I", "S", "c", "f", "i", "m", "p", "r", "t", "v"]
+    pg_class.relpersistence: ["p", "t", "u"]
+    pg_class.relreplident: ["d", "f", "i", "n"]
+    pg_constraint.confdeltype: ["", "a", "c", "d", "n", "r"]
+    pg_constraint.confmatchtype: ["", "f", "p", "s"]
+    pg_constraint.confupdtype: ["", "a", "c", "d", "n", "r"]
+    pg_constraint.contype: ["c", "f", "n", "p", "t", "u", "x"]
+
+mysql:
+  ask:
+    - |
+      SELECT CONCAT('@@', LOWER(table_name), '.', LOWER(column_name), '@@') AS told FROM information_schema.columns
+      WHERE table_schema = 'information_schema' AND LOWER(table_name) IN ('columns', 'key_column_usage', 'statistics', 'table_constraints', 'tables')
+    - |
+      SELECT DISTINCT CONCAT('@@tables.table_type=', table_type, '@@') AS told FROM information_schema.tables
+      UNION SELECT DISTINCT CONCAT('@@columns.is_nullable=', is_nullable, '@@') FROM information_schema.columns
+      UNION SELECT DISTINCT CONCAT('@@columns.column_key=', column_key, '@@') FROM information_schema.columns
+      UNION SELECT DISTINCT CONCAT('@@statistics.index_type=', index_type, '@@') FROM information_schema.statistics
+      UNION SELECT DISTINCT CONCAT('@@table_constraints.constraint_type=', constraint_type, '@@') FROM information_schema.table_constraints
+  columns:
+    columns: >-
+      character_maximum_length character_octet_length character_set_name collation_name column_comment
+      column_default column_key column_name column_type data_type datetime_precision extra
+      generation_expression is_nullable numeric_precision numeric_scale ordinal_position privileges srs_id
+      table_catalog table_name table_schema
+    key_column_usage: >-
+      column_name constraint_catalog constraint_name constraint_schema ordinal_position
+      position_in_unique_constraint referenced_column_name referenced_table_name referenced_table_schema
+      table_catalog table_name table_schema
+    statistics: >-
+      cardinality collation column_name comment expression index_comment index_name index_schema index_type
+      is_visible non_unique nullable packed seq_in_index sub_part table_catalog table_name table_schema
+    table_constraints: >-
+      constraint_catalog constraint_name constraint_schema constraint_type enforced table_name table_schema
+    tables: >-
+      auto_increment avg_row_length check_time checksum create_options create_time data_free data_length
+      engine index_length max_data_length row_format table_catalog table_collation table_comment table_name
+      table_rows table_schema table_type update_time version
+  values:
+    columns.column_key: ["", "MUL", "PRI", "UNI"]
+    columns.is_nullable: ["NO", "YES"]
+    statistics.index_type: ["BTREE", "FULLTEXT", "HASH", "RTREE", "SPATIAL"]
+    table_constraints.constraint_type: ["CHECK", "FOREIGN KEY", "PRIMARY KEY", "UNIQUE"]
+    tables.table_type: ["BASE TABLE", "SYSTEM VIEW", "VIEW"]
+
+mssql:
+  ask:
+    - |
+      SET NOCOUNT ON; SELECT CONCAT('@@', o.name, '.', c.name, '@@') FROM sys.system_columns c JOIN sys.system_objects o ON o.object_id = c.object_id
+      WHERE o.schema_id = SCHEMA_ID('sys') AND o.name IN ('check_constraints', 'columns', 'index_columns', 'indexes', 'key_constraints', 'objects', 'tables', 'views')
+    - |
+      SET NOCOUNT ON; SELECT DISTINCT CONCAT('@@objects.type=', RTRIM(type), '@@') FROM sys.all_objects
+      UNION SELECT CONCAT('@@key_constraints.type=', RTRIM(type), '@@') FROM sys.key_constraints
+      UNION SELECT CONCAT('@@indexes.type_desc=', type_desc, '@@') FROM sys.indexes
+      UNION SELECT CONCAT('@@tables.temporal_type_desc=', temporal_type_desc, '@@') FROM sys.tables
+      UNION SELECT CONCAT('@@tables.durability_desc=', durability_desc, '@@') FROM sys.tables
+  columns:
+    check_constraints: >-
+      create_date definition is_disabled is_ms_shipped is_not_for_replication is_not_trusted is_published
+      is_schema_published is_system_named modify_date name object_id parent_column_id parent_object_id
+      principal_id schema_id type type_desc uses_database_collation
+    columns: >-
+      collation_name column_encryption_key_database_name column_encryption_key_id column_id default_object_id
+      encryption_algorithm_name encryption_type encryption_type_desc generated_always_type
+      generated_always_type_desc graph_type graph_type_desc is_ansi_padded is_column_set is_computed
+      is_data_deletion_filter_column is_dropped_ledger_column is_dts_replicated is_filestream is_hidden
+      is_identity is_masked is_merge_published is_non_sql_subscribed is_nullable is_replicated is_rowguidcol
+      is_sparse is_xml_document ledger_view_column_type ledger_view_column_type_desc max_length name object_id
+      precision rule_object_id scale system_type_id user_type_id xml_collection_id
+    index_columns: >-
+      column_id column_store_order_ordinal index_column_id index_id is_descending_key is_included_column
+      key_ordinal object_id partition_ordinal
+    indexes: >-
+      allow_page_locks allow_row_locks auto_created compression_delay data_space_id fill_factor
+      filter_definition has_filter ignore_dup_key index_id is_disabled is_hypothetical
+      is_ignored_in_optimization is_padded is_primary_key is_unique is_unique_constraint name object_id
+      optimize_for_sequential_key suppress_dup_key_messages type type_desc
+    key_constraints: >-
+      create_date is_enforced is_ms_shipped is_published is_schema_published is_system_named modify_date name
+      object_id parent_object_id principal_id schema_id type type_desc unique_index_id
+    objects: >-
+      create_date is_ms_shipped is_published is_schema_published modify_date name object_id parent_object_id
+      principal_id schema_id type type_desc
+    tables: >-
+      create_date data_retention_period data_retention_period_unit data_retention_period_unit_desc durability
+      durability_desc filestream_data_space_id has_replication_filter has_unchecked_assembly_data
+      history_retention_period history_retention_period_unit history_retention_period_unit_desc
+      history_table_id is_dropped_ledger_table is_edge is_external is_filetable is_memory_optimized
+      is_merge_published is_ms_shipped is_node is_published is_remote_data_archive_enabled is_replicated
+      is_schema_published is_sync_tran_subscribed is_tracked_by_cdc large_value_types_out_of_row ledger_type
+      ledger_type_desc ledger_view_id lob_data_space_id lock_escalation lock_escalation_desc lock_on_bulk_load
+      max_column_id_used modify_date name object_id parent_object_id principal_id schema_id temporal_type
+      temporal_type_desc text_in_row_limit type type_desc uses_ansi_nulls
+    views: >-
+      create_date has_opaque_metadata has_replication_filter has_snapshot has_unchecked_assembly_data
+      is_date_correlation_view is_dropped_ledger_view is_ms_shipped is_published is_replicated
+      is_schema_published is_tracked_by_cdc ledger_view_type ledger_view_type_desc modify_date name object_id
+      parent_object_id principal_id schema_id type type_desc with_check_option
+  values:
+    indexes.type_desc: ["CLUSTERED", "CLUSTERED COLUMNSTORE", "HEAP", "NONCLUSTERED", "NONCLUSTERED COLUMNSTORE", "NONCLUSTERED HASH", "SPATIAL", "XML"]
+    key_constraints.type: ["EC", "PK", "UQ"]
+    objects.type: ["AF", "C", "D", "EC", "ET", "F", "FN", "FS", "FT", "IF", "IT", "P", "PC", "PG", "PK", "R", "RF", "S", "SN", "SO", "SQ", "ST", "TA", "TF", "TR", "TT", "U", "UQ", "V", "X"]
+    tables.durability_desc: ["SCHEMA_AND_DATA", "SCHEMA_ONLY"]
+    tables.temporal_type_desc: ["HISTORY_TABLE", "NON_TEMPORAL_TABLE", "SYSTEM_VERSIONED_TEMPORAL_TABLE"]
+
+oracle:
+  ask:
+    - |
+      SELECT '@@' || LOWER(table_name) || '.' || LOWER(column_name) || '@@' FROM all_tab_columns
+      WHERE owner = 'SYS' AND table_name IN ('ALL_CONSTRAINTS', 'ALL_INDEXES', 'ALL_TAB_COLUMNS', 'ALL_TABLES')
+    - |
+      SELECT DISTINCT '@@all_constraints.' || LOWER(name) || '=' || value || '@@' FROM
+      (SELECT CAST(constraint_type AS VARCHAR2(40)) constraint_type, CAST(status AS VARCHAR2(40)) status, CAST(validated AS VARCHAR2(40)) validated,
+      CAST(deferrable AS VARCHAR2(40)) deferrable FROM all_constraints)
+      UNPIVOT (value FOR name IN (constraint_type, status, validated, deferrable))
+    - |
+      SELECT DISTINCT '@@all_tab_columns.nullable=' || nullable || '@@' FROM all_tab_columns
+    - |
+      SELECT DISTINCT '@@all_indexes.index_type=' || index_type || '@@' FROM all_indexes
+  columns:
+    all_constraints: >-
+      bad constraint_name constraint_type deferrable deferred delete_rule domain_constraint_name domain_name
+      domain_owner generated index_name index_owner invalid last_change origin_con_id owner precheck
+      r_constraint_name r_owner rely search_condition search_condition_vc status table_name validated
+      view_related
+    all_indexes: >-
+      auto avg_data_blocks_per_key avg_leaf_blocks_per_key blevel buffer_pool cell_flash_cache
+      clustering_factor compression constraint_index degree distinct_keys domidx_management domidx_opstatus
+      domidx_status dropped duration flash_cache freelist_groups freelists funcidx_status generated
+      global_stats include_column index_name index_subtype index_type indexing ini_trans initial_extent
+      instances iot_redundant_pkey_elim ityp_name ityp_owner join_index last_analyzed leaf_blocks logging
+      max_extents max_trans min_extents next_extent num_rows orphaned_entries owner parameters partitioned
+      pct_direct_access pct_free pct_increase pct_threshold prefix_length sample_size secondary
+      segment_created status table_name table_owner table_type tablespace_name temporary uniqueness user_stats
+      visibility
+    all_tab_columns: >-
+      avg_col_len char_col_decl_length char_length char_used character_set_name collation column_id
+      column_name data_default data_default_vc data_length data_precision data_scale data_type data_type_mod
+      data_type_owner data_upgraded default_length default_on_null default_on_null_upd density
+      domain_association_id domain_column_name domain_name domain_owner evaluation_edition global_stats
+      high_value histogram identity_column json_modifier last_analyzed low_value nullable num_buckets
+      num_distinct num_nulls owner reservable_column sample_size table_name unusable_before unusable_beginning
+      user_stats v80_fmt_image vector_info
+    all_tables: >-
+      activity_tracking admit_null avg_row_len avg_space avg_space_freelist_blocks backed_up blocks
+      buffer_pool cache cell_flash_cache cellmemory chain_cnt cluster_name cluster_owner clustering
+      compress_for compression container_data container_map container_map_object containers_default
+      data_link_dml_enabled default_collation degree dependencies dml_timestamp dropped duplicated duration
+      empty_blocks extended_data_link extended_data_link_map external externally_duplicated externally_sharded
+      flash_cache freelist_groups freelists global_stats has_identity has_reservable_column
+      has_sensitive_column hybrid ini_trans initial_extent inmemory inmemory_compression inmemory_distribute
+      inmemory_duplicate inmemory_priority inmemory_service inmemory_service_name instances iot_name iot_type
+      last_analyzed logging logical_replication max_extents max_trans memoptimize_read memoptimize_write
+      min_extents monitoring nested next_extent num_freelist_blocks num_rows owner partitioned pct_free
+      pct_increase pct_used read_only result_cache row_change_tracking row_movement sample_size secondary
+      segment_created sharded skip_corrupt staging status synchronous_duplicated table_lock table_name
+      tablespace_name temporary user_stats vector_index_type
+  values:
+    all_constraints.constraint_type: ["C", "F", "H", "O", "P", "R", "S", "U", "V"]
+    all_constraints.status: ["DISABLED", "ENABLED"]
+    all_constraints.validated: ["NOT VALIDATED", "VALIDATED"]
+    all_constraints.deferrable: ["DEFERRABLE", "NOT DEFERRABLE"]
+    all_tab_columns.nullable: ["N", "Y"]
+    all_indexes.index_type: ["BITMAP", "CLUSTER", "DOMAIN", "FUNCTION-BASED BITMAP", "FUNCTION-BASED DOMAIN", "FUNCTION-BASED NORMAL", "IOT - TOP", "LOB", "NORMAL", "NORMAL/REV", "VECTOR"]

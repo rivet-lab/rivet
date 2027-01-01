@@ -55,6 +55,7 @@ from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE,
 from . import (
     bigquery,
     blessed_flow,
+    catalog_columns,
     cdc,
     cdc_schema_drift,
     cdc_versions,
@@ -1517,6 +1518,7 @@ def _self_test() -> int:
     _oracle_restart_self_test()
     cdc.self_test()
     cdc_versions.self_test()
+    catalog_columns.self_test()
     import contextlib
     import io
 
