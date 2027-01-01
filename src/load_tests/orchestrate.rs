@@ -2119,12 +2119,14 @@ mod load_ledger_tests {
                 assert!(!stopped(seen), "{mode:?} {layout:?} {why}");
             }
         }
+        let left_log = (span.clone(), [3, 3], &[text.clone()][..]);
         let runs = [day, text];
         let after_a_baseline = [None, runs[0].clone(), runs[1].clone()];
         for (runs, empty, want) in [
             (&runs[..], &[0][..], false),
             (&runs[..], &[1][..], true),
             (&after_a_baseline[..], &[1][..], true),
+            (&after_a_baseline[..], &[][..], true),
             (&after_a_baseline[..], &[0, 1][..], false),
         ] {
             let mode = (Cdc, LogAndView);
@@ -2132,8 +2134,10 @@ mod load_ledger_tests {
             let of = runs.len();
             assert_eq!(stopped(seen), want, "runs {empty:?} of {of} wrote no row");
         }
-        let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), None, [3, 0], &runs);
-        assert!(!stopped(seen), "a full export loads its newest run alone");
+        for (loaded, rows, runs) in [(None, [3, 0], &runs[..]), left_log] {
+            let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), loaded, rows, runs);
+            assert!(!stopped(seen), "a full export loads its newest run alone");
+        }
     }
 
     /// A column the last load did not have is compared with the newest load that had it, while a table of the warehouse still has the column or the warehouse does not say.
