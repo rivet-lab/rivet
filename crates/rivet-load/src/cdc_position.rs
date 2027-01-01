@@ -1284,22 +1284,23 @@ mod tests {
     #[test]
     fn a_variable_of_the_checkpoint_keeps_its_values_apart() {
         each_backend(|state, dir| {
-            for engine in UNPINNED.into_iter().chain([PINNED]) {
-                let dir = dir.join(engine);
+            let engines = UNPINNED.into_iter().chain([PINNED]);
+            let places = ["${R}/${RUN}", "${RN}/${RUN}"];
+            for (engine, (n, out)) in
+                engines.flat_map(|e| places.into_iter().enumerate().map(move |of| (e, of)))
+            {
+                let dir = dir.join(format!("{engine}{n}"));
                 std::fs::create_dir_all(&dir).unwrap();
                 let path = dir.join("c.yaml").display().to_string();
-                let of = Of {
-                    engine,
-                    out: "${R}/${RUN}",
-                    ..O
-                };
+                let of = Of { engine, out, ..O };
                 let yaml = yaml_of(&dir, of).replace("./o.ckpt", "'./ck_${R}'");
                 std::fs::write(&path, yaml).unwrap();
                 let mut last = [None; 2];
                 for run in 0..8_i64 {
                     let place = usize::from(run > 2 && run % 2 == 1);
                     let region = ["eu", "us"][place].to_string();
-                    let params = [("R", region), ("RUN", format!("r{run}"))];
+                    let name = format!("of_{region}");
+                    let params = [("R", region), ("RN", name), ("RUN", format!("r{run}"))];
                     let params = params.map(|(k, v)| (k.to_string(), v));
                     let params = params.into_iter().collect();
                     let config = Config::load_with_params(&path, Some(&params)).unwrap();
@@ -1307,7 +1308,7 @@ mod tests {
                     assert_eq!(
                         one.load().unwrap(),
                         last[place].map(at),
-                        "{engine}, run {run}"
+                        "{engine}, {out}, run {run}"
                     );
                     one.save(&at(run + 1)).unwrap();
                     last[place] = Some(run + 1);

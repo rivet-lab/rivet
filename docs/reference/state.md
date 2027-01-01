@@ -156,7 +156,8 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   each day should use `{date}`, which is one stream; a variable whose value begins with a date
   (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
   any variable `cdc.checkpoint` does not take. A variable it does take (`checkpoint: ./ck_${REGION}`)
-  keeps a position for each value: a new value starts as a new stream does, and with a destination
+  keeps a position for each value, also when the destination takes another variable in its place: a new
+  value starts as a new stream does, and with a destination
   `out/${REGION}/${RUN}` each run goes on from the last one of its region. So keep a `checkpoint:` line
   that takes a variable, also once its files are moved into the state.
   A table moved out of an export that keeps its name (`shop: [t1, t2]` becomes `shop: [t1]` and

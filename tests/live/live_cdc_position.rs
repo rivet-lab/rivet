@@ -231,7 +231,7 @@ fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
         let out = scn.rig.out_dir();
         scn.rig.rebuilt(|mut rig| {
             let lines = rig.take_cdc_lines();
-            let rig = rig.dest_path(out.join("${D}").join("${RUN}"));
+            let rig = rig.dest_path(out.join("${T}").join("${RUN}"));
             lines.iter().fold(rig, |rig, line| {
                 let (key, _) = line.split_once(':').unwrap_or((line, ""));
                 match key {
@@ -242,9 +242,10 @@ fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
             })
         });
         let run = |scn: &CdcScenario, value: &str, run: i64| {
-            let ran = scn
-                .rig
-                .cli_env(&["run"], &[("D", value), ("RUN", &format!("r{run}"))]);
+            let ran = scn.rig.cli_env(
+                &["run"],
+                &[("D", value), ("T", value), ("RUN", &format!("r{run}"))],
+            );
             assert!(
                 ran.status.success(),
                 "{kind:?}, {value}, run {run}: {ran:?}"
