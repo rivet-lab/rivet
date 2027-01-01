@@ -493,7 +493,7 @@ TYPED = tuple(t for t, warehouse in Target.every().items() if warehouse.typed)
 
 def load_targets() -> list[str]:
     """The warehouses `rivet load` writes, from `LoadTarget`; each has a class here."""
-    found = nsn._enum_variants("crates/rivet-config/src/config/load.rs", "LoadTarget")
+    found = nsn._enum_variants("crates/rivet-config/src/config/load_target.rs", "LoadTarget")
     if set(found) != set(Target.keys()):
         raise AssertionError(f"LoadTarget variants {found}: a target has no class here")
     return found

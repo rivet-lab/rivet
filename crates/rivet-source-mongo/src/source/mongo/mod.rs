@@ -41,6 +41,8 @@ pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
 mod stored;
+mod stream_cursor;
+use stream_cursor::{HeldStream, PoolTraffic};
 
 /// Map rivet's [`TlsConfig`] onto the mongodb driver's `Tls`, mirroring the SQL engines' posture.
 fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
@@ -63,6 +65,8 @@ struct SharedClient {
     /// Database resolved from the connection URL path (`mongodb://…/<db>`).
     db: String,
     heartbeat: KeptHeartbeat,
+    /// What its connection pool does; `None` behind a load balancer.
+    traffic: Option<Arc<PoolTraffic>>,
 }
 
 /// The server a [`SharedClient`] talks to: its URL and TLS policy.
@@ -107,7 +111,7 @@ impl SharedClient {
         )?;
         let heartbeat = KeptHeartbeat::default();
         let kept = Arc::clone(&heartbeat);
-        let (client, db) = rt.block_on(async {
+        let (client, db, traffic) = rt.block_on(async {
             let mut opts = ClientOptions::parse(url).await.mongo()?;
             default_server_selection_timeout(&mut opts);
             default_pool_ceiling(&mut opts);
@@ -115,6 +119,7 @@ impl SharedClient {
                 opts.tls = Some(tls_to_mongo(cfg));
             }
             opts.sdam_event_handler = Some(keep_heartbeat(kept));
+            let traffic = PoolTraffic::watched(&mut opts);
             let db = opts.default_database.clone().ok_or_else(|| {
                 crate::error::coded(
                     crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -122,13 +127,14 @@ impl SharedClient {
                         .to_string(),
                 )
             })?;
-            Ok::<_, anyhow::Error>((Client::with_options(opts).mongo()?, db))
+            Ok::<_, anyhow::Error>((Client::with_options(opts).mongo()?, db, traffic))
         })?;
         Ok(Self {
             rt,
             client,
             db,
             heartbeat,
+            traffic,
         })
     }
 
@@ -184,6 +190,13 @@ impl MongoSession {
     }
     pub fn db(&self) -> &str {
         &self.shared.db
+    }
+    /// `driver`, a change stream of this session, as one that is over at the server once dropped.
+    fn held<T: serde::de::DeserializeOwned>(
+        &self,
+        driver: mongodb::change_stream::ChangeStream<T>,
+    ) -> HeldStream<T> {
+        HeldStream::new(driver, self.shared.traffic.clone())
     }
     /// Drive a future to completion on the client's runtime.
     pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
@@ -1331,6 +1344,20 @@ fn harm_from_server_status(status: &Document) -> Vec<(String, i64)> {
 }
 
 impl MongoSession {
+    /// Whether this login may run `serverStatus`, the command the harm metrics are read from; `None` when the server gave another answer.
+    pub(crate) fn may_read_server_status(&self) -> Option<bool> {
+        let db = self.client().database(self.db());
+        let asked = self.block_on(async { db.run_command(doc! { "serverStatus": 1 }).await });
+        match asked {
+            Ok(_) => Some(true),
+            Err(e) => not_allowed(&e).then_some(seeded!(
+                "mongo-doctor-silent-without-server-status",
+                true,
+                false
+            )),
+        }
+    }
+
     /// The connections the server can still take, from `serverStatus`; `None` when the account may not ask.
     pub(crate) fn available_connections(&self) -> Option<u32> {
         self.block_on(async {

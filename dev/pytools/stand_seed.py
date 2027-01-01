@@ -1061,7 +1061,7 @@ def self_test_js() -> None:
             raise AssertionError(f"the derivation accepts a mongosh seed it cannot derive: {refused!r}")
         except SeedFault:
             pass
-    files = ["seeds/mongo.js", "seeds/wide_rows/mongo.js"]
+    files = ["seeds/mongo.js", "seeds/wide_rows/mongo.js", "seeds/perf/mongo.js"]
     real = {k: n for k, (_, n) in expected_rows(files, "mongo").items()}
     assert {"users", "orders", "content_items", "events", "wide_rows"} <= set(real) and all(n > 0 for n in real.values()), f"the Mongo seed derives {real}"
     mongo = registry.stand_entries()

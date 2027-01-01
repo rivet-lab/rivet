@@ -5232,6 +5232,38 @@ seeds:
         cells: [a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo]
       oracle:
         na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds"
+  - name: mongo-doctor-calls-a-mongos-standalone
+    class: "a preflight check fails a deployment the run reads, because it knows one of the two kinds that serve the stream"
+    history: "2027-01-01 - `doctor` exited 1 on a sharded cluster with `server 7.0.37 is standalone` while `run` exited 0 on the same config, through 0.35.0"
+    scope: source
+    switch: mongo-doctor-calls-a-mongos-standalone
+    engines:
+      postgres:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mysql:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mssql:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mongo:
+        cells: [lib:a_hello_answer_names_the_deployment]
+      oracle:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+  - name: mongo-doctor-silent-without-server-status
+    class: "an account that may not read the harm metrics is not told that they will be absent"
+    history: "2027-01-01 - a MongoDB login with only `read` ran without harm metrics and `doctor` printed all green, through 0.35.0; SQL Server and Oracle print a note"
+    scope: source
+    switch: mongo-doctor-silent-without-server-status
+    engines:
+      postgres:
+        na: "the harm views are readable by every login"
+      mysql:
+        na: "the harm status is readable by every login"
+      mssql:
+        na: "the note is read from HAS_PERMS_BY_NAME, another question; its live cells are in live_mssql_harm_permission.rs"
+      mongo:
+        cells: [lib:the_harm_note_is_for_a_login_refused_server_status]
+      oracle:
+        na: "the note is read from a parse of the views, another question; its live cells are in live_oracle.rs"
   - name: mongo-cdc-absent-collection-passes
     class: "a change stream over a relation the source does not hold reports success with zero rows on every run"
     history: "2026-12-27 - the live run of check_equals_run: `mode: cdc` over a misspelled MongoDB collection exited 0 with 0 rows, `check` and `doctor` said good; in a database that holds other collections the run logged a warning, in an empty one nothing"
@@ -10507,6 +10539,74 @@ seeds:
         na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds"
       mongo:
         cells: [a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo]
+
+  - name: mongo-cdc-goes-on-before-its-cursor-closed
+    class: "a MongoDB CDC run goes on while the driver still closes the cursor of a dropped change stream, so the next command finds no free connection and every run opens one more than it needs"
+    history: "the release gate of 2027-01-01 on pre-0.36.0: 4 connections beside 3 on 0.35.0; RED from this seed: 4 opened"
+    scope: source
+    switch: mongo-cdc-goes-on-before-its-cursor-closed
+    engines:
+      postgres:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      mysql:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      mssql:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      oracle:
+        na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection"
+      mongo:
+        cells: [mongo_cdc_steady_state_run_opens_no_extra_source_connection]
+
+  - name: mongo-cdc-whole-events-of-every-collection
+    class: "a MongoDB change stream asks the server for whole events of every collection of the database: an update that sets a 9 MB field, or a 9 MB document replaced with pre-images on, makes an event over the 16 MB limit, also in a collection no export names, and every later run stops at that event"
+    history: "the type comparison of 2027-01-01 on 0.35.0: ingestr and Debezium read past the same event; RED from this seed: the run stops with the oversized event error"
+    scope: source
+    switch: mongo-cdc-whole-events-of-every-collection
+    engines:
+      postgres:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      mysql:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      mssql:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      oracle:
+        na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows"
+      mongo:
+        cells: [mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream]
+
+  - name: mongo-cdc-resume-event-filtered-out
+    class: "a MongoDB change stream filters out the event its resume token stands on, so after a collection leaves the config, or after an upgrade from a version that read every collection, the server finds no such token (error 280) and every later run stops"
+    history: "the review of PR 2189 on 2027-01-01, before its merge: 6 of 6 upgrades from 0.35.0 stopped on MongoDB 7.0, as on 6.0 and 8.0; 4.4 and 5.0 resume; RED from this seed: the run stops with error 280"
+    scope: source
+    switch: mongo-cdc-resume-event-filtered-out
+    engines:
+      postgres:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mysql:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mssql:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      oracle:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mongo:
+        cells: [mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured]
+
+  - name: mongo-cdc-reads-on-past-a-change-it-left
+    class: "a bounded MongoDB CDC run takes a change made after its open off the stream, leaves it, and reads on to an empty batch whose token becomes the checkpoint, so the change is never delivered and every run exits 0"
+    history: "since #1777 (released in 0.35.0), found by the review of PR 2189 on 2027-01-01: 37 of 80 changes lost at exit 0; the sustained writer of the open-bound cells hid it, since its next change ended every later read; RED from this seed"
+    scope: source
+    switch: mongo-cdc-reads-on-past-a-change-it-left
+    engines:
+      postgres:
+        na: "the slot is acknowledged at the last commit handed out; no position past it is saved"
+      mysql:
+        na: "the end at a commit past the bound is kept (past_bound), and the checkpoint is the bound itself"
+      mssql:
+        na: "the window is closed at the LSN read at open and that LSN is the checkpoint, so no change past it is read"
+      oracle:
+        na: "the window ends at the SCN read at open, so no change past it is read"
+      mongo:
+        cells: [mongo_cdc_until_current_open_bound_two_runs_lose_nothing, "lib:a_change_past_the_open_is_left_before_the_checkpoint"]
 
   - name: mongo-cdc-hidden-only-update-delivered
     class: "under `columns_from: grants` a MongoDB update that touches only hidden fields is delivered as a change row instead of a checkpoint-only boundary marker, so the delivered table shows a change nothing readable explains"

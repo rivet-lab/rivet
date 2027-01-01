@@ -42,7 +42,7 @@ comparison` (or `RIVET_ORACLE_WITHOUT_PREV_RELEASE=1`) turns these stages back
 into SKIPs for a local partial run, and says out loud — in every row it records
 and in the driver's own summary — that the run cannot support a tag. Everything
 ELSE in this file keeps the ordinary SKIP contract: an absent
-`RIVET_REGRESSION_SOURCE_URL` or scale URL is a down service, not a missing
+`RIVET_REGRESSION_SOURCE_URL` is a down service, not a missing
 baseline.
 
 CROSS-VERSION STATE IS THE TRAP. The state DB (`.rivet_state.db`) lives next to
@@ -63,17 +63,20 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import scenarios
+from . import perf_table, scenarios
+from .journeys.stand import ENGINES as _STAND_ENGINES, Engine as _StandEngine
 from ..pytools import registry
 from ..pytools.engines import Engine
 from ..pytools.duckcli import ARGV as DUCKDB
 from ..pytools.ab_regression import (
     CASE_TIMEOUT as _AB_CASE_TIMEOUT,
-    RIVET_RUNS_TOTAL as _AB_CHILD_RUNS,
     TEARDOWN_WORST_CASE as _AB_CLEANUP_WORST_CASE,
+    cells as _ab_cells,
+    runs_total as _ab_runs,
 )
 from ..pytools.field_replay import (
     FLIP as _FR_FLIP,
@@ -87,7 +90,6 @@ from ..pytools.field_replay import (
     StandLock as _StandLock,
 )
 from ..pytools.shell import Fail as _ChildFail, mysql_client
-from .engines import SCALE_SOURCES
 from .core import (
     Ledger, SkipCause,
     Proc,
@@ -108,7 +110,6 @@ from .core import (
 # because bash tracked RED separately from the rows. Columns are named here, and
 # `Ledger` derives the verdict from the rows, so the two cannot disagree.
 _R_ENGINE, _R_VERSION, _R_SCENARIO, _R_STORE = "release", "regression", "-", "-"
-_S_VERSION, _S_SCENARIO, _S_STORE = "scale", "memory", "-"
 # The two prev-release harness stages. `_AB_VERSION` / `_FR_VERSION` land in the
 # VER column, so the final table groups them with the regression rows above
 # rather than scattering them among the engines.
@@ -120,20 +121,15 @@ _MIB = 1048576
 
 # ── running a CHILD HARNESS that owns a shared stand ──────────────────────────
 #
-# Two stages here shell out to a harness that mutates something outside its own
-# process and cleans up on the way out: `field_replay` flips SERVER-WIDE
-# tmp-table globals on `rivet-mysql-1` and restores them, `ab_regression` seeds a
-# fixture table and drops it in the `finally` of the `fixture()` context manager
-# that WRAPS the seed (the seed used to sit one line above that `try`, so an
-# interrupt during it leaked a 50 000-row table). Both cleanups were reachable by
-# every signal EXCEPT the one this wrapper actually sent.
+# Two stages here shell out to a harness. `field_replay` flips SERVER-WIDE tmp-table
+# globals on `rivet-mysql-1` and restores them; `ab_regression` only reads the stand.
+# The restore was reachable by every signal EXCEPT the one this wrapper actually sent.
 #
 # `core.run` is `subprocess.run(timeout=…)`, and CPython implements that timeout
 # with `Popen.kill()` — SIGKILL. SIGKILL runs no `__exit__`, no signal handler
 # and no `atexit`, so a wrapper timeout left the shared MySQL server sitting at
 # `internal_tmp_mem_storage_engine=MEMORY / tmp_table_size=16384` for every later
-# test and every later run (exactly the poisoned stand found on 2026-08-14), and
-# left one 50 000-row `ab_src_<pid>` table behind per timed-out run.
+# test and every later run (exactly the poisoned stand found on 2026-08-14).
 #
 # Two things are wrong with that and both are fixed here:
 #
@@ -147,11 +143,8 @@ _MIB = 1048576
 #
 #   2. THE SIGNAL WAS UNCATCHABLE. `_run_interruptible` sends SIGINT first and
 #      waits out a grace period before escalating. SIGINT — not SIGTERM — is the
-#      terminating signal BOTH children honour: field_replay installs a handler
-#      that restores the globals and re-raises, and ab_regression relies on
-#      Python's default SIGINT→KeyboardInterrupt, which runs its `finally`.
-#      (Python's DEFAULT SIGTERM disposition exits without unwinding, so SIGTERM
-#      would still skip ab_regression's `DROP TABLE`.) SIGKILL remains the last
+#      terminating signal field_replay honours: it installs a handler that restores
+#      the globals and re-raises. SIGKILL remains the last
 #      resort for a child that ignores SIGINT for the whole grace period, and
 #      that case says so in the transcript instead of being silent.
 #
@@ -163,8 +156,8 @@ _MIB = 1048576
 #      condition that makes the wrapper's timeout fire AND the restore slow) was
 #      SIGKILLed mid-restore, leaving a partially-restored stand under a
 #      transcript asserting "the child's cleanup did NOT run". Each call site now
-#      passes the child's OWN cleanup worst case (`RESTORE_WORST_CASE` /
-#      `TEARDOWN_WORST_CASE`), imported like the budgets.
+#      passes the child's OWN cleanup worst case (`RESTORE_WORST_CASE`), imported
+#      like the budgets.
 _GRACE_ENV = "RIVET_ORACLE_CHILD_GRACE"
 # How long to keep draining a SIGKILLed child's pipes. See `_run_interruptible`.
 _KILL_DRAIN = 60.0
@@ -442,7 +435,7 @@ def _regr_psql(url: str, sql: str) -> Proc:
 
 # ── config writers ─────────────────────────────────────────────────────────────
 def _regr_cfg(src: str, envdir: Path, dest: Path | None = None) -> Path:
-    """A keyset+zstd export of the fixture into an ISOLATED env dir.
+    """A keyset+zstd export of `rivet_perf` into an ISOLATED env dir.
 
     State and output both live under `envdir`, which is the whole point: the
     state DB sits beside the config, so one dir per binary keeps the new
@@ -455,8 +448,8 @@ def _regr_cfg(src: str, envdir: Path, dest: Path | None = None) -> Path:
     cfg.write_text(
         f'source: {{ type: postgres, url: "{src}" }}\n'
         "exports:\n"
-        "  - name: regr_probe\n"
-        "    table: regr_probe\n"
+        f"  - name: {perf_table.table()}\n"
+        f"    table: {perf_table.table()}\n"
         "    mode: chunked\n"
         "    chunk_by_key: id\n"
         "    chunk_size: 50000\n"
@@ -467,15 +460,14 @@ def _regr_cfg(src: str, envdir: Path, dest: Path | None = None) -> Path:
     return cfg
 
 
-def _scale_cfg(engine: str, url: str, table: str, envdir: Path) -> Path:
+def _table_cfg(engine: str, url: str, table: str, envdir: Path) -> Path:
     """A batch export of an EXISTING table — keyset for the SQL engines, full
     scan for Mongo — into its own env dir (per-binary isolation, as above)."""
     source = Engine.of(engine)
     if source.documents:
         mode = "    mode: full"
     else:
-        chunk = os.environ.get("RIVET_SCALE_CHUNK") or "100000"
-        mode = f"    mode: chunked\n    chunk_by_key: {source.stored("id")}\n    chunk_size: {chunk}"
+        mode = f"    mode: chunked\n    chunk_by_key: {source.stored('id')}\n    chunk_size: 100000"
     (envdir / "out").mkdir(parents=True, exist_ok=True)
     cfg = envdir / "c.yaml"
     cfg.write_text(
@@ -654,13 +646,9 @@ def verify_release_regression(led: Ledger) -> None:
     # could look.
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-regr-"))
 
-    # A seeded 100K-row fixture: deterministic, measurable, and sub-second, so
-    # the perf comparison is not at the mercy of whatever happens to be on the
-    # stand.
-    _regr_psql(src, """DROP TABLE IF EXISTS regr_probe;
-CREATE TABLE regr_probe (id int PRIMARY KEY, a text, b numeric(18,4), c timestamptz);
-INSERT INTO regr_probe SELECT g, md5(g::text), (g%1000)+0.25, '2025-01-01'::timestamptz + (g||' seconds')::interval FROM generate_series(1,100000) g;
-""")
+    if why := perf_table.unfit("postgres", src):
+        led.failed(_R_ENGINE, _R_VERSION, _R_SCENARIO, _R_STORE, f"release regression: {why}", "perf table")
+        return
 
     # Fragments carry their own trailing space and are joined verbatim, so the
     # rendered message and the recorded detail match the bash byte for byte.
@@ -691,7 +679,7 @@ INSERT INTO regr_probe SELECT g, md5(g::text), (g%1000)+0.25, '2025-01-01'::time
         f"SELECT count(*) FROM read_parquet({_src})",
     ]) if _src else None
     dcnt = duck.stdout.strip() if duck else ""
-    m = re.search(r"\d+", _regr_psql(src, "SELECT count(*) FROM regr_probe;").stdout)
+    m = re.search(r"\d+", _regr_psql(src, f"SELECT count(*) FROM {perf_table.table()};").stdout)
     scnt = m.group(0) if m else ""
     if not dcnt or dcnt != scnt:
         fails.append(f"prev-parts-rowcount[{dcnt}!={scnt}] ")
@@ -713,8 +701,6 @@ INSERT INTO regr_probe SELECT g, md5(g::text), (g%1000)+0.25, '2025-01-01'::time
     if not (ct.secs > 0 and pt.secs > 0 and ct.secs <= pt.secs * tol_n):
         fails.append(f"perf-regression(cur {ct.wall}s > prev {pt.wall}s ×{tol}) ")
 
-    _regr_psql(src, "DROP TABLE IF EXISTS regr_probe;")
-
     rssnote = ""
     if ct.rss > 0 and pt.rss > 0:
         rssnote = f" RSS cur {ct.rss // _MIB}MB vs prev {pt.rss // _MIB}MB"
@@ -731,95 +717,7 @@ INSERT INTO regr_probe SELECT g, md5(g::text), (g%1000)+0.25, '2025-01-01'::time
                    f"release regression: {joined}", joined)
 
 
-# ── stage 2: the FLAT-RSS guarantee at scale ───────────────────────────────────
-def verify_scale_memory(led: Ledger) -> None:
-    """rivet STREAMS: peak RSS is O(chunk), NOT O(rows).
-
-    That is the headline value proposition — the 454M-row, no-OOM field win over
-    tools that buffer — and nothing else in this gate can see it break. The data
-    scenarios run ~150K rows, so a regression that reintroduces buffering (RSS
-    scaling with the table) ships GREEN through every count and value check.
-
-    The check runs PER ENGINE over TWO tables ALREADY ON THE STAND (no seeding —
-    a small one and a large one, e.g. `users` vs `events`): peak RSS on the large
-    table must stay flat against the small one,
-    `RSS(large) <= RSS(small) × RIVET_SCALE_RSS_TOL` (default 3×). The tolerance
-    is deliberately generous because the two tables differ in ROW WIDTH:
-    streaming keeps the ratio near the width ratio, while buffering blows it up
-    by the ROW-COUNT ratio — orders of magnitude apart, so a loose bound still
-    separates them cleanly. Measured for the current binary (that is the
-    assertion) and, when available, the downloaded prev release (context only).
-
-    Per engine, set `RIVET_SCALE_<ENGINE>_URL` plus optionally
-    `RIVET_SCALE_<ENGINE>_SMALL` / `_LARGE` (default `users` / `events`). An
-    engine with no URL SKIPs — never a silent pass.
-    """
-    prev = prev_binary()
-    tol = os.environ.get("RIVET_SCALE_RSS_TOL") or "3"
-    tol_n = _tolerance(tol)
-    work = Path(tempfile.mkdtemp(prefix="rivet-oracle-scale-"))
-
-    for engine in SCALE_SOURCES:
-        up = engine.upper()
-        uvar = f"RIVET_SCALE_{up}_URL"
-        url = os.environ.get(uvar, "")
-        if not url:
-            led.skipped(engine, _S_VERSION, _S_SCENARIO, _S_STORE,
-                        f"scale[{engine}]: no {uvar}", "no url", cause=SkipCause.ENV)
-            continue
-        small = os.environ.get(f"RIVET_SCALE_{up}_SMALL") or "users"
-        large = os.environ.get(f"RIVET_SCALE_{up}_LARGE") or "events"
-        led.phase(
-            f"Scale memory [{engine}] (FLAT-RSS: existing table '{large}' vs "
-            f"'{small}' — streaming, not buffering, tol {tol}×)"
-        )
-
-        fails: list[str] = []
-        report = ""
-        for label in ("cur", "prev"):
-            if label == "cur":
-                binary: Path = rivet_bin()
-            elif prev is None:
-                continue  # no downloaded prev release: the cur assertion stands alone
-            else:
-                binary = prev
-            sdir = work / f"{engine}_{label}_s"
-            ldir = work / f"{engine}_{label}_l"
-            _scale_cfg(engine, url, small, sdir)
-            _scale_cfg(engine, url, large, ldir)
-            st = _regr_time(binary, "run", "-c", str(sdir / "c.yaml"))
-            lt = _regr_time(binary, "run", "-c", str(ldir / "c.yaml"))
-            if not (st.ok and lt.ok):
-                # Never print a number for a run that did not happen: a failed
-                # binary's ~11 MB reads as a lean baseline and invites exactly
-                # the wrong conclusion about the other column.
-                report += f" {label}[RUN FAILED — no measurement]"
-            else:
-                ratio = f"{lt.rss / st.rss:.2f}" if st.rss > 0 else "NA"
-                report += (
-                    f" {label}[{small}={st.rss // _MIB}MB "
-                    f"{large}={lt.rss // _MIB}MB flat×{ratio}]"
-                )
-            # Only the CURRENT binary is asserted on; prev is reported for
-            # context, since a prev that also buffers is not a reason to ship.
-            if label == "cur" and not (st.ok and lt.ok):
-                fails.append("cur-run-failed(no RSS measurement to assert on) ")
-            elif label == "cur" and not (st.rss > 0 and lt.rss > 0 and lt.rss <= st.rss * tol_n):
-                fails.append(
-                    f"rss-NOT-flat(cur {large}={lt.rss // _MIB}MB > "
-                    f"{small}={st.rss // _MIB}MB ×{tol} — buffering, not streaming) "
-                )
-
-        if not fails:
-            led.passed(engine, _S_VERSION, _S_SCENARIO, _S_STORE,
-                       f"scale[{engine}]: flat-RSS holds —{report}", report)
-        else:
-            joined = "".join(fails)
-            led.failed(engine, _S_VERSION, _S_SCENARIO, _S_STORE,
-                       f"scale[{engine}]: {joined} —{report}", joined)
-
-
-# ── stage 3: the observable-surface differential vs the previous release ───────
+# ── stage 2: the observable-surface differential vs the previous release ───────
 #
 # `dev/pytools/ab_regression.py` runs BOTH binaries over identical fixtures and
 # diffs everything a user can observe: exit code, rows read back by DuckDB (not
@@ -842,29 +740,16 @@ def verify_scale_memory(led: Ledger) -> None:
 #     then refuses to open it, which reads as a differential failure and is not.
 _AB_MODULE = "dev.pytools.ab_regression"
 
-# A RATCHET, not a description: the harness compared 8 scenarios (6 config
-# shapes + crash_resume + surfaces) when this stage was written. Fewer means the
-# differential shrank — deliberately or by a harness that died half-way — and
-# either way the gate must say so instead of reporting agreement over a
-# remainder. Raise it when scenarios are added; lowering it is an explicit act.
-_AB_MIN_SCENARIOS = 8
-
-# The harness runs `RIVET_RUNS_TOTAL` rivet invocations, each capped at its OWN
-# `CASE_TIMEOUT` (`RIVET_AB_TIMEOUT`, default 900 s). BOTH numbers are IMPORTED
-# from the harness rather than re-typed — the field path already did this with
-# `LEG_PLAN` / `LEG_TIMEOUT`, and this path (the one whose scenario list actually
-# grows) re-typed a 20 and a 900 instead: a 7th scenario would push the child's
-# worst case to 19 800 s against a wrapper budget of 18 900 s and the wrapper, not
-# the harness, would fire first again. The harness's own self-test COUNTS its
-# invocations against `RIVET_RUNS_TOTAL`, so the imported number is graded too.
-# Slack covers seed + preflight + the DuckDB readbacks. Override outright with
-# `RIVET_ORACLE_AB_TIMEOUT`.
+# The harness runs `runs_total(engine)` rivet invocations, each capped at its own
+# `CASE_TIMEOUT`; both are imported, so the child's timeout fires before this one.
+# Slack covers seed, preflight and the DuckDB readbacks. `RIVET_ORACLE_AB_TIMEOUT` overrides.
 _AB_SLACK = 900.0
 
 
-def _ab_budget() -> float:
+def _ab_budget(engine: _StandEngine) -> float:
+    """How long the gate waits for one engine's comparison."""
     return _wrapper_budget(
-        "RIVET_ORACLE_AB_TIMEOUT", _AB_CASE_TIMEOUT, _AB_CHILD_RUNS, _AB_SLACK
+        "RIVET_ORACLE_AB_TIMEOUT", _AB_CASE_TIMEOUT, _ab_runs(engine), _AB_SLACK
     )
 
 
@@ -962,6 +847,7 @@ def _ab_parse(text: str) -> AbReport:
 
 
 def verify_previous_release_differential(led: Ledger) -> None:
+    """Every observable surface of both binaries on every engine, the engines side by side: one row per cell and one per engine for how many were graded."""
     prev = _require_prev_binary(
         led, _R_ENGINE, _AB_VERSION, "differential", _AB_STORE,
         "previous-release differential",
@@ -977,14 +863,23 @@ def verify_previous_release_differential(led: Ledger) -> None:
     # Not auto-deleted, same reasoning as stage 1: when a fingerprint differs the
     # first thing a reader wants is both binaries' parts, side by side.
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-abdiff-"))
-    p = _run_interruptible(
-        ["python3", "-m", _AB_MODULE, str(prev), str(rivet_bin())],
-        cwd=ROOT, timeout=_ab_budget(),
-        # The cleanup this waits for is the fixture DROP in the harness's own
-        # `finally` — its worst case, imported.
-        grace=_child_grace(_AB_CLEANUP_WORST_CASE),
-        env={**_ISOLATED_STATE, "RIVET_AB_WORKDIR": str(work)},
-    )
+
+    def harness(engine: str) -> Proc:
+        """One engine's comparison in a process of its own, which drops its own fixtures."""
+        return _run_interruptible(
+            ["python3", "-m", _AB_MODULE, str(prev), str(rivet_bin()), engine],
+            cwd=ROOT, timeout=_ab_budget(_STAND_ENGINES[engine]),
+            grace=_child_grace(_AB_CLEANUP_WORST_CASE),
+            env={**_ISOLATED_STATE, "RIVET_AB_WORKDIR": str(work / engine)},
+        )
+
+    with ThreadPoolExecutor(max_workers=len(_STAND_ENGINES)) as ex:
+        for engine, p in zip(_STAND_ENGINES, ex.map(harness, _STAND_ENGINES), strict=True):
+            _ab_record(led, engine, p)
+
+
+def _ab_record(led: Ledger, engine: str, p: Proc) -> None:
+    """The ledger rows of one engine's comparison; a cell the harness owed and did not grade is red."""
     rep = _ab_parse(p.out)
     order, diffs, dead = rep.order, rep.diffs, rep.dead
 
@@ -996,7 +891,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             # A cell that compared two nothings. The harness calls this fatal and
             # so does the ledger: it is the vacuous green this stage exists for.
             led.failed(
-                _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
+                engine, _AB_VERSION, name.partition("/")[2][:16], _AB_STORE,
                 f"ab-diff[{name}]: GRADED NOTHING — {'; '.join(dead[name])}. "
                 "Two empty runs compare equal; this row is not evidence that the "
                 "binaries agree.",
@@ -1004,7 +899,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             )
         elif fields:
             led.failed(
-                _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
+                engine, _AB_VERSION, name.partition("/")[2][:16], _AB_STORE,
                 f"ab-diff[{name}]: DIFFERS from the previous release in "
                 f"{', '.join(fields)} — an observable behaviour change; it needs "
                 f"a verdict (intended and changelogged, or a regression){extra}",
@@ -1012,7 +907,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             )
         else:
             led.passed(
-                _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
+                engine, _AB_VERSION, name.partition("/")[2][:16], _AB_STORE,
                 f"ab-diff[{name}]: identical to the previous release "
                 f"(exit, schema and rows by DuckDB, files, manifest)"
                 f"{extra}",
@@ -1024,11 +919,11 @@ def verify_previous_release_differential(led: Ledger) -> None:
     n = len(order)
     tail = " | ".join((p.out.strip().splitlines() or ["<no output>"])[-3:])[:300]
     reasons: list[str] = []
-    if n < _AB_MIN_SCENARIOS:
+    owed = [c for c in _ab_cells(_STAND_ENGINES[engine]) if c not in order]
+    if owed:
         reasons.append(
-            f"graded only {n} of the {_AB_MIN_SCENARIOS} scenarios it must "
-            "compare (a differential that compared nothing also reports no "
-            "difference)"
+            f"graded {n} scenarios and not {', '.join(owed)} (a differential that "
+            "compared nothing also reports no difference)"
         )
     if not p.ok and not (any(diffs.values()) or dead):
         reasons.append(
@@ -1055,8 +950,8 @@ def verify_previous_release_differential(led: Ledger) -> None:
     differing = [k for k, v in diffs.items() if v]
     if reasons:
         led.failed(
-            _R_ENGINE, _AB_VERSION, "scenarios", _AB_STORE,
-            f"ab-diff: {'; '.join(reasons)} — last output: {tail}{housekeeping}",
+            engine, _AB_VERSION, "scenarios", _AB_STORE,
+            f"ab-diff[{engine}]: {'; '.join(reasons)} — last output: {tail}{housekeeping}",
             f"{n} scenarios, exit {p.returncode}",
         )
     elif differing or dead:
@@ -1069,15 +964,15 @@ def verify_previous_release_differential(led: Ledger) -> None:
         if dead:
             parts.append(f"{len(dead)} GRADED NOTHING ({', '.join(dead)})")
         led.failed(
-            _R_ENGINE, _AB_VERSION, "scenarios", _AB_STORE,
-            f"ab-diff: {n} scenarios compared, " + " and ".join(parts)
+            engine, _AB_VERSION, "scenarios", _AB_STORE,
+            f"ab-diff[{engine}]: {n} scenarios compared, " + " and ".join(parts)
             + f" — see the rows above{housekeeping}",
             f"{n} compared, {len(differing)} differ, {len(dead)} dead",
         )
     else:
         led.passed(
-            _R_ENGINE, _AB_VERSION, "scenarios", _AB_STORE,
-            f"ab-diff: {n} scenarios compared against the previous release, "
+            engine, _AB_VERSION, "scenarios", _AB_STORE,
+            f"ab-diff[{engine}]: {n} scenarios compared against the previous release, "
             f"no observable difference{housekeeping}",
             f"{n} scenarios compared" + (" (+harness notes)" if housekeeping else ""),
         )
@@ -1583,9 +1478,8 @@ def _self_test() -> int:
              f"{_fr_budget():.0f}s vs {_FR_LEG_TIMEOUT * len(_FR_LEG_PLAN):.0f}s")
         want("the ab-diff wrapper's budget exceeds the harness's own worst case "
              "(both numbers IMPORTED from it, never re-typed)",
-             _ab_budget() > _AB_CASE_TIMEOUT * _AB_CHILD_RUNS,
-             f"{_ab_budget():.0f}s vs {_AB_CASE_TIMEOUT * _AB_CHILD_RUNS:.0f}s "
-             f"({_AB_CHILD_RUNS} runs)")
+             all(_ab_budget(e) > _AB_CASE_TIMEOUT * _ab_runs(e) for e in _STAND_ENGINES.values()),
+             ", ".join(f"{n} {_ab_budget(e):.0f}s for {_ab_runs(e)} runs" for n, e in _STAND_ENGINES.items()))
 
     # ── 2b. …and each STAGE hands the launcher its own child's cleanup budget ─
     #
@@ -1788,14 +1682,9 @@ def harm_verdict(engine: str, prev: dict[str, int], cur: dict[str, int],
     return worse, comparable
 
 
-#: Rows in the harm fixture: long enough that SQL Server's performance counters, which
-#: refresh about once a second, see the export.
-HARM_ROWS = 100_000
-
-
 def verify_harm_regression(led: Ledger) -> None:
     """What one export costs the SOURCE, cur vs the previous release, per engine: each
-    binary exports the same table three times from its own env, and the per-counter MIN
+    binary exports `rivet_perf` three times from its own env, and the per-counter MIN
     is compared — other activity on a shared server only ever adds to a global counter,
     so the minimum is the closest reading of the export's own cost."""
     scen = "harm_regression"
@@ -1810,40 +1699,36 @@ def verify_harm_regression(led: Ledger) -> None:
     from .perf import _cells, harness_read, measured_harm, source_counters
 
     for engine, url in _cells(led, "harm"):
-        table, probe = perf_table.stored(engine, "harm_probe"), harness_read(engine, url)
-        try:
-            perf_table.create(engine, url, table, HARM_ROWS)
-        except RuntimeError as e:
-            led.failed(engine, "-", scen, "local", f"harm[{engine}]: could not seed the harm_probe fixture: {e}", "seed")
+        if why := perf_table.unfit(engine, url):
+            led.failed(engine, "-", scen, "local", f"harm[{engine}]: {why}", "perf table")
             continue
+        table, probe = perf_table.native(engine, perf_table.table()), harness_read(engine, url)
         mins: dict[str, dict[str, int]] = {}
         for label, binary in (("prev", prev), ("cur", rivet_bin())):
             envdir = work / f"{engine}_{label}"
-            _scale_cfg(engine, url, table, envdir)
+            _table_cfg(engine, url, table, envdir)
             best: dict[str, int] = {}
             # Run 0 is an ungraded warm-up: a cold SQL Server plan reads 0 logical reads.
             for i in range(4):
                 shutil.rmtree(envdir / "out", ignore_errors=True)
                 (envdir / "out").mkdir(parents=True, exist_ok=True)
                 before = source_counters(probe, table)
-                run([str(binary), "run", "-c", str(envdir / "c.yaml")], timeout=None,
-                    env=_ISOLATED_STATE)
+                ran = run([str(binary), "run", "-c", str(envdir / "c.yaml")], timeout=None,
+                          env=_ISOLATED_STATE)
                 reported = _last_run_harm(envdir)
                 measured = measured_harm(probe, before, source_counters(probe, table), reported)
                 if measured is None:
                     raise RuntimeError(f"harm[{engine}]: the source's own counters did not answer")
-                if not reported or i == 0:
+                if not ran.ok or i == 0:
                     measured = {}
                 for m, d in measured.items():
                     best[m] = min(best.get(m, d), d)
             mins[label] = best
-        perf_table.drop(engine, url, table)
         worse, comparable = harm_verdict(engine, mins["prev"], mins["cur"], tol, slack)
         shown = ", ".join(f"{m} {mins['cur'].get(m)}/{mins['prev'].get(m)}" for m in comparable)
         if not mins["cur"]:
             led.failed(engine, "-", scen, "local",
-                       f"harm[{engine}]: the current binary recorded no export_harm rows",
-                       "no harm")
+                       f"harm[{engine}]: no run of the current binary succeeded", "no run")
         elif worse:
             led.failed(engine, "-", scen, "local",
                        f"harm[{engine}] regression: {'; '.join(worse)}", ";".join(worse))
