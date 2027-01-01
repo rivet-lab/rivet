@@ -1037,6 +1037,22 @@ fn an_adopted_table_is_compared_by_the_exports_columns_without_the_meta_ones() {
     assert_eq!(*f.seen.overlap_asked.borrow(), ["id"]);
 }
 
+/// Two columns of one name are refused before a write; names that differ by case are two columns.
+#[test]
+fn two_columns_of_one_name_are_refused_before_a_write() {
+    let named = |name: &str| TargetColumnSpec {
+        column_name: name.into(),
+        ..spec(TargetStatus::Ok).remove(0)
+    };
+    validate_specs("t", &[named("id"), named("v"), named("V")]).unwrap();
+    let err = validate_specs("t", &[named("id"), named("v"), named("v")]).expect_err("v twice");
+    crate::error::assert_coded(&err, "RIVET_LOAD_IDENTIFIER_UNSAFE", 1);
+    assert!(
+        err.to_string().contains("more than one column named `v`"),
+        "{err}"
+    );
+}
+
 /// A target table name is spliced into DDL: each dotted part must be a plain identifier.
 #[test]
 fn a_target_table_name_that_is_not_a_plain_identifier_is_refused() {

@@ -583,6 +583,35 @@ fn skip_token(rest: &str) -> &str {
     }
 }
 
+/// Whether `query` is written so that it may return a second result: it runs a procedure, or holds another `SELECT` outside parentheses that no set operator joins to the one before.
+pub fn may_return_more_results(query: &str) -> bool {
+    let (mut depth, mut selects, mut joined) = (0usize, 0usize, false);
+    let mut rest = skip_blank(query);
+    while !rest.is_empty() {
+        let Some((name, tail)) = dotted_name(rest) else {
+            match rest.as_bytes().first() {
+                Some(b'(') => depth += 1,
+                Some(b')') if depth > 0 => depth -= 1,
+                _ => {}
+            }
+            rest = skip_blank(skip_token(rest));
+            continue;
+        };
+        rest = skip_blank(tail);
+        let word = match name.as_slice() {
+            [one] if !one.quoted && depth == 0 => one.name.to_ascii_uppercase(),
+            _ => continue,
+        };
+        match word.as_str() {
+            "EXEC" | "EXECUTE" => return true,
+            "UNION" | "INTERSECT" | "EXCEPT" => joined = true,
+            "SELECT" => selects += usize::from(!std::mem::take(&mut joined)),
+            _ => {}
+        }
+    }
+    selects > 1
+}
+
 /// Every name `query` puts where a relation stands, at any depth and in the order written: after `FROM`, after `JOIN` and after a comma of a `FROM` list. A name a `WITH` defines is among them; a function call is not.
 pub fn relations_read(query: &str) -> Vec<Vec<NamePart>> {
     let mut found = Vec::new();
@@ -1008,9 +1037,10 @@ mod tests {
     use crate::sql::{
         FoundRelation, NamePart, TableName, aggregate_sql, answers_of, bare_column_source,
         bounded_count_sql, comment_len, count_expr, find_from_keyword, first_relation,
-        null_key_probe_sql, oracle_catalog_preds, outer_from_relation, outer_keyword,
-        relations_read, row_set, select_over, single_relation, skip_blank, split_select_list,
-        strip_prefix_ascii_ci, strip_select_star_from, strip_simple_projection_from,
+        may_return_more_results, null_key_probe_sql, oracle_catalog_preds, outer_from_relation,
+        outer_keyword, relations_read, row_set, select_over, single_relation, skip_blank,
+        split_select_list, strip_prefix_ascii_ci, strip_select_star_from,
+        strip_simple_projection_from,
     };
 
     #[test]
@@ -1530,6 +1560,29 @@ mod tests {
             ("SELECT a FROM (SELECT 1) s", None),
         ] {
             assert_eq!(first(q).as_deref(), want, "{q:?}");
+        }
+    }
+
+    /// A procedure and a second free-standing `SELECT` may bring a second result; a set operator, a subquery, a CTE and quoted text bring none.
+    #[test]
+    fn a_second_result_is_expected_of_a_procedure_and_of_a_second_select() {
+        for q in [
+            "EXEC dbo.report",
+            "DECLARE @n int = 1; execute dbo.report @n",
+            "SELECT 1 AS id; SELECT 2 AS id",
+            "SELECT 1 AS id\nSELECT 2 AS id",
+            "SELECT id INTO #z FROM t; SELECT id FROM #z",
+        ] {
+            assert!(may_return_more_results(q), "{q:?}");
+        }
+        for q in [
+            "SELECT id FROM t ORDER BY id",
+            "SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 3",
+            "WITH x AS (SELECT id FROM t) SELECT id FROM x",
+            "SELECT (SELECT MAX(id) FROM t) AS m, [select], 'exec' FROM t -- select",
+            "DECLARE @n int = (SELECT 1); SELECT @n AS n",
+        ] {
+            assert!(!may_return_more_results(q), "{q:?}");
         }
     }
 

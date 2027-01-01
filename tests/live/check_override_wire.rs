@@ -657,6 +657,53 @@ fn check_plan_and_run_give_one_answer_to_a_statement_no_derived_table_takes() {
     answers(&procedure, &chunked, 1, 0, "RIVET_SOURCE_QUERY_FAILED");
 }
 
+/// A later result set is delivered when its columns are those of the first, and stops the run when they are not; `check` says it judged only the first.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_later_result_set_is_delivered_or_refused_and_check_says_it_read_the_first() {
+    let _mssql = needs::<Mssql>();
+    let first = "SELECT 1 AS id, 2 AS v;";
+    for (later, rows) in [
+        ("SELECT 3 AS id, 4 AS v", Some(2)),
+        ("SELECT 4 AS v, 3 AS id", None),
+        ("SELECT 3 AS id", None),
+        ("SELECT 3 AS id, 4 AS v, 5 AS w", None),
+        ("SELECT 3 AS id, 'x' AS v", None),
+    ] {
+        let out = tempfile::tempdir().unwrap();
+        let name = unique_name("later_set");
+        let rig = Rig::mssql_batch(&name)
+            .query(&format!("{first} {later}"))
+            .mode("full")
+            .no_oracle("the oracle reads the query as a derived table, which SQL Server refuses for two statements; the cell counts the delivered rows itself")
+            .dest_path(out.path().to_path_buf());
+        let checked = rig.cli(&["check", "--export", &name]);
+        let said = String::from_utf8_lossy(&checked.stderr);
+        assert_eq!(checked.status.code(), Some(0), "`{later}`: {said}");
+        assert!(
+            said.contains("only the first result set"),
+            "`{later}`: {said}"
+        );
+        let ran = rig.run_args(&["--export", &name]);
+        let told = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(
+            ran.status.code(),
+            Some(i32::from(rows.is_none())),
+            "`{later}`: {told}"
+        );
+        assert_eq!(
+            rows.is_none(),
+            told.contains("[RIVET_SOURCE_QUERY_FAILED]"),
+            "`{later}`: {told}"
+        );
+        assert_eq!(
+            total_parquet_rows(out.path()),
+            rows.unwrap_or(0),
+            "`{later}`"
+        );
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_still_accepts_a_csv_decimal128_export_and_a_declared_cidr_postgres() {

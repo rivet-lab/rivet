@@ -72,6 +72,16 @@ fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> R
     {
         return Err(fail);
     }
+    if export.mode == ExportMode::Full
+        && matches!(told, Some(crate::mssql::StatementTold::Columns(_)))
+        && crate::sql::may_return_more_results(base_query)
+    {
+        log::warn!(
+            "export '{}': SQL Server describes only the first result set of `query:`, so only that one is checked. \
+             The run stops when a later one has rows with other columns",
+            export.name
+        );
+    }
 
     let base_table_owned = strip_select_star_from(base_query)
         .map(std::borrow::Cow::Borrowed)

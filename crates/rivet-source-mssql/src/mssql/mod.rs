@@ -1517,8 +1517,9 @@ fn rows_into(
                 e,
             )
         })? {
-            if let tiberius::QueryItem::Row(row) = item {
-                read.push(row)?;
+            match item {
+                tiberius::QueryItem::Row(row) => read.push(row)?,
+                tiberius::QueryItem::Metadata(next) => read.next_result(next.columns()),
             }
         }
         read.finish()
@@ -1657,6 +1658,8 @@ struct BatchRead<'r, 's> {
     schema: Option<SchemaRef>,
     /// The first batch is held by its row count, because a column's type is read from its values.
     types_wait: bool,
+    /// Why the rows of the result being read are no rows of the first one.
+    other_columns: Option<String>,
 }
 
 impl<'r, 's> BatchRead<'r, 's> {
@@ -1676,7 +1679,17 @@ impl<'r, 's> BatchRead<'r, 's> {
             ctl,
             schema: None,
             types_wait: false,
+            other_columns: None,
         }
+    }
+
+    /// Hold the columns of the next result against those of the first, whose rows alone the export describes.
+    fn next_result(&mut self, columns: &[tiberius::Column]) {
+        self.other_columns = seeded!(
+            "mssql-later-result-read-under-the-first-columns",
+            None,
+            arrow_convert::other_result(&self.columns, columns)
+        );
     }
 
     /// Take the columns of the first result, and the batch size their width allows.
@@ -1708,6 +1721,14 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// Hold one row, and hand a full batch to the sink.
     fn push(&mut self, row: tiberius::Row) -> Result<()> {
+        if let Some(why) = &self.other_columns {
+            crate::rivet_bail!(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "mssql: the query returns a later result set whose columns are not those of the first: {why}. \
+                 One export delivers one set of columns: make the query return one result set, or results \
+                 with the same names and types in the same order"
+            );
+        }
         let bytes = if self.types_wait {
             0
         } else {

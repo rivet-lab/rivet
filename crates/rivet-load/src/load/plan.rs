@@ -811,6 +811,7 @@ pub fn admit_load_shape(
         .iter()
         .try_for_each(|plan| {
             plan.refused()?;
+            crate::load::admit_column_names(&plan.table, &plan.specs)?;
             crate::load::admit_column_types(&plan.table, &plan.specs)
         })
 }
