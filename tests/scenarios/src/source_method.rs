@@ -66,8 +66,8 @@ macro_rules! source_methods {
                     => fn filled_without_a_change(&mut self, table: TableName<'_>, added: &[String], under_grants: bool) -> Result<Vec<Filled>>;
                 ColumnMarks: "the catalog's column_marks numbers every column of a table so that a renamed one keeps its number and one added again under its name gets another, and tells a type change that wrote the rows anew by both its marks (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
                     => fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
-                CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
-                    => fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
+                CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list, proven by the question that refuses a replaced table)"
+                    => fn captured_relations(&mut self, captured: &[String]) -> Result<Proven<Vec<Option<Vec<NamePart>>>>>;
                 SchemasOf: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL and MongoDB: an empty list)"
                     => fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
                 CapturedFacts: "the catalog's captured_facts answers of each table what type_mappings, column_marks and primary_key answer of it alone, none for a name that finds nothing, and waits for no lock on a table (MySQL, SQL Server, Oracle and MongoDB: an empty list)"

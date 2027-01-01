@@ -1,3 +1,4 @@
+use crate::answer::Proven;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cursor_plan::IncrementalCursorPlan;
@@ -104,8 +105,11 @@ pub trait Catalog {
     /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture tells a replaced one, answers with an empty list, and one whose log tells the alters gives marks without a number.
     fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
 
-    /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.
-    fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
+    /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name proves an empty list by the question that refuses it.
+    fn captured_relations(
+        &mut self,
+        captured: &[String],
+    ) -> Result<Proven<Vec<Option<Vec<NamePart>>>>>;
 
     /// The schema the server finds each name of `relations` (one part or two) in for this login and the number its catalog gives a table, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
     fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;

@@ -1,3 +1,4 @@
+use crate::answer::{Evidence, Proven, Question};
 use crate::config::SourceType;
 use crate::source::catalog::{
     CapturedFacts, CapturedTable, Catalog, ColumnMark, ColumnOverrides, Filled, ReadableColumns,
@@ -288,7 +289,7 @@ impl Catalog for ScriptedCatalog {
     fn captured_relations(
         &mut self,
         captured: &[String],
-    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
         let named = |c: &String| {
             Some(vec![crate::sql::NamePart {
                 name: c.clone(),
@@ -296,8 +297,11 @@ impl Catalog for ScriptedCatalog {
             }])
         };
         Ok(match self.captured.found {
-            true => captured.iter().map(named).collect(),
-            false => Vec::new(),
+            true => Proven::new(captured.iter().map(named).collect(), Evidence::Catalog),
+            false => Proven::new(
+                Vec::new(),
+                Evidence::Asked(&[Question::RefuseARemovedCdcTable]),
+            ),
         })
     }
 

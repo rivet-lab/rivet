@@ -14,6 +14,7 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
+use crate::answer::{Evidence, Proven, Question};
 use crate::mssql::errors::{MSSQL, Ms as _};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
@@ -888,8 +889,11 @@ impl Catalog for MssqlSource {
     fn captured_relations(
         &mut self,
         _captured: &[String],
-    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
-        Ok(Vec::new())
+    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
+        Ok(Proven::new(
+            Vec::new(),
+            Evidence::Asked(&[Question::RefuseALostCdcPosition]),
+        ))
     }
 
     fn schemas_of(

@@ -1,5 +1,6 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
+use crate::answer::{Evidence, Proven, Question};
 use crate::error::codes;
 use crate::scalar::{to_i64, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
@@ -1025,8 +1026,11 @@ impl Catalog for MongoSource {
     fn captured_relations(
         &mut self,
         _captured: &[String],
-    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
-        Ok(Vec::new())
+    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
+        Ok(Proven::new(
+            Vec::new(),
+            Evidence::Asked(&[Question::RefuseARemovedCdcTable]),
+        ))
     }
 
     fn schemas_of(

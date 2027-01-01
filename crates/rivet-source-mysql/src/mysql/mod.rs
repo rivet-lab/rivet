@@ -16,6 +16,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::answer::{Evidence, Proven, Question};
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
 use crate::scalar::to_f64;
@@ -1206,8 +1207,11 @@ impl Catalog for MysqlSource {
     fn captured_relations(
         &mut self,
         _captured: &[String],
-    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
-        Ok(Vec::new())
+    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
+        Ok(Proven::new(
+            Vec::new(),
+            Evidence::Asked(&[Question::RefuseARemovedCdcTable]),
+        ))
     }
 
     fn schemas_of(

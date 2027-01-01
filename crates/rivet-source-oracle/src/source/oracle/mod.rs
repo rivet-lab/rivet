@@ -12,6 +12,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::answer::{Evidence, Fact, Proven};
 use crate::scalar::whole_i64;
 pub use interface::OracleEngine;
 mod kind;
@@ -1264,11 +1265,12 @@ impl Catalog for OracleSource {
     fn captured_relations(
         &mut self,
         captured: &[String],
-    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
-        Ok(captured
-            .iter()
-            .map(|c| Some(captured_relation(c)))
-            .collect())
+    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
+        let named = captured.iter().map(|c| Some(captured_relation(c)));
+        Ok(Proven::new(
+            named.collect(),
+            Evidence::Fact(Fact::UnquotedNamesFoldToUpperCase),
+        ))
     }
 
     fn schemas_of(

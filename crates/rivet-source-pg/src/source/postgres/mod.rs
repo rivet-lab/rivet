@@ -10,6 +10,7 @@ mod engine_types;
 mod init;
 mod interface;
 mod preflight;
+use crate::answer::{Evidence, Proven};
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use crate::scalar::count_u64;
@@ -1050,16 +1051,17 @@ impl Catalog for PostgresSource {
     fn captured_relations(
         &mut self,
         captured: &[String],
-    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
         let exact = |name: String| crate::sql::NamePart { name, quoted: true };
         let mut names = table_names::TableNames::quiet_of(&mut self.client, captured);
-        captured
+        let found = captured
             .iter()
             .map(|cfg| {
                 let elected = names.of(&mut self.client, cfg)?.elected.clone();
                 Ok(elected.map(|(schema, table)| vec![exact(schema), exact(table)]))
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(Proven::new(found, Evidence::Catalog))
     }
 
     fn schemas_of(

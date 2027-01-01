@@ -19,6 +19,7 @@ use rivet::source::cursor_plan::IncrementalCursorPlan;
 use rivet::source::{BatchSink, Described, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
+use rivet_core::facade::answer::{Evidence, Fact, Proven, Question};
 use rivet_core::facade::error::{Result, error_code};
 use rivet_core::facade::sql::{FoundRelation, NamePart, TableName};
 use rivet_scenarios::source_method::SourceMethod;
@@ -699,7 +700,15 @@ fn resolves_captured_names(s: &mut Noted, engine: SqlEngine, table: &str) {
         .catalog()
         .captured_relations(&[table.to_string(), absent])
         .unwrap();
-    assert_eq!(said, want);
+    let rests_on = match engine {
+        SqlEngine::Pg => said.evidence() == Evidence::Catalog,
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => said.evidence() == Evidence::Fact(Fact::UnquotedNamesFoldToUpperCase),
+        SqlEngine::Mysql => said.evidence() == Evidence::Asked(&[Question::RefuseARemovedCdcTable]),
+        SqlEngine::Mssql => said.evidence() == Evidence::Asked(&[Question::RefuseALostCdcPosition]),
+    };
+    assert!(rests_on, "{:?}", said.evidence());
+    assert_eq!(said.into_value(), want);
 }
 
 /// A filled column in lower case, with `=` and the value of the earlier rows when the server tells one.
@@ -1187,7 +1196,7 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         ),
         SourceMethod::CapturedRelations => assert_eq!(
             s.catalog().captured_relations(&["t".to_string()]).unwrap(),
-            vec![]
+            Proven::new(vec![], Evidence::Asked(&[Question::RefuseARemovedCdcTable]))
         ),
         SourceMethod::SchemasOf => {
             let (name, quoted) = ("t".to_string(), false);

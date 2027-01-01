@@ -1,5 +1,8 @@
 //! The public surface of rivet-core: every item named outside the crate, by module path.
 
+pub mod answer {
+    pub use crate::answer::{Answer, Evidence, Fact, Proven, Question, Why};
+}
 pub mod seeded {
     #[cfg(feature = "seeded")]
     pub use crate::seeded::{money_through_f64, on, through_shared_probe, uncoded};
