@@ -621,7 +621,7 @@ fn a_cdc_baseline_a_previous_release_wrote_for_a_spatial_column_is_not_drift_und
         "{}",
         String::from_utf8_lossy(&anchored.stderr)
     );
-    let held = "SELECT COUNT(*) FROM export_schema WHERE export_name = '{export}' AND columns_json LIKE '%\"name\":\"g\",\"type\":\"Utf8\"%'";
+    let held = "SELECT COUNT(*) FROM export_schema WHERE (export_name = '{export}' OR export_name LIKE '{export}#streamed %') AND columns_json LIKE '%\"name\":\"g\",\"type\":\"Utf8\"%'";
     assert_eq!(
         rig.state_count(held),
         1,
