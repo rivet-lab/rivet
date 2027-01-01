@@ -755,6 +755,8 @@ mod tests {
         assert_eq!(ids(), ["orders#1-5", "orders#0-6"]);
         record(&s, &whole(7));
         assert_eq!(ids(), ["r7"]);
+        record_as(&s, "orders#0", "orders#0-7", &whole(7));
+        assert_eq!(ids(), ["r7"], "begun together");
     }
 
     /// Every run that logged a part is told with its standing and the tables that took it; the newest at a destination is none once a load took it, and another source's runs are not told.

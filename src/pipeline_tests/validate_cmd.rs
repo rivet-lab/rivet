@@ -68,6 +68,7 @@ fn read_back(answer: &'static str, names: &[&str]) -> (Vec<ExportVerdict>, Vec<S
         .iter()
         .map(|name| {
             let mut v = bare_verdict(name, "u", false);
+            v.resolved_prefix = prefix.display().to_string();
             v.verification.manifest_found = true;
             v.verification.passed = true;
             v
