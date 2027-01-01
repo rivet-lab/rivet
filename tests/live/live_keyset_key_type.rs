@@ -155,17 +155,27 @@ const MSSQL_DTO_7: Case = Case {
     composite: false,
 };
 const MSSQL_DT2_7_DEFAULT: Case = Case {
-    label: "SQL Server datetime2(7) key, delivered at its own precision",
+    label: "SQL Server datetime2(7) key with no declaration, a tick past each microsecond",
     overrides: None,
     ..MSSQL_DT2_7_DISTINCT_US
 };
 const MSSQL_DT2_7_ONE_US_DEFAULT: Case = Case {
-    label: "SQL Server datetime2(7) key, nine ticks inside one microsecond, delivered at its own precision",
+    label: "SQL Server datetime2(7) key with no declaration, nine ticks inside one microsecond",
     overrides: None,
     ..MSSQL_DT2_7_ONE_US
 };
+const MSSQL_DT2_7_ONE_US_NS_OVERRIDE: Case = Case {
+    label: "SQL Server datetime2(7) key under the timestamp_ns override, nine ticks inside one microsecond",
+    overrides: Some("columns: {k: timestamp_ns}"),
+    ..MSSQL_DT2_7_ONE_US
+};
+const MSSQL_DTO_7_NS_OVERRIDE: Case = Case {
+    label: "SQL Server datetimeoffset(7) key under the timestamp_tz_ns override",
+    overrides: Some("columns: {k: timestamp_tz_ns}"),
+    ..MSSQL_DTO_7
+};
 const MSSQL_DTO_7_DEFAULT: Case = Case {
-    label: "SQL Server datetimeoffset(7) key, delivered at its own precision",
+    label: "SQL Server datetimeoffset(7) key with no declaration, a tick past each microsecond",
     overrides: None,
     ..MSSQL_DTO_7
 };
@@ -624,19 +634,25 @@ fn keyset_key_is_refused_mssql_time_unique_key() {
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn keyset_key_is_refused_mssql_datetime2_7_distinct_microseconds() {
-    refused_over_several_pages(SqlEngine::Mssql, MSSQL_DT2_7_DISTINCT_US);
+    for case in [MSSQL_DT2_7_DISTINCT_US, MSSQL_DT2_7_DEFAULT] {
+        refused_over_several_pages(SqlEngine::Mssql, case);
+    }
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn keyset_key_is_refused_mssql_datetime2_7_inside_one_microsecond() {
-    refused_over_several_pages(SqlEngine::Mssql, MSSQL_DT2_7_ONE_US);
+    for case in [MSSQL_DT2_7_ONE_US, MSSQL_DT2_7_ONE_US_DEFAULT] {
+        refused_over_several_pages(SqlEngine::Mssql, case);
+    }
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn keyset_key_is_refused_mssql_datetimeoffset_7_distinct_microseconds() {
-    refused_over_several_pages(SqlEngine::Mssql, MSSQL_DTO_7);
+    for case in [MSSQL_DTO_7, MSSQL_DTO_7_DEFAULT] {
+        refused_over_several_pages(SqlEngine::Mssql, case);
+    }
 }
 
 #[test]
@@ -783,14 +799,11 @@ const MSSQL_DT2_6: Case = Case {
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn init_scaffolds_a_keyset_key_for_a_datetime2_7_primary_key_mssql() {
+fn init_scaffolds_no_keyset_key_for_a_datetime2_7_primary_key_mssql() {
     init_scaffolds_a_keyset_key_exactly_when_the_planner_admits_it(
         SqlEngine::Mssql,
-        Case {
-            primary: true,
-            ..MSSQL_TIME
-        },
         MSSQL_DT2_7_DEFAULT,
+        MSSQL_DT2_6,
     );
 }
 
@@ -809,18 +822,19 @@ fn init_scaffolds_a_keyset_key_for_a_datetime2_6_primary_key_mssql() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql() {
+fn init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_datetime2_7_mssql() {
     let _mssql = needs::<Mssql>();
-    let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_init", "DATETIME2(7)");
+    let _fine = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_init", "DATETIME2(7)");
+    let _micro = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts6_init", "DATETIME2(6)");
     init_scaffolds_a_keyset_key_exactly_when_the_planner_admits_it(
         SqlEngine::Mssql,
         Case {
-            primary: true,
-            ..MSSQL_TIME
-        },
-        Case {
             overrides: None,
             ..alias_dt2_7("dbo.rivet_ks_ts7_init")
+        },
+        Case {
+            key_ddl: "dbo.rivet_ks_ts6_init",
+            ..MSSQL_DT2_6
         },
     );
 }
@@ -1220,16 +1234,10 @@ fn a_fine_key_delivers_the_seeded_ids_once(case: Case) {
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_datetime2_7_key_under_the_timestamp_ns_override_delivers_the_seeded_ids_once_mssql() {
-    a_fine_key_delivers_the_seeded_ids_once(MSSQL_DT2_7_NS_OVERRIDE);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql() {
     for case in [
-        MSSQL_DT2_7_DEFAULT,
-        MSSQL_DT2_7_ONE_US_DEFAULT,
-        MSSQL_DTO_7_DEFAULT,
+        MSSQL_DT2_7_NS_OVERRIDE,
+        MSSQL_DT2_7_ONE_US_NS_OVERRIDE,
+        MSSQL_DTO_7_NS_OVERRIDE,
     ] {
         a_fine_key_delivers_the_seeded_ids_once(case);
     }
@@ -1241,7 +1249,7 @@ fn an_alias_type_over_datetime2_7_keyset_key_delivers_the_seeded_ids_once_mssql(
     let _mssql = needs::<Mssql>();
     let _alias = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_dflt", "DATETIME2(7)");
     a_fine_key_delivers_the_seeded_ids_once(Case {
-        overrides: None,
+        overrides: Some("columns: {k: timestamp_ns}"),
         ..alias_dt2_7("dbo.rivet_ks_ts7_dflt")
     });
 }

@@ -1022,7 +1022,7 @@ scenarios:
     oracle: { test: reserved_column_is_refused_into_snowflake_oracle }
 
   - id: load_primary_key_landing_finer_than_microsecond
-    what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond"
+    what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond"
     needs: [mode_incremental]
     postgres: { test: a_sub_microsecond_key_is_refused_into_clickhouse_postgres }
     mysql: { test: a_sub_microsecond_key_is_refused_into_clickhouse_mysql }
@@ -1030,12 +1030,12 @@ scenarios:
     oracle: { test: a_sub_microsecond_key_is_refused_into_clickhouse_oracle }
 
   - id: load_key_landing_check_agrees_with_load_on_cdc
-    what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing"
+    what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared a SQL Server one lands at microseconds too, and declared `timestamp_ns` both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing"
     varies: none
     cell: { test: an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse }
 
   - id: load_key_landing_of_a_query_export
-    what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query"
+    what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query"
     postgres: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_postgres }
     mysql: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_mysql }
     mssql: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql }
