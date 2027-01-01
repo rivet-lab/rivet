@@ -8045,6 +8045,9 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
     rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
     rig.run_ok();
     assert_eq!(held(), ROWS, "{point}: every row is delivered once");
+    if point == KEYSET_DEATHS[0] {
+        as_0_35_left_it(&rig, &day(1), &day(0));
+    }
     let out = rig.run_args(&["--resume"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(
@@ -8053,6 +8056,29 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
         text(&out)
     );
     assert_eq!(held(), ROWS, "{point}: the rows are read once");
+}
+
+/// Move the delivered run of `rig` from the folder of its `first` day, where its record stays, to that of its `last`: 0.35.0 finished a killed run there.
+fn as_0_35_left_it(rig: &Rig, first: &std::path::Path, last: &std::path::Path) {
+    std::fs::create_dir_all(last).expect("the later day");
+    for entry in std::fs::read_dir(first).expect("the first day").flatten() {
+        std::fs::rename(entry.path(), last.join(entry.file_name())).expect("move the run");
+    }
+    let day = |folder: &std::path::Path| {
+        let name = folder.file_name().expect("a day");
+        name.to_string_lossy().into_owned()
+    };
+    let state = rig.config_path().with_file_name(".rivet_state.db");
+    let recorded = rusqlite::Connection::open(state)
+        .and_then(|state| {
+            state.execute(
+                "UPDATE run_status SET started_at = replace(started_at, ?1, ?2) \
+                 WHERE run_id IN (SELECT run_id FROM file_log)",
+                [day(last), day(first)],
+            )
+        })
+        .expect("record when the run began");
+    assert_eq!(recorded, 1, "fixture: one delivered run is on record");
 }
 
 /// Where a keyset run dies the day before: with no page delivered, and with its first one.
