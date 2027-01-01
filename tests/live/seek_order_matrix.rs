@@ -58,6 +58,20 @@ pub(crate) fn key_types(engine: SqlEngine) -> &'static [(&'static str, &'static 
     }
 }
 
+/// Instants a tick of 1/300 s apart, the coarsest step a fraction column of any engine keeps.
+const TICKS: [&str; 7] = ["000", "003", "007", "010", "013", "017", "020"];
+
+/// The key column types of `engine` that hold a fraction of a second.
+fn instant_types(engine: SqlEngine) -> &'static [&'static str] {
+    match engine {
+        SqlEngine::Pg => &["TIMESTAMP", "TIMESTAMPTZ(3)"],
+        SqlEngine::Mysql => &["DATETIME(6)", "TIMESTAMP(3)"],
+        SqlEngine::Mssql => &["DATETIME", "DATETIME2(3)", "DATETIME2(6)", "VARCHAR(40)"],
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => &["TIMESTAMP(3)", "TIMESTAMP(6)"],
+    }
+}
+
 /// The `INSERT` of `keys` (ids from `first_id`) into `table`.
 fn insert(engine: SqlEngine, table: &str, keys: &[&str], first_id: usize) {
     let rows = keys
@@ -104,35 +118,11 @@ fn split_at_cursor(engine: SqlEngine, table: &str) -> (Vec<String>, Vec<String>)
 
 /// One cell: seed the hostile keys, run `mode`, and let the rig oracle grade the delivered keys against the source.
 fn cell(engine: SqlEngine, column_type: &str, mode: Mode) {
-    let (table, _guard) = engine.create(
-        "oes",
-        &format!(
-            "k {column_type} PRIMARY KEY, id {} NOT NULL",
-            engine.int64()
-        ),
+    let keyed = format!(
+        "k {column_type} PRIMARY KEY, id {} NOT NULL",
+        engine.int64()
     );
-    let export = if let SqlEngine::Pg = engine {
-        format!("public.{table}")
-    } else {
-        table.clone()
-    };
-    let seek = match mode {
-        Mode::Sequential => vec!["chunk_by_key: k", "chunk_size: 2"],
-        Mode::Parallel => vec!["chunk_by_key: k", "chunk_size: 2", "parallel: 2"],
-        Mode::Incremental => vec!["cursor_column: k"],
-        Mode::KeysetIncremental => vec![
-            "chunk_by_key: k",
-            "chunk_size: 2",
-            "chunk_checkpoint: true",
-            "keyset_incremental: true",
-        ],
-    };
-    let kind = if mode == Mode::Incremental {
-        "incremental"
-    } else {
-        "chunked"
-    };
-    let rig = engine.staged(engine.rig(&export), kind, &seek);
+    let (table, rig, _guard) = seeking(engine, &keyed, mode);
     match mode {
         Mode::Sequential | Mode::Parallel => {
             insert(engine, &table, &HOSTILE_KEYS, 0);
@@ -155,13 +145,72 @@ fn cell(engine: SqlEngine, column_type: &str, mode: Mode) {
     }
 }
 
+/// One cell over [`TICKS`]: a one-pass mode reads them all, a continued one meets each as its newest row, runs again over an unchanged source, and every row is delivered once.
+fn instant_cell(engine: SqlEngine, column_type: &str, mode: Mode) {
+    let keyed = format!(
+        "k {column_type} NOT NULL UNIQUE, id {} PRIMARY KEY",
+        engine.int64()
+    );
+    let (table, rig, _guard) = seeking(engine, &keyed, mode);
+    for (id, tick) in TICKS.iter().enumerate() {
+        let at = engine.timestamp_literal(&format!("2026-01-01 00:00:01.{tick}"));
+        engine.exec(&format!("INSERT INTO {table} (k, id) VALUES ({at}, {id})"));
+        if matches!(mode, Mode::Incremental | Mode::KeysetIncremental) {
+            rig.run_ok();
+            rig.run_ok();
+        }
+    }
+    if matches!(mode, Mode::Sequential | Mode::Parallel) {
+        rig.run_ok();
+    }
+    let (ids, rows) = ids_and_rows(&read_all_parts(&rig.out_dir()));
+    assert_eq!((ids.len(), rows), (TICKS.len(), TICKS.len()), "{ids:?}");
+}
+
+/// An empty table of `columns`, the rig that exports it by its key `k` in `mode`, and the table's guard.
+fn seeking(engine: SqlEngine, columns: &str, mode: Mode) -> (String, Rig, Box<dyn std::any::Any>) {
+    let (table, guard) = engine.create("oes", columns);
+    let export = if let SqlEngine::Pg = engine {
+        format!("public.{table}")
+    } else {
+        table.clone()
+    };
+    let seek = match mode {
+        Mode::Sequential => vec!["chunk_by_key: k", "chunk_size: 2"],
+        Mode::Parallel => vec!["chunk_by_key: k", "chunk_size: 2", "parallel: 2"],
+        Mode::Incremental => vec!["cursor_column: k"],
+        Mode::KeysetIncremental => vec![
+            "chunk_by_key: k",
+            "chunk_size: 2",
+            "chunk_checkpoint: true",
+            "keyset_incremental: true",
+        ],
+    };
+    let kind = if mode == Mode::Incremental {
+        "incremental"
+    } else {
+        "chunked"
+    };
+    let rig = engine.staged(engine.rig(&export), kind, &seek);
+    (table, rig, guard)
+}
+
+/// The body of a cell: the engine, its key column type, the mode.
+type Cell = fn(SqlEngine, &str, Mode);
+
 /// Every key type of `engine` in every mode; one verdict line per cell, then fail on any red.
 fn grade(engine: SqlEngine) {
     engine.alive();
     let mut red = Vec::new();
-    for (name, column_type) in key_types(engine) {
+    let text = key_types(engine)
+        .iter()
+        .map(|(n, t)| (*n, *t, cell as Cell));
+    let instants = instant_types(engine)
+        .iter()
+        .map(|t| (*t, *t, instant_cell as Cell));
+    for (name, column_type, body) in text.chain(instants) {
         for mode in MODES {
-            let verdict = catch_unwind(AssertUnwindSafe(|| cell(engine, column_type, mode)));
+            let verdict = catch_unwind(AssertUnwindSafe(|| body(engine, column_type, mode)));
             let word = if verdict.is_ok() { "PASS" } else { "FAIL" };
             println!("ORDER-EQUALS-SEEK {word} {engine:?}/{name}/{mode:?}");
             if verdict.is_err() {

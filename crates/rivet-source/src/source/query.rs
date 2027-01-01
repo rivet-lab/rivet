@@ -60,7 +60,7 @@ pub(crate) fn build_incremental_query(
                 expr: &bare,
             },
         );
-        preds.push(format!("{cursor} > {rhs}"));
+        preds.push(past(engine, &cursor, val, &rhs));
         cursor_param = param;
     }
     if let Some(settle) = &plan.settle {
@@ -240,7 +240,7 @@ fn settle_predicates(
                 base: base_query,
                 expr: &bare,
             };
-            young_where.push(format!("{young} > {}", inline_literal(engine, v, of)));
+            young_where.push(past(engine, &young, v, &inline_literal(engine, v, of)));
         }
         young_where.push(format!("{} >= {threshold}", target(&young_ref)?));
         preds.push(format!(
@@ -433,9 +433,10 @@ pub(crate) fn build_keyset_query_bounded(
             let (rhs, cursor_param) = cursor_rhs(engine, val, of);
             BuiltQuery {
                 sql: format!(
-                    "SELECT * FROM ({base}) {from_rivet} WHERE {k} > {rhs}{up} ORDER BY {k} {page}",
+                    "SELECT * FROM ({base}) {from_rivet} WHERE {past}{up} ORDER BY {k} {page}",
                     from_rivet = derived(engine, "_rivet"),
                     base = base_query,
+                    past = past(engine, &key, val, &rhs),
                     k = key,
                     up = upper_pred(" AND "),
                 ),
@@ -470,7 +471,7 @@ pub fn wrap_key_range(
     };
     let mut preds: Vec<String> = Vec::with_capacity(2);
     if let Some(lo) = lo {
-        preds.push(format!("{key} > {}", inline_literal(engine, lo, of)));
+        preds.push(past(engine, &key, lo, &inline_literal(engine, lo, of)));
     }
     if let Some(hi) = hi {
         preds.push(format!("{key} <= {}", inline_literal(engine, hi, of)));
@@ -505,6 +506,14 @@ pub(crate) fn first_row_probe_sql(engine: SqlEngine, base: &str, key: &[String])
     engine.select_first(1, true, &format!("* FROM ({base}) rivet_probe{order}"))
 }
 
+/// `key > rhs`, where `rhs` stands for `value`, with the constant floor of `value` the server plans the seek by.
+fn past(engine: SqlEngine, key: &str, value: &str, rhs: &str) -> String {
+    match engine.seek_floor(value) {
+        Some(floor) => format!("{key} > {floor} AND {key} > {rhs}"),
+        None => format!("{key} > {rhs}"),
+    }
+}
+
 /// Produce the `>` right-hand side for the cursor predicate plus any bind value.
 fn cursor_rhs(engine: SqlEngine, value: &str, of: KeyOf<'_>) -> (String, Option<String>) {
     match bind_marker(engine) {
@@ -515,6 +524,34 @@ fn cursor_rhs(engine: SqlEngine, value: &str, of: KeyOf<'_>) -> (String, Option<
 
 #[cfg(test)]
 mod tests {
+    /// A seek past a value whose literal is no constant keeps a constant floor beside it, in every read that continues or splits.
+    #[test]
+    fn a_seek_past_a_datetime_tick_keeps_a_constant_floor() {
+        let (engine, base, tick) = (
+            SqlEngine::Mssql,
+            "SELECT * FROM t",
+            "2024-01-01T10:00:00.456667",
+        );
+        let floor = "[k] > CAST('2024-01-01T10:00:00.4526670' AS DATETIME2(7)) AND [k] > ISNULL(";
+        let plan = IncrementalCursorPlan {
+            primary_column: "k".into(),
+            fallback_column: None,
+            mode: IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let stored = cursor_with(Some(tick));
+        let reads = [
+            build_incremental_query(base, Some(&plan), Some(&stored), engine).sql,
+            build_keyset_query(base, "k", Some(tick), 5, engine).sql,
+            wrap_key_range(base, "k", Some(tick), None, engine),
+        ];
+        for sql in reads {
+            assert!(sql.contains(floor), "{sql}");
+        }
+        let plain = wrap_key_range(base, "k", Some("7"), None, engine);
+        assert!(plain.ends_with("WHERE [k] > '7'"), "{plain}");
+    }
+
     #[test]
     fn first_row_probe_sql_limits_each_dialect_to_one_row() {
         let q = "SELECT 1 AS a";
