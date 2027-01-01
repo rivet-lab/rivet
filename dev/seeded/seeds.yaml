@@ -7868,6 +7868,40 @@ seeds:
       mongo:
         na: "a member writes every drop and rename to the oplog the stream reads"
 
+  - name: mysql-twin-tables-not-told-apart
+    class: "two MySQL tables made in one second show one CREATE_TIME, so a table swapped with its twin looks like the table that was read: the next incremental run goes on from the cursor of the other table and leaves its rows out, exit 0"
+    history: "2027-01-01 - found by the review of PR 2259 on MySQL 8.0.46; this seed looks for no twin"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-twin-tables-not-told-apart
+        cells: [incremental_table_dropped_and_created_again_mysql]
+      postgres:
+        na: "the catalog numbers every table, so no two share a number"
+      mssql:
+        na: "the catalog numbers every table, so no two share a number"
+      oracle:
+        na: "the catalog numbers every table, so no two share a number"
+      mongo:
+        na: "every collection has a UUID of its own"
+
+  - name: mysql-unlogged-change-behind-an-alter
+    class: "a logged ALTER is taken for the cause of any later time of the table, so a table created again after it with the log turned off passes: a CDC stream keeps the old table's rows and misses the new one's, exit 0"
+    history: "2027-01-01 - found by the critic of PR 2259 on MySQL 8.0.46; this seed compares no second"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-unlogged-change-behind-an-alter
+        cells: ["lib:an_alter_explains_its_own_second_only", a_replaced_cdc_table_is_refused_by_code_mysql]
+      postgres:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mssql:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      oracle:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mongo:
+        na: "the UUID of a collection outlives every collMod, so no statement is read to explain one"
+
   - name: mysql-altered-table-not-known-again
     class: "the statement of the binary log that explains why a table was written down anew is not read, so an ALTER, an index or OPTIMIZE looks like a table created again and stops a healthy CDC stream"
     history: "2027-01-01 - written with the refusal of a MySQL table created again; this seed explains no alter"

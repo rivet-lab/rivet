@@ -102,11 +102,24 @@ impl FoundTable {
 
     /// This table under the number `was` first had: its source says both are one table.
     pub fn kept_as(self, was: &Self) -> Self {
+        let number = was.number.clone();
+        let tells = |s: &Sighting| s.log.is_some() || Some(&s.number) != number.as_ref();
         Self {
-            seen: self.sighting(),
-            number: was.number.clone(),
+            seen: self.sighting().filter(tells),
+            number,
             ..self
         }
+    }
+
+    /// This table, which took the name of `was`, under a number that is not that of `was`: its source can tell two tables apart that have one number.
+    pub fn in_place_of(self, was: &Self) -> Self {
+        let number = self
+            .number
+            .map(|number| match Some(&number) == was.number.as_ref() {
+                true => format!("{number}, of another table"),
+                false => number,
+            });
+        Self { number, ..self }
     }
 
     /// Whether both are found under one name.
@@ -649,6 +662,32 @@ impl ProgressClaim<'_> {
     /// The key this claim was granted for.
     pub fn key(&self) -> &ProgressKey {
         &self.key
+    }
+
+    /// Record how the tables of this stream were seen by the run that ends now; for a run that succeeded, since a failed one leaves the stored progress as it found it.
+    pub fn keep_last_look(&self) -> Result<()> {
+        let (name, source) = (&self.key.export_name, &self.key.source);
+        let db = &self.state.db;
+        let stored: Option<Option<String>> = db.query_opt(
+            "SELECT population FROM export_state WHERE export_name = ?1 AND prefix = ?2",
+            &[name.as_str().into(), source.as_str().into()],
+            |r| r.opt_text(0),
+        )?;
+        let population = self.key.population.as_str();
+        if stored
+            .flatten()
+            .is_some_and(|was| same_rows(&was, population) && seen_since(&was, population))
+        {
+            db.execute(
+                "UPDATE export_state SET population = ?3 WHERE export_name = ?1 AND prefix = ?2",
+                &[
+                    name.as_str().into(),
+                    source.as_str().into(),
+                    population.into(),
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     /// The stored cursor, refused when it was written for another progress column.
@@ -1576,10 +1615,11 @@ impl<'a> Progress<'a> {
         held: &str,
     ) -> Result<()> {
         let (export_name, scope, stream) = (&key.export_name, &key.source, &key.stream);
-        let older = stored.population.as_deref().is_some_and(|was| {
-            lacks_the_incarnation(was, &key.population) || seen_since(was, &key.population)
-        });
-        if older {
+        let incarnation_unrecorded = stored
+            .population
+            .as_deref()
+            .is_some_and(|was| lacks_the_incarnation(was, &key.population));
+        if incarnation_unrecorded {
             self.store.db.execute(
                 "UPDATE export_state SET population = ?3 WHERE export_name = ?1 \
                  AND (prefix = ?2 OR prefix = '')",

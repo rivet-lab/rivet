@@ -334,7 +334,7 @@ impl EndedRun<'_> {
         keep_the_reason(summary, &settled);
         let recorded = record_metrics(self.state, summary, self.plan);
         let settled = settled_and_recorded(settled, recorded, summary, kind);
-        commit_baselines_of_a_clean_run(self.state, summary, &settled);
+        commit_baselines_of_a_clean_run(self.state, self.progress, summary, &settled);
         report_a_stopped_delivery_failed(summary, &settled);
         summary.print();
         finalize_run_report(self.config_path, summary, kind);

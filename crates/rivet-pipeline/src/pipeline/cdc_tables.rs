@@ -304,7 +304,8 @@ fn unlogged_refusal(
     crate::source::cdc::checkpoint_identity::truncated(format!(
         "{} cdc: export '{}': the captured table `{table}` was altered or created again since this \
          stream's last run, and the log holds no statement that did it: it was run with the log \
-         turned off. If the table was created again, the rows of the old one would stay live in the \
+         turned off, for its session or for the one statement, as an optimize that is not written \
+         to the log is. If the table was created again, the rows of the old one would stay live in the \
          destination and the rows the new one was filled with would be missed; no change was read. If \
          it was only altered and holds the same rows, run `rivet state accept -c {config_path} \
          --export {}` and the stream goes on. Otherwise: {}",

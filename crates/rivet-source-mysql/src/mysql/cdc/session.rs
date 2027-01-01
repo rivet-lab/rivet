@@ -511,17 +511,17 @@ mod tests {
         }
     }
 
-    /// The older statement is asked only of a server that does not know the newer one; a login without the right is refused, by the engine's question too.
+    /// The other statement is asked only of a server that does not know the one of its version; a login without the right is refused, by the engine's question too.
     #[test]
-    fn only_an_unknown_statement_falls_back_to_the_older_one() {
+    fn only_an_unknown_statement_falls_back_to_the_other_one() {
         use crate::mysql::fake_server::{Reply, scripted};
         use crate::source::engine_interface::EngineInterface as _;
-        const OLDER: (&str, Reply) = ("SHOW MASTER STATUS", Ok(&["binlog.000007", "157"]));
+        const NEWER: (&str, Reply) = ("SHOW BINARY LOG STATUS", Ok(&["binlog.000007", "157"]));
         const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(UNKNOWN_STATEMENT));
         let old = scripted(&[
             NO_PROXY,
-            ("SHOW BINARY LOG STATUS", Err(UNKNOWN_STATEMENT)),
-            OLDER,
+            ("SHOW MASTER STATUS", Err(UNKNOWN_STATEMENT)),
+            NEWER,
         ]);
         let mut conn = connect_conn(&old, None).unwrap();
         let at = crate::mysql::cdc_server::current_coordinates(&mut conn).unwrap();
@@ -547,8 +547,8 @@ mod tests {
 
         let denied = scripted(&[
             NO_PROXY,
-            ("SHOW BINARY LOG STATUS", Err(PRIVILEGE_MISSING)),
-            OLDER,
+            ("SHOW MASTER STATUS", Err(PRIVILEGE_MISSING)),
+            NEWER,
             ("binlog_row_metadata", Ok(&["FULL"])),
         ]);
         let refused = crate::mysql::MysqlEngine

@@ -596,7 +596,7 @@ fn not_null_cursor_delivers_once_postgres() {
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn not_null_cursor_delivers_once_mysql() {
-    not_null_cursor_delivers_once(SqlEngine::Mysql, 4);
+    not_null_cursor_delivers_once(SqlEngine::Mysql, 5);
 }
 
 #[test]

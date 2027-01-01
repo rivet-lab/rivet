@@ -5,11 +5,15 @@
   altered and, when it moved, reads in the binary log what was done: an `ALTER TABLE`, an index, `OPTIMIZE
   TABLE` and the swap of gh-ost or pt-online-schema-change go on, a `DROP` with a `CREATE` or another swap is
   refused (`RIVET_STATE_CURSOR_STREAM_MISMATCH`, or `RIVET_STATE_RUN_SHAPE_CHANGED` for an interrupted run).
-  A login that may not read the log goes on as before and is warned. **What to do:** give the login
+  The log is also read when another table with the same columns was made in the same second.
+  A joined table counts as the exported one does, and the cut-over of a tool that names its copy another way is
+  such a swap. A login that may not read the log goes on as before and is warned. **What to do:** give the login
   `REPLICATION CLIENT` and `REPLICATION SLAVE` to have it told; after a stop, `rivet state accept` keeps the
   cursor and `rivet state reset` reads the new table whole.
 - **Behaviour change: a MySQL CDC stream stops when its table was changed with the log turned off.** A table
   altered or created again under `sql_log_bin = 0` leaves no statement in the binary log, so the stream went on
   and the rows of the old table stayed in the destination, exit 0. **Now** the run is refused with
-  `RIVET_SOURCE_CDC_TRUNCATED` (exit 5). **What to do:** if the table was only altered, `rivet state accept`
+  `RIVET_SOURCE_CDC_TRUNCATED` (exit 5). `OPTIMIZE NO_WRITE_TO_BINLOG TABLE` (`mysqlcheck -o --skip-write-binlog`)
+  stops it too. Not told: a table created again that way when a logged `ALTER TABLE` of it follows before the next
+  run. **What to do:** if the table was only altered, `rivet state accept`
   and the stream goes on; otherwise re-baseline as the message says.

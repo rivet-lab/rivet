@@ -978,7 +978,11 @@ fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
     });
     let mut said = s.catalog().schemas_of(&asked).unwrap();
     for found in said.iter_mut().flatten() {
-        assert_eq!(found.log.take(), None, "this login may not read a log");
+        let told = found.log.take().unwrap_or_default();
+        assert!(
+            !told.contains("file"),
+            "this login may not read a log: {told}"
+        );
     }
     assert_eq!(said, want);
 }

@@ -427,7 +427,7 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
         table: name.to_string(),
         folds: folds_names_on(&mut conn)?,
     });
-    each_statement(conn, (&file, pos), |sql, db, mode| {
+    each_statement(conn, (&file, pos), |sql, db, mode, _| {
         gathered.read(sql, db, mode)
     })?
     .map_err(|refused| binlog_read_error(mysql::Error::MySqlError(refused), &file))?;
