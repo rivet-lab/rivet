@@ -13,7 +13,7 @@
 //!
 //! 2. The two prev-release stages shell out to harnesses that mutate a shared
 //!    stand — `field_replay` flips SERVER-WIDE MySQL tmp-table globals,
-//!    `ab_regression` seeds a 50 000-row fixture table — and clean up on the way
+//!    `ab_regression` seeds 50 000-row fixture tables — and clean up on the way
 //!    out. `core.run`'s timeout is `subprocess.run(timeout=…)`, i.e. SIGKILL,
 //!    which is the one signal neither cleanup can survive.
 //!
@@ -98,12 +98,11 @@ fn the_field_replay_verdict_logic_passes_its_own_self_test() {
 ///
 /// Both are invisible to a green live run: the teardown window only opens when a
 /// Ctrl-C lands INSIDE `seed()`, and nothing about a passing comparison says
-/// whether `RIVET_RUNS_TOTAL` — which sizes the release-oracle's whole-harness
+/// whether `runs_total` — which sizes the release-oracle's whole-harness
 /// timeout — still matches how many times the binaries are actually invoked.
 ///
-/// RED-proven by moving `seed()` back above the `try` (the drop stops running),
-/// and by adding a 7th scenario while leaving the run count re-typed (counted 22
-/// against a declared 20).
+/// RED-proven by moving `seed()` above the `try` (the drop stops running) and by
+/// leaving a shape out of `runs_total`.
 #[test]
 fn the_ab_regression_harness_passes_its_own_self_test() {
     self_test(
