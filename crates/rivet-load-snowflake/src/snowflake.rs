@@ -3,6 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
+use crate::load::target::Warehouse as _;
 use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::Result;
@@ -224,7 +225,7 @@ impl TargetLoader for SnowflakeLoader {
     }
 
     fn server(&self) -> String {
-        crate::config::load::LoadTargetKind::Snowflake.server_key(&self.account)
+        Snowflake.server_key(&self.account)
     }
 
     fn materialize(
@@ -1083,6 +1084,7 @@ impl crate::load::target::Warehouse for Snowflake {
 
     fn orchestrated_ranges(
         &self,
+        _ty: &TargetType,
     ) -> &'static [(
         crate::types::target::TemporalKind,
         crate::types::target::ValueRange,
@@ -1090,8 +1092,8 @@ impl crate::load::target::Warehouse for Snowflake {
         &[]
     }
 
-    fn refuses_null_lists(&self) -> bool {
-        false
+    fn null_list_refusal(&self, _ty: &TargetType) -> Option<&'static str> {
+        None
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {
@@ -1113,6 +1115,98 @@ impl crate::load::target::Warehouse for Snowflake {
                 vec![merging_table(table)]
             }
         }
+    }
+
+    fn place(&self, names: &[&str]) -> String {
+        format!("Snowflake schema `{}`", names.join("."))
+    }
+
+    fn keeps_beside_the_parts(&self, _key: &str, _dir: &str) -> bool {
+        false
+    }
+
+    fn server_key(&self, address: &str) -> String {
+        crate::config::snowflake_account::Account::parse(address)
+            .map(|a| a.name().to_string())
+            .unwrap_or_default()
+    }
+
+    fn reads_from(&self, dest: crate::config::DestinationType) -> bool {
+        dest == crate::config::DestinationType::Gcs
+    }
+
+    fn readable_destinations(&self) -> &'static str {
+        "GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
+         ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
+         or drop the load block."
+    }
+
+    fn names_jobs(&self) -> bool {
+        false
+    }
+
+    fn renames_lookalikes(&self) -> bool {
+        false
+    }
+
+    fn budgets_partitions(&self) -> bool {
+        false
+    }
+
+    fn fills_an_added_column(&self) -> bool {
+        false
+    }
+
+    fn renames_a_column(&self) -> bool {
+        false
+    }
+
+    fn stops_at_a_retype(&self, _was: &str, _now: &str) -> bool {
+        false
+    }
+
+    fn keeps_column_types(&self, _mode: crate::load::plan::LoadMode) -> bool {
+        false
+    }
+
+    fn draft(
+        &self,
+        flag: &dyn Fn(&str) -> Option<crate::secret::Secret>,
+    ) -> Option<crate::load::target::LoadDraft> {
+        use crate::load::target::{DraftLine, LoadDraft};
+        Some(LoadDraft {
+            intro: &[
+                "# The warehouse half of the cycle: `rivet load` COPYs into Snowflake from a GCS",
+                "# external stage, `rivet compact` merges.",
+                "# Review every value below — they are guesses, not decisions.",
+            ],
+            own: vec![
+                DraftLine::Value("account", flag("--snowflake-account")?, ""),
+                DraftLine::Value("user", flag("--snowflake-user")?, ""),
+                DraftLine::Value(
+                    "private_key_path",
+                    flag("--snowflake-private-key-path")?,
+                    "  # unencrypted PKCS#8; its public key is registered on the user",
+                ),
+                flag("--snowflake-role").map_or(
+                    DraftLine::Fixed("  # role: MY_ROLE  # omitted: the user's default role"),
+                    |role| DraftLine::Value("role", role, ""),
+                ),
+                DraftLine::Value("warehouse", flag("--snowflake-warehouse")?, ""),
+                DraftLine::Value("database", flag("--snowflake-database")?, ""),
+                DraftLine::Value("schema", flag("--snowflake-schema")?, ""),
+                DraftLine::Value(
+                    "storage_integration",
+                    flag("--snowflake-storage-integration")?,
+                    "  # pre-created; must grant Snowflake read on the bucket",
+                ),
+            ],
+            partition: (
+                crate::config::load::Granularity::Day,
+                "Snowflake has no partitions: this is a leading DATE_TRUNC clustering key, which \
+                 turns on billed Automatic Clustering; drop it to cluster by the key alone",
+            ),
+        })
     }
 }
 

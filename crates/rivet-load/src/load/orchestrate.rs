@@ -1,6 +1,7 @@
 //! The `rivet load` ORCHESTRATOR — evicted wholesale from `cli/dispatch.rs` (arch-roast 2026-08-21, Strong, challenge-confirmed).
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
 use crate::load::key_change::refuse_changed_key;
@@ -267,7 +268,7 @@ pub fn address_of(plan: &load::plan::LoadPlan, run_id: &str, done: &str) -> load
 pub fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
     plans
         .iter()
-        .map(|p| load::result::JobJournal::new(p.load.target.names_jobs()))
+        .map(|p| load::result::JobJournal::new(p.warehouse().names_jobs()))
         .collect()
 }
 
@@ -459,7 +460,7 @@ pub fn filled_specs(
 ) -> Result<Vec<crate::types::target::TargetColumnSpec>> {
     let mut specs = plan.specs.clone();
     let mut unshown = std::collections::BTreeSet::new();
-    let shows = plan.load.target.kind().fills_an_added_column();
+    let shows = plan.warehouse().fills_an_added_column();
     for (key, fill) in runs
         .iter()
         .flat_map(|(key, m)| m.filled_columns.iter().flatten().map(move |f| (key, f)))
@@ -844,7 +845,8 @@ fn superseded_runs(
         load::plan::LoadMode::Full => Ok(Vec::new()),
         load::plan::LoadMode::Incremental => Ok(split_runs(new, plan.layout).superseded),
         load::plan::LoadMode::Cdc
-            if plan.layout.compacts() || plan.load.target.keeps_the_exported_files() =>
+            if plan.layout.compacts()
+                || plan.load.target.base_support() == BaseSupport::TheFiles =>
         {
             let baseline = new
                 .iter()
