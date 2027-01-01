@@ -88,6 +88,7 @@ const CREATE_TABLE_PIN: usize = 934; // ratchet-pin: statement-create-table (rev
 // 1455 -> 1448 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 1448 -> 1447 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 1445 -> 1442 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
+// 1445 -> 1441 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
 // 1442 -> 1383 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1383 -> 1378 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 1378 -> 1376 (2026-12-31): ADR-0043 H9, the two live files on a `json` override make their tables through the harness.
@@ -110,6 +111,7 @@ const INSERT_PIN: usize = 1362; // ratchet-pin: statement-insert (review 2027-02
 // 791 -> 785 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 785 -> 784 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 782 -> 780 (2026-12-31): the chunking stand's cleanup drops its tables through their guards.
+// 782 -> 780 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
 // 780 -> 762 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 762 -> 756 (2026-12-31): ADR-0043 H9, the scenario runner's table statement is written once per engine in dev/stand/registry.yaml.
 // 756 -> 751 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.

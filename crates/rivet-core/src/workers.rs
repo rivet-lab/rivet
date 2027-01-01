@@ -116,7 +116,11 @@ pub fn run_each<T: Sync, R: Send>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::workers::{
+        DEFAULT_POOL, MAX_POOL, effective_pool, join_helper, panic_text, run_each, run_workers,
+    };
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_helper_thread_that_panicked_is_named_in_the_log() {

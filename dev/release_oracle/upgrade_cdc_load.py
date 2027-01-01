@@ -308,8 +308,8 @@ class Oracle(Src):
 
     def fp(self, o, t):
         from .value_diff import oracle_rows
-        rows = oracle_rows(self.owner_url, "SELECT id, v, (CAST(SYS_EXTRACT_UTC(created_at) AS DATE) - "
-                                           f"DATE '1970-01-01') * 86400 e FROM {t}")
+        rows = oracle_rows(self.owner_url, "SELECT id, v, ROUND((CAST(SYS_EXTRACT_UTC(created_at) AS DATE) - "
+                                           f"DATE '1970-01-01') * 86400) e FROM {t}")
         return _join((r["ID"], r["V"], r["E"]) for r in rows)
 
 

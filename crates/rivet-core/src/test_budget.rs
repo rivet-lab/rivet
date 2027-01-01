@@ -135,7 +135,10 @@ pub fn linear_cost<I: Send + 'static, R: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::test_budget::{
+        COST_FLOOR, INSTRUMENTED_FACTOR, SCALE, ceiling, cost_of_both, linear_allowance, scaled,
+    };
+    use std::time::Duration;
 
     /// A cost grown `SCALE` times passes the allowance, one grown `SCALE` squared times does not, and a zero cost is held to the floor.
     #[test]

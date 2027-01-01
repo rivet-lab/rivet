@@ -23,18 +23,23 @@ MISSING = "no cell in PERF_MATRIX"
 GROUPS: dict[str, tuple[str, ...]] = {
     "batch": ("full", "keyset", "incremental", "resume"),
     "batch-conns": ("batch-conns-full", "batch-conns-keyset"),
-    "cdc": ("cdc", "cdc-spill", "cdc-resume", "cdc-snapshot"),
+    "cdc": ("cdc", "cdc-spill", "cdc-resume", "cdc-snapshot", "cdc-20-tables"),
     "cdc-conns": ("cdc-conns",),
+    "cdc-conns-tables": ("cdc-conns-tables",),
+    "load": ("load-clickhouse", "load-clickhouse-delta", "load-clickhouse-cdc"),
     "harm": ("harm",),
+    "reference": ("reference", "cdc-reference"),
 }
 KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
 
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
+_ONE_TABLE = NotApplicable("a SQL Server stream reads one table: twenty tables are twenty streams, which `cdc` and `cdc-conns-tables` measure")
 _ONE_SCAN = NotApplicable("the engine has no SQL: `init` refuses every batch mode but `full`")
 
 #: The cells the product has no path for; every other (stage, source engine) pair runs.
 NO_PATH: dict[tuple[str, str], NotApplicable] = {
-    **{(stage, "mongo"): _ONE_SCAN for stage in ("keyset", "incremental", "resume", "batch-conns-keyset")},
+    **{(stage, "mongo"): _ONE_SCAN for stage in ("keyset", "incremental", "resume", "batch-conns-keyset", "load-clickhouse-delta")},
+    ("cdc-20-tables", "mssql"): _ONE_TABLE,
     ("cdc-spill", "oracle"): _NO_BUFFER,
     ("cdc-spill", "mongo"): _NO_BUFFER,
 }
@@ -52,7 +57,7 @@ def key(stage: str) -> tuple[str, str]:
 
 def url_var(stage: str, engine: str) -> str:
     """The environment variable that names the database `stage` measures `engine` on."""
-    if stage.startswith("cdc"):
+    if "cdc" in stage:
         return CDC_URL_VARS.get(engine, f"RIVET_CDC_{engine.upper()}_URL")
     return f"RIVET_ORACLE_{engine.upper()}_URL"
 

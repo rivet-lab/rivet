@@ -48,6 +48,8 @@ dialects:
     position_key: "lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',1)),8,'0') || lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',2)),8,'0')"
     retention: slot_lag_bytes
     decimal18_4: NUMERIC(18,4)
+    bytes: BYTEA
+    bytes_00ff: "'\\x00ff'"
     widen_column: "ALTER TABLE {t} ALTER COLUMN {c} TYPE BIGINT"
     stamp: TIMESTAMPTZ
     plain_stamp: TIMESTAMP
@@ -70,6 +72,8 @@ dialects:
     retention: binlog_bytes
     decimal18_4: DECIMAL(18,4)
     widen_column: "ALTER TABLE {t} MODIFY {c} BIGINT"
+    bytes: BLOB
+    bytes_00ff: "x'00ff'"
     stamp: DATETIME(6)
     plain_stamp: DATETIME
     json_text: TEXT
@@ -91,6 +95,8 @@ dialects:
     retention: change_table_rows
     decimal18_4: DECIMAL(18,4)
     widen_column: "ALTER TABLE dbo.{t} ALTER COLUMN {c} BIGINT"
+    bytes: VARBINARY(MAX)
+    bytes_00ff: '0x00ff'
     stamp: DATETIME2
     plain_stamp: DATETIME2
     json_text: NVARCHAR(MAX)
@@ -102,6 +108,8 @@ dialects:
     default_schema: '@user@'
     position_key: "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')"
     decimal18_4: NUMBER(18,4)
+    bytes: RAW(200)
+    bytes_00ff: "HEXTORAW('00ff')"
     widen_column: "ALTER TABLE {t} MODIFY ({c} NUMBER(18))"
     stamp: TIMESTAMP
     plain_stamp: TIMESTAMP

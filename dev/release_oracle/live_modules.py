@@ -773,7 +773,8 @@ def self_test() -> None:
     _slices_by_minutes_self_test()
     declared = int(re.search(r'^  LIVE_SLICES: "(\d+)"', (ROOT / ".github" / "workflows" / "gate-hosted.yml").read_text(), re.M)[1])
     module_minutes.self_test()
-    assert declared >= 1 and not slice_budget_problems(hosted_slice_plans(declared)), f"gate-hosted.yml runs {declared} live slices and the planner refuses them: {slice_budget_problems(hosted_slice_plans(declared))}"
+    refused = slice_budget_problems(hosted_slice_plans(live_slices(declared)))
+    assert not refused, f"gate-hosted.yml declares LIVE_SLICES {declared} and the planner refuses its live slices: {refused}"
     print("self-test ok: --engines runs the named engines' live modules and the engine-less ones, prints the rest as excluded, and no selector runs all")
 
 

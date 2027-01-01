@@ -48,17 +48,23 @@ def key(engine: str) -> str:
     return f"CAST({'_id' if engine == 'mongo' else 'id'} AS BIGINT)"
 
 
-def _values(engine: str) -> list[str]:
+def _columns(engine: str, captured: bool) -> dict[str, list[str]]:
+    """The type and the expression of each column; a `captured` table leaves out those rivet's CDC refuses on the engine."""
+    e = spec()["engines"][engine]
+    return {c: v for c, v in e["columns"].items() if not (captured and c in e.get("not_captured", ()))}
+
+
+def _values(engine: str, captured: bool = False) -> list[str]:
     """The expression of each column of row `i`, in column order."""
     e, nulls = spec()["engines"][engine], spec()["nulls"]
-    plain = {c: x.format(k=FILLER) for c, (_, x) in e["columns"].items()}
+    plain = {c: x.format(k=FILLER) for c, (_, x) in _columns(engine, captured).items()}
     return [e["or_null"].format(r=nulls[c], x=x) if c in nulls else x for c, x in plain.items()]
 
 
-def append(engine: str, name: str, lo: int, hi: int) -> list[str]:
+def append(engine: str, name: str, lo: int, hi: int, captured: bool = False) -> list[str]:
     """The statements that add rows `lo`..`hi` to table `name`."""
-    e, values = spec()["engines"][engine], _values(engine)
-    names = [t if engine == "mongo" else c for c, (t, _) in e["columns"].items()]
+    e, values = spec()["engines"][engine], _values(engine, captured)
+    names = [t if engine == "mongo" else c for c, (t, _) in _columns(engine, captured).items()]
     body = e["insert"].format(t=name, lo=lo, hi=hi, n=hi - lo + 1, cols=", ".join(names), vals=",\n".join(values),
                               fields=", ".join(f"{n}: {v}" for n, v in zip(names, values)))
     return [*([e["before"]] if "before" in e else []), body]
@@ -69,14 +75,24 @@ def drop(engine: str, name: str) -> str:
     return f"db.{name}.drop();" if engine == "mongo" else f"DROP TABLE IF EXISTS {name};"
 
 
-def create(engine: str, name: str, rows: int) -> list[str]:
-    """The statements that make table `name` anew with rows 1..`rows`; none of them when `rows` is 0."""
-    e = spec()["engines"][engine]
+def changes(engine: str, name: str, lo: int, hi: int) -> list[str]:
+    """The statements that update every tenth and delete every seventeenth of rows `lo`..`hi`."""
+    return [s.format(t=name, lo=lo, hi=hi) for s in spec()["engines"][engine]["changes"]]
+
+
+def released(engine: str, name: str) -> list[str]:
+    """The statements that end the capture of table `name` before it is dropped."""
+    return [s.format(t=name) for s in spec()["engines"][engine].get("release", ())]
+
+
+def create(engine: str, name: str, rows: int, captured: bool = False) -> list[str]:
+    """The statements that make table `name` anew with rows 1..`rows`, none of them when `rows` is 0; a `captured` one is ready for a CDC stream."""
+    e, filled = spec()["engines"][engine], append(engine, name, 1, rows, captured) if rows else []
     if engine == "mongo":
-        return [drop(engine, name)[:-1], *(append(engine, name, 1, rows) if rows else [])]
-    columns = ", ".join(f"{c} {t}{' PRIMARY KEY' if c == 'id' else '' if c in spec()['nulls'] else ' NOT NULL'}" for c, (t, _) in e["columns"].items())
-    return [drop(engine, name)[:-1], f"CREATE TABLE {name} ({columns})", *(append(engine, name, 1, rows) if rows else []),
-            e["after"].format(t=name, T=name.upper())]
+        return [drop(engine, name)[:-1], *([f"db.createCollection('{name}')"] if captured else []), *filled]
+    columns = ", ".join(f"{c} {t}{' PRIMARY KEY' if c == 'id' else '' if c in spec()['nulls'] else ' NOT NULL'}" for c, (t, _) in _columns(engine, captured).items())
+    capture = [s.format(t=name) for s in e.get("capture", ())] if captured else []
+    return [drop(engine, name)[:-1], f"CREATE TABLE {name} ({columns})", *capture, *filled, e["after"].format(t=name, T=name.upper())]
 
 
 def run(engine: str, url: str, statements: list[str]) -> str:

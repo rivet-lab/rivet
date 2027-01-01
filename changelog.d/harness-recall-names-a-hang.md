@@ -1,1 +1,0 @@
-- **A seeded recall whose test runner hangs ends and says where it hung.** Each nextest call of `make seeded-recall` now has a limit of one hour; past it the call is stopped with every process it started, their states and stacks are printed, and its cells read `HUNG`. Product behaviour does not change. **What to do:** nothing.

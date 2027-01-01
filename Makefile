@@ -282,6 +282,10 @@ LEASE_CARRIER_BIN         ?= $(PREV_RELEASE_DIR)/field/rivet-$(LEASE_CARRIER_TAG
 # client moves from. PINNED like the carriers above.
 STATE_COPY_FROM_TAG       ?= v0.30.0
 STATE_COPY_FROM_BIN       ?= $(PREV_RELEASE_DIR)/field/rivet-$(STATE_COPY_FROM_TAG)-$(TRIPLE)/rivet
+# The release the perf stage compares with beside the previous one, so a cost that grows a little in
+# each release turns red. PINNED like the carriers above; a newer one needs the owner's word.
+PERF_PINNED_TAG           ?= v0.35.0
+PERF_PINNED_BIN           ?= $(PREV_RELEASE_DIR)/field/rivet-$(PERF_PINNED_TAG)-$(TRIPLE)/rivet
 
 GATE_ENV = \
   PYTHONUNBUFFERED=1 \
@@ -304,6 +308,7 @@ GATE_ENV = \
   RIVET_MIGRATION_CARRIER_BIN='$(MIGRATION_CARRIER_BIN)' \
   RIVET_LEASE_CARRIER_BIN='$(LEASE_CARRIER_BIN)' \
   RIVET_STATE_COPY_FROM_BIN='$(STATE_COPY_FROM_BIN)' \
+  RIVET_PERF_PINNED_BIN='$(PERF_PINNED_BIN)' \
   RIVET_TEST_STATE_URL='$(RIVET_GATE_STATE_URL)' \
   RIVET_SWEEP_STATE_CONTAINER='$(RIVET_SWEEP_STATE_CONTAINER)' \
   RIVET_CONC_SRC_CONTAINER='$(RIVET_CONC_SRC_CONTAINER)' \
@@ -328,6 +333,7 @@ release-oracle-prev-bin:  ## Download the PREVIOUS release binary (the regressio
 	$(call FETCH_PINNED,$(MIGRATION_CARRIER_TAG),$(MIGRATION_CARRIER_BIN),$(PREV_RELEASE_DIR)/field,migration carrier)
 	$(call FETCH_PINNED,$(LEASE_CARRIER_TAG),$(LEASE_CARRIER_BIN),$(PREV_RELEASE_DIR)/field,lease carrier)
 	$(call FETCH_PINNED,$(STATE_COPY_FROM_TAG),$(STATE_COPY_FROM_BIN),$(PREV_RELEASE_DIR)/field,state-copy source release)
+	$(call FETCH_PINNED,$(PERF_PINNED_TAG),$(PERF_PINNED_BIN),$(PREV_RELEASE_DIR)/field,pinned release of the perf stage)
 
 
 .PHONY: release-oracle-compat release-oracle-seeded-recall release-oracle-hosted-half

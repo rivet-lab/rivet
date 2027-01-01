@@ -79,8 +79,11 @@ fn mssql_absent(code: u32) -> Option<AbsentObject> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::retry::{PERMANENT, classify_driver, classify_error};
+    use crate::error::AbsentObject;
+    use crate::error::retry::{
+        PERMANENT, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_driver, classify_error,
+    };
+    use crate::mssql::errors::{MSSQL, mssql_absent, mssql_number_class, mssql_refuses_a_value};
 
     /// Only "Invalid object name" names an absent object.
     #[test]

@@ -68,7 +68,7 @@ pub(super) fn failed(e: rusqlite::Error) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::lite::Lite;
 
     /// A statement a held lock stopped is retryable and says who to look for, one a full disk stopped is retryable; any other SQLite failure is final.
     #[test]

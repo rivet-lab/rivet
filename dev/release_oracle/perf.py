@@ -27,6 +27,9 @@ release's init config.
 a loopback proxy the harness owns (a server counter also counts the stand's healthchecks):
 at most CONN_CEILING[engine], and never more than the previous release.
 
+`cdc-conns-tables` counts them over one table and over four, each with a binary column: a
+further table opens no more connections than it did in the previous release.
+
 `cdc-snapshot`: a first CDC run with `initial: snapshot` over a pre-populated table, each
 repetition on a fresh stream; complete when it holds the source's own row count. On MySQL and
 Oracle the table is over a second old first (FRESH_TABLE_WAIT): since #1966 a run waits out the
@@ -48,22 +51,20 @@ between flush and ack. Configs for batch come from the previous release's `rivet
 
 from __future__ import annotations
 
-import functools
 import os
 import re
 import shutil
 import statistics
+import sys
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-import yaml
-
 from ..pytools import registry
-from .core import Ledger, SkipCause, port_of, rivet_bin, run
+from .core import Ledger, SkipCause, port_of, rivet_bin, run, wait_until
 from .live_owners import SOURCE_ENGINES
 from .regression import (
     C_LOCALE,
@@ -75,11 +76,11 @@ from .regression import (
     _parse_wall,
     _require_prev_binary,
     _tolerance,
+    absent_release_binary,
 )
-from . import perf_matrix, perf_table
-from .engines import rows, sql as _sql
+from . import perf_matrix, perf_stream, perf_table
+from .engines import sql as _sql
 from .upgrade import _declared, _seed
-from .upgrade_cdc_load import isolated
 
 __all__ = ["verify_perf_regression"]
 
@@ -109,6 +110,7 @@ class Sample:
     harm: dict[str, int]
     typical: float = 0.0
     why: str = ""
+    asked: dict[str, int] = field(default_factory=dict)
 
 
 def _cpu(text: str) -> float | None:
@@ -121,12 +123,15 @@ def _cpu(text: str) -> float | None:
     return float(u.group(1)) + float(s.group(1)) if u and s else None
 
 
+#: A change stream's server process outlives the client and adds its reads when it ends.
+WALSENDERS = "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'walsender' AND datname = current_database();"
+
+
 def _pg_counters(url: str) -> dict[str, int] | None:
     """The source database's own harm counters, read by the harness — never rivet's report."""
-    import time
-
     from .cdc import _psql
 
+    wait_until(lambda: "0" in _psql(url, sql=WALSENDERS).stdout.split(), tries=40, delay=0.25)
     time.sleep(1.1)  # a backend's statistics reach pg_stat_database up to a second after it idles
     p = _psql(url, sql="SELECT tup_returned, tup_fetched, temp_files FROM pg_stat_database "
                        "WHERE datname = current_database();")
@@ -347,7 +352,8 @@ def _best(samples: list[Sample]) -> Sample | None:
     keys = set.intersection(*(set(s.harm) for s in samples)) if samples else set()
     harm = {k: (statistics.median_low if k in CACHED_HARM else min)(s.harm[k] for s in samples) for k in keys}
     return Sample(True, min(s.wall for s in samples), min(s.cpu for s in samples),
-                  min(s.rss for s in samples), harm, statistics.median(s.wall for s in samples))
+                  min(s.rss for s in samples), harm, statistics.median(s.wall for s in samples),
+                  asked={k: min(s.asked[k] for s in samples) for k in samples[0].asked})
 
 
 def perf_verdict(engine: str, prev: Sample, cur: Sample) -> list[str]:
@@ -368,7 +374,7 @@ def perf_verdict(engine: str, prev: Sample, cur: Sample) -> list[str]:
     for m in HARM_GRADED.get(engine, ()):
         if m in prev.harm and m in cur.harm and cur.harm[m] > prev.harm[m] * ht + hs:
             worse.append(f"{m} {cur.harm[m]} > {prev.harm[m]}×{ht}+{hs}")
-    return worse
+    return worse + [f"{n} {cur.asked.get(n)} > {asked}" for n, asked in prev.asked.items() if cur.asked.get(n, asked + 1) > asked]
 
 
 def implausibly_low(engine: str, prev: dict[str, int], cur: dict[str, int], floor: float = 0.0) -> list[str]:
@@ -392,24 +398,57 @@ def unmeasured(engine: str, prev: Sample, cur: Sample, floor: float = 0.0) -> li
 
 
 def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample | None,
-           wall: bool = True) -> None:
-    """Record one path's verdict; `wall=False` grades CPU, RSS and harm but only shows the wall."""
-    if not (_ran(prev) and _ran(cur)):
+           wall: bool = True, source: bool = True, pinned: dict[str, Sample | None] | None = None) -> None:
+    """Record one path's verdict against the previous release and every `pinned` one; `wall=False` only shows the wall, `source=False` is a command that reads no source."""
+    olds = {"prev": prev, **(pinned or {})}
+    if not (_ran(cur) and all(map(_ran, olds.values()))):
         why = [f"{side} {'ok' if _ran(s) else (s.why if s is not None and s.why else 'failed')}"
-               for side, s in (("prev", prev), ("this", cur))]
+               for side, s in (*olds.items(), ("this", cur))]
         led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: a run failed ({', '.join(why)})",
                    ", ".join(why))
         return
-    worse = [w for w in perf_verdict(engine, prev, cur) if wall or not w.startswith("wall")] + unmeasured(
-        engine, prev, cur, LOSS_RATIO_CELL.get((engine, path), (0.0, ""))[0])
-    harm = " ".join(f"{m} {cur.harm[m]}/{prev.harm[m]}" for m in HARM_GRADED.get(engine, ())
-                    if m in cur.harm and m in prev.harm)
-    shown = (f"wall {cur.wall:.2f}/{prev.wall:.2f}s cpu {cur.cpu:.2f}/{prev.cpu:.2f}s "
-             f"rss {cur.rss // MIB}/{prev.rss // MIB}MB{' ' + harm if harm else ''}")
+    floor = LOSS_RATIO_CELL.get((engine, path), (0.0, ""))[0]
+    worse = [f"{'' if name == 'prev' else f'against {name}: '}{w}" for name, old in olds.items() for w in (
+        *(w for w in perf_verdict(engine, old, cur) if wall or not w.startswith("wall")),
+        *(unmeasured(engine, old, cur, floor if name == "prev" else float("inf")) if source else ()))]
+    shown = "; ".join(f"{'' if name == 'prev' else f'{name}: '}{_shown(engine, old, cur)}" for name, old in olds.items())
     if worse:
         led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: {'; '.join(worse)}", shown)
     else:
         led.passed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: this/prev {shown}", shown)
+
+
+def _shown(engine: str, old: Sample, cur: Sample) -> str:
+    """Every metric of the two samples, this one first."""
+    counts = [f"{m} {cur.harm[m]}/{old.harm[m]}" for m in HARM_GRADED.get(engine, ()) if m in cur.harm and m in old.harm]
+    counts += [f"{n} {cur.asked.get(n)}/{v}" for n, v in old.asked.items()]
+    return " ".join([f"wall {cur.wall:.2f}/{old.wall:.2f}s cpu {cur.cpu:.2f}/{old.cpu:.2f}s rss {cur.rss // MIB}/{old.rss // MIB}MB", *counts])
+
+
+def _grade_all(led: Ledger, engine: str, path: str, samples: dict[str, Sample | None], wall: bool = True, source: bool = True) -> None:
+    """Grade the sample of "this" against every other, as `binaries` names them."""
+    pinned = {name: s for name, s in samples.items() if name not in ("prev", "this")}
+    _grade(led, engine, path, samples["prev"], samples["this"], wall, source, pinned)
+
+
+def releases(led: Ledger, prev: Path) -> dict[str, Path]:
+    """The releases this binary is compared with: the previous one, and the pinned one that stops a cost growing a little in each release; one when they are the same."""
+    raw = os.environ.get("RIVET_PERF_PINNED_BIN", "")
+    if not raw or not os.access(raw, os.X_OK):
+        absent_release_binary(led, "all", "-", SCEN, "pinned release", "perf against the pinned release", f"RIVET_PERF_PINNED_BIN={raw!r} is not an executable file")
+        return {"prev": prev}
+    was, pinned = (run([str(b), "--version"]).stdout.strip() for b in (prev, Path(raw)))
+    return {"prev": prev} if was == pinned else {"prev": prev, pinned: Path(raw).resolve()}
+
+
+def binaries(olds: dict[str, Path]) -> dict[str, Path]:
+    """The earlier releases and this binary, by the name a verdict calls them."""
+    return {**olds, "this": rivet_bin()}
+
+
+def _oldest(olds: dict[str, Path]) -> Path:
+    """The release whose `init` writes the config every binary then runs."""
+    return list(olds.values())[-1]
 
 
 def _init_dir(prev: Path, root: Path, tag: str, url: str, table: str, mode: str) -> Path | None:
@@ -482,43 +521,43 @@ def _cells(led: Ledger, stage: str, matrix: dict[str, dict[str, perf_matrix.Cell
 MODE = {"full": "full", "keyset": "chunked", "incremental": "incremental", "resume": "chunked"}
 
 
-def _batch(led: Ledger, prev: Path, root: Path) -> None:
+def _batch(led: Ledger, olds: dict[str, Path], root: Path) -> None:
     """The batch paths over `rivet_perf`, one loop per path over the matrix's engines."""
     for path in perf_matrix.GROUPS["batch"]:
         for engine, url in _cells(led, path):
             if why := perf_table.unfit(engine, url):
                 led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: {why}", "perf table")
             elif path != "incremental":
-                _pair(led, prev, root, engine, url, path, path)
+                _pair(led, olds, root, engine, url, path, path)
             else:
                 clone = registry.mint("perf")
                 try:
                     if why := perf_table.run(engine, url, perf_table.create(engine, clone, ROWS)):
                         led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: seed failed: {why}", "seed")
                     else:
-                        _pair(led, prev, root, engine, url, path, path, table=clone)
+                        _pair(led, olds, root, engine, url, path, path, table=clone)
                 finally:
                     _sql(engine, url, perf_table.drop(engine, clone))
 
 
-def _pair(led: Ledger, prev: Path, root: Path, engine: str, url: str, path: str, label: str, table: str = "") -> None:
-    """Grade one path: the previous release's init config, run by both binaries; an incremental path's rows are appended once, after both read the table."""
+def _pair(led: Ledger, olds: dict[str, Path], root: Path, engine: str, url: str, path: str, label: str, table: str = "") -> None:
+    """Grade one path: the oldest release's init config, run by every binary; an incremental path's rows are appended once, after all read the table."""
     table = perf_table.native(engine, table or perf_table.table())
-    d_prev = _init_dir(prev, root, f"{engine}_{label}_prev".replace("@", "_"), url, table, MODE[path])
-    if d_prev is None:
-        led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: previous init failed", "init")
+    written = _init_dir(_oldest(olds), root, f"{engine}_{label}_init".replace("@", "_"), url, table, MODE[path])
+    if written is None:
+        led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: the earlier release's init failed", "init")
         return
-    d_cur = root / f"{engine}_{label}_cur".replace("@", "_")
-    d_cur.mkdir()
-    shutil.copy(d_prev / "c.yaml", d_cur / "c.yaml")
-    sides = ((prev, d_prev), (rivet_bin(), d_cur))
+    sides = {name: (binary, root / f"{engine}_{label}_{i}".replace("@", "_")) for i, (name, binary) in enumerate(binaries(olds).items())}
+    for _, d in sides.values():
+        d.mkdir()
+        shutil.copy(written / "c.yaml", d / "c.yaml")
     if path == "incremental":
-        why = [f"{n} first run failed" for n, side in zip(("prev", "this"), sides) if not _baseline(*side, url)]
+        why = [f"{n} first run failed" for n, side in sides.items() if not _baseline(*side, url)]
         why = why or [w for w in [perf_table.run(engine, url, perf_table.append(engine, table, ROWS + 1, ROWS + DELTA))] if w]
         if why:
             led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {'; '.join(why)}", "first run")
             return
-    _grade(led, engine, label, *(_batch_path(binary, d, url, engine, table, path) for binary, d in sides))
+    _grade_all(led, engine, label, {n: _batch_path(binary, d, url, engine, table, path) for n, (binary, d) in sides.items()})
 
 
 MULTI_TABLES = 8
@@ -547,7 +586,7 @@ def _multi_side(binary: Path, prev: Path, root: Path, url: str, tag: str, pre: s
     return _best(samples)
 
 
-def _multi(led: Ledger, prev: Path, root: Path, url: str) -> None:
+def _multi(led: Ledger, olds: dict[str, Path], root: Path, url: str) -> None:
     """The parallelism an operator gets from a generated config: many exports at once, together as many rows as `rivet_perf`."""
     pre = registry.mint("pmulti") + "_"
     names = [f"{pre}{i}" for i in range(1, MULTI_TABLES + 1)]
@@ -555,8 +594,8 @@ def _multi(led: Ledger, prev: Path, root: Path, url: str) -> None:
         if why := perf_table.run("postgres", url, [s for t in names for s in perf_table.create("postgres", t, ROWS // MULTI_TABLES)]):
             led.failed("postgres", "-", SCEN, "parallel-exports-8", f"perf[postgres/parallel-exports-8]: seed failed: {why}", "seed")
             return
-        _grade(led, "postgres", "parallel-exports-8", _multi_side(prev, prev, root, url, "prev", pre),
-               _multi_side(rivet_bin(), prev, root, url, "cur", pre))
+        _grade_all(led, "postgres", "parallel-exports-8", {
+            n: _multi_side(b, _oldest(olds), root, url, str(i), pre) for i, (n, b) in enumerate(binaries(olds).items())})
     finally:
         _sql("postgres", url, "".join(perf_table.drop("postgres", t) for t in names))
 
@@ -633,7 +672,7 @@ def _load(led: Ledger, prev: Path, root: Path) -> None:
             led.passed("bigquery", "-", SCEN, step, f"perf[bigquery/{step}]: this/prev {shown}", shown)
 
 
-def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
+def _off_happy_path(led: Ledger, olds: dict[str, Path], root: Path) -> None:
     """A 50 ms link and eight exports at once: the paths a lab never sees."""
     from .failure import PG_TOXI_UPSTREAM, PG_TOXI_URL, TOXI_PROXY, _toxi, _toxi_lock
 
@@ -652,10 +691,10 @@ def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
                            f"toxiproxy refused the latency toxic (HTTP {code})", "toxi")
             else:
                 for path in ("full", "keyset"):
-                    _pair(led, prev, root, "postgres", PG_TOXI_URL, path, f"{path}@50ms")
+                    _pair(led, olds, root, "postgres", PG_TOXI_URL, path, f"{path}@50ms")
         finally:
             _toxi("DELETE", f"/proxies/{TOXI_PROXY}/toxics/perf_latency")
-    _multi(led, prev, root, url)
+    _multi(led, olds, root, url)
 
 
 PERF_PROBE = {"oracle": "ORC_PERF_PROBE"}
@@ -697,14 +736,62 @@ def _cdc_changes(engine: str, url: str, lo: int) -> None:
                        f"db.orc_cdc_probe.deleteMany({{_id: {{$gte: {lo}, $lte: {hi}}}, amount: {{$mod: [17, 0]}}}});"))
 
 
-class _CountingProxy:
-    """A loopback TCP forwarder to `target` that counts the connections it accepts."""
+class _Turns:
+    """Counts requests on any protocol: client bytes that follow the server's are one."""
 
-    def __init__(self, target: tuple[str, int]) -> None:
+    def __init__(self) -> None:
+        self.asking = False
+
+    def client(self, data: bytes) -> int:
+        """The requests `data` begins."""
+        begun = not self.asking
+        self.asking = True
+        return int(begun)
+
+    def server(self) -> None:
+        """The server answered."""
+        self.asking = False
+
+
+class _PgRequests:
+    """Counts requests on an unencrypted PostgreSQL connection by its own messages, whose number does not depend on timing."""
+
+    def __init__(self) -> None:
+        self.rest, self.started, self.last = b"", False, b""
+
+    def client(self, data: bytes) -> int:
+        """The startup packets and the Query, Sync and password messages that `data` completes; a Sync after a Close is not one, the client does not wait for it."""
+        self.rest += data
+        asked = 0
+        while len(self.rest) >= (head := 5 if self.started else 4):
+            size = int.from_bytes(self.rest[head - 4:head], "big") + head - 4
+            if len(self.rest) < size:
+                break
+            message, self.rest = self.rest[:size], self.rest[size:]
+            if self.started:
+                asked += message[:1] in (b"Q", b"p") or message[:1] == b"S" and self.last != b"C"
+                self.last = message[:1]
+            else:
+                asked += 1
+                self.started = message[4:8] == b"\x00\x03\x00\x00"
+        return asked
+
+    def server(self) -> None:
+        """The server's bytes do not matter here."""
+
+
+class _CountingProxy:
+    """A loopback TCP forwarder to `target` that counts the connections it accepts and the requests they send."""
+
+    def __init__(self, target: tuple[str, int], counter: type[_Turns] | type[_PgRequests] = _Turns) -> None:
         import socket
         import threading
 
+        self._counter = counter
         self.accepted = 0
+        self.requests = 0
+        self.alive = self.peak = 0
+        self._lock = threading.Lock()
         self._target = target
         self._srv = socket.create_server(("127.0.0.1", 0))
         self.port = self._srv.getsockname()[1]
@@ -728,19 +815,30 @@ class _CountingProxy:
                 continue
             for sock in (down, up):
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            for a, b in ((down, up), (up, down)):
-                threading.Thread(target=self._pipe, args=(a, b), daemon=True).start()
+            counter = self._counter()
+            with self._lock:
+                self.alive += 1
+                self.peak = max(self.peak, self.alive)
+            for a, b, client in ((down, up, True), (up, down, False)):
+                threading.Thread(target=self._pipe, args=(a, b, client, counter), daemon=True).start()
 
-    @staticmethod
-    def _pipe(a, b) -> None:
-        """Copy `a` to `b`; when either side ends, end both."""
+    def _pipe(self, a, b, client: bool, counter) -> None:
+        """Copy `a` to `b`; `counter` reads the requests out of the client's bytes; when either side ends, end both."""
         import socket
 
         try:
             while data := a.recv(65536):
+                if client:
+                    with self._lock:
+                        self.requests += counter.client(data)
+                else:
+                    counter.server()
                 b.sendall(data)
         except OSError:
             pass
+        if client:
+            with self._lock:
+                self.alive -= 1
         for sock in (a, b):
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -762,69 +860,6 @@ def conns_verdict(engine: str, prev: int, cur: int) -> list[str]:
     return worse
 
 
-FRESH_TABLE_WAIT = ("mysql", "oracle")
-
-
-def _snapshot_side(binary: Path, engine: str, url: str) -> Sample | None:
-    """A first run with `initial: snapshot` over CDC_CHANGES pre-existing changes: the
-    minimum of REPS timed runs, each on a fresh stream, after a warm-up. None when a run
-    failed or the snapshot came back short of the source's own count."""
-    from .upgrade import cdc_stream
-
-    samples = []
-    for i in range(REPS + 1):
-        stream, changes = cdc_stream(engine, url, own=_own(engine), edit_block=lambda b: b.replace(
-            "until_current: true", "until_current: true, initial: snapshot"))
-        with stream as probe:
-            if probe is None or "initial: snapshot" not in probe[2]:
-                return None
-            eng, work, _ = probe
-            changes(engine, url, 1)
-            want = rows(engine, url, getattr(eng, "table", _own(engine)))
-            if engine in FRESH_TABLE_WAIT:
-                time.sleep(1.1)
-            s = _timed(binary, work, {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}, "run", "-c", "c.yaml",
-                       probe=harness_read(engine, url), own=_own(engine))
-            got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
-            if not s.ok or not want or not got or got[0][0] != want:
-                return None
-            if i:
-                samples.append(s)
-    return _best(samples)
-
-
-def _conns_side(binary: Path, engine: str, url: str) -> int | None:
-    """Connections ONE steady-state CDC run of `binary` opens: anchor, one change set, then the
-    counted run through a proxy. None when a run failed or captured nothing."""
-    import urllib.parse
-
-    from .upgrade import cdc_stream
-
-    u = urllib.parse.urlsplit(url)
-    proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0))
-    host = u.netloc.rsplit("@", 1)
-    via = urllib.parse.urlunsplit(u._replace(netloc=(host[0] + "@" if len(host) == 2 else "")
-                                             + f"127.0.0.1:{proxy.port}"))
-    env = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
-    try:
-        stream, changes = cdc_stream(engine, url, config_url=via, own=_own(engine))
-        with stream as probe:
-            if probe is None:
-                return None
-            eng, work, _ = probe
-            if run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=work, timeout=None).returncode:
-                return None
-            changes(engine, url, 1)
-            before = proxy.accepted
-            if run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=work, timeout=None).returncode:
-                return None
-            opened = proxy.accepted - before
-            got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
-            return opened if got and got[0][0] >= CDC_CHANGES else None
-    finally:
-        proxy.close()
-
-
 def _grade_conns(led: Ledger, engine: str, label: str, p: int | None, c: int | None) -> None:
     """Record one connection count: under the engine's ceiling and never above the previous release."""
     if p is None or c is None:
@@ -841,8 +876,17 @@ def _grade_conns(led: Ledger, engine: str, label: str, p: int | None, c: int | N
 
 def _conns(led: Ledger, prev: Path) -> None:
     """Source connections per steady-state CDC run, per engine."""
+    from .perf_conns import connections
+
     for engine, url in _cells(led, "cdc-conns"):
-        _grade_conns(led, engine, "cdc-conns", _conns_side(prev, engine, url), _conns_side(rivet_bin(), engine, url))
+        counted = []
+        for binary in (prev, rivet_bin()):
+            try:
+                counted.append(connections(binary, engine, url, 1, CDC_CHANGES))
+            except RuntimeError as why:
+                print(f"perf[{engine}/cdc-conns]: {why}", file=sys.stderr)
+                counted.append(None)
+        _grade_conns(led, engine, "cdc-conns", *counted)
 
 
 def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: str, mode: str,
@@ -881,122 +925,74 @@ def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
                          _batch_conns_side(rivet_bin(), prev, root, engine, url, mode, "cur"))
 
 
-def _cdc_side(binary: Path, engine: str, url: str, path: str = "cdc") -> Sample | None:
-    """Anchor, then the minimum of REPS measured drains of CDC_CHANGES changes each (warm-up first).
-
-    `cdc-spill` caps the transaction buffer so the big transaction spills to disk;
-    `cdc-resume` crashes each drain after its flush and times the run that resumes it.
-    """
-    from .upgrade import cdc_stream
-
-    env = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
-    if path == "cdc-spill":
-        env |= {"RIVET_CDC_MAX_TX_ROWS": str(CDC_CHANGES // 20), "RIVET_CDC_SPILL_DIR": "1"}
-    stream, changes = cdc_stream(engine, url, own=_own(engine))
-    with stream as probe:
-        if probe is None:
-            return None
-        eng, work, _ = probe
-        run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=work, timeout=None)
-        samples = []
-        for i in range(REPS + 1):
-            changes(engine, url, 1 + i * CDC_CHANGES)
-            if path == "cdc-resume":
-                run([str(binary), "run", "-c", "c.yaml"], cwd=work, timeout=None,
-                    env={**env, "RIVET_TEST_PANIC_AT": "cdc_after_flush_before_ack"})
-            s = _timed(binary, work, env, "run", "-c", "c.yaml",
-                       probe=harness_read(engine, url), own=_own(engine))
-            if i:
-                samples.append(s)
-        # A fast drain that captured nothing is not a measurement: every inserted id must have
-        # landed. DISTINCT ids, not events — updates and deletes would cover lost inserts.
-        got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
-        if not got or got[0][0] < (REPS + 1) * CDC_CHANGES:
-            return None
-        return _best(samples)
-
-
-CDC_TABLES = 20
-CDC_PER_TABLE = 1000
-
-
 def _failed(why: str) -> Sample:
     """A failed sample that names what went wrong, so the verdict carries the cause."""
     return Sample(False, 0.0, 0.0, 0, {}, why=why)
 
 
-@functools.cache
-def _cdc20_tables() -> tuple[str, ...]:
-    """The CDC_TABLES tables both sides of this process's multiplex sample read, minted once."""
-    return tuple(registry.mint("pc20t") for _ in range(CDC_TABLES))
+CDC_TABLES = 20
 
 
-def _cdc20_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sample | None:
-    """One multiplex stream over CDC_TABLES tables from the previous init: anchor + baseline, then
-    the minimum of REPS timed drains of CDC_PER_TABLE changes per table (warm-up first)."""
-    tables = _cdc20_tables()
-    _sql("postgres", url, "".join(f"DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, "
-                                  "v TEXT);" for t in tables))
-    d = root / f"cdc20_{tag}"
-    d.mkdir()
-    env = {"RIVET_PERF_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
-    slot = registry.mint("pc20")
+def _drains(engine: str, url: str, stage: str, sides: dict[str, Path]) -> dict[str, Sample | None]:
+    """The best of REPS measured drains of one change set by each binary, after an anchor run and a warm-up; the binaries read the same changes, in turns.
+
+    `cdc-spill` caps the transaction buffer so the big transaction spills to disk; `cdc-resume` crashes each drain after
+    its flush and times the run that resumes it; `cdc-20-tables` spreads the changes over twenty tables.
+    """
+    each = perf_stream.CHANGES
+    more = {"RIVET_CDC_MAX_TX_ROWS": str(each // 20), "RIVET_CDC_SPILL_DIR": "1"} if stage == "cdc-spill" else {}
     try:
-        p = run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--include", *tables,
-                 "--mode", "cdc", "-o", "c.yaml"], env=env, cwd=d)
-        if not p.ok:
-            return _failed(f"init {p.why}")
-        body = isolated((d / "c.yaml").read_text(), f"cdc20/{tag}", slot)
-        if body is None:
-            return _failed("init wrote no slot to replace with the grammar's")
-        (d / "c.yaml").write_text(body)
-        cdc = next((e for e in yaml.safe_load(body).get("exports", [])
-                    if e.get("mode") == "cdc"), None)
-        if cdc is None:
-            return _failed("init wrote no cdc export")
-        out = d / cdc["destination"]["path"]
-        run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=d, timeout=None)
-        samples = []
-        for i in range(REPS + 1):
-            lo = i * CDC_PER_TABLE + 1
-            _sql("postgres", url, "".join(
-                f"INSERT INTO {t} SELECT g, md5(g::text) FROM generate_series({lo}, {lo + CDC_PER_TABLE - 1}) g;"
-                for t in tables))
-            s = _timed(binary, d, env, "run", "-c", "c.yaml", "--export", cdc["name"], probe=harness_read("postgres", url))
-            if i:
-                samples.append(s)
-        want = (REPS + 1) * CDC_PER_TABLE
-        for t in tables:
-            got = _declared(out / t, "SELECT count(DISTINCT id) FROM {parts}")
-            if not got or got[0][0] < want:
-                return _failed(f"{t}: {got[0][0] if got else 0} of {want} ids under {out / t}")
-        return _best(samples)
-    finally:
-        _sql("postgres", url, f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots "
-                              f"WHERE slot_name = '{slot}' AND NOT active;"
-                              + "".join(f"DROP TABLE IF EXISTS {t};" for t in tables))
+        with perf_stream.stream(engine, url, tables=CDC_TABLES if stage == "cdc-20-tables" else 1) as s:
+            readers = {name: s.reader() for name in sides}
+            for name, reader in readers.items():
+                reader.run(sides[name], **more)
+            taken: dict[str, list[Sample]] = {name: [] for name in sides}
+            for turn in range(REPS + 1):
+                s.change(1 + turn * each, each)
+                for name in list(sides)[::-1 if turn % 2 else 1]:
+                    reader = readers[name]
+                    if stage == "cdc-resume":
+                        reader.crash(sides[name], "cdc_after_flush_before_ack")
+                    sample = _timed(sides[name], reader.work, {**reader.env, **more}, "run", "-c", "c.yaml", probe=harness_read(engine, url), own=s.own)
+                    taken[name] += [sample] if turn or not sample.ok else []
+            want = (REPS + 1) * each
+            held = {name: reader.delivered() for name, reader in readers.items()}
+            return {name: _best(taken[name]) if held[name] == want else _first_failure(taken[name]) or _failed(f"{held[name]} of {want} ids delivered") for name in sides}
+    except RuntimeError as why:
+        return dict.fromkeys(sides, _failed(str(why)))
 
 
-def _cdc20(led: Ledger, prev: Path, root: Path) -> None:
-    """A multiplex CDC stream over twenty PostgreSQL tables, as the previous init generates it."""
-    url = os.environ.get("RIVET_CDC_POSTGRES_URL", "")
-    if not url:
-        led.skipped("postgres", "-", SCEN, "cdc-20", "perf[postgres/cdc-20]: no RIVET_CDC_POSTGRES_URL", "no url", cause=SkipCause.ENV)
-        return
-    _grade(led, "postgres", "cdc-20-tables", _cdc20_side(prev, prev, root, url, "prev"),
-           _cdc20_side(rivet_bin(), prev, root, url, "cur"))
+def _first_failure(samples: list[Sample]) -> Sample | None:
+    """The first sample that carries a failed run."""
+    return next((s for s in samples if not s.ok), None)
 
 
-def _cdc(led: Ledger, prev: Path) -> None:
-    """The CDC drain stages: one loop per stage over the matrix's engines."""
+def _snapshots(engine: str, url: str, sides: dict[str, Path]) -> dict[str, Sample | None]:
+    """The best of REPS first runs with `initial: snapshot` by each binary over one captured table of ROWS rows, each on a new stream, after a warm-up."""
+    taken: dict[str, list[Sample]] = {name: [] for name in sides}
+    try:
+        with perf_stream.stream(engine, url, rows=ROWS) as s:
+            time.sleep(1.1)
+            for turn in range(REPS + 1):
+                for name in list(sides)[::-1 if turn % 2 else 1]:
+                    reader = s.reader(initial="snapshot")
+                    sample = _timed(sides[name], reader.work, reader.env, "run", "-c", "c.yaml", probe=harness_read(engine, url), own=s.own)
+                    if sample.ok and (held := reader.delivered()) != ROWS:
+                        sample = _failed(f"{held} of {ROWS} ids in the snapshot")
+                    reader.close()
+                    taken[name] += [sample] if turn or not sample.ok else []
+        return {name: _best(samples) for name, samples in taken.items()}
+    except RuntimeError as why:
+        return dict.fromkeys(sides, _failed(str(why)))
+
+
+def _cdc(led: Ledger, olds: dict[str, Path]) -> None:
+    """The CDC stages: one loop per stage over the matrix's engines."""
     for stage in perf_matrix.GROUPS["cdc"]:
         for engine, url in _cells(led, stage):
-            if stage == "cdc-snapshot":
-                _grade(led, engine, stage, _snapshot_side(prev, engine, url),
-                       _snapshot_side(rivet_bin(), engine, url), wall=engine != "mongo")
-            else:
-                _grade(led, engine, stage, _cdc_side(prev, engine, url, stage),
-                       _cdc_side(rivet_bin(), engine, url, stage))
+            first = stage == "cdc-snapshot"
+            _grade_all(led, engine, stage, _snapshots(engine, url, binaries(olds)) if first else _drains(engine, url, stage, binaries(olds)),
+                       wall=not (first and engine == "mongo"))
 
 
 def _aa(led: Ledger, prev: Path, root: Path) -> None:
@@ -1010,7 +1006,7 @@ def _aa(led: Ledger, prev: Path, root: Path) -> None:
     table = perf_table.table()
     d = _init_dir(prev, root, "aa_full", url, table, "full")
     pairs = [("full", *(_batch_path(prev, d, url, "postgres", table, "full") if d else None for _ in range(2))),
-             ("cdc", *(_cdc_side(prev, "postgres", cdc_url) for _ in range(2)))]
+             ("cdc", *_drains("postgres", cdc_url, "cdc", {"once": prev, "again": prev}).values())]
     for path, a, b in pairs:
         if not (_ran(a) and _ran(b)):
             led.failed("postgres", "-", SCEN, "a/a", f"perf A/A[{path}]: a run failed", "run failed")
@@ -1042,76 +1038,6 @@ def _ch(sql: str) -> str | None:
         return None
 
 
-def _ch_load_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> dict[str, Sample] | None:
-    """`rivet load` (first and delta) by `binary` on the previous release's init config into
-    ClickHouse: per step, the minimum over REPS fresh databases. None on any failure or when
-    the view does not hold every source id."""
-    from . import gcp
-    from .upgrade import ROWS as LOAD_ROWS, _mutate
-
-    bucket = os.environ.get("BQ_ORACLE_BUCKET", "")
-    got: dict[str, list[Sample]] = {"load": [], "load-delta": []}
-    for i in range(REPS):
-        table, db = f"perf_ch_{os.getpid()}_{tag}_{i}", f"perf_ch_{os.getpid()}_{tag}_{i}"
-        d = root / f"chload_{tag}_{i}"
-        d.mkdir()
-        env = {"RIVET_PERF_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", "CLICKHOUSE_PASSWORD": CH_AUTH[1]}
-        try:
-            if not _seed("postgres", url, table, LOAD_ROWS, with_cursor=True):
-                return None
-            if _ch(f"CREATE DATABASE {db}") is None:
-                return None
-            if not run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--table", table, "--mode",
-                        "incremental", "--gcs-bucket", bucket, "--clickhouse-url", CH_URL,
-                        "--clickhouse-database", db, "--clickhouse-user", CH_AUTH[0], "-o", "c.yaml"],
-                       env=env, cwd=d).ok:
-                return None
-            for step, cmd in (("run", "run"), ("load", "load"), ("delta", None), ("run", "run"),
-                              ("load-delta", "load")):
-                if cmd is None:
-                    if not _mutate("postgres", url, table):
-                        return None
-                    continue
-                s = _timed(binary, d, env, cmd, "-c", "c.yaml")
-                if not s.ok:
-                    return None
-                if step in got:
-                    got[step].append(s)
-            n = _ch(f"SELECT count(DISTINCT id) FROM {db}.{table}")
-            if n is None or int(n.strip() or 0) != LOAD_ROWS + 300:
-                return None
-        finally:
-            _sql("postgres", url, f"DROP TABLE IF EXISTS {table};")
-            _ch(f"DROP DATABASE IF EXISTS {db}")
-            gcp.gcs_delete_prefix(bucket, f"exports/{table}/")
-    return {k: _best(v) for k, v in got.items()}
-
-
-def _ch_load(led: Ledger, prev: Path, root: Path) -> None:
-    """ClickHouse load, this binary against the previous release; wall gets the BigQuery cell's
-    RIVET_PERF_BQ_WALL_TOL (2.0) + 5 s because the parts are read from GCS."""
-    url = os.environ.get("RIVET_ORACLE_POSTGRES_URL", "")
-    if not url or not os.environ.get("BQ_ORACLE_BUCKET") or _ch("SELECT 1") is None:
-        led.skipped("clickhouse", "-", SCEN, "load", "perf[clickhouse/load]: no postgres URL, "
-                    "BQ_ORACLE_BUCKET or ClickHouse on :8123", "no clickhouse", cause=SkipCause.ENV)
-        return
-    p, c = _ch_load_side(prev, prev, root, url, "prev"), _ch_load_side(rivet_bin(), prev, root, url, "cur")
-    wt = _tolerance(os.environ.get("RIVET_PERF_BQ_WALL_TOL") or "2.0")
-    for step in ("load", "load-delta"):
-        ps, cs = (p or {}).get(step), (c or {}).get(step)
-        if ps is None or cs is None:
-            _grade(led, "clickhouse", step, ps, cs)
-            continue
-        worse = [w for w in perf_verdict("clickhouse", ps, cs) if not w.startswith("wall")]
-        if cs.wall > ps.wall * wt + 5:
-            worse.append(f"wall {cs.wall:.2f}s > {ps.wall:.2f}s×{wt}+5")
-        shown = f"wall {cs.wall:.2f}/{ps.wall:.2f}s cpu {cs.cpu:.2f}/{ps.cpu:.2f}s rss {cs.rss // MIB}/{ps.rss // MIB}MB"
-        if worse:
-            led.failed("clickhouse", "-", SCEN, step, f"perf[clickhouse/{step}]: {'; '.join(worse)}", shown)
-        else:
-            led.passed("clickhouse", "-", SCEN, step, f"perf[clickhouse/{step}]: this/prev {shown}", shown)
-
-
 def verify_perf_regression(led: Ledger) -> None:
     """Wall, CPU, peak RSS and source harm per path, this binary against the previous release."""
     prev = _require_prev_binary(led, "all", "-", SCEN, "local", "perf regression")
@@ -1119,15 +1045,18 @@ def verify_perf_regression(led: Ledger) -> None:
         return
     led.phase("Perf regression vs prev — batch paths and CDC drains: wall, CPU, RSS, source harm")
     root = Path(tempfile.mkdtemp(prefix="rivet-oracle-perf-"))
+    from . import perf_conns, perf_load
+
     for engine, stage, what in perf_matrix.problems():
         if what != perf_matrix.MISSING:
             led.failed(engine, "-", SCEN, stage, f"perf[{engine}/{stage}]: {what}", what)
+    olds = releases(led, prev)
     sections = {
-        "aa": lambda: _aa(led, prev, root), "batch": lambda: _batch(led, prev, root),
-        "off happy path": lambda: _off_happy_path(led, prev, root), "cdc": lambda: _cdc(led, prev),
-        "conns": lambda: _conns(led, prev), "batch conns": lambda: _batch_conns(led, prev, root),
-        "load": lambda: _load(led, prev, root), "ch load": lambda: _ch_load(led, prev, root),
-        "cdc20": lambda: _cdc20(led, prev, root),
+        "aa": lambda: _aa(led, prev, root), "batch": lambda: _batch(led, olds, root),
+        "off happy path": lambda: _off_happy_path(led, olds, root), "cdc": lambda: _cdc(led, olds),
+        "conns": lambda: _conns(led, prev), "conns tables": lambda: perf_conns.verify(led, prev),
+        "batch conns": lambda: _batch_conns(led, prev, root),
+        "load": lambda: _load(led, prev, root), "ch load": lambda: perf_load.verify(led, olds),
     }
     for name, run in sections.items():
         with led.split(f"perf {name}"):

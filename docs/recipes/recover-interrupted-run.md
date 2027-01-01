@@ -26,7 +26,8 @@ destination.  `repair` writes new parts; it never deletes or overwrites.
 ## Scenario 1 — Job was killed mid-export (chunked)
 
 Symptoms: `rivet run` exited non-zero, `_SUCCESS` is missing, some
-parts exist at the destination prefix.
+parts exist at the destination prefix. Over a first run that was cut off,
+`rivet validate` exits 3 with `RIVET_VERIFY_DELIVERY_UNFINISHED`.
 
 ```bash
 # Continue from the last completed chunk

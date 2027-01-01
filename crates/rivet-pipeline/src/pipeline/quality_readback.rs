@@ -187,7 +187,12 @@ impl SplitQuality {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::FormatType;
+    use crate::error::Result;
+    use crate::manifest::{ManifestPart, PartStatus, RunManifest};
+    use crate::pipeline::quality_readback::{SplitQuality, measure_parts};
+    use crate::plan::ResolvedRunPlan;
+    use crate::quality::QualityTracker;
     use arrow::array::{
         ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, FixedSizeBinaryArray,
         Float64Array, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray,

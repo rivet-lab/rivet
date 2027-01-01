@@ -37,7 +37,8 @@ pub fn validate_output(path: &Path, format: FormatType, expected_rows: usize) ->
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::validate::validate_output;
+    use crate::plan::FormatType;
     use std::io::Write;
     use tempfile::NamedTempFile;
 

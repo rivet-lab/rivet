@@ -279,7 +279,8 @@ impl RunJournal {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::journal::{JournalEntry, PlanSnapshot, RunEvent, RunJournal};
+    use chrono::Utc;
 
     fn journal() -> RunJournal {
         RunJournal::new("run-1", "orders")

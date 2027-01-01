@@ -82,6 +82,7 @@ impl ScriptedCatalog {
             number: (number != 0).then_some(number),
             definition: definition.into(),
             rows: rows.into(),
+            signs: None,
         };
         self.captured.marks = marks.iter().map(mark).collect();
         self

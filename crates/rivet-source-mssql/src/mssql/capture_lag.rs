@@ -130,7 +130,10 @@ pub(super) fn unread_warning(schema: &str, table: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mssql::capture_lag::{
+        CAPTURED, CHANGES, Column, FORMULA, ROWVERSION, SOURCE, Types, refusal, types_sql,
+        unread_warning,
+    };
 
     #[test]
     fn only_a_column_whose_two_types_differ_is_behind() {

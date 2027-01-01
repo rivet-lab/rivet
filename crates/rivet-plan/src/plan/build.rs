@@ -1148,13 +1148,26 @@ pub fn expand_destination_templates(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::capability::EngineCapabilities as _;
     use crate::config::{
-        CompressionType, DestinationConfig, DestinationType, IncrementalCursorMode, SourceConfig,
-        SourceType, TimeColumnType,
+        CompressionType, Config, DestinationConfig, DestinationType, ExportConfig, ExportMode,
+        IncrementalCursorMode, SourceConfig, SourceType, TimeColumnType,
     };
+    use crate::error::Result;
+    use crate::plan::build::{
+        absent_or, attempts_of, build_plan, build_plan_on, cdc_partition_rollover, chunked_plan,
+        chunked_strategy_from_introspection, chunked_without_table_error, confirm_relation_exists,
+        expand_destination_templates, export_as_planned, full_strategy, heavy_chunk_warning,
+        introspect_table, partition_rollover_of, plans_on_the_column, project_table_read,
+        resolve_chunked_strategy, unreadable_introspection,
+    };
+    use crate::plan::contract::{ExtractionStrategy, KeysetPlan, PagedMode, ResolvedRunPlan};
     use crate::plan::test_support::engines;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::sql::dialect::SqlEngine;
+    use crate::tuning::SourceTuning;
+    use std::collections::BTreeMap;
+    use std::path::Path;
 
     /// A chunk is tried once and `max_retries` times more; a count with no room for the first try is refused.
     #[test]

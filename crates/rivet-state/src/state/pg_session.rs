@@ -271,11 +271,16 @@ impl PgSession {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::dial::postgres::Pg as _;
+    use crate::error::{Result, codes};
+    use crate::secret::Secret;
+    use crate::state::pg_session::{Patience, PgSession, Wire};
+    use std::cell::Cell;
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
 
     /// What the stub server does with a statement that holds the word.
     const CLOSES: &str = "close";

@@ -1691,6 +1691,7 @@ def verify_harm_regression(led: Ledger) -> None:
     slack = int(os.environ.get("RIVET_HARM_SLACK") or "200")
     led.phase("Source harm regression vs prev — rows scanned / temp spills per engine")
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-harm-"))
+    from . import perf_table
     from .perf import _cells, harness_read, measured_harm, source_counters
 
     for engine, url in _cells(led, "harm"):

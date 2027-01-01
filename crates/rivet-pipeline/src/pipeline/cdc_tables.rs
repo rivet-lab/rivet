@@ -265,9 +265,16 @@ fn refusal(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
+    use crate::error::Result;
     use crate::pipeline::TEST_ENGINES;
+    use crate::pipeline::cdc_tables::{
+        CapturedNumbers, Replaced, WayOut, refusal, refuse_replaced_tables,
+    };
+    use crate::source::Source;
+    use crate::source::catalog::ColumnMark;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::state::StateStore;
 
     /// A stream of `orders` and `items` on `engine`, and its state.
     fn stream(engine: &str, cdc: &str) -> (Config, StateStore) {
@@ -294,6 +301,7 @@ mod tests {
                 number: Some(1),
                 definition: "7".into(),
                 rows: "9".into(),
+                signs: None,
             }],
         )];
         start.record_marks(export, &state).unwrap();

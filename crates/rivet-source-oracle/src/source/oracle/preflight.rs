@@ -297,7 +297,13 @@ mod tests {
     use crate::source::engine_interface::SourceLink;
     use crate::source::oracle;
 
-    use super::*;
+    use crate::config::ExportConfig;
+    use crate::error::Result;
+    use crate::source::oracle::preflight::{
+        grants_projection, index_probe_sql, key_columns, open, oracle_schema_verdict,
+        process_limit, range_bound_sql, unknown_key_column_detail,
+    };
+    use crate::source::preflight::ProbedSource;
 
     #[test]
     fn a_process_limit_is_a_positive_number() {

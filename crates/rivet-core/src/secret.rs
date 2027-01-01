@@ -157,7 +157,8 @@ impl JsonSchema for Secret {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::secret::{REDACTED, Secret, SecretBytes};
+    use schemars::{JsonSchema, SchemaGenerator};
 
     /// The name of `T`, which compiles only for a type that wipes its buffer on drop.
     fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() -> &'static str {

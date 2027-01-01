@@ -443,6 +443,7 @@ impl CloudBackend for GcsBackend {
 
         through_rivet_http(
             Operator::new(builder).or_code(&codes::DEST_REQUEST_FAILED)?,
+            config,
             identity,
         )
     }
@@ -458,12 +459,18 @@ fn unless_gone<T>(r: opendal::Result<T>) -> Result<Option<T>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{DestinationConfig, DestinationType};
+    use crate::destination::cloud::CloudBackend;
+    use crate::destination::gcs::local_put;
+    use crate::destination::gcs::{
+        GcsBackend, GcsStore, STREAM_HEAD, dir_boundary, operator_for, push_within,
+    };
+    use crate::scalar::to_u64;
+    use std::sync::Arc;
 
     /// The load store opens the destination's own backend, not GCS for every export.
     #[test]
     fn the_load_store_opens_each_destinations_own_backend() {
-        use crate::config::DestinationType;
         let dest = |t: DestinationType, extra: DestinationConfig| DestinationConfig {
             destination_type: t,
             bucket: Some("b".into()),
@@ -964,6 +971,7 @@ mod token_endpoint_tests {
                 .skip_signature();
             let op = through_rivet_http(
                 opendal::Operator::new(builder).unwrap(),
+                &crate::config::DestinationConfig::default(),
                 Some(GoogleIdentity::Adc(Box::new(loader))),
             )
             .unwrap()

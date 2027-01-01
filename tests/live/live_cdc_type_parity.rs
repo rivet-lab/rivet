@@ -2333,7 +2333,14 @@ fn a_change_delivers_the_values_of_a_batch(kind: SourceType) {
         SourceType::Oracle => the_ora_ledger_streams_as_it_exports(),
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => unreachable!("this build has no Oracle source"),
-        SourceType::Mongo => crate::live_cdc_mongo::every_bson_type_streams_as_it_exports(),
+        SourceType::Mongo => {
+            let (changed, exported) =
+                crate::live_cdc_mongo::every_bson_type_streams_as_it_exports();
+            assert_eq!(
+                changed, exported,
+                "a change and the export of one document differ"
+            );
+        }
     }
 }
 

@@ -125,7 +125,7 @@ fn redactor_passes_through_already_redacted_log_lines() {
 // writer produces (the same bytes that hit `.rivet/runs/<id>/summary.json`).
 
 mod run_summary_redaction {
-    use super::*;
+    use crate::redaction_invariant::SECRET_MARKER;
     use rivet::journal::PlanSnapshot;
     use rivet::pipeline::RunSummary;
     use rivet::pipeline::for_tests::write_run_report;
@@ -206,7 +206,8 @@ mod run_summary_redaction {
 // message ever lands in JSON output.  Pin that here.
 
 mod validate_redaction {
-    use super::*;
+    use crate::redaction_invariant::SECRET_MARKER;
+    use rivet_core::facade::redact::redact_secrets;
 
     /// HONESTY (round-8): this is the redactor PRIMITIVE on a validate-shaped
     /// string, not validate's wiring — validate has no URL-bearing hard-fail

@@ -546,11 +546,17 @@ pub(super) fn publish_under_lease<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::pipeline::commit;
-    use crate::pipeline::job;
-    use crate::pipeline::summary;
+    use crate::error::Result;
+    use crate::manifest::{ManifestStatus, RunManifest};
+    use crate::pipeline::dead_parts::{
+        Unreadable, dead_runs, is_quarantined, kept_as_published, kept_beside_an_older_release,
+        plan_own_parts_removal, publish_under_lease, refuse_a_lost_run_lease,
+        remove_abandoned_parts, remove_dead_parts, settle_run_lease,
+    };
+    use crate::pipeline::{commit, job, summary};
     use crate::plan::test_support::test_plan;
+    use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
+    use crate::state::{LoadLease, StateStore};
 
     fn plan_into(dir: &std::path::Path) -> ResolvedRunPlan {
         let mut plan = test_plan();

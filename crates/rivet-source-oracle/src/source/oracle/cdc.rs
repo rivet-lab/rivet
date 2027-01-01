@@ -6,15 +6,17 @@ pub(crate) mod logs;
 pub(crate) mod open_check;
 pub(crate) mod position;
 pub(crate) mod query;
+mod redo_text;
 pub(crate) mod root;
 pub(crate) mod statement;
 pub(crate) mod tables;
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
+use crate::source::cdc::sorted_log::{SortedLog, SortedRows};
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns, TxnFramer,
+    ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns,
 };
 use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
@@ -25,9 +27,10 @@ use crate::source::oracle::cdc::position::{
     OraIdentity, Scns, frontier_is_due, resumed_from, with_identity,
 };
 use crate::source::oracle::cdc::query::container;
+use crate::source::oracle::cdc::redo_text::{UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
-    Side, TX_TERMS, changes_no_value, commit_group_order, contents_sql, image_sides,
+    Ask, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value, contents_sql, image_sides,
     joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
     value_slot,
 };
@@ -37,9 +40,11 @@ use crate::source::oracle::cdc::tables::{
 use crate::source::oracle::ddl::DdlReader;
 use crate::source::oracle::{Ora, connect};
 use oracledb::{Connection, Cursor, Row};
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// A column's text in one image: `None` when the change does not carry it, `Some(None)` for NULL.
+type Cell = Option<Option<String>>;
 
 /// One mined row before it becomes an event.
 struct Mined {
@@ -56,12 +61,21 @@ pub(crate) struct OracleChangeStream {
     miner: Miner,
     window: Window,
     anchor: Anchor,
-    queue: VecDeque<ChangeEvent>,
+    group: Group,
     owed: Owed,
     /// A captured table's TRUNCATE, raised on the pass after the changes before it are acked.
     truncated: Option<String>,
     /// The grants the run resolved before its anchor.
     grants: Option<Grants>,
+}
+
+/// The commit group the stream hands out.
+#[derive(Default)]
+struct Group {
+    /// What is left of it, `None` between two groups.
+    rows: Option<SortedRows>,
+    /// Where one past the memory limits goes.
+    spill_dir: Option<PathBuf>,
 }
 
 /// The LogMiner session of the stream.
@@ -71,6 +85,8 @@ struct Miner {
     cursor: Option<Cursor>,
     /// The row read past the last commit group, which opens the next one.
     carry: Option<Mine>,
+    /// How the values of a change are asked for.
+    ask: Ask,
     /// The DDL read so far in this window.
     ddl: DdlReader,
     /// Re-plans spent on a redo log set that changed under LogMiner.
@@ -85,7 +101,7 @@ struct Window {
     from: Scns,
     /// The open-time frontier the checkpoint moves to once the drain is fully acknowledged.
     frontier: Scns,
-    /// The commit SCN of the last whole commit group queued; a re-mine resumes after it.
+    /// The commit SCN of the last whole commit group read; a re-mine resumes after it.
     mined_through: u64,
     exhausted: bool,
 }
@@ -137,6 +153,12 @@ impl OracleChangeStream {
             };
             read_as_text(&mut t.columns, text);
         }
+        self
+    }
+
+    /// This stream with its large commit groups written under `dir`.
+    pub(crate) fn spilling_to(mut self, dir: Option<PathBuf>) -> Self {
+        self.group.spill_dir = seeded!("oracle-commit-group-held-in-memory", None, dir);
         self
     }
 
@@ -200,7 +222,7 @@ impl OracleChangeStream {
                 identity,
                 checkpoint: checkpoint.to_path_buf(),
             },
-            queue: VecDeque::new(),
+            group: Group::default(),
             owed: Owed::default(),
             truncated: None,
             grants,
@@ -225,8 +247,8 @@ impl OracleChangeStream {
                 &self.conn,
                 &self.anchor.identity,
                 &self.tables,
-                after,
-                self.window.frontier,
+                (after, self.window.frontier),
+                self.miner.ask,
             ) {
                 Ok((cursor, online)) => {
                     self.miner.cursor = Some(cursor);
@@ -256,6 +278,8 @@ impl OracleChangeStream {
                     moved.filter(|m| m.truncate),
                     moved
                 );
+                let moved =
+                    moved.filter(|m| !m.truncate || seeded!("cdc-truncate-read-past", false, true));
                 if let Some((moved, hit)) = moved.and_then(|m| {
                     moved_table(&self.tables, &m, (&owner, &table), &user).map(|t| (m, t))
                 }) && self.committed_after_start(&row)?
@@ -269,8 +293,35 @@ impl OracleChangeStream {
                 }
                 continue;
             }
-            return self.mined(&row).map(|m| Some(Ok(m)));
+            let printed = match self.miner.ask {
+                Ask::Text => Some(self.printed(&row)?),
+                Ask::Calls => None,
+            };
+            return self.mined(&row, printed.as_deref()).map(|m| Some(Ok(m)));
         }
+    }
+
+    /// The whole SQL text of the change that starts at `row`.
+    fn printed(&mut self, row: &Row) -> Result<String> {
+        let part = |row: &Row| -> Result<(String, bool)> {
+            let text = |i: usize| row.get::<Option<String>>(i).ora();
+            let goes_on = seeded!(
+                "oracle-redo-text-cut-at-its-first-row",
+                false,
+                text(GOES_ON)?.as_deref() == Some("1")
+            );
+            Ok((text(8)?.unwrap_or_default(), goes_on))
+        };
+        let (mut printed, mut goes_on) = part(row)?;
+        while goes_on {
+            let Some(next) = self.miner.cursor.as_mut().and_then(Iterator::next) else {
+                break;
+            };
+            let more;
+            (more, goes_on) = part(&next.ora()?)?;
+            printed.push_str(&more);
+        }
+        Ok(printed)
     }
 
     /// Whether a mined DDL committed after the position this run resumed from; Oracle 21c leaves its COMMIT_SCN empty.
@@ -290,7 +341,7 @@ impl OracleChangeStream {
         )
     }
 
-    fn mined(&self, row: &Row) -> Result<Mined> {
+    fn mined(&self, row: &Row, printed: Option<&str>) -> Result<Mined> {
         let text = |i: usize| row.get::<Option<String>>(i).ora();
         let op = text(3)?.unwrap_or_default();
         let (owner, table) = (text(4)?.unwrap_or_default(), text(5)?.unwrap_or_default());
@@ -325,34 +376,7 @@ impl OracleChangeStream {
                 crate::source::cdc::checkpoint_identity::RECOVER
             ))
         })?;
-        let mut before = Vec::with_capacity(t.columns.len());
-        let mut after = Vec::with_capacity(t.columns.len());
-        let mut same = Vec::with_capacity(t.columns.len());
-        for (j, (name, kind)) in t.columns.iter().enumerate() {
-            let present: u8 = text(presence_slot(j))?
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            let (b, a) = image_sides(op, present).ok_or_else(|| {
-                crate::source::cdc::checkpoint_identity::undecodable(format!(
-                    "oracle cdc: a {op:?} of `{owner}.{table}` carries no value for {name} — its \
-                     redo was written without ALL COLUMNS supplemental logging (enabled later, \
-                     or dropped since). Writing NULL would be a silent wrong value. {}",
-                    crate::source::cdc::checkpoint_identity::RECOVER
-                ))
-            })?;
-            let value = |side: Side| -> Result<RivetValue> {
-                mined_cell(text(value_slot(j, side))?, *kind, (&owner, &table, name))
-            };
-            if let (Some(old), Some(new)) = (b, a) {
-                same.push(text(value_slot(j, old))? == text(value_slot(j, new))?);
-            }
-            if let Some(side) = b {
-                before.push(value(side)?);
-            }
-            if let Some(side) = a {
-                after.push(value(side)?);
-            }
-        }
+        let (before, after, same) = row_values(t, op, row, printed)?;
         let commit: u64 = text(0)?.and_then(|s| s.parse().ok()).unwrap_or(0);
         let row_id = row_identity(
             text(9)?.as_deref(),
@@ -385,7 +409,7 @@ impl OracleChangeStream {
         })
     }
 
-    /// Read every transaction of one commit SCN into the queue: a checkpoint lands only after all of them.
+    /// Read every transaction of one commit SCN into one group: a checkpoint lands only after all of them.
     fn fill(&mut self) -> Result<bool> {
         let first = match self.miner.carry.take() {
             Some(m) => m,
@@ -405,24 +429,14 @@ impl OracleChangeStream {
             }
         };
         let commit = first.commit;
-        let mut bytes = crate::source::cdc::ResidentBytes::default();
-        bytes.add(&first.event);
-        let mut group = vec![first];
+        let mut group = SortedLog::new(&TX_TERMS, self.group.spill_dir.clone());
+        let mut transactions = Transactions::default();
+        let mut row = first;
         loop {
-            crate::source::cdc::tx_buffer::check_tx_buffer_caps(
-                &TX_TERMS,
-                group.len(),
-                bytes.bytes(),
-                (
-                    crate::source::cdc::max_tx_rows(),
-                    crate::source::cdc::max_tx_bytes(),
-                ),
-            )?;
+            let place = (transactions.number(&row.xid), row.sequence);
+            group.push(place, row.event, &commit)?;
             match self.next_mined()? {
-                Some(Ok(m)) if joins_commit_group(commit, m.commit) => {
-                    bytes.add(&m.event);
-                    group.push(m);
-                }
+                Some(Ok(m)) if joins_commit_group(commit, m.commit) => row = m,
                 Some(m) => {
                     self.miner.carry = Some(m);
                     break;
@@ -430,39 +444,14 @@ impl OracleChangeStream {
                 None => break,
             }
         }
-        let order = commit_group_order(
-            &group
-                .iter()
-                .map(|m| (m.xid.as_str(), m.sequence))
-                .collect::<Vec<_>>(),
-        );
         let pos = Scns {
             low_water: self.window.from.low_water,
             commit_scn: commit,
         }
         .position();
-        let mut slots: Vec<Option<ChangeEvent>> =
-            group.into_iter().map(|m| Some(m.event)).collect();
-        let mut events: Vec<ChangeEvent> = order
-            .into_iter()
-            .map(|i| slots.get_mut(i).and_then(Option::take))
-            .collect::<Option<_>>()
-            .ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::INTERNAL_SOURCE_INVARIANT,
-                    format!("oracle cdc: the changes committed at SCN {commit} were not ordered"),
-                )
-            })?;
-        TxnFramer::close_group(&mut events, &pos);
-        seeded!(
-            "committed-every-event",
-            for e in &mut events {
-                e.committed = true;
-            },
-            ()
-        );
+        let group = group.close(pos, &commit)?;
         self.prove_online_read(self.miner.carry.is_some().then_some(commit))?;
-        self.queue.extend(events);
+        self.group.rows = Some(group);
         self.window.mined_through = commit;
         Ok(true)
     }
@@ -498,20 +487,94 @@ impl OracleChangeStream {
     }
 }
 
+/// The redo and undo values of column `j` the contents query called LogMiner for ([`Ask::Calls`]).
+fn called(row: &Row, j: usize) -> Result<(Cell, Cell)> {
+    let text = |i: usize| row.get::<Option<String>>(i).ora();
+    let present: u8 = text(presence_slot(j))?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let side = |bit: u8, side: Side| -> Result<Cell> {
+        (present & bit != 0)
+            .then(|| text(value_slot(j, side)))
+            .transpose()
+    };
+    Ok((side(2, Side::Redo)?, side(1, Side::Undo)?))
+}
+
+/// The before image, the after image and which of their columns are equal, of one row change of `t`.
+fn row_values(
+    t: &Captured,
+    op: ChangeOp,
+    row: &Row,
+    printed: Option<&str>,
+) -> Result<(Vec<RivetValue>, Vec<RivetValue>, Vec<bool>)> {
+    let (owner, table) = (&t.owner, &t.table);
+    let mut read = printed
+        .map(|sql| {
+            images(sql, &t.names).ok_or_else(|| UnreadText {
+                owner: owner.clone(),
+                table: table.clone(),
+            })
+        })
+        .transpose()?;
+    let mut before = Vec::with_capacity(t.columns.len());
+    let mut after = Vec::with_capacity(t.columns.len());
+    let mut same = Vec::with_capacity(t.columns.len());
+    for (j, (name, kind)) in t.columns.iter().enumerate() {
+        let (redo, undo) = match &mut read {
+            Some(images) => (images.take(j, Side::Redo), images.take(j, Side::Undo)),
+            None => called(row, j)?,
+        };
+        let (b, a) = image_sides(op, (redo.is_some(), undo.is_some())).ok_or_else(|| {
+            crate::source::cdc::checkpoint_identity::undecodable(format!(
+                "oracle cdc: a {op:?} of `{owner}.{table}` carries no value for {name} — its \
+                 redo was written without ALL COLUMNS supplemental logging (enabled later, \
+                 or dropped since). Writing NULL would be a silent wrong value. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ))
+        })?;
+        let text = |side: Side| match side {
+            Side::Redo => redo.as_ref().and_then(Option::as_deref),
+            Side::Undo => undo.as_ref().and_then(Option::as_deref),
+        };
+        let value = |side: Side| mined_cell(text(side), *kind, (owner, table, name));
+        if let (Some(old), Some(new)) = (b, a) {
+            same.push(text(old) == text(new));
+        }
+        if let Some(side) = b {
+            before.push(value(side)?);
+        }
+        if let Some(side) = a {
+            after.push(value(side)?);
+        }
+    }
+    Ok((before, after, same))
+}
+
+/// Rows of the contents query a request brings.
+const MINED_ROWS: u32 = 1_000;
+
 /// Start LogMiner over `[from.low_water, frontier]` and open the contents query.
 fn start_mining(
     conn: &Connection,
     identity: &OraIdentity,
     tables: &[Captured],
-    from: Scns,
-    frontier: Scns,
+    (from, frontier): (Scns, Scns),
+    ask: Ask,
 ) -> Result<(Cursor, Vec<LogFile>)> {
     let reusable = register_logs(conn, identity, from, frontier)?;
     let cursor = conn
-        .query(
-            &contents_sql(tables, &identity.con_name, from.commit_scn),
-            &[],
-        )
+        .statement(&contents_sql(
+            tables,
+            &identity.con_name,
+            from.commit_scn,
+            ask,
+        ))
+        .ora()?
+        .fetch_array_size(MINED_ROWS)
+        .build()
+        .ora()?
+        .query(&[])
         .ora()?;
     Ok((cursor, reusable))
 }
@@ -527,17 +590,24 @@ impl ChangeStream for OracleChangeStream {
         None
     }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-        if self.queue.is_empty()
+        if self.group.rows.is_none()
             && let Some(why) = &self.truncated
         {
             return Some(Err(crate::source::cdc::checkpoint_identity::truncated(
                 why.clone(),
             )));
         }
-        while self.queue.is_empty() && !self.window.exhausted {
+        while self.group.rows.is_none() && !self.window.exhausted {
             match self.fill() {
                 Ok(true) => {}
                 Ok(false) => self.window.exhausted = true,
+                Err(e) if e.is::<UnreadText>() => {
+                    log::warn!(target: "rivet::source::oracle::cdc", "{e:#}");
+                    self.miner.ask = Ask::Calls;
+                    if let Err(e) = self.mine() {
+                        return Some(Err(e));
+                    }
+                }
                 Err(e) => {
                     let remined = spend_remine(&mut self.miner.remines, e)
                         .map(std::thread::sleep)
@@ -548,12 +618,16 @@ impl ChangeStream for OracleChangeStream {
                 }
             }
         }
-        match self.queue.pop_front() {
-            Some(ev) => {
+        let next = self.group.rows.as_mut().map(SortedRows::next_change);
+        self.group.rows.take_if(|group| group.is_empty());
+        match next.transpose().map(Option::flatten) {
+            Err(e) => Some(Err(e)),
+            Ok(Some(mut ev)) => {
+                ev.committed = seeded!("committed-every-event", true, ev.committed);
                 self.owed.note(&ev);
                 Some(Ok(ev))
             }
-            None => self.save_frontier().err().map(Err),
+            Ok(None) => self.save_frontier().err().map(Err),
         }
     }
 
