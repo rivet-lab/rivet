@@ -3,7 +3,8 @@
 use crate::common::need::*;
 use crate::common::*;
 use crate::live_cdc_axis::{delivered, stream};
-use crate::live_sabotage::{mongo_rig, seeded};
+use crate::live_clickhouse_load::whose_load_fails_after_a_write;
+use crate::live_sabotage::{mongo_rig, seeded, stopped_mid_run};
 use rivet::config::SourceType;
 
 /// Rows an incremental export delivered before the harm, and the rows its source gains after it.
@@ -262,16 +263,7 @@ fn a_break_after_written_parts_names_the_run_that_delivers(kind: SourceType) {
         if partitioned {
             rig = rig.dest_path(out.path().join("{partition}"));
         }
-        let rig = engine
-            .staged(rig, "chunked", &chunks)
-            .a_failed_run_may_leave(
-                &[
-                    Leftover::OrphanPart,
-                    Leftover::FileLog,
-                    Leftover::ChunkCheckpoint,
-                ],
-                "the break comes after parts were written",
-            );
+        let rig = stopped_mid_run(engine.staged(rig, "chunked", &chunks), &[]);
         line.cut_replies_after(usize::try_from(WIDE).expect("a count") * FILLER.len() / 2);
         let broken = rig.run();
         assert_refused(
@@ -537,10 +529,7 @@ fn a_load_over_too_many_partitions_is_led_out(loaded: bool) {
         "incremental",
         &["cursor_column: id", &by("day")],
     );
-    let mut rig = w.shape(rig, "id").a_failed_run_may_leave(
-        &[Leftover::LoadAttempt],
-        "a load the warehouse refuses records its attempt",
-    );
+    let mut rig = whose_load_fails_after_a_write(w.shape(rig, "id"));
     days(1..=10);
     if loaded {
         rig.run_ok();
