@@ -120,7 +120,15 @@ fn clause(toks: &[Token], at: usize, alter: &mut ColumnAlter) {
     } else if is(&["ADD"]) {
         let added = columns(toks, at + 1);
         let named = added.iter().filter(|c| !is_no_column(c));
-        alter.added.extend(named.filter_map(|c| name_at(c, 0)));
+        for column in named {
+            let Some(name) = name_at(column, 0) else {
+                continue;
+            };
+            if fills(column) {
+                alter.filled.push(name.clone());
+            }
+            alter.added.push(name);
+        }
     } else if is(&["MODIFY"]) {
         for column in columns(toks, at + 1) {
             let Some(name) = name_at(column, 0) else {
@@ -161,6 +169,13 @@ fn columns(toks: &[Token], at: usize) -> Vec<&[Token]> {
         }
     }
     found
+}
+
+/// Whether the definition of an added column gives the rows there are a value: a default other than NULL or a generated value.
+fn fills(column: &[Token]) -> bool {
+    let is = |i: usize, word: &str| words_at(column, i, &[word]);
+    (1..column.len())
+        .any(|i| is(i, "GENERATED") || is(i, "AS") || (is(i, "DEFAULT") && !is(i + 1, "NULL")))
 }
 
 /// Whether what an `ADD` adds is not a column.
@@ -324,6 +339,25 @@ mod tests {
             format!("{} {} {}", m.column, m.definition, m.rows)
         };
         (marks.into_iter().map(shown).collect(), asked.into_inner())
+    }
+
+    /// An added column is filled by a default, unless that is NULL, and by a generated value.
+    #[test]
+    fn a_statement_tells_which_columns_it_filled() {
+        for (sql, want) in [
+            ("ADD (c NUMBER(9))", ""),
+            ("ADD (c NUMBER(9) DEFAULT NULL)", ""),
+            ("ADD c RAW(16) DEFAULT SYS_GUID()", "C"),
+            ("ADD (c NUMBER, v NUMBER DEFAULT ON NULL 7 NOT NULL)", "V"),
+            (
+                "ADD (c NUMBER GENERATED ALWAYS AS IDENTITY, v INT AS (k + 1))",
+                "C;V",
+            ),
+            ("MODIFY (c DEFAULT 7)", ""),
+        ] {
+            let told = alter_of(&format!("ALTER TABLE t {sql}"));
+            assert_eq!(told.filled.join(";"), want, "{sql}");
+        }
     }
 
     /// The columns count only between two equal stamps whose second is over.

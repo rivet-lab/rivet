@@ -14,7 +14,7 @@ use crate::pipeline::column_replay::{Alters, Numbered, numbered};
 use crate::pipeline::schema_drift::{
     BaselineOf, check_from_cdc_mappings, delivered_columns, migrate_baseline,
 };
-use crate::source::catalog::{Catalog, ColumnAlter, ColumnMark};
+use crate::source::catalog::{Catalog, ColumnAlter, ColumnMark, Since};
 use crate::source::cdc::PriorRun;
 use crate::source::cdc::value::RivetValue;
 use crate::sql::TableName;
@@ -135,7 +135,7 @@ impl Asked<'_> {
             Some(told) => told.clone(),
             None => catalog.column_marks(relation)?,
         };
-        let Numbered { was, marks } = numbered(recorded, marks, self.alters, self.types)?;
+        let Numbered { was, marks, filled } = numbered(recorded, marks, self.alters, self.types)?;
         let mut columns = marked(delivered_columns(mappings), marks);
         let moves = known.moves_from(&was, &columns);
         for c in &mut columns {
@@ -153,7 +153,12 @@ impl Asked<'_> {
             });
         }
         let under_grants = self.config.source.columns_from_grants();
-        let filled = catalog.filled_without_a_change(relation, added, under_grants)?;
+        let blind = seeded!("cdc-value-of-an-added-column-forgotten", true, false);
+        let since = Since {
+            rewritten: !blind && !rows_stand(&was, &columns),
+            filled: if blind { &[] } else { &filled },
+        };
+        let filled = catalog.filled_without_a_change(relation, added, under_grants, since)?;
         let lands = !under_grants
             && known.only_appended(&columns, &moves)
             && self
@@ -209,6 +214,12 @@ impl Asked<'_> {
         stale.extend(of(&renamed, Stale::Renamed));
         (Vec::new(), stale)
     }
+}
+
+/// Whether the rows of the columns `now` are in the file the ones of `was` were recorded with.
+fn rows_stand(was: &[SchemaColumn], now: &[SchemaColumn]) -> bool {
+    let rows = |of: &[SchemaColumn]| of.iter().find_map(|c| Some(c.mark.as_ref()?.rows.clone()));
+    rows(was).is_some_and(|before| rows(now) == Some(before))
 }
 
 /// `columns`, each with its mark in `marks`; one without a number is given its place.
@@ -670,7 +681,7 @@ mod tests {
     use crate::pipeline::cdc_added::keep_baseline_columns;
     use crate::pipeline::cdc_added::{
         Ahead, Asked, Known, Records, Settled, forget_streamed_columns, keep_baseline_marks,
-        marked, refuse_ahead, removed_or,
+        marked, refuse_ahead, removed_or, rows_stand,
     };
     use crate::pipeline::cdc_admission::Stream;
     use crate::pipeline::cdc_job::cdc_drift_key;
@@ -1215,6 +1226,39 @@ mod tests {
         let now = [("id", 1, "1", "a"), ("x", 2, "2", "a")];
         let (_, settled) = settled_marks(&state, &now, "");
         assert_eq!(settled.renamed, [("w".to_string(), "x".to_string())]);
+    }
+
+    /// An added column the log says was filled stops the stream where the catalog tells nothing of it, under the name it was given since.
+    #[test]
+    fn a_column_the_log_says_was_filled_stops_the_stream() {
+        let state = streamed_as(&[("id", 1)], "int", "1");
+        let alter = |filled: &[&str]| ColumnAlter {
+            added: vec!["b".into(), "c".into()],
+            filled: filled.iter().map(ToString::to_string).collect(),
+            ..ColumnAlter::default()
+        };
+        let renamed = ColumnAlter {
+            renamed: vec![("b".into(), "x".into())],
+            ..ColumnAlter::default()
+        };
+        let now = [
+            ("id", 0, "int", "2"),
+            ("x", 0, "int", "2"),
+            ("c", 0, "int", "2"),
+        ];
+        let (_, empty) = settled_after(&state, &now, "", &[alter(&[]), renamed.clone()]);
+        assert!(empty.unknown.is_empty());
+        let (_, filled) = settled_after(&state, &now, "", &[alter(&["b"]), renamed]);
+        assert_eq!(filled.unknown, ["x"]);
+    }
+
+    /// The rows stand where the catalog names the file they were recorded in, and nothing recorded proves it.
+    #[test]
+    fn rows_stand_only_in_the_file_on_record() {
+        let of = |rows: &str| marked(vec![col("id")], vec![mark(("id", 1), "int", rows)]);
+        assert!(rows_stand(&of("1"), &of("1")));
+        assert!(!rows_stand(&of("1"), &of("2")));
+        assert!(!rows_stand(&[col("id")], &of("1")));
     }
 
     /// A source without column numbers: the numbers given by the log are recorded, carry a rename over later runs, and tell a replaced column.

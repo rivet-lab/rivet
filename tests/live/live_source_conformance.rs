@@ -13,7 +13,7 @@ use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use crate::kept_types::kept_types_keep_values;
 use rivet::config::{IncrementalCursorMode, SourceType};
-use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled};
+use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, Since};
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::cursor_plan::IncrementalCursorPlan;
@@ -764,6 +764,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 TableName::written(table),
                 &columns(engine, added),
                 under_grants,
+                Since::default(),
             )
             .unwrap()
             .iter()
@@ -803,6 +804,33 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
             named(&["num", "chance", "calc", "bare"], false),
             ["num", "chance", "calc"],
             "a table whose file was rewritten"
+        );
+        let in_rows = |s: &mut Noted, table: &str, column: &str| {
+            let anew = Since {
+                rewritten: true,
+                filled: &[],
+            };
+            let (table, added) = (TableName::written(table), [column.to_string()]);
+            let filled = s
+                .catalog()
+                .filled_without_a_change(table, &added, false, anew);
+            filled.unwrap().iter().map(filled_text).collect::<Vec<_>>()
+        };
+        assert!(in_rows(s, table, "bare").is_empty(), "NULL in every row");
+        engine.exec(&format!(
+            "ALTER TABLE {table} ALTER COLUMN chance DROP DEFAULT"
+        ));
+        assert_eq!(in_rows(s, table, "chance"), ["chance"]);
+        let slow = engine.view("conf_slow", "SELECT pg_sleep(9) IS NULL AS c");
+        s.limit_statements(StatementLimits {
+            statement_timeout_s: 1,
+            lock_timeout_s: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            in_rows(s, slow.name(), "c"),
+            ["c"],
+            "a read past its limit"
         );
     }
 }
@@ -1178,7 +1206,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         ),
         SourceMethod::FilledWithoutAChange => assert_eq!(
             s.catalog()
-                .filled_without_a_change(TableName::written("t"), &["document".to_string()], false)
+                .filled_without_a_change(
+                    TableName::written("t"),
+                    &["document".to_string()],
+                    false,
+                    Since::default()
+                )
                 .unwrap(),
             Vec::<Filled>::new()
         ),

@@ -275,10 +275,12 @@ impl Catalog for ScriptedCatalog {
         _table: TableName<'_>,
         added: &[String],
         _under_grants: bool,
+        since: crate::source::catalog::Since<'_>,
     ) -> Result<Vec<Filled>> {
         self.filled_reads += 1;
         let asked = |f: &&Filled| added.contains(&f.column);
-        Ok(self.filled.iter().filter(asked).cloned().collect())
+        let told = self.filled.iter().filter(asked).cloned().collect();
+        Ok(since.and_logged(told, added))
     }
 
     fn column_marks(&mut self, _table: TableName<'_>) -> Result<Vec<ColumnMark>> {

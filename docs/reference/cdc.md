@@ -1395,6 +1395,12 @@ carries it. That is so when:
 - the table was rewritten between the `ALTER` and the run (`VACUUM FULL`, `CLUSTER`, a type change on PostgreSQL;
   `ALTER TABLE ... FORCE`, `OPTIMIZE TABLE` on MySQL): the server then keeps the value in the rows alone. On
   PostgreSQL such a table no longer tells a default set later from one the column was added with, so both stop;
+- the column was added with a value and declared without one before the run (`DROP DEFAULT`, `MODIFY` to a plain
+  nullable column), and the server no longer keeps that value apart from the rows. MySQL and Oracle tell it by the
+  statements in the log. PostgreSQL logs none: when the table was rewritten since the last run, rivet asks the rows
+  whether one holds a value in the new column. That reads the table at most once for each such column, within
+  `statement_timeout_s`, and a read that does not end in that time stops the stream too. A value written to the
+  column since then counts as well, so a healthy stream can stop here once: `state accept` is right;
 - the column was placed among the others (`AFTER`, `FIRST` on MySQL), is retyped by `columns:`, or the MySQL
   table has a name outside ASCII;
 - the export loads into BigQuery or Snowflake, which cannot show a value in rows already loaded;

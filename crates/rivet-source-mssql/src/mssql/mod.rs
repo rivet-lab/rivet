@@ -874,6 +874,7 @@ impl Catalog for MssqlSource {
         _table: TableName<'_>,
         _added: &[String],
         _under_grants: bool,
+        _since: crate::source::catalog::Since<'_>,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
     }
