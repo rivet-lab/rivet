@@ -1278,7 +1278,19 @@ fn scaled_numeric(
         return Err(not_finite(column));
     };
     crate::types::decimal::decimal_str_to_scaled_i128(&plain, scale)
-        .ok_or_else(|| unheld_decimal(column, plain, precision, scale))
+        .ok_or_else(|| unheld_element(column, &plain, precision, scale))
+}
+
+/// The refusal of an array element of `column` that the decimal of its list cannot hold exactly.
+fn unheld_element(column: &str, value: &str, precision: u8, scale: i8) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "column `{column}` holds an array with {value}, which decimal({precision},{scale}) \
+             cannot hold exactly — rivet refuses rather than rounding it or writing NULL. Declare \
+             `{column}: text` under `columns:` to deliver the server's text."
+        ),
+    )
 }
 
 /// The refusal of a `numeric` of `column` that is NaN or an infinity.
@@ -2602,13 +2614,14 @@ mod numeric_cell_tests {
         for (sent, said) in [
             (
                 cell(0, 3, &[1, 50]),
-                "column `c` holds 1.005, which decimal(",
+                "column `c` holds an array with 1.005, which decimal(",
             ),
             (cell(0xC000, 0, &[]), "column `c` holds NaN or an infinity"),
         ] {
             let err = read(array_cell(&[sent])).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
             assert!(err.to_string().contains(said), "{err}");
+            assert!(err.to_string().contains("Declare `c: text`"), "{err}");
         }
     }
 

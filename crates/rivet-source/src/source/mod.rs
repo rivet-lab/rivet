@@ -800,9 +800,15 @@ pub fn refuse_decimal_overflow(batch: &RecordBatch) -> Result<()> {
     use arrow::datatypes::DataType;
     let schema = batch.schema();
     for (field, col) in schema.fields().iter().zip(batch.columns()) {
-        let held = match col.as_list_opt::<i32>() {
-            Some(lists) => lists.values(),
-            None => col,
+        let (held, remedy) = match col.as_list_opt::<i32>() {
+            Some(lists) => (
+                lists.values(),
+                "Declare the column `text` under `columns:` to deliver the server's text.",
+            ),
+            None => (
+                col,
+                "Declare a wider `decimal(p,s)`, or remove the override.",
+            ),
         };
         #[expect(clippy::wildcard_enum_match_arm)]
         let (precision, scale, fits) = match held.data_type() {
@@ -826,7 +832,7 @@ pub fn refuse_decimal_overflow(batch: &RecordBatch) -> Result<()> {
             crate::rivet_bail!(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 "column `{}` holds a value that does not fit decimal({precision},{scale}) ({e}) — rivet \
-                 refuses rather than writing a wrong number. Declare a wider `decimal(p,s)`, or remove the override.",
+                 refuses rather than writing a wrong number. {remedy}",
                 field.name()
             );
         }
@@ -927,6 +933,11 @@ mod decimal_overflow_tests {
                 let batch = RecordBatch::try_from_iter([("n", column)]).unwrap();
                 let verdict = crate::source::refuse_decimal_overflow(&batch);
                 assert_eq!(verdict.is_ok(), fits, "{held}: {verdict:?}");
+                let listed = batch.column(0).data_type().is_list();
+                if let Err(refusal) = verdict {
+                    let said = refusal.to_string();
+                    assert_eq!(said.contains("Declare the column `text`"), listed, "{said}");
+                }
             }
         }
     }
