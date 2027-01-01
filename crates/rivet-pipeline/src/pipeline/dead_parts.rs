@@ -769,6 +769,30 @@ mod tests {
         }
     }
 
+    /// A run continued after a second one died or failed keeps the parts it goes on with.
+    #[test]
+    fn a_run_continued_twice_keeps_the_parts_of_the_first() {
+        let dead = "orders_20260101T000000.123_4242";
+        for (strategy, ended) in re_reading_strategies()
+            .into_iter()
+            .flat_map(|s| [(s.clone(), "interrupted"), (s, "failed")])
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = plan_of(dir.path(), strategy);
+            let state = StateStore::open_in_memory().unwrap();
+            start(&state, &plan, dead).unwrap();
+            let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
+            std::fs::write(dir.path().join(&part), b"x").unwrap();
+            for run in ["orders_second", "orders_third"] {
+                job::ledger::begin_batch_run(&state, &plan, "orders", run, Some(dead)).unwrap();
+                state.runs().finish_run(run, ended, "t").unwrap();
+                assert_eq!(names(dir.path()), [&*part], "{run} after one {ended}");
+            }
+            remove(&state, &plan).unwrap();
+            assert_eq!(names(dir.path()), [""; 0], "nobody goes on with it");
+        }
+    }
+
     #[test]
     fn a_time_window_keeps_the_parts_of_a_dead_run() {
         let dir = tempfile::tempdir().unwrap();
@@ -854,6 +878,8 @@ mod tests {
             runs.into_iter().map(|r| r.run_id).collect()
         };
         assert_eq!(ids(&state), ["orders_dead"]);
+        whole_run(&state, &plan, "orders_cut_off", "failed");
+        assert_eq!(ids(&state), ["orders_dead"], "a failed run cleaned nothing");
         whole_run(&state, &plan, "orders_next", "success");
         assert!(ids(&state).is_empty());
         whole_run(&state, &plan, "orders_later", "interrupted");

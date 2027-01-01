@@ -10353,6 +10353,13 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run" }),
     };
+    SabotageDeadRunClosedWhileItsFolderWasAway => {
+        matrix: Sabotage,
+        id: "dead_run_closed_while_its_folder_was_away",
+        what: "a `mode: full` run dies with parts published and the next run fails because the local destination is away: once the folder is back the next full run removes those parts, and the destination holds the source once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/property_no_debris_after_stop_published.rs", body: "a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run", stem: "a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run" }),
+    };
     SabotageDeadRunClosedByATimeWindowRun => {
         matrix: Sabotage,
         id: "dead_run_closed_by_a_time_window_run",

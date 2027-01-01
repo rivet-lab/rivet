@@ -103,7 +103,7 @@ lease taken over while it was stalled stops with `RIVET_STATE_RUN_LEASE_LOST`; a
 not, so its row has no value. A batch run other than `time_window` removes the unpublished parts of an earlier dead run
 only when that run's row carries the mark; the parts of an unmarked run (including a row written before
 rows carried a source) stay in the destination, outside every manifest, and the run logs a WARN naming them.
-The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, or by `rivet state finish-run`) is not forgotten: the next run of a mode that removes parts, into the destination the dead run wrote to, removes them. The v40 migration only adds the column, and the
+The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, by `rivet state finish-run`, or by a run that failed, also because the destination was away) is not forgotten: every next run of a mode that removes parts, into the destination the dead run wrote to, looks for them until one of those runs succeeds. A run that succeeds into an empty folder in place of an unmounted disk counts too, so check the mount first. The v40 migration only adds the column, and the
 rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
 v40 state until that copy is put back ("Rolling back an upgrade").
 

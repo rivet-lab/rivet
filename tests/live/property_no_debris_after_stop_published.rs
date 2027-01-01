@@ -351,6 +351,27 @@ fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(kin
     assert_whole(&rig, src, &ids, "after the next full run");
 }
 
+/// The sabotage row `dead_run_closed_while_its_folder_was_away` on the source `kind`.
+fn a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run(
+    kind: SourceType,
+) {
+    let src = Src::of(kind);
+    let (rig, left, ids, _guard) = a_dead_full_run(src);
+    let out = rig.out_dir();
+    let rig = rig.unwritable_dest_path(out.clone());
+    let away = out.with_extension("away");
+    std::fs::rename(&out, &away).expect("take the folder away");
+    std::fs::write(&out, b"").expect("a file where the folder was");
+    let failed = rig.run_args_env(&[], &[]);
+    let said = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert_ne!(failed.status.code(), Some(0), "no folder to write:\n{said}");
+    assert!(said.contains("RIVET_DEST_MANIFEST_NOT_WRITTEN"), "{said}");
+    std::fs::remove_file(&out).expect("take the file away");
+    std::fs::rename(&away, &out).expect("bring the folder back");
+    the_next_full_run_removes(&rig, src, &left, &ids);
+    assert_whole(&rig, src, &ids, "after the folder came back");
+}
+
 /// The sabotage row `dead_run_closed_by_a_time_window_run` on the source `kind`.
 fn a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run(
     kind: SourceType,
@@ -526,6 +547,52 @@ fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_ora
 fn a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run(
+        SourceType::Postgres,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run(
+        SourceType::Mysql,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run(
+        SourceType::Mssql,
+    )
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run(
+        SourceType::Oracle,
+    )
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run(
+        SourceType::Mongo,
+    )
 }
 
 #[test]
