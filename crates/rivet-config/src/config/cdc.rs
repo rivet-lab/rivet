@@ -922,7 +922,8 @@ mod tests {
     use crate::config::cdc::{
         AutoWord, CdcBackfill, CdcExportConfig, CdcInitialMode, any_declares_columns,
         backfill_recipe_for, backfill_recipe_names, baseline_checkpoint_refusal,
-        batch_plan_skip_reason, effective_columns, resolve_backfill, without_backfill_recipes,
+        batch_plan_skip_reason, declared_types, effective_columns, resolve_backfill,
+        without_backfill_recipes,
     };
     use crate::config::export::sample_export;
     use crate::config::{ExportConfig, ExportMode};
@@ -1252,6 +1253,29 @@ mod tests {
             "the recipe's type must reach the stream's unit `dbo.orders`; merged keys: {:?}",
             merged.keys().collect::<Vec<_>>()
         );
+    }
+
+    /// A unit gets its own recipe's types and no other table's; without a unit the export's table names it, and a bad type is refused.
+    #[test]
+    fn declared_types_are_those_of_the_unit() {
+        use crate::types::{ColumnOverrides, RivetType};
+        use std::collections::BTreeMap;
+        let declares = |column: &str, ty: &str| BTreeMap::from([(column.into(), ty.to_string())]);
+        let json = |column: &str| ColumnOverrides::from([(column.into(), RivetType::Json)]);
+        let mut orders = recipe("orders", "dbo.orders");
+        orders.columns = declares("doc", "json");
+        let mut notes = recipe("notes", "dbo.notes");
+        notes.columns = declares("body", "json");
+        let tables = ["dbo.orders", "dbo.notes"];
+        let auto = stream(&tables, CdcBackfill::Auto(AutoWord::Auto));
+        let all = vec![orders.clone(), notes, auto.clone()];
+        let of = |unit: &str| declared_types(&auto, &all, Some(unit)).unwrap();
+        assert_eq!(of("dbo.orders"), json("doc"));
+        assert_eq!(of("dbo.notes"), json("body"));
+        orders.columns = declares("orders.doc", "json");
+        assert_eq!(declared_types(&orders, &[], None).unwrap(), json("doc"));
+        orders.columns = declares("doc", "no_such_type");
+        assert!(declared_types(&orders, &[], None).is_err());
     }
 
     /// One map for the leg, the stream and the spec.
