@@ -118,7 +118,7 @@ fn altered_at(conn: &mut mysql::Conn, schema: &str, table: &str) -> Result<Optio
         .my()?;
     let second = |at| {
         let at = chrono::DateTime::from_timestamp(at, 0)?;
-        Some(at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
     };
     Ok(row.map(|(at, over)| (at.and_then(second), over)))
 }

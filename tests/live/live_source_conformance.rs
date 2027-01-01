@@ -1014,11 +1014,11 @@ fn tells_the_same_table(s: &mut Noted, engine: SqlEngine, table: &str) {
     assert_eq!(same_by(told), Ok(kept));
     if matches!(engine, SqlEngine::Mysql) {
         let told = s.same_table(&name, &unread, &altered).unwrap();
-        let why = told.settle(|no| format!("{no:?}")).err().expect("unread");
+        let why = told.settle(|no| format!("{no:?}")).expect_err("unread");
         assert!(why.contains("LogUnread") && why.contains("GRANT"), "{why}");
     }
-    engine.exec(&format!("DROP TABLE {table}"));
-    engine.exec(&format!("CREATE TABLE {table} (id INT PRIMARY KEY)"));
+    engine.drop_table(table);
+    engine.range_table_again(table);
     let created = see(s);
     for before in [&was, &altered] {
         let told = s.same_table(&name, before, &created).unwrap();
