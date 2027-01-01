@@ -1335,7 +1335,6 @@ impl Walker {
         if behind {
             return self.keeps_or_catches_up(cmd);
         }
-        let dead = leaf == Leaf::Validate && self.last_run_died();
         let what = format!("{} `rivet {}`", self.at, cmd.text);
         let end = Rig::ends_well(&what, || self.run(cmd));
         let delivered = end == Survived::Delivered;
@@ -1343,7 +1342,8 @@ impl Walker {
             let coded = said.split("Error: [").nth(1);
             let code = coded.and_then(|rest| rest.split(']').next());
             let code = code.expect("a refusal carries a code");
-            let told_of_the_dead = code == "RIVET_VALIDATE_FAILED" && dead;
+            let told_of_the_dead =
+                leaf == Leaf::Validate && code == "RIVET_VALIDATE_FAILED" && self.last_run_died();
             let allowed = told_of_the_dead || may_answer(cmd, self.config.exists(), code);
             self.require(allowed, || {
                 format!("`rivet {}` answers {code}:\n{said}", cmd.text)
