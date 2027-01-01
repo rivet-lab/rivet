@@ -6,6 +6,7 @@
   again when over 10% of its rows are hidden and joins small ones, and with `cleanup_source: true` deletes the versions replaced over
   5 days ago with the files only they need. There is no catalog yet, and Azure is refused.
   **What to do:** nothing unless you want such a table; see `docs/recipes/iceberg-table.md`.
+  Read and compared: DuckDB, ClickHouse, Trino 484, Spark 3.5 to 4.1 (no `time` or nanosecond column), BigQuery.
 - **Changed: `rivet check` refuses a column the load target has no type for.** With a `load:` block, a column
   such as `numeric(60,10)` for BigQuery, Snowflake or Iceberg passed `rivet check` and `rivet run`, and only
   `rivet load` refused it. Now `check` exits 1 with the same `RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`, and the
