@@ -362,7 +362,7 @@ def pairs(spec: dict) -> dict:
 
 
 def table_pairs(spec: dict) -> dict:
-    """`(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, its deletion vectors applied."""
+    """`(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, its deletion vectors applied; `s3` signs in to the store of an `s3://` one."""
     import duckdb
 
     sql = (
@@ -371,6 +371,12 @@ def table_pairs(spec: dict) -> dict:
     )
     with duckdb.connect() as con:
         con.execute("INSTALL iceberg; LOAD iceberg")
+        if s3 := spec.get("s3"):
+            con.execute("INSTALL httpfs; LOAD httpfs")
+            con.execute(
+                f"CREATE SECRET (TYPE s3, KEY_ID {_lit(s3['key_id'])}, SECRET {_lit(s3['secret'])}, "
+                f"ENDPOINT {_lit(s3['endpoint'])}, USE_SSL false, URL_STYLE 'path')"
+            )
         return {"pairs": [[int(a), int(b)] for a, b in con.execute(sql, [spec["dir"]]).fetchall()]}
 
 

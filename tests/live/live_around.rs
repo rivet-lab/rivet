@@ -1,6 +1,6 @@
 //! What moves around rivet while nobody tells it (the source's rows, the delivered files, the warehouse table), at every moment of a run and its load into ClickHouse (docs/sabotage-matrix.yaml).
 
-use crate::common::need::{DuckDb, Minio};
+use crate::common::need::Minio;
 use crate::common::*;
 use crate::live_clickhouse_load::whose_load_fails_after_a_write;
 use crate::live_governor::over_a_moving_source;
@@ -369,7 +369,9 @@ fn text_ids(kind: SourceType, class: Class) -> bool {
 /// Insert the rows `ids`, many at a time where the key is no text.
 fn add_rows(scn: &mut CdcScenario, ids: &[i64], text_ids: bool) {
     if text_ids {
-        ids.iter().for_each(|id| scn.insert_text_id(*id));
+        for id in ids {
+            scn.insert_text_id(*id);
+        }
     } else {
         ids.chunks(500).for_each(|ids| scn.insert_together(ids));
     }
@@ -384,32 +386,6 @@ const MINIO_ENVS: [(&str, &str); 3] = [
     ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
     ("AWS_EC2_METADATA_DISABLED", "true"),
 ];
-
-/// The keys of the Iceberg table at `at` in the stand's MinIO, sorted, as DuckDB reads its newest version.
-fn keys_of_the_table(at: &str, key: &str) -> Vec<i64> {
-    let ask = |sql: String| {
-        let setup = format!("{} INSTALL iceberg; LOAD iceberg;", duckdb_minio_prelude());
-        let said = duckdb_run_sql_json(&format!("{setup} {sql}"));
-        let rows = said["rows"].as_array().expect("rows").clone();
-        let first = |r: &serde_json::Value| r[0].as_str().expect("a text").to_string();
-        rows.iter().map(first).collect::<Vec<_>>()
-    };
-    let number = |file: &String| {
-        let (_, name) = file.rsplit_once("/v")?;
-        name.split('.').next()?.parse::<i64>().ok()
-    };
-    let versions = ask(format!(
-        "SELECT file FROM glob('{at}/metadata/*.metadata.json')"
-    ));
-    let newest = versions
-        .iter()
-        .max_by_key(|f| number(f))
-        .expect("a version");
-    let keys = ask(format!(
-        "SELECT CAST({key} AS BIGINT) AS k FROM iceberg_scan('{newest}') ORDER BY k"
-    ));
-    keys.iter().map(|k| k.parse().expect("a key")).collect()
-}
 
 /// An export of `class` adds a row to its Iceberg table, run and loaded while `rivet compact` is in the middle of a file of it: the compaction ends well, the load finds the table busy, and the table holds the source then and after another compaction.
 fn a_row_in_a_compact(kind: SourceType, class: Class) {
@@ -458,7 +434,9 @@ fn a_row_in_a_compact(kind: SourceType, class: Class) {
             true => (1..=last.get()).collect(),
             false => scn.id_v_pairs().iter().map(|(id, _)| *id).collect(),
         };
-        assert_eq!(keys_of_the_table(&at, key), source, "{class:?} {what}");
+        let held = Warehouse::minio_pairs(&at, key, key);
+        let held: Vec<i64> = held.iter().map(|(id, _)| *id).collect();
+        assert_eq!(held, source, "{class:?} {what}");
     };
     ends_well("load after it", load(&scn));
     holds(&mut scn, "after a compaction a row was added in");
@@ -474,7 +452,7 @@ fn a_row_in_a_compact(kind: SourceType, class: Class) {
 /// A change at each moment of `walk`, with two rows to deliver, over every class `kind` runs, one export after another moment until rivet stops: ClickHouse holds the source, or rivet stops by a code where the change allows it.
 fn a_change_around_rivet(kind: SourceType, walk: Walk) {
     if matches!(walk, Walk::InACompact(_)) {
-        WarehouseKind::Iceberg.needs_stream::<(Minio, DuckDb)>(kind);
+        WarehouseKind::Iceberg.needs_stream::<Minio>(kind);
         let adds = |class: &Class| !walk.at(*class).is_empty();
         let classes = classes(kind).into_iter().filter(adds);
         return classes.for_each(|class| a_row_in_a_compact(kind, class));
@@ -485,9 +463,11 @@ fn a_change_around_rivet(kind: SourceType, walk: Walk) {
         let mut last: Option<Cycle> = None;
         for moment in walk.at(class) {
             let since = Instant::now();
-            let (page, wired) = match moment {
-                Moment::MidRead => (LONG_READ, true),
-                _ => (4, walk == Walk::OnTheWire(change)),
+            let wired = walk == Walk::OnTheWire(change);
+            let page = if moment == Moment::MidRead {
+                LONG_READ
+            } else {
+                4
             };
             last.take_if(|cycle| cycle.page != page);
             let made = last
