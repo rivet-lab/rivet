@@ -96,7 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           uv sync --frozen
-          uv run python -m dev.seeded.shards --seeds "$SEEDS" --since "$SINCE" --seconds recall-seconds.json | tee plan.txt
+          uv run python -m dev.seeded.shards --seeds "$SEEDS" ${SINCE:+--since "$SINCE"} --seconds recall-seconds.json | tee plan.txt
           grep -E '^(shards|expected)=' plan.txt >> "$GITHUB_OUTPUT"
           echo "count=$(sed -n 's/^shards=//p' plan.txt | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" >> "$GITHUB_OUTPUT"
 
