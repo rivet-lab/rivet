@@ -195,12 +195,13 @@ const CHANGE_LOG_VARIABLES: Measures = &[
 
 /// Whether the server refused for want of a right: access to a schema (1044), a privilege (1227), a table (1142) or a column (1143).
 fn refused(e: &anyhow::Error) -> bool {
-    #[expect(clippy::wildcard_enum_match_arm)]
     e.chain()
         .filter_map(|link| link.downcast_ref::<mysql::Error>())
-        .any(|e| match e {
-            mysql::Error::MySqlError(e) => matches!(e.code, 1044 | 1142 | 1143 | 1227),
-            _ => false,
+        .any(|e| {
+            let mysql::Error::MySqlError(e) = e else {
+                return false;
+            };
+            matches!(e.code, 1044 | 1142 | 1143 | 1227)
         })
 }
 

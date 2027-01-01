@@ -45,22 +45,19 @@ fn text(doc: &Document, path: &str) -> Option<String> {
 
 /// `value` with `?` for every scalar, so that only the names of its fields are left.
 fn shape(value: &Bson) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match value {
-        Bson::Document(inner) => {
-            let fields: Vec<String> = inner
-                .iter()
-                .map(|(name, value)| format!("{name}: {}", shape(value)))
-                .collect();
-            format!("{{{}}}", fields.join(", "))
-        }
-        Bson::Array(items) => {
-            let mut shapes: Vec<String> = items.iter().take(20).map(shape).collect();
-            shapes.dedup();
-            format!("[{}]", shapes.join(", "))
-        }
-        _ => "?".to_string(),
+    if let Some(inner) = value.as_document() {
+        let fields: Vec<String> = inner
+            .iter()
+            .map(|(name, value)| format!("{name}: {}", shape(value)))
+            .collect();
+        return format!("{{{}}}", fields.join(", "));
     }
+    let Some(items) = value.as_array() else {
+        return "?".to_string();
+    };
+    let mut shapes: Vec<String> = items.iter().take(20).map(shape).collect();
+    shapes.dedup();
+    format!("[{}]", shapes.join(", "))
 }
 
 /// The fields every driver adds to a command, which say nothing of what it does.
