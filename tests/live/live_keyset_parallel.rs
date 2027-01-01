@@ -1868,6 +1868,16 @@ fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
     let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
 }
 
+/// Four workers over the uuid keys of `table`, 1000 to a chunk, graded by the test itself.
+fn uuid_rig(table: &str) -> Rig {
+    Rig::pg_batch(&format!("public.{table}"))
+        .mode("chunked")
+        .export_line("chunk_by_key: id")
+        .export_line("parallel: 4")
+        .export_line("chunk_size: 1000")
+        .no_oracle("the test grades the delivered uuids itself against the fixture's keys")
+}
+
 /// A skewed uuid key (the nil uuid in the dense block) on PostgreSQL is recut by density: every row once, balanced.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1884,12 +1894,7 @@ fn a_skewed_uuid_keyset_is_recut_by_density_postgres() {
     ))
     .unwrap();
     pg_catalog_says_rows(&mut c, &table, 20_000_000);
-    let rig = Rig::pg_batch(&format!("public.{table}"))
-        .mode("chunked")
-        .export_line("chunk_by_key: id")
-        .export_line("parallel: 4")
-        .export_line("chunk_size: 1000")
-        .no_oracle("the test grades the delivered uuids itself against the fixture's keys");
+    let rig = uuid_rig(&table);
     let (said, spread) = skew_run(&rig);
     assert_seek_recut(&said);
     assert_skew_uuid_delivered(&rig.out_dir());
@@ -1983,12 +1988,7 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_postgres() {
     ))
     .unwrap();
     pg_catalog_says_rows(&mut c, &table, 20_000_000);
-    let rig = Rig::pg_batch(&format!("public.{table}"))
-        .mode("chunked")
-        .export_line("chunk_by_key: id")
-        .export_line("parallel: 4")
-        .export_line("chunk_size: 1000")
-        .no_oracle("the test grades the delivered uuids itself against the fixture's keys");
+    let rig = uuid_rig(&table);
     let (said, spread) = skew_run(&rig);
     assert_seek_recut(&said);
     assert_v7_delivered(&rig.out_dir());

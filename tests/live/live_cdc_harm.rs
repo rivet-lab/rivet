@@ -7,6 +7,13 @@
 use crate::common::need::*;
 use crate::common::*;
 
+/// `rig` with every read of its source left to rivet, for a test that counts them.
+fn its_reads_are_counted(rig: Rig) -> Rig {
+    rig.duckdb_oracle().no_oracle(
+        "the test counts reads of the source table; the oracle's own read-back would be counted",
+    )
+}
+
 /// Rows already in the table before the stream anchors.
 const TABLE_ROWS: i64 = 50_000;
 /// Changes the drain captures.
@@ -93,9 +100,7 @@ fn a_pg_cdc_drain_reads_the_wal_not_the_table_and_records_what_it_decoded() {
     ))
     .unwrap();
     let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    let rig = Rig::pg_cdc(&tbl, &slot).duckdb_oracle().no_oracle(
-        "the test counts reads of the source table; the oracle's own read-back would be counted",
-    );
+    let rig = its_reads_are_counted(Rig::pg_cdc(&tbl, &slot));
     rig.run_ok(); // creates the slot
     c.batch_execute(&format!(
         "INSERT INTO {tbl} SELECT g, g FROM generate_series({}, {}) g",
@@ -141,9 +146,7 @@ fn a_mssql_cdc_drain_reads_the_change_table_not_the_source_table() {
         table: table.clone(),
         ci: ci.clone(),
     };
-    let rig = Rig::mssql_cdc(&table, &ci).duckdb_oracle().no_oracle(
-        "the test counts reads of the source table; the oracle's own read-back would be counted",
-    );
+    let rig = its_reads_are_counted(Rig::mssql_cdc(&table, &ci));
     rig.run_ok(); // anchor
     mssql_cdc_exec(&format!(
         "INSERT INTO dbo.{table} SELECT n, n FROM (VALUES {}) v(n)",
@@ -216,10 +219,7 @@ fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
             .map(|i| mongodb::bson::doc! { "_id": i, "v": i })
             .collect(),
     );
-    let rig = Rig::mongo_cdc("t")
-        .source_url(&MongoTest::url(rs_port, &db))
-        .duckdb_oracle()
-        .no_oracle("the test counts reads of the source collection; the oracle's own read-back would be counted");
+    let rig = its_reads_are_counted(Rig::mongo_cdc("t").source_url(&MongoTest::url(rs_port, &db)));
     rig.run_ok(); // anchor
     for i in TABLE_ROWS + 1..=TABLE_ROWS + CHANGES {
         m.upsert_set("t", i, "v", "x");

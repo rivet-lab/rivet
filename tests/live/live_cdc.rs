@@ -3674,16 +3674,7 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
         "the fixture's TRUNCATE must have emptied it"
     );
 
-    let rig = Rig::pg_cdc(&format!("public.{tbl}"), &slot)
-        .a_failed_run_may_leave(
-            &[
-                Leftover::OrphanPart,
-                Leftover::FileLog,
-                Leftover::CdcFlush,
-                Leftover::CdcCheckpoint,
-            ],
-            "the stream delivers the rows it read before the TRUNCATE it refuses",
-        )
+    let rig = refused_at_a_truncate(Rig::pg_cdc(&format!("public.{tbl}"), &slot))
         .source_url(cdc_db.url());
     let said = rig.run_expect_fail();
     assert!(
@@ -3730,16 +3721,7 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     c.execute(&format!("INSERT INTO {tbl} VALUES (9,90)"), &[])
         .unwrap();
     c.execute(&format!("TRUNCATE {other}, {tbl}"), &[]).unwrap();
-    let multi = Rig::pg_cdc(&format!("public.{tbl}"), &third_slot)
-        .a_failed_run_may_leave(
-            &[
-                Leftover::OrphanPart,
-                Leftover::FileLog,
-                Leftover::CdcFlush,
-                Leftover::CdcCheckpoint,
-            ],
-            "the stream delivers the rows it read before the TRUNCATE it refuses",
-        )
+    let multi = refused_at_a_truncate(Rig::pg_cdc(&format!("public.{tbl}"), &third_slot))
         .source_url(cdc_db.url());
     let said2 = multi.run_expect_fail();
     assert!(
@@ -5826,19 +5808,22 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
     );
 }
 
+/// The stream of `rig`, which a TRUNCATE ends after it delivered what it had read.
+fn refused_at_a_truncate(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::CdcFlush,
+            Leftover::CdcCheckpoint,
+        ],
+        "the stream delivers the rows it read before the TRUNCATE it refuses",
+    )
+}
+
 /// A stream over `truncated` and `kept` that a TRUNCATE ends after it delivered what it had read.
 fn pg_rig_refused_at_a_truncate(slot: &str, truncated: &str, kept: &str) -> Rig {
-    Rig::pg_cdc(truncated, slot)
-        .a_failed_run_may_leave(
-            &[
-                Leftover::OrphanPart,
-                Leftover::FileLog,
-                Leftover::CdcFlush,
-                Leftover::CdcCheckpoint,
-            ],
-            "the stream delivers the rows it read before the TRUNCATE it refuses",
-        )
-        .tables(&[truncated, kept])
+    refused_at_a_truncate(Rig::pg_cdc(truncated, slot)).tables(&[truncated, kept])
 }
 
 /// The TRUNCATE refusal must not throw away what it has already read.
