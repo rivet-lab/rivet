@@ -619,3 +619,30 @@ fn a_fixed_row_strategy_cuts_a_group_every_so_many_rows() {
     rig.run_ok();
     assert_eq!(parquet_row_group_bytes(&rig.out_dir()).len(), 5);
 }
+
+/// A `cursor_column` outside `mode: incremental` is named as unused, and `check` shows no cursor. Fix cell of #2118.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_column_the_mode_does_not_use_is_named() {
+    let _pg = needs::<Postgres>();
+    let (rig, _table, _guard) = five_keys();
+    let rig = rig.export_line("cursor_column: id");
+    let out = rig.cli(&["check"]);
+    let said = said_ok(&out) + &String::from_utf8_lossy(&out.stdout);
+    assert!(!said.contains("Cursor col"), "{said}");
+    assert!(
+        said.contains("cursor_column") && said.contains("mode: incremental"),
+        "{said}"
+    );
+    rig.run_ok();
+}
+
+/// The scheme of a source URL is read in any letter case. Fix cell of #2124.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_url_scheme_in_upper_case_reaches_the_server() {
+    let _pg = needs::<Postgres>();
+    let (rig, _table, _guard) = five_keys();
+    let (_, rest) = POSTGRES_URL.split_once("://").expect("a scheme");
+    rig.source_url(&format!("POSTGRESQL://{rest}")).run_ok();
+}

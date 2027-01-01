@@ -411,13 +411,37 @@ pub(crate) fn commit(
     finished(written, table, version, (summary, rows))
 }
 
+/// What the table holds under `manifests`, by the summary's names; Spark's `register_table` reads them.
+fn totals_of(manifests: &[ManifestFile]) -> Result<[(String, String); 4]> {
+    let sum = |content: Content, of: fn(&ManifestCounts) -> [i64; 2], what: &str| {
+        let listed = manifests.iter().filter(|m| m.content == content.number());
+        total(listed.flat_map(|m| of(&m.counts)), what)
+    };
+    let files = |c: &ManifestCounts| [c.added_files_count, c.existing_files_count].map(i64::from);
+    let rows = |c: &ManifestCounts| [c.added_rows_count, c.existing_rows_count];
+    let totals = [
+        ("total-data-files", sum(Content::Data, files, "file count")?),
+        ("total-records", sum(Content::Data, rows, "row count")?),
+        (
+            "total-delete-files",
+            sum(Content::Deletes, files, "file count")?,
+        ),
+        (
+            "total-position-deletes",
+            sum(Content::Deletes, rows, "row count")?,
+        ),
+    ];
+    Ok(totals.map(|(name, n)| (name.to_string(), n.to_string())))
+}
+
 /// The commit that ends `written` with a snapshot that says `summary` of itself and gives out `rows` row ids.
 fn finished(
     written: Written<'_>,
     mut table: TableMetadata,
     version: u64,
-    (summary, rows): (BTreeMap<String, String>, i64),
+    (mut summary, rows): (BTreeMap<String, String>, i64),
 ) -> Result<Commit> {
+    summary.extend(totals_of(&written.manifests)?);
     let (stamp, sequence, location) = (written.stamp, written.sequence, written.location);
     let list_key = format!("metadata/snap-{}-{}.avro", stamp.snapshot_id, stamp.uuid);
     let parent = table.history.current_snapshot_id;
