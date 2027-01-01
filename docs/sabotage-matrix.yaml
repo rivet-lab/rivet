@@ -2131,6 +2131,22 @@ scenarios:
     oracle: { test: a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_oracle }
     mongo: { test: a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mongo }
 
+  - id: dead_run_closed_while_its_folder_was_away
+    what: "a `mode: full` run dies with parts published and the next run fails because the local destination is away: once the folder is back the next full run removes those parts, and the destination holds the source once"
+    postgres: { test: a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_postgres }
+    mysql: { test: a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mysql }
+    mssql: { test: a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mssql }
+    oracle: { test: a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_oracle }
+    mongo: { test: a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mongo }
+
+  - id: manifest_write_failed_after_the_parts
+    what: "a `mode: full` run writes its parts and its manifest write fails, so no manifest names them: the next full run removes those parts, and the destination holds the source once"
+    postgres: { test: a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_postgres }
+    mysql: { test: a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_mysql }
+    mssql: { test: a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_mssql }
+    oracle: { test: a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_oracle }
+    mongo: { test: a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_mongo }
+
   - id: dead_run_closed_by_a_time_window_run
     what: "a `mode: full` run dies with parts published and a `mode: time_window` run of the export, which keeps them, closes its row: the next full run still removes those parts and keeps the delivery of the window"
     needs: [mode_time_window]
