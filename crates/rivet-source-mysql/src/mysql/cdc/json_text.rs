@@ -368,7 +368,6 @@ fn write_decimal(out: &mut Vec<u8>, text: &str) -> Option<()> {
 fn is_whole(kind: ColumnType, data: &[u8]) -> bool {
     match (kind, data) {
         (ColumnType::MYSQL_TYPE_NEWDECIMAL, [precision, scale, ..]) => precision >= scale,
-        (ColumnType::MYSQL_TYPE_NEWDECIMAL, _) => false,
         _ => data != i64::MIN.to_le_bytes(),
     }
 }
