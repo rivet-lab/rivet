@@ -138,9 +138,12 @@ mod load_ledger_tests {
         keyless.load.pk = load::plan::KeyColumns::None;
         assert_eq!(
             require_pk(&keyless, "incremental").unwrap_err().to_string(),
-            "export `c1` loads by append (each run carries only the keys past the last one) but \
-             has no primary key for the current-state dedup view — its `load:` block sets \
-             `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
+            format!(
+                "export `c1` loads by append (each run carries only the keys past the last one) but \
+                 has no primary key for the current-state dedup view — its `load:` block sets \
+                 `pk: none`, so name the key there instead (e.g. `pk: [id]`). {}",
+                crate::sql::UNHELD_KEY
+            )
         );
     }
 
