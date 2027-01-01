@@ -531,8 +531,16 @@ mod tests {
                 let p = position(dir, of(written), state);
                 assert_eq!(p.load().unwrap(), Some(at(7)), "{written}");
                 p.settle().unwrap();
+                let left = || state.cdc_positions().of_0_35(&p.stream).unwrap().len();
+                let rows = if written == filled { 1 } else { 2 };
+                assert_eq!(
+                    left(),
+                    rows,
+                    "{written}: nothing is written before a run keeps one"
+                );
                 p.save(&at(8)).unwrap();
                 assert_eq!(p.load().unwrap(), Some(at(8)), "{written}");
+                assert_eq!(left(), 0, "{written}: one row replaces them");
                 p.forget_the_anchor().unwrap();
                 assert_eq!(p.load().unwrap(), None, "{written}: told to start over");
             }

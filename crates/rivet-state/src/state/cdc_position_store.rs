@@ -105,7 +105,7 @@ impl CdcPositions<'_> {
         self.write(stream, config, None)
     }
 
-    /// Write the row of `stream`.
+    /// Write the row of `stream` and drop the ones 0.35 left of it, which it replaces.
     fn write(&self, stream: &CdcStream, config: &str, position: Option<&str>) -> Result<()> {
         self.store.db.execute(
             "INSERT INTO cdc_position
@@ -124,6 +124,17 @@ impl CdcPositions<'_> {
                 chrono::Utc::now().to_rfc3339().into(),
             ],
         )?;
+        for CdcPositionRow { stream: old, .. } in self.of_0_35(stream)? {
+            self.store.db.execute(
+                "DELETE FROM cdc_position
+                 WHERE export_name = ?1 AND source = ?2 AND destination = ?3 AND config IS NULL",
+                &[
+                    old.export.as_str().into(),
+                    old.source.as_str().into(),
+                    old.destination.as_str().into(),
+                ],
+            )?;
+        }
         Ok(())
     }
 }

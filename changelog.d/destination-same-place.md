@@ -6,6 +6,6 @@
   the same place: the first stops with `RIVET_DEST_RELATIVE_PATH_MOVED`, the second with
   `RIVET_STATE_CURSOR_DESTINATION_MISMATCH` (exit 5). **What to do:** move the files beside the config or make the path
   absolute; for a changed folder put the old path back, or run `rivet state reset` for a full pass.
-- **A PostgreSQL change stream with `initial: snapshot`, no `checkpoint:` and `{date}` in its destination was refused from the second run
+- **A PostgreSQL change stream with `initial: snapshot`, no `checkpoint:` and `{date}`, `{export}` or `{table}` in its destination was refused from the second run
   on.** It stopped with `RIVET_SOURCE_CDC_LOG_GAP` although no change was lost, and neither `rivet state accept` nor
   `rivet state reset` helped. **Now** the stream goes on, also one that 0.35.0 stopped. **What to do:** nothing.

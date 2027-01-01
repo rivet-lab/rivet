@@ -1514,10 +1514,13 @@ needs its own stream objects and its own state, or the two configs consume each 
   has not read yet. rivet records the last position it confirmed in the state DB before it advances
   the slot, and a run whose slot another reader moved past that
   position is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5, "another reader consumed the changes
-  between them"): the changes are gone from this stream, so re-baseline it as the text says. Three
+  between them"): the changes are gone from this stream, so re-baseline it as the text says. Four
   cases to know:
   - You moved the slot yourself, or you accept the loss: `rivet state reset -c <config> -e <export>`,
     and the next run goes on from where the slot stands.
+  - rivet 0.35.0 read the stream with `until_current: false`: it could save an older position after the
+    slot had moved. When the largest `__pos` of the last delivered files is where the slot is confirmed,
+    nothing was lost, and the same `rivet state reset` lets the stream go on with no new baseline.
   - The state DB was lost or replaced: rivet has nothing to compare, and records where the slot
     stands on that run.
   - Two machines take turns on one slot, each with a state DB of its own: the one that waited is

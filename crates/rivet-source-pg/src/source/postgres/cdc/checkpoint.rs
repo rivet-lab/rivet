@@ -198,8 +198,11 @@ fn accept_the_loss(at: SlotRef<'_>) -> String {
         || " Give".to_string(),
         |args| {
             format!(
-                " If you moved the slot yourself, or accept the loss of those changes, run \
-                 `rivet state reset {args}` and the stream goes on from the slot. Otherwise give"
+                " If you moved the slot yourself, or accept the loss of those changes, or the \
+                 `__pos` of the last change delivered is where the slot is confirmed (rivet 0.35.0 \
+                 could save an older position after it with `until_current: false`, and then \
+                 nothing is lost), run `rivet state reset {args}` and the stream goes on from the \
+                 slot. Otherwise give"
             )
         },
     )
@@ -395,6 +398,9 @@ mod tests {
         let said = refused.to_string();
         assert!(
             said.contains("confirmed at 0/20, past 0/10")
+                && said.contains(
+                    "`__pos` of the last change delivered is where the slot is confirmed"
+                )
                 && said.contains("`rivet state reset -c rivet.yaml -e o`")
                 && said.contains("Otherwise give every config its own slot"),
             "{said}"

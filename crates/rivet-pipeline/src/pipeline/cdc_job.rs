@@ -853,7 +853,7 @@ fn run_cdc_inner(
                        cols: &[crate::types::TypeMapping],
                        marks: Option<Vec<crate::source::catalog::ColumnMark>>,
                        catalog: &mut dyn crate::source::catalog::Catalog| {
-        let at = crate::pipeline::cdc_added::Records::of(export, table);
+        let at = crate::pipeline::cdc_added::Records::of(stream.export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
         let asked = crate::pipeline::cdc_added::Asked {
             config,
