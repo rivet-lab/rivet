@@ -318,7 +318,7 @@ impl MysqlChangeStream {
         let Some((file, pos)) =
             Self::resume_from_checkpoint(saved.as_ref(), &ckpt.display().to_string())?
         else {
-            let asked = Evidence::Asked(&[Question::CdcPrerequisites]);
+            let asked = Evidence::Asked(Question::CdcPrerequisites, &[]);
             return Ok(Answer::proven((), asked));
         };
         let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS").my()?;

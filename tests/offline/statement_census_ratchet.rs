@@ -117,7 +117,8 @@ const INSERT_PIN: usize = 1366; // ratchet-pin: statement-insert (review 2027-02
 // 756 -> 751 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 751 -> 745 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 741 -> 737 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
-const DROP_PIN: usize = 737; // ratchet-pin: statement-drop (review 2027-02-01)
+// 737 -> 736 (2027-01-01): the scenario rig drops a captured table through the one statement of `sql_engine`.
+const DROP_PIN: usize = 736; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

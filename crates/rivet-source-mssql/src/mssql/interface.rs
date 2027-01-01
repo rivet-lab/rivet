@@ -124,7 +124,7 @@ impl EngineInterface for MssqlEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
-        let asked = Evidence::Asked(&[Question::CdcPrerequisites, Question::LostCdcPosition]);
+        let asked = Evidence::Asked(Question::CdcPrerequisites, &[Question::LostCdcPosition]);
         Ok(Answer::proven((), asked))
     }
 

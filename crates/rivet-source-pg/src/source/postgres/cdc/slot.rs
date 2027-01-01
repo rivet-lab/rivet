@@ -235,9 +235,9 @@ fn refuse_an_unpublished_table_on(
                 Ok(()),
                 pgoutput_stream::rehearse_slot(client, at, &mut names)
             )?;
-            Evidence::Asked(&[Question::CdcPrerequisites])
+            Evidence::Asked(Question::CdcPrerequisites, &[])
         }
-        Some(_) => Evidence::Asked(&[Question::CdcPrerequisites, Question::SameTable]),
+        Some(_) => Evidence::Asked(Question::CdcPrerequisites, &[Question::SameTable]),
     };
     Ok(Answer::proven((), by))
 }

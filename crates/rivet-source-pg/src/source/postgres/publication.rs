@@ -626,7 +626,7 @@ pub(crate) fn refuse_a_short_publication(
 ) -> Result<Evidence> {
     for table in at.tables {
         if names.of(client, table)?.elected.is_none() {
-            return Ok(Evidence::Asked(&[Question::CdcPrerequisites]));
+            return Ok(Evidence::Asked(Question::CdcPrerequisites, &[]));
         }
     }
     if let Some(pending) = pending_for_a_slot_in_use(client, at, names)? {

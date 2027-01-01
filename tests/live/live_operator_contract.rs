@@ -5141,11 +5141,14 @@ fn sighting_of(s: &CdcScenario, kind: SourceType) -> Option<(Vec<NamePart>, Sigh
     Some((name, Sighting { number, log }))
 }
 
+/// What took the captured table away, in words and as the act.
+type Event = (&'static str, fn(&mut CdcScenario));
+
 /// A captured table that `vanish` took away is refused by the engine's answer to `refuse_a_removed_cdc_table`, or by a question that answer names.
 fn the_engine_tells_of_a_removed_table(
     mut s: CdcScenario,
     kind: SourceType,
-    (event, vanish): (&str, fn(&mut CdcScenario)),
+    (event, vanish): Event,
 ) -> Vec<(Question, bool)> {
     use rivet::source::engine_interface::{CdcAnchor, SourceLink};
     s.rig.run_ok();
@@ -5179,8 +5182,10 @@ fn the_engine_tells_of_a_removed_table(
     vanish(&mut s);
     let questions = match told().settle(|no| no) {
         Ok(proof) => match proof.evidence() {
-            Evidence::Asked(questions) => questions,
-            by => panic!("{kind:?}: the removed table stands, by {by:?}"),
+            Evidence::Asked(first, more) => std::iter::once(first).chain(more.iter().copied()),
+            by @ (Evidence::Catalog | Evidence::Rows | Evidence::Log) => {
+                panic!("{kind:?}: the removed table stands, by {by:?}")
+            }
         },
         Err(No::Cause(refusal)) => {
             let code = rivet::error::error_code(&refusal.into_error());
@@ -5189,7 +5194,7 @@ fn the_engine_tells_of_a_removed_table(
         }
         Err(No::NotKnown(why)) => panic!("{kind:?}: not known: {why:?}"),
     };
-    let refused = |question: &Question| match question {
+    let refused = |question: Question| match question {
         Question::CdcPrerequisites => engine
             .refuse_unmet_cdc_prerequisites(
                 at.source,
@@ -5205,7 +5210,7 @@ fn the_engine_tells_of_a_removed_table(
             sighting_of(&s, kind).is_some_and(|(_, now)| now.number != was.number)
         }
     };
-    let by: Vec<_> = questions.iter().map(|q| (*q, refused(q))).collect();
+    let by: Vec<_> = questions.map(|q| (q, refused(q))).collect();
     assert!(by.iter().any(|(_, no)| *no), "{kind:?}: {event}: {by:?}");
     by
 }
@@ -5226,11 +5231,11 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
         .into_iter()
         .take(1 + usize::from(kind == SourceType::Postgres))
     {
-        let recaptured = (
+        let recaptured: Event = (
             "a new capture of a new table",
-            CdcScenario::capture_a_new_table as fn(&mut CdcScenario),
+            CdcScenario::capture_a_new_table,
         );
-        let events: [(&str, fn(&mut CdcScenario)); 3] = [
+        let events: [Event; 3] = [
             ("a drop", CdcScenario::drop_captured),
             ("a drop and a create", |s| s.replace_table(7, true)),
             ("a swap", |s| s.replace_table(7, false)),

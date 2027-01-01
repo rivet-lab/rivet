@@ -111,7 +111,7 @@ impl EngineInterface for MysqlEngine {
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
         let Some(ckpt) = at.checkpoint else {
-            let asked = Evidence::Asked(&[Question::CdcPrerequisites]);
+            let asked = Evidence::Asked(Question::CdcPrerequisites, &[]);
             return Ok(Answer::proven((), asked));
         };
         let (url, tls) = (at.source.url, at.source.tls);

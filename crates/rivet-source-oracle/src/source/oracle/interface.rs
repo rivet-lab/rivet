@@ -118,7 +118,7 @@ impl EngineInterface for OracleEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
-        let asked = Evidence::Asked(&[Question::CdcPrerequisites, Question::SameTable]);
+        let asked = Evidence::Asked(Question::CdcPrerequisites, &[Question::SameTable]);
         Ok(Answer::proven((), asked))
     }
 
