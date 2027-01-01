@@ -48,8 +48,19 @@ enum Failure {
     Unsent,
     /// The connection broke or timed out after the statement was sent.
     Transport,
+    /// The server is overloaded or away, as its status or its exception says.
+    Busy(u16, Option<u32>),
     /// The server answered with this status and `X-ClickHouse-Exception-Code`.
     Status(u16, Option<u32>),
+}
+
+/// Whether an exception says the server is overloaded: `TOO_MANY_SIMULTANEOUS_QUERIES` (202) or `TOO_MANY_PARTS` (252), which come as HTTP 500. The server answers 252 to an INSERT over `max_partitions_per_insert_block` too, which never passes, and only its text tells.
+fn is_overload(exception: Option<u32>, text: &str) -> bool {
+    match exception {
+        Some(202) => true,
+        Some(252) => !text.contains("Too many partitions for single INSERT block"),
+        Some(_) | None => false,
+    }
 }
 
 /// A statement the server answered with an error, as the loader's own calls would be coded.
@@ -149,7 +160,9 @@ impl Server {
             let unsent = left.load(Ordering::SeqCst) > 0;
             Ok(sent.map_err(|(failure, err)| match failure {
                 Failure::Transport if unsent => (Failure::Unsent, err),
-                Failure::Unsent | Failure::Transport | Failure::Status(..) => (failure, err),
+                Failure::Unsent | Failure::Transport | Failure::Busy(..) | Failure::Status(..) => {
+                    (failure, err)
+                }
             }))
         })
     }
@@ -213,13 +226,23 @@ impl Server {
                 text.trim_end_matches('\n')
             )
             .to_string()),
-            false => Err((
-                Failure::Status(status.as_u16(), code),
-                crate::load::warehouse_http_error(
-                    status.as_u16(),
-                    format!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text)),
-                ),
-            )),
+            false => {
+                let said = format!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text));
+                let status = status.as_u16();
+                Err(match is_overload(code, &text) {
+                    true => (
+                        Failure::Busy(status, code),
+                        crate::error::coded(codes::LOAD_WAREHOUSE_UNAVAILABLE, said),
+                    ),
+                    false => (
+                        match crate::load::is_busy_status(status) {
+                            true => Failure::Busy(status, code),
+                            false => Failure::Status(status, code),
+                        },
+                        crate::load::warehouse_http_error(status, said),
+                    ),
+                })
+            }
         }
     }
 
@@ -237,11 +260,13 @@ impl Server {
         let body = bytes::Bytes::copy_from_slice(sql.as_bytes());
         match self.send_once(self.client()?, &self.password()?, &[], body.into()) {
             Ok(text) => Ok(Ok(text)),
-            Err((Failure::Status(status, exception), error)) => Ok(Err(ServerRefusal {
-                status,
-                exception,
-                error,
-            })),
+            Err((Failure::Busy(status, exception) | Failure::Status(status, exception), error)) => {
+                Ok(Err(ServerRefusal {
+                    status,
+                    exception,
+                    error,
+                }))
+            }
             Err((_, error)) => Err(error),
         }
     }
@@ -294,11 +319,8 @@ fn attempts(
 fn retry_after(failure: Failure, repeat: Repeat, attempt: u32) -> bool {
     let transient = match failure {
         Failure::Unsent => true,
-        Failure::Transport => repeat == Repeat::Safe,
-        Failure::Status(status, code) => {
-            repeat == Repeat::Safe
-                && (matches!(status, 429 | 502 | 503 | 504) || matches!(code, Some(202 | 252)))
-        }
+        Failure::Transport | Failure::Busy(..) => repeat == Repeat::Safe,
+        Failure::Status(..) => false,
     };
     transient && attempt < MAX_ATTEMPTS
 }
@@ -554,19 +576,9 @@ mod tests {
         }
         assert!(retry_after(Transport, Safe, 1));
         assert!(!retry_after(Transport, Undelivered, 1));
-        for status in [429, 502, 503, 504] {
-            assert!(retry_after(Status(status, None), Safe, 1), "{status}");
-            assert!(
-                !retry_after(Status(status, None), Undelivered, 1),
-                "{status}"
-            );
-        }
-        for code in [202, 252] {
-            assert!(retry_after(Status(500, Some(code)), Safe, 1), "{code}");
-            assert!(
-                !retry_after(Status(500, Some(code)), Undelivered, 1),
-                "{code}"
-            );
+        for busy in [Busy(503, None), Busy(500, Some(252))] {
+            assert!(retry_after(busy, Safe, 1), "{busy:?}");
+            assert!(!retry_after(busy, Undelivered, 1), "{busy:?}");
         }
         assert!(!retry_after(Transport, Safe, MAX_ATTEMPTS));
         assert_eq!(MAX_ATTEMPTS, 5);
@@ -676,5 +688,67 @@ J10BsZgn5wxFlM4=
         let (url, _got) = breaking_server(usize::MAX, BODY);
         assert!(send(&url).is_err(), "the answer was lost");
         assert_eq!(opened.get(), 1);
+    }
+
+    /// A server that answers every request with `status`, `X-ClickHouse-Exception-Code: exception` and `text`; its URL.
+    fn refusing_server(status: u16, exception: u32, text: &'static str) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = crate::test_stub::bind();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut conn = conn.unwrap();
+                let mut buf = [0_u8; 4096];
+                assert!(conn.read(&mut buf).unwrap() > 0);
+                let head = format!(
+                    "HTTP/1.1 {status} x\r\nX-ClickHouse-Exception-Code: {exception}\r\n\
+                     Connection: close\r\nContent-Length: {}\r\n\r\n{text}",
+                    text.len()
+                );
+                conn.write_all(head.as_bytes()).unwrap();
+            }
+        });
+        url
+    }
+
+    /// A statement turned away by a busy server fails as one a later run gets past, and is sent again where it may run twice; a refusal stays final on the first attempt.
+    #[test]
+    fn a_statement_a_busy_server_turned_away_exits_retryable() {
+        const BUSY: (&str, i32) = ("RIVET_LOAD_WAREHOUSE_UNAVAILABLE", 2);
+        const REFUSED: (&str, i32) = ("RIVET_LOAD_WAREHOUSE_REJECTED", 1);
+        let parts = "Code: 252. DB::Exception: Too many parts (300 with average size of 206.00 B) in \
+                     table 'd.t'. Merges are processing significantly slower than inserts. \
+                     (TOO_MANY_PARTS)";
+        let partitions = "Code: 252. DB::Exception: Too many partitions for single INSERT block (more \
+                          than 100). The limit is controlled by 'max_partitions_per_insert_block' \
+                          setting. (TOO_MANY_PARTS)";
+        for (status, exception, text, (code, exit)) in [
+            (429, 0, "no", BUSY),
+            (502, 0, "no", BUSY),
+            (503, 0, "no", BUSY),
+            (504, 0, "no", BUSY),
+            (500, 202, "no", BUSY),
+            (500, 252, parts, BUSY),
+            (500, 252, partitions, REFUSED),
+            (500, 349, "no", REFUSED),
+        ] {
+            let server = Server::new(&refusing_server(status, exception, text), "u", "PATH");
+            let e = server.query_once("INSERT INTO t VALUES (1)").unwrap_err();
+            crate::error::assert_coded(&e, code, exit);
+            assert!(format!("{e:#}").contains("on attempt 1 of"), "{e:#}");
+            let (failure, _) = server
+                .send_once(
+                    server.client().unwrap(),
+                    &server.password().unwrap(),
+                    &[],
+                    "SELECT 1".into(),
+                )
+                .unwrap_err();
+            assert_eq!(
+                retry_after(failure, Repeat::Safe, 1),
+                exit == BUSY.1,
+                "{status} {text}"
+            );
+        }
     }
 }

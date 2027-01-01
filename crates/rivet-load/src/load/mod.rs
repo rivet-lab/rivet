@@ -468,6 +468,11 @@ pub fn refused(code: crate::error::Code, reason: String) -> anyhow::Error {
     anyhow::Error::new(Refused(crate::error::coded(code, reason)))
 }
 
+/// Whether an HTTP status says the warehouse, or a proxy before it, is overloaded or away, never that it refused the request.
+pub fn is_busy_status(status: u16) -> bool {
+    matches!(status, 429 | 502..=504)
+}
+
 /// The code a warehouse's non-2xx HTTP status stops a load with.
 pub fn warehouse_http_code(status: u16) -> crate::error::Code {
     use crate::error::codes;
@@ -475,6 +480,9 @@ pub fn warehouse_http_code(status: u16) -> crate::error::Code {
         401 => codes::LOAD_WAREHOUSE_AUTH_FAILED,
         403 => codes::LOAD_WAREHOUSE_ACCESS_DENIED,
         404 => codes::LOAD_WAREHOUSE_OBJECT_NOT_FOUND,
+        s if seeded!("busy-warehouse-read-as-rejected", false, is_busy_status(s)) => {
+            codes::LOAD_WAREHOUSE_UNAVAILABLE
+        }
         _ => codes::LOAD_WAREHOUSE_REJECTED,
     }
 }
