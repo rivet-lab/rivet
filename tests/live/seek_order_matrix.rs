@@ -148,6 +148,7 @@ fn odd_types(engine: SqlEngine) -> &'static [OddKey] {
                 &["'9'", "'10'", "'95'"],
                 Refusal("COALESCE(CAST(k->>'$' AS SIGNED), 0)"),
             ),
+            ("YEAR", &["0", "1901", "2000"], Delivery),
             ("VARCHAR(40)", DATED, Declared("timestamp")),
             ("VARCHAR(40)", &["'9'", "'10'"], Declared("int64")),
             (

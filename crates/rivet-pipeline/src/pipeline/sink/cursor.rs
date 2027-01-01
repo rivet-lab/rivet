@@ -137,6 +137,17 @@ where
     Some(array.as_primitive_opt::<T>()?.value(row).to_string())
 }
 
+/// The 16-bit number at `row` in the text `source` compares a key of that width with.
+fn small_number_text(
+    array: &arrow::array::ArrayRef,
+    row: usize,
+    source: SourceType,
+) -> Option<String> {
+    let text = number_text::<arrow::datatypes::Int16Type>(array, row)?;
+    let zero = SqlEngine::try_from(source).map_or("0", SqlEngine::zero_key);
+    Some(if text == "0" { zero.into() } else { text })
+}
+
 /// The value at `last_row` of a cursor-typed array as a normalized string in the form `source` reads back; `None` for an unsupported type.
 fn render_cursor_value(
     array: &arrow::array::ArrayRef,
@@ -145,7 +156,7 @@ fn render_cursor_value(
 ) -> Option<String> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
-        DataType::Int16 => number_text::<arrow::datatypes::Int16Type>(array, last_row),
+        DataType::Int16 => small_number_text(array, last_row, source),
         DataType::Int32 => number_text::<arrow::datatypes::Int32Type>(array, last_row),
         DataType::Int64 => number_text::<arrow::datatypes::Int64Type>(array, last_row),
         DataType::UInt64 => number_text::<arrow::datatypes::UInt64Type>(array, last_row),
@@ -433,6 +444,22 @@ mod tests {
             extract_last_cursor_value(&batch, "id", &schema, SourceType::Mysql),
             Some("3".into())
         );
+    }
+
+    /// A YEAR of zero, which MySQL reads as 2000 when it is written `0`.
+    #[test]
+    fn a_zero_key_is_written_as_its_engine_reads_it() {
+        let schema = Arc::new(Schema::new(vec![Field::new("y", DataType::Int16, false)]));
+        for (value, source, want) in [
+            (0, SourceType::Mysql, "0000"),
+            (1901, SourceType::Mysql, "1901"),
+            (0, SourceType::Postgres, "0"),
+        ] {
+            let column = Arc::new(Int16Array::from(vec![value]));
+            let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
+            let got = extract_last_cursor_value(&batch, "y", &schema, source);
+            assert_eq!(got.as_deref(), Some(want), "{value} {source:?}");
+        }
     }
 
     #[test]

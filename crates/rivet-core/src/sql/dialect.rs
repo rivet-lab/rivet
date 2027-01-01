@@ -114,6 +114,14 @@ impl SqlEngine {
         }
     }
 
+    /// The text of a key that is the whole number zero: MySQL reads `0` as the year 2000 beside a YEAR, and `0000` as zero beside every number.
+    pub fn zero_key(self) -> &'static str {
+        match self {
+            Self::Mysql => seeded!("mysql-year-zero-read-as-2000", "0", "0000"),
+            Self::Postgres | Self::Mssql | Self::Oracle => "0",
+        }
+    }
+
     /// A constant below the literal of `value` the server can plan a seek by, where the literal itself is no constant.
     pub fn seek_floor(self, value: &str) -> Option<String> {
         match self {

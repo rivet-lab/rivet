@@ -9252,6 +9252,23 @@ seeds:
       mongo:
         na: "MongoDB keyset paging is not a SQL path"
 
+  - name: mysql-year-zero-read-as-2000
+    class: "a YEAR key of zero is written `0` in the seek, which MySQL reads as the year 2000: every year up to 2000 is passed, exit 0"
+    history: "found 2027-01-01 by a walk of every type of the type ledger as a key: 0.35.0 passed 1901 to 2000 after 0000 in every keyset mode"
+    scope: source
+    engines:
+      postgres:
+        na: "the engine has no YEAR type, a zero is zero"
+      mysql:
+        switch: mysql-year-zero-read-as-2000
+        cells: ["lib:a_zero_key_is_written_as_its_engine_reads_it", "order_equals_seek_mysql"]
+      mssql:
+        na: "the engine has no YEAR type, a zero is zero"
+      oracle:
+        na: "the engine has no YEAR type, a zero is zero"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
   - name: seek-literal-signs-a-far-year
     class: "a timestamp key above the year 9999 is rendered with a sign PostgreSQL does not read, so every read past it stops"
     history: "found 2027-01-01 on 0.35.0: a key of year 12026 ended keyset and incremental runs with RIVET_SOURCE_QUERY_FAILED"

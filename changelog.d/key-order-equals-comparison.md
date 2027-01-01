@@ -1,7 +1,7 @@
 - **A run no longer passes rows, exit 0, because the server sorts a column otherwise than it
   compares the value rivet stored.** Found on 0.35.0 (older releases were not checked). **Lost
   rows:** MySQL `cursor_column` of `ENUM`, `SET` or `JSON`; MySQL `BIT` in `cursor_column` and
-  `chunk_by_key`; MySQL 5.7 `incremental_cursor_mode: coalesce` over a `BIGINT` above 2^53; SQL
+  `chunk_by_key`; MySQL `YEAR` in `chunk_by_key` with a year of `0000`; MySQL 5.7 `incremental_cursor_mode: coalesce` over a `BIGINT` above 2^53; SQL
   Server text columns (`VARCHAR`, `NVARCHAR`) that hold dates written in two forms, in
   `cursor_column` and `chunk_by_key`; a key or cursor that `columns:` declares another type: MySQL
   text declared a date, a timestamp or a number, MySQL `BINARY(16)` and Oracle `RAW(16)` declared
