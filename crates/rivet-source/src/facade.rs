@@ -130,7 +130,7 @@ pub mod source {
         pub use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
     }
     pub mod interval_iso {
-        pub use crate::source::interval_iso::pg_interval_to_iso8601;
+        pub use crate::source::interval_iso::{day_interval_to_iso8601, pg_interval_to_iso8601};
     }
     pub mod key_landing {
         pub use crate::source::key_landing::KeyLanding;

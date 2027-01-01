@@ -118,6 +118,7 @@ pub fn pin_plan_to_its_run(
         .loads()
         .loaded_source_run_ids(&crate::load::ledger::target_of(
             &*plan.targets.build_loader(plan, op, &Default::default()),
+            Some(s),
             &plan.table,
         )) {
         Ok(loaded) => loaded,

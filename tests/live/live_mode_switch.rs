@@ -39,34 +39,7 @@ impl Export {
 
     /// Edit the config so that the export is of `class`.
     fn become_class(&mut self, class: Class) {
-        let key = self.scn.pk();
-        let by_key = format!("chunk_by_key: {key}");
-        let paged = [by_key.as_str(), "chunk_size: 4"];
-        let cursor = format!("cursor_column: {key}");
-        let stream = if class == Class::Cdc {
-            self.stream.clone()
-        } else {
-            Vec::new()
-        };
-        let document = self.kind == SourceType::Mongo;
-        self.scn.rig.take_cdc_lines();
-        self.scn.rig.rebuilt(|rig| match class {
-            Class::Snapshot => rig.without_mongo_options().restage("full", &[]),
-            Class::UncheckpointedPaging => rig.restage("chunked", &paged),
-            Class::CheckpointedPaging => {
-                rig.restage("chunked", &[paged[0], paged[1], "chunk_checkpoint: true"])
-            }
-            Class::Cursor if document => {
-                rig.mongo("page_size: 4, resume: true").restage("full", &[])
-            }
-            Class::Cursor => rig.restage("incremental", &[cursor.as_str()]),
-            Class::Cdc => stream
-                .iter()
-                .fold(rig.without_mongo_options().restage("cdc", &[]), |r, l| {
-                    r.cdc(l)
-                }),
-            Class::SplitUnit => unreachable!("no config names a unit of a split plan"),
-        });
+        become_class(&mut self.scn, self.kind, &self.stream, class);
     }
 
     /// Insert the rows `ids`, each on its own.
@@ -113,6 +86,36 @@ impl Export {
         self.streams_on(11);
         vec![11]
     }
+}
+
+/// Edit the config of `scn` so that its export is of `class`, a stream with the `cdc:` lines `stream`.
+pub(crate) fn become_class(
+    scn: &mut CdcScenario,
+    kind: SourceType,
+    stream: &[String],
+    class: Class,
+) {
+    let key = scn.pk();
+    let by_key = format!("chunk_by_key: {key}");
+    let paged = [by_key.as_str(), "chunk_size: 4"];
+    let cursor = format!("cursor_column: {key}");
+    let document = kind == SourceType::Mongo;
+    scn.rig.take_cdc_lines();
+    scn.rig.rebuilt(|rig| match class {
+        Class::Snapshot => rig.without_mongo_options().restage("full", &[]),
+        Class::UncheckpointedPaging => rig.restage("chunked", &paged),
+        Class::CheckpointedPaging => {
+            rig.restage("chunked", &[paged[0], paged[1], "chunk_checkpoint: true"])
+        }
+        Class::Cursor if document => rig.mongo("page_size: 4, resume: true").restage("full", &[]),
+        Class::Cursor => rig.restage("incremental", &[cursor.as_str()]),
+        Class::Cdc => stream
+            .iter()
+            .fold(rig.without_mongo_options().restage("cdc", &[]), |r, l| {
+                r.cdc(l)
+            }),
+        Class::SplitUnit => unreachable!("no config names a unit of a split plan"),
+    });
 }
 
 /// The key column of `batches`, in order.
