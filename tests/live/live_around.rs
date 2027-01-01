@@ -134,12 +134,12 @@ impl Cycle {
             .expect("a prefix above the export's");
         let (front, endpoint) = respelled_source(FAKE_GCS_ENDPOINT);
         let rig = self.met().dest_gcs(&bucket, above, &endpoint);
-        let forget = || std::fs::remove_file(rig.config_path()).expect("the written config");
+        let drop_config = || std::fs::remove_file(rig.config_path()).expect("the written config");
         let before = marker(&bucket, &prefix);
         let held = front.hold_reads_once(move || usize::from(marker(&bucket, &prefix) != before));
-        forget();
+        drop_config();
         let change = || {
-            forget();
+            drop_config();
             self.make()
         };
         let met = rig.beside_a_live_run(&[], |_| held.reached(), |_| held.during(change));

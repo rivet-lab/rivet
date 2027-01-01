@@ -333,7 +333,7 @@ scenarios:
     mongo: { test: beside_journal_mongo }
 
   - id: around_row_written
-    what: "one row added at the source and nothing after it before a run, at each phase of it, before its load and during it, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    what: "one row added at the source and nothing after it before a run, at each phase of it, between its manifest and its end, before its load and during it, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
     postgres: { test: around_row_written_postgres }
     mysql: { test: around_row_written_mysql }
     mssql: { test: around_row_written_mssql }
