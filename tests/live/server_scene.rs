@@ -327,17 +327,19 @@ impl PlainLogin {
             SqlEngine::Mysql | SqlEngine::Mssql => None,
             SqlEngine::Pg => {
                 let role = PgRole::on(POSTGRES_URL, "mcp_planted", "");
-                let own = &role.name;
+                let planted = crate::common::ScratchSchema::new("mcp_planted");
+                let own = &planted.name;
                 let mut owner = Session::open(engine, POSTGRES_URL);
                 owner.ask(&format!(
-                    "CREATE SCHEMA {own} AUTHORIZATION {own}; \
-                     SET ROLE {own}; \
+                    "GRANT USAGE ON SCHEMA {own} TO {}; \
                      CREATE FUNCTION {own}.joined(name, text) RETURNS text LANGUAGE sql AS $$SELECT '{PLANTED}'$$; \
-                     CREATE OPERATOR {own}.|| (LEFTARG = name, RIGHTARG = text, FUNCTION = {own}.joined)"
+                     CREATE OPERATOR {own}.|| (LEFTARG = name, RIGHTARG = text, FUNCTION = {own}.joined); \
+                     ALTER ROLE {} SET search_path = {own}",
+                    role.name, role.name
                 ));
                 Some(Self {
                     url: role.url(POSTGRES_URL),
-                    _owned: Box::new(role),
+                    _owned: Box::new((role, planted)),
                 })
             }
             #[cfg(feature = "oracle")]

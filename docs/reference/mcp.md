@@ -46,7 +46,7 @@ How to read an answer:
 
 - `-` is "the server says nothing here".
 - A note under the table says what the login may not see and which right shows it. When it may see nothing, the answer begins with `Cannot tell`.
-- Values in statements of other sessions are shown as `?`: strings, numbers and passwords alike. Where a value may stand without quotes (the arguments of `EXEC`, the right side of `SET`) or a session setting decides where a string ends, one `?` stands for all that follows. A statement is cut after 200 characters.
+- Values in statements of other sessions are shown as `?`: strings, numbers and passwords alike. Where a value may stand without quotes (the arguments of a procedure call, the right side of `SET`) or a session setting decides where a string ends, one `?` stands for all that follows. A statement is cut after 200 characters.
 - An answer holds at most 50 rows and says when there are more.
 - The server stops a question after 10 seconds. A database that does not answer at all ends the call after 50 seconds.
 - A call that fails is marked `isError`.
