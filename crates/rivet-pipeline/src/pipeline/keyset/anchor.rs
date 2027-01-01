@@ -240,7 +240,7 @@ mod tests {
     use crate::error::Result;
     use crate::pipeline::keyset::anchor::{
         anchor_is_own, releases_anchor_at_data_complete, resume_anchor,
-        seeks_from_persisted_cursor, without_a_misread_run,
+        seeks_from_persisted_cursor, sequential_anchor, without_a_misread_run,
     };
     use crate::plan::KeysetPlan;
     use crate::state::RunShape;
@@ -378,7 +378,13 @@ mod tests {
                     })
                     .unwrap();
             }
-            let kept = without_a_misread_run(Some(&st), &plan, &kp, Some("r".into())).unwrap();
+            let kept = if ranged {
+                without_a_misread_run(Some(&st), &plan, &kp, Some("r".into()))
+            } else {
+                let progress = st.progress().claim(key).unwrap();
+                sequential_anchor(Some(&st), &plan, &kp, &progress)
+            };
+            let kept = kept.unwrap();
             let anchored = st.cursors().get_resume_run_id(&export, &scope).unwrap();
             let want = goes_on.then(|| "r".to_string());
             assert_eq!((&kept, &anchored), (&want, &want), "{case}");
