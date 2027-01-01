@@ -168,6 +168,8 @@ stand_entries! {
     ProxySqlTz => "proxysql-tz",
     Toxiproxy => "toxiproxy",
     DuckDb => "duckdb",
+    Trino => "trino",
+    Spark => "spark",
     ClickHouse => "clickhouse",
     ClickHouseTz => "clickhouse-tz",
     ClickHouseReplica => "clickhouse-replica",

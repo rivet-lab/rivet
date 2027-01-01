@@ -316,7 +316,8 @@
         "cdc-scout",
         "smoke-postgres",
         "engines",
-        "replica-seeds"
+        "replica-seeds",
+        "lakehouse"
       ],
       "half": null,
       "seed_sql": null,
@@ -666,7 +667,8 @@
         "replicas",
         "engines",
         "offline",
-        "object-stores"
+        "object-stores",
+        "lakehouse"
       ],
       "half": null,
       "seed_sql": null,
@@ -943,6 +945,58 @@
         "DuckDb"
       ],
       "version": "3.12.13"
+    },
+    "trino": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-trino-1",
+      "profile": "lakehouse",
+      "role": "validator",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "lakehouse"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": [],
+      "version": null
+    },
+    "spark": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-spark-1",
+      "profile": "lakehouse",
+      "role": "validator",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "lakehouse"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": [],
+      "version": "4.1.4"
     },
     "clickhouse": {
       "project": "rivet",
