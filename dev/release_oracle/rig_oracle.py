@@ -1979,7 +1979,8 @@ def sf_selected(kinds: dict[str, str]) -> str:
     """The select list of a Snowflake table: a timestamp as text, since the driver hands every one over as int64 nanoseconds, which wrap outside 1677..2262."""
     from .property_no_silent_null_load import SF_TEXT_FORMATS
 
-    return ", ".join(f"TO_VARCHAR({_qi(c)}, '{SF_TEXT_FORMATS[t]}') AS {_qi(c)}" if t.startswith("TIMESTAMP_") else _qi(c) for c, t in kinds.items())
+    as_text = {t: SF_TEXT_FORMATS["TIMESTAMP_NTZ" if t == "TIMESTAMP_NTZ" else "TIMESTAMP_TZ"] for t in kinds.values() if t.startswith("TIMESTAMP_")}
+    return ", ".join(f"TO_VARCHAR({_qi(c)}, '{as_text[t]}') AS {_qi(c)}" if t in as_text else _qi(c) for c, t in kinds.items())
 
 
 def sf_typed(ora, reads: dict[str, tuple[str, dict[str, str]]], names: dict[str, str]) -> dict[str, str]:
@@ -1991,7 +1992,7 @@ def sf_typed(ora, reads: dict[str, tuple[str, dict[str, str]]], names: dict[str,
         """The expression that types column `c` of Snowflake's `kind`."""
         q = _qi(c)
         if kind in ("TIMESTAMP_TZ", "TIMESTAMP_LTZ"):
-            return f"CAST(regexp_replace({q}, ' ([+-])', '\\1') AS TIMESTAMPTZ)"
+            return f"CAST(regexp_replace({q}, ' ([+-]|Z$)', '\\1') AS TIMESTAMPTZ)"
         if not kind.startswith("TIMESTAMP_"):
             return q
         every = " UNION ALL ".join(f"SELECT {q} FROM {_qi('sf_' + t)}" for t, (_, kinds) in reads.items() if c in kinds)
@@ -3426,23 +3427,23 @@ def _sf_timestamp_self_test() -> None:
     """A Snowflake timestamp is asked for as text and typed by what the column holds, the years outside int64 nanoseconds included."""
     from .duck import Oracle
 
-    kinds = {"D": "TIMESTAMP_NTZ", "N": "TIMESTAMP_NTZ", "W": "TIMESTAMP_NTZ", "Z": "TIMESTAMP_TZ", "K": "NUMBER", "E": "TIMESTAMP_NTZ"}
+    kinds = {"D": "TIMESTAMP_NTZ", "N": "TIMESTAMP_NTZ", "W": "TIMESTAMP_NTZ", "Z": "TIMESTAMP_TZ", "K": "NUMBER", "E": "TIMESTAMP_NTZ", "L": "TIMESTAMP_LTZ"}
     asked = sf_selected(kinds)
-    assert all(f'TO_VARCHAR("{c}", ' in asked for c in "DNWZE") and asked.count("TO_VARCHAR") == 5 and ', "K", ' in asked, asked
+    assert all(f'TO_VARCHAR("{c}", ' in asked for c in "DNWZEL") and asked.count("TO_VARCHAR") == 6 and asked.count("TZH:TZM") == 2 and ', "K", ' in asked, asked
     day = "2024-02-29 13:14:15"
-    rows = [("0001-01-01 00:00:00.000000000", f"{day}.123456789", "9999-12-31 23:59:59.999999000", f"{day}.500000000 +05:30", 1, None),
-            ("9999-12-31 23:59:59.999999000", f"{day}.000000000", f"{day}.123456789", f"{day}.500000000 -01:00", 2, None)]
+    rows = [("0001-01-01 00:00:00.000000000", f"{day}.123456789", "9999-12-31 23:59:59.999999000", f"{day}.500000000 +05:30", 1, None, f"{day}.500000000 Z"),
+            ("9999-12-31 23:59:59.999999000", f"{day}.000000000", f"{day}.123456789", f"{day}.500000000 -01:00", 2, None, "9999-12-31 23:59:59.999999000 Z")]
     values = ", ".join("(" + ", ".join("NULL::VARCHAR" if v is None else repr(v) for v in r) + ")" for r in rows)
     with Oracle() as ora:
         ora.db.sql("SET TimeZone = 'UTC'")
         buffer = (f"(SELECT '{day}.123456789' AS N, '{day}.123456000' AS D)", {"N": "TIMESTAMP_NTZ", "D": "TIMESTAMP_NTZ"})
         typed = sf_typed(ora, {"b": (f"(SELECT * FROM (VALUES {values}) t({', '.join(kinds)}))", kinds), "c": buffer}, {"D": "d"})
         types = lambda t: {c: k for c, k, *_ in ora.rows(f"DESCRIBE SELECT * FROM {typed[t]}")}  # noqa: E731
-        assert types("b") == {"d": "TIMESTAMP", "n": "TIMESTAMP_NS", "w": "VARCHAR", "z": "TIMESTAMP WITH TIME ZONE", "k": "INTEGER", "e": "TIMESTAMP_NS"}, types("b")
+        assert types("b") == {"d": "TIMESTAMP", "n": "TIMESTAMP_NS", "w": "VARCHAR", "z": "TIMESTAMP WITH TIME ZONE", "k": "INTEGER", "e": "TIMESTAMP_NS", "l": "TIMESTAMP WITH TIME ZONE"}, types("b")
         assert types("c") == {"n": "TIMESTAMP_NS", "d": "TIMESTAMP"}, "a buffer's column is typed as its base's"
-        got = ora.rows(f"SELECT d::VARCHAR, n::VARCHAR, z::VARCHAR FROM {typed['b']} ORDER BY k")
-    assert got == [("0001-01-01 00:00:00", f"{day}.123456789", "2024-02-29 07:44:15.5+00"),
-                   ("9999-12-31 23:59:59.999999", day, "2024-02-29 14:14:15.5+00")], got
+        got = ora.rows(f"SELECT d::VARCHAR, n::VARCHAR, z::VARCHAR, l::VARCHAR FROM {typed['b']} ORDER BY k")
+    assert got == [("0001-01-01 00:00:00", f"{day}.123456789", "2024-02-29 07:44:15.5+00", f"{day}.5+00"),
+                   ("9999-12-31 23:59:59.999999", day, "2024-02-29 14:14:15.5+00", "9999-12-31 23:59:59.999999+00")], got
 
 
 def _ns_self_test() -> None:
