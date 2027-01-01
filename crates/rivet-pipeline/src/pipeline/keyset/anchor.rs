@@ -102,7 +102,7 @@ pub(super) fn resume_anchor(
     };
     log::warn!(
         target: "rivet_pipeline::pipeline::keyset", "export '{export_name}': interrupted run {rid} {why} — starting a fresh pass, which \
-         removes the parts that run left"
+         removes the parts of that run no manifest names"
     );
     remove_parts(st, &rid)?;
     st.cursors().clear_resume_run_id(export_name, scope)?;
@@ -149,7 +149,7 @@ pub(super) fn without_a_misread_run(
     log::warn!(
         target: "rivet_pipeline::pipeline::keyset", "export '{export}': interrupted run {run} was started by an older \
          rivet, which could skip or repeat rows at a page that ends on a `datetime` key — starting a \
-         fresh pass, which removes the parts that run left"
+         fresh pass, which removes the parts of that run no manifest names"
     );
     crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run)?;
     st.cursors()
