@@ -387,8 +387,27 @@ pub(crate) fn kept_events(kept: Vec<Document>, resumed: Option<&str>) -> Documen
     doc! { "$match": { "$or": any } }
 }
 
+/// The collections the server is asked for: a dot in a configured name is part of the name.
+fn asked_names(tables: &[String]) -> Vec<&str> {
+    tables
+        .iter()
+        .flat_map(|name| {
+            seeded!(
+                "cdc-table-name-read-as-written",
+                name.split_once('.')
+                    .into_iter()
+                    .map(|(_, last)| last)
+                    .chain([name.as_str()])
+                    .collect(),
+                vec![name.as_str()]
+            )
+        })
+        .collect()
+}
+
 /// The events of `tables`, a rename onto one of them and the end of the database.
 fn captured_events(tables: &[String]) -> Vec<Document> {
+    let tables = &asked_names(tables);
     vec![
         doc! { "ns.coll": { "$in": tables } },
         doc! { "operationType": "rename", "to.coll": { "$in": tables } },
