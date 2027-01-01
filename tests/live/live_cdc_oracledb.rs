@@ -1319,6 +1319,43 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
         .assert_complete("ID", 1, "only the row both modes can write is delivered");
 }
 
+/// A captured text with half of a surrogate pair stops the stream by code and column, never delivered with a replaced character, and the value corrected at the source does not lift it; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_half",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), n NVARCHAR2(20)",
+    );
+    s.rig.run_ok();
+    s.insert(1);
+    s.rig.run_ok();
+    let (t, half) = (s.table.clone(), "UTL_RAW.CAST_TO_NVARCHAR2('D83D0078')");
+    s.sql(&format!("UPDATE {t} SET n = {half} WHERE id = 1"));
+    s.sql(&format!("UPDATE {t} SET n = N'x' WHERE id = 1"));
+    let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let said = s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        same,
+        vec![
+            Remedy::wrong(
+                "corrects the value and runs again",
+                Then::Refuses(same),
+                |_| {},
+            ),
+            Remedy::new(
+                "Re-baseline the stream in one run",
+                Then::DeliversTheSource,
+                |r| apply_rebaseline_remedy(r, false),
+            ),
+        ],
+    );
+    assert!(said.contains(".N holds a text with half"), "{said}");
+    run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_lob_column_is_refused_by_name() {

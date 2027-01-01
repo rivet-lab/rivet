@@ -762,6 +762,11 @@ impl SqlEngine {
         View { engine: self, name }
     }
 
+    /// The drop guard of a view the cell created as `name`.
+    pub fn view_made(self, name: String) -> View {
+        View { engine: self, name }
+    }
+
     /// The INSERT of `ids` with `ext_id = id * 10`, `server_time` `minutes_ago`, `time_spent` and the [`label_of`] each id.
     fn insert_sql(
         self,
