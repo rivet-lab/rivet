@@ -6591,6 +6591,49 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
     );
 }
 
+/// A stream with a relative destination, upgraded from the pinned release before 0.32 and started in the same other directory, is refused until its files are moved beside the config; then every change is in one place. Fix cell of #NNNN.
+#[test]
+#[ignore = "live: requires docker compose mysql-cdc and RIVET_MIGRATION_CARRIER_BIN"]
+fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_files_follow() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let mut c = conn();
+    let tbl = unique_name("rivet_reldest").to_lowercase();
+    c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
+        .expect("create table");
+    let _t = MysqlCdcTable(tbl.clone());
+    let rig = Rig::mysql_cdc(&tbl)
+        .export_named(&unique_name("stream"))
+        .unwritable_dest_path("./out".into());
+    let beside = rig.config_path().parent().unwrap().join("out");
+    let elsewhere = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
+    let under_cwd = elsewhere.path().join("out");
+    let rig = rig.in_dir(elsewhere.path());
+    let Some(old) = rig.as_migration_carrier() else {
+        return;
+    };
+    let mut insert = |id: i64| {
+        c.query_drop(format!("INSERT INTO {tbl} VALUES ({id}, {id})"))
+            .expect("insert")
+    };
+    let ids = |dir: &std::path::Path| -> Vec<i64> {
+        read_cdc_changes(dir).iter().map(|ch| ch.id).collect()
+    };
+    old.run_ok();
+    insert(1);
+    old.run_ok();
+    assert_eq!(ids(&under_cwd), [1], "fixture: the old release wrote here");
+    insert(2);
+    for command in ["run", "run", "validate"] {
+        let out = rig.cli(&[command]);
+        assert_refused(&out, Refused::by_code("RIVET_DEST_RELATIVE_PATH_MOVED", 5));
+        assert!(!beside.exists(), "{command} wrote beside the config");
+    }
+    std::fs::rename(&under_cwd, &beside).unwrap();
+    rig.run_ok();
+    assert_eq!(ids(&beside), [1, 2]);
+    assert!(!under_cwd.exists(), "nothing lands there again");
+}
+
 /// The re-anchor warning must name the place rivet actually looked.
 #[test]
 #[ignore = "live: requires docker compose stand"]

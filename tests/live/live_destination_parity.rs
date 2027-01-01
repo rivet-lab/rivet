@@ -249,6 +249,18 @@ fn a_relative_path_of_a_partitioned_export_moved_by_the_upgrade_is_refused_until
     }
 }
 
+/// The sorted ids of every part in `root` and the directories below it.
+fn ids_under(root: &std::path::Path) -> Vec<i64> {
+    let parts = files_under(root).into_iter();
+    let dirs: std::collections::BTreeSet<_> = parts
+        .filter(|part| part.extension().is_some_and(|x| x == "parquet"))
+        .filter_map(|part| part.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    let mut ids: Vec<i64> = dirs.iter().flat_map(|dir| read_ids(dir)).collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// The P-27 walk from the release `as_old` resolves; one that already anchors the path skips, or fails when it is the `pinned` carrier.
 fn relative_path_moved_from(
     as_old: fn(&Rig) -> Option<Rig>,
@@ -298,7 +310,7 @@ fn relative_path_moved_from(
     }
     let first = (1..=10).collect::<Vec<_>>();
     assert_eq!(
-        read_ids(&under_cwd),
+        ids_under(&under_cwd),
         first,
         "the previous release delivers under the working directory"
     );
@@ -323,7 +335,7 @@ fn relative_path_moved_from(
                 |_| {
                     assert!(!beside.exists(), "nothing written beside the config");
                     assert_eq!(
-                        read_ids(&under_cwd),
+                        ids_under(&under_cwd),
                         first,
                         "nothing written under the working directory"
                     );
@@ -338,7 +350,7 @@ fn relative_path_moved_from(
         "the refusal names the working-directory place:\n{text}"
     );
     assert_eq!(
-        read_ids(&beside),
+        ids_under(&beside),
         (1..=13).collect::<Vec<_>>(),
         "the destination holds every source row once"
     );
