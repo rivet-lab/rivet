@@ -125,10 +125,10 @@ fn snowflake(
     }
     class(kind)?;
     Some(match by? {
-        Granularity::Hour => "DATE_TRUNC('HOUR', c)",
-        Granularity::Day => "DATE_TRUNC('DAY', c)",
-        Granularity::Month => "DATE_TRUNC('MONTH', c)",
-        Granularity::Year => "DATE_TRUNC('YEAR', c)",
+        Granularity::Hour => "DATE_TRUNC('HOUR', \"C\")",
+        Granularity::Day => "DATE_TRUNC('DAY', \"C\")",
+        Granularity::Month => "DATE_TRUNC('MONTH', \"C\")",
+        Granularity::Year => "DATE_TRUNC('YEAR', \"C\")",
     })
 }
 

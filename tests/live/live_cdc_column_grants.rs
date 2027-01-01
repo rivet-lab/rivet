@@ -2975,7 +2975,7 @@ fn a_statement_naming_the_table_is_refused_and_the_remedy_gets_past_it(
         rig,
         steps,
         "RIVET_SOURCE_CDC_UNDECODABLE",
-        &[format!("names the captured table `{table}`")],
+        &[format!("names the captured table `rivet.{table}`")],
         || {},
         |rig| {
             let (names, cells) = delivered(rig);
@@ -3110,7 +3110,7 @@ fn a_name_beginning_like_a_captured_table_is_refused_naming_the_captured_table_m
     );
     assert_eq!(run.line(), REFUSED_UNDECODABLE, "{}", run.said);
     assert!(
-        run.said.contains("names the captured table `cg_f4m_")
+        run.said.contains("names the captured table `rivet.cg_f4m_")
             && run.said.contains("Re-baseline the stream"),
         "the over-stop names the captured table and the remedy:\n{}",
         run.said

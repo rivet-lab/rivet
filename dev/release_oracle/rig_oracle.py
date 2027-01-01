@@ -362,7 +362,7 @@ def pairs(spec: dict) -> dict:
 
 
 def table_pairs(spec: dict) -> dict:
-    """`(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, its deletion vectors applied."""
+    """`(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, its deletion vectors applied; `s3` signs in to the store of an `s3://` one."""
     import duckdb
 
     sql = (
@@ -371,6 +371,12 @@ def table_pairs(spec: dict) -> dict:
     )
     with duckdb.connect() as con:
         con.execute("INSTALL iceberg; LOAD iceberg")
+        if s3 := spec.get("s3"):
+            con.execute("INSTALL httpfs; LOAD httpfs")
+            con.execute(
+                f"CREATE SECRET (TYPE s3, KEY_ID {_lit(s3['key_id'])}, SECRET {_lit(s3['secret'])}, "
+                f"ENDPOINT {_lit(s3['endpoint'])}, USE_SSL false, URL_STYLE 'path')"
+            )
         return {"pairs": [[int(a), int(b)] for a, b in con.execute(sql, [spec["dir"]]).fetchall()]}
 
 
@@ -852,7 +858,7 @@ class MySqlSide(Side):
             ) + ")"
         )
         by_scanner = len(twins) == 1
-        if by_scanner and not text_decimal and not invisible and not partial and not zero and not only and not served:
+        if not native or (by_scanner and not text_decimal and not invisible and not partial and not zero and not only and not served):
             return f"my.{schema or db}.{leaf}", key, native
         cols = ", ".join(
             served[c].replace("{c}", f"`{c}`") + f" AS `{c}`" if c in served

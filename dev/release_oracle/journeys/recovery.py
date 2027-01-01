@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import io
+import itertools
 import json
 import os
 import random
@@ -341,6 +342,45 @@ def state_upgrade(w: Walk) -> None:
     if not w.documents:
         new = w.files([p for p in w.all_parts() if p not in files])
         w.check("the cursor came through the migration: the 10 new rows", len(new) == 10, len(new))
+
+
+def unloaded_runs(w: Walk) -> None:
+    """The runs a release left unloaded before the upgrade: this binary loads them at once or after a run of its own, and goes on. An older release that could not load the shape is passed over."""
+    releases = {"an older release": w.older, "the previous release": w.previous}
+    if None in releases.values():
+        raise RuntimeError("`make release-oracle-prev-bin` downloads both releases: RIVET_LEASE_CARRIER_BIN and RIVET_PREV_RELEASE_BIN")
+    shapes = {"full": "--mode full", "incremental": "--mode incremental", "keyset_incremental": "--mode chunked"}
+    if w.cdc or w.mongo:
+        shapes = {"cdc": "--mode cdc"} if w.cdc else {"full": "--mode full"}
+    db, home = w.database(), w.dir
+    for i, (shape, (whose, release), own_run) in enumerate(itertools.product(shapes, releases.items(), (False, True))):
+        w.part = f"{shape}, {whose}, {'a run' if own_run else 'the load'} first"
+        t, w.dir = w.table(f"t{i}", 60), home / str(i)
+        w.dir.mkdir()
+        with w.on(release):
+            w.init_load(t, db, shapes[shape])
+            if release == w.older and not re.search("^load:", w.config(), re.MULTILINE):
+                continue
+            if shape == "keyset_incremental":
+                w.edit(r"^( +)mode: chunked$", r"\1mode: chunked\n\1keyset_incremental: true")
+            for k in (1001, 1011):
+                w.cli("run -c rivet.yaml", why=f"before batch {k}, not loaded")
+                w.engine.insert(t, k, k + 9, w.cdc)
+                if w.cdc:
+                    w.engine.settle()
+            if not own_run:
+                w.cli("run -c rivet.yaml", why="the last one before the upgrade")
+        loaded = w.loaded if not w.cdc else lambda d, n: w.loaded(d, w.engine.loaded(n))
+        for why in ("the upgrade", "the cycle after it"):
+            if own_run or why != "the upgrade":
+                w.cli("run -c rivet.yaml", why=why)
+            w.cli("load -c rivet.yaml", why=why)
+            if w.rc == 0:
+                w.same(f"{why}: ClickHouse holds the source", loaded(db, w.engine.export(t)), w.source(t))
+            if why == "the upgrade":
+                w.engine.insert(t, 1021, 1030, w.cdc)
+                if w.cdc:
+                    w.engine.settle()
 
 
 def state_locked(w: Walk) -> None:

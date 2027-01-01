@@ -819,6 +819,9 @@ def _skip_cause_self_test() -> None:
     assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("cloud_legs", "postgress", "-") is None, \
         "no excuse names another cell or a misspelled engine"
     assert skip_allow.excused("cloud_legs", "-", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    assert skip_allow.unrecorded() == [], "an excuse no stage of the gate can use is deleted with its stage"
+    dead = tuple(skip_allow.Excuse(sc, skip_allow.Scope.NONE, st, "2026-12-18: x", "2027-01-31") for sc, st in (("cloud_leg", "-"), ("cloud_legs", "bucket-of-nobody"), ("no_secret_in_output/slot-reach/nobody", "-")))
+    assert len(skip_allow.unrecorded(dead)) == len(dead), "a misspelled stage, store or name inside an f-string is found without a run"
     for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):

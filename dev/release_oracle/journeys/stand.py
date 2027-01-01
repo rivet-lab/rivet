@@ -412,7 +412,7 @@ class ClickHouse:
     def table(self, database: str, table: str) -> str:
         """The name the load gave `table`, whatever its case or schema prefix."""
         names = self.query(f"SELECT name FROM system.tables WHERE database='{database}'").split()
-        return next((n for n in names if n.lower() in (table.lower(), f"dbo_{table.lower()}")), table)
+        return next((n for n in names if f"_{n}".lower().endswith(f"_{table}".lower())), table)
 
     def rows(self, database: str, table: str, mongo: bool = False, live: bool = False) -> Rows:
         """The rows of `table`, only those not flagged deleted when `live`."""
