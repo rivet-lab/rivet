@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use crate::live_clickhouse_load::whose_load_fails_after_a_write;
+use crate::live_governor::over_a_moving_source;
 use crate::live_mode_switch::become_class;
 use rivet::config::SourceType;
 use rivet::pipeline::for_tests::ModeClass as Class;
@@ -12,10 +13,6 @@ use std::time::{Duration, Instant};
 
 /// How long a run or a load stays at its pause point.
 const HOLD_MS: u64 = 4000;
-
-/// Why a step beside which the source moves has no grade of its own.
-const MOVES: &str =
-    "the source moves beside this step; the cell compares ClickHouse with it after the next cycle";
 
 /// An export into ClickHouse that has delivered every row of its source, and the change it meets.
 struct Cycle {
@@ -109,7 +106,7 @@ impl Cycle {
     fn met(&self) -> Rig {
         let rig = self.scn.rig.twin();
         match self.change {
-            Change::RowWritten => rig.no_oracle(MOVES),
+            Change::RowWritten => over_a_moving_source(rig),
             Change::PartGone | Change::PartCut | Change::TableDropped => rig,
         }
     }
