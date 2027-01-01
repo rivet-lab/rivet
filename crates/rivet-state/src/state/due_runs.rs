@@ -217,6 +217,25 @@ impl History<'_> {
         ))
     }
 
+    /// Record that `run_id`, begun under another prefix, goes on at `prefix` from `at`: all its parts are there.
+    pub fn goes_on_at(&self, run_id: &str, prefix: &str, at: &str) -> Result<()> {
+        let own = own_runs();
+        self.store.db.execute(
+            &format!(
+                "UPDATE run_status SET prefix = ?4, started_at = ?5 \
+                 WHERE {own} AND run_id = ?3 AND prefix <> ?4"
+            ),
+            &[
+                self.scope.export.into(),
+                self.scope.source.into(),
+                run_id.into(),
+                prefix.into(),
+                at.into(),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// The baselines of the change stream.
     fn baselines(&self) -> Result<Vec<Baseline>> {
         self.store.db.query(
@@ -354,6 +373,24 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+    }
+
+    /// A run that goes on under the prefix it began at keeps its row; under another prefix it takes that one and the time it went on, and no other run does.
+    #[test]
+    fn a_run_that_goes_on_elsewhere_is_recorded_there() {
+        let s = StateStore::open_in_memory().unwrap();
+        let (day, next) = ("2026-08-21T23:00:00Z", "2026-08-22T01:00:00Z");
+        for run in ["r1", "r2"] {
+            s.runs().begin_run(run, "orders", URI, day).unwrap();
+            s.runs().record_run_source(run, SOURCE).unwrap();
+        }
+        let wrote = |run| s.runs().where_run_wrote(run).unwrap();
+        let history = s.history(RunScope::new("orders", SOURCE));
+        history.goes_on_at("r1", URI, next).unwrap();
+        assert_eq!(wrote("r1"), Some((URI.into(), day.into())));
+        history.goes_on_at("r1", "file:///next", next).unwrap();
+        assert_eq!(wrote("r1"), Some(("file:///next".into(), next.into())));
+        assert_eq!(wrote("r2"), Some((URI.into(), day.into())));
     }
 
     /// Record incremental run `n` as successful and killed before its metrics, with the `range` its end stored.

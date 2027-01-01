@@ -854,6 +854,19 @@ pub(super) fn destination_of_run(
     Ok(prefix_of_run(state, run, &written, family)?.unwrap_or_else(|| plan.destination.clone()))
 }
 
+/// Record that the interrupted `run` goes on where `plan` writes, once its parts are found there: a `{date}` destination names another folder on a later day.
+pub(super) fn record_where_it_goes_on(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run: &str,
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let uri = destination_uri_for_manifest(&plan.destination);
+    let source = plan.source.state_key();
+    let scope = crate::state::RunScope::new(&plan.export_name, &source);
+    state.history(scope).goes_on_at(run, &uri, &now)
+}
+
 /// The success manifest `run` published at `written`: `manifest.json` where it names the run, else the run's own copy.
 pub(super) fn published_manifest(
     written: &crate::config::DestinationConfig,
