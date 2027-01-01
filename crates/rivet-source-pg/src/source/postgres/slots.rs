@@ -63,7 +63,9 @@ fn read_through(plugin: Option<&SlotPlugin>, slot: &str) -> ReplacedTable {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::engine_interface::{CdcSlots, ReplacedTable};
+    use crate::source::postgres::cdc::slot::SlotPlugin;
+    use crate::source::postgres::slots::{PgSlots, read_through};
 
     /// Only the text plugin reads on by the table's name, past a statement that names the slot.
     #[test]

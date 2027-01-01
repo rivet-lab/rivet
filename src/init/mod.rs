@@ -1376,6 +1376,7 @@ fn relation_for_key(
 
 #[cfg(test)]
 mod tests {
+    use crate::init::TableStrategy;
     /// A source that answers `primary_key` with `b` and records the relations it was asked about.
     fn key_source(
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -1937,7 +1938,16 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::config::capability::EngineCapabilities as _;
+    use crate::init::{
+        InitAzureTarget, InitScope, InitYamlDestination, SourceProvenance, cursor_missing_message,
+        cursor_notice, decimal_notice, init_discovery_json, marked_exports_warning,
+        no_tables_error, probes_mineability, read_source_keys, record_source_keys,
+        refuse_unreadable_scan, refuse_unsupported_forced_mode, resolve_single_table_schema,
+        schema_scope_label, snapshot_of, source_keys_wanted, source_type_of, table_discovery,
+        unread_keys_notice, write_config_output, yaml_scaffold,
+    };
+    use crate::source::init::{ColumnInfo, TableFilter, TableInfo};
 
     fn col(name: &str, ty: &str, pk: bool) -> ColumnInfo {
         ColumnInfo {

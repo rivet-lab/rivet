@@ -79,7 +79,7 @@ impl crate::destination::Destination for StdoutDestination {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::destination::stdout::StdoutDestination;
     use crate::destination::{Destination, WriteCommitProtocol};
 
     fn dest() -> StdoutDestination {

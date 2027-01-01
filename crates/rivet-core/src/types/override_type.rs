@@ -229,7 +229,10 @@ pub fn refuse_cursor_case_miss(cursor: &str, names: &[&str]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::override_type::{
+        parse_type_str, refuse_cursor_case_miss, refuse_override_of_no_column,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     /// `time` is a microsecond time of day and `time_ns` a nanosecond one.
     #[test]

@@ -451,7 +451,10 @@ mod lower_bound_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::pool::{
+        PoolItem, advise_split, makespan_floor_secs, pool_order, predicted_makespan_secs,
+        split_dominating, split_factor,
+    };
 
     fn it(name: &str, secs: f64) -> PoolItem {
         PoolItem {

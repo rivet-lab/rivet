@@ -141,11 +141,17 @@ pub(super) fn cdc_multiplex_export_lines(
                 per_cluster_note(dest)
             ));
         }
-        CdcStream::Slot => lines.push(format!(
-            "      slot: {}  # ONE logical slot for the whole stream{}; source needs wal_level=logical + a REPLICATION role",
-            slot_name(dest.cdc_name_stem.as_deref(), &name),
-            per_cluster_note(dest)
-        )),
+        CdcStream::Slot => {
+            lines.push(format!(
+                "      checkpoint: ./cdc/{}.ckpt  # the last position rivet confirmed on the slot",
+                stemmed(dest.cdc_name_stem.as_deref(), &name)
+            ));
+            lines.push(format!(
+                "      slot: {}  # ONE logical slot for the whole stream{}; source needs wal_level=logical + a REPLICATION role",
+                slot_name(dest.cdc_name_stem.as_deref(), &name),
+                per_cluster_note(dest)
+            ));
+        }
         CdcStream::LogMiner => lines.push(format!(
             "      checkpoint: ./cdc/{}.ckpt  # one resume position for the whole stream; every table needs ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
             stemmed(dest.cdc_name_stem.as_deref(), &name)
@@ -432,6 +438,26 @@ mod tests {
         );
         let plain = oracle(&InitYamlDestination::default());
         assert!(plain.contains("checkpoint: ./cdc/app_cdc.ckpt "), "{plain}");
+        let postgres = |dest: &InitYamlDestination| {
+            cdc_multiplex_export_lines(
+                &[t("orders"), t("invoices")],
+                SourceType::Postgres,
+                dest,
+                &mut ScaffoldDecisions::default(),
+            )
+            .join("\n")
+        };
+        for (dest, stem) in [
+            (&staging, "staging_app_cdc"),
+            (&InitYamlDestination::default(), "app_cdc"),
+        ] {
+            let yaml = postgres(dest);
+            assert!(
+                yaml.contains(&format!("checkpoint: ./cdc/{stem}.ckpt "))
+                    && yaml.contains(&format!("slot: rivet_{stem} ")),
+                "{yaml}"
+            );
+        }
     }
 
     #[test]

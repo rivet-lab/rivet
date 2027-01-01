@@ -130,8 +130,11 @@ fn post_summary(url: &crate::secret::Secret, summary: &RunSummary) -> crate::err
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{NotificationsConfig, NotifyEvent, SlackConfig};
+    use crate::notify::{
+        build_slack_payload, goes_out, maybe_send, post_summary, should_notify, webhook_url,
+    };
+    use crate::pipeline::RunSummary;
 
     #[test]
     fn a_remote_plaintext_webhook_is_refused_before_any_request() {

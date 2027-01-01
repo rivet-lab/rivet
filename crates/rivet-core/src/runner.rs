@@ -106,7 +106,7 @@ impl BatchRunner {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::runner::{BatchRunner, UnitPhase};
     use std::collections::BTreeSet;
 
     #[test]

@@ -172,6 +172,7 @@ impl CloudBackend for S3Backend {
 
         through_rivet_http(
             Operator::new(builder).or_code(&crate::error::codes::DEST_REQUEST_FAILED)?,
+            config,
             None,
         )
     }

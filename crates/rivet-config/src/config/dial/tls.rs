@@ -58,7 +58,8 @@ pub(crate) fn native_tls_builder(cfg: &TlsConfig) -> Result<native_tls::TlsConne
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::dial::tls::native_tls_builder;
+    use crate::config::{TlsConfig, TlsMode};
 
     fn cfg(mode: TlsMode) -> TlsConfig {
         TlsConfig {

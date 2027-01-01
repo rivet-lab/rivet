@@ -224,7 +224,7 @@ impl InitConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Output, Pairing, Path, Said, agree, pre_run_commands, vouches};
 
     fn said_of(exit: i32, code: Option<&str>) -> Said {
         Said {

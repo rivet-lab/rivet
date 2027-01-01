@@ -263,7 +263,9 @@ mod admission_tests {
 
 #[cfg(test)]
 mod load_probe_tests {
-    use super::*;
+    use crate::mssql::interface::MssqlEngine;
+    use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
 
     /// A source that cannot be reached refuses the grants read and the capture-instance lookup.
     #[test]

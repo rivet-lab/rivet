@@ -60,7 +60,8 @@ pub(super) fn collect(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::Config;
+    use crate::preflight::cdc_health::collect;
 
     /// `collect` is the doctor's CDC entry point.
     #[test]

@@ -1,0 +1,12 @@
+id: no-super-glob
+valid:
+  - 'mod tests { use crate::config::{Config, load}; }'
+  - 'mod tests { use super::{Rig, open}; }'
+  - 'use rivet_load::facade::load::plan::*;'
+invalid:
+  - 'use super::*;'
+  - 'pub use super::*;'
+  - 'mod duckdb { use super::*; }'
+  - "#[cfg(test)]\nmod tests { use super::*; }"
+  - "#[cfg(test)]\nmod tests { mod inner { use super::*; } }"
+  - "#[cfg(any(test, feature = \"testkit\"))]\npub mod support { use super::*; }"

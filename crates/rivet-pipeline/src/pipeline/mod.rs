@@ -6,6 +6,7 @@ pub(crate) mod cdc;
 mod cdc_added;
 pub(crate) mod cdc_admission;
 pub(crate) mod cdc_job;
+mod cdc_position;
 pub(crate) mod cdc_release;
 mod cdc_tables;
 pub(crate) mod chunked;
@@ -35,6 +36,7 @@ mod nulled_dates;
 mod open_columns;
 pub(crate) mod parallel_children;
 pub(crate) mod parent_ui;
+mod part_file;
 mod partition_expand;
 mod plan_cmd;
 pub(crate) mod planning;
@@ -197,8 +199,9 @@ pub(crate) fn clamp_line(s: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::SourceConfig;
+    use crate::pipeline::summary::RunSummary;
+    use crate::pipeline::{aggregate, clamp_line, job, strip_chunked_recovery_hint};
     use crate::plan::test_support::test_plan;
     use crate::plan::{
         CompressionType, DestinationConfig, DestinationType, DiagnosticLevel, ExtractionStrategy,

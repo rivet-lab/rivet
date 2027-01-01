@@ -5,15 +5,12 @@ mod evidence;
 mod mark;
 mod pipelined;
 mod value_ceiling;
-use crate::error::codes;
 use crate::scalar::{to_i64, to_u64};
-use anyhow::OrCode as _;
 pub(crate) use cursor::{extract_first_cursor_value, extract_key_tuple, extract_last_cursor_value};
 pub(in crate::pipeline) use evidence::ColumnEvidence;
 pub(in crate::pipeline) use mark::CursorMark;
 pub(crate) use pipelined::PipelinedSink;
 
-use std::io::BufWriter;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
@@ -22,6 +19,7 @@ use arrow::record_batch::RecordBatch;
 use crate::enrich;
 use crate::error::Result;
 use crate::format::{self, FormatWriter};
+use crate::pipeline::part_file::PartFile;
 use crate::plan::rollover::PartitionUnit;
 use crate::plan::{CompressionType, FormatType, MetaColumns, ResolvedRunPlan};
 use crate::quality::QualityTracker;
@@ -29,7 +27,7 @@ use crate::source::BatchSink;
 use crate::types::{refuse_override_case_miss, refuse_override_of_no_column};
 
 pub(crate) struct CompletedPart {
-    pub(in crate::pipeline) tmp: tempfile::NamedTempFile,
+    pub(in crate::pipeline) tmp: PartFile,
     pub(in crate::pipeline) rows: usize,
 }
 
@@ -94,7 +92,7 @@ pub(super) struct PartFormat {
 pub(in crate::pipeline) struct PartWriter {
     pub(super) writer: Option<Box<dyn FormatWriter + Send>>,
     pub(super) format: PartFormat,
-    pub(super) tmp: tempfile::NamedTempFile,
+    pub(super) tmp: PartFile,
     pub(super) rows: usize,
     pub(super) max_file_size: Option<u64>,
     /// The warehouse partition budget the CURRENT part is kept inside, and what it has spent.
@@ -367,14 +365,10 @@ impl PartFormat {
         }
     }
 
-    /// A writer of `schema` in this format over `file`.
-    fn writer(
-        &self,
-        schema: &SchemaRef,
-        file: BufWriter<std::fs::File>,
-    ) -> Result<Box<dyn FormatWriter + Send>> {
+    /// A writer of `schema` in this format over `part`.
+    fn writer(&self, schema: &SchemaRef, part: &PartFile) -> Result<Box<dyn FormatWriter + Send>> {
         format::create_format(self.format, self.compression, self.level, self.group_rows)
-            .create_writer(schema, Box::new(file))
+            .create_writer(schema, Box::new(part.writer()?))
     }
 }
 
@@ -391,7 +385,7 @@ impl PartWriter {
                 group_rows: None,
                 group_bytes: plan.parquet.clone().unwrap_or_default().open_group_bytes(),
             },
-            tmp: tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+            tmp: PartFile::new()?,
             rows: 0,
             max_file_size: plan.max_file_size_bytes,
             budget: PartBudget::new(plan.partition_rollover.clone()),
@@ -428,10 +422,7 @@ impl PartWriter {
         self.finish_writer()?;
         if self.rows > 0 {
             self.completed.push(CompletedPart {
-                tmp: std::mem::replace(
-                    &mut self.tmp,
-                    tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
-                ),
+                tmp: std::mem::replace(&mut self.tmp, PartFile::new()?),
                 rows: self.rows,
             });
             self.rows = 0;
@@ -443,10 +434,7 @@ impl PartWriter {
     fn split_now(&mut self, enriched: Option<&SchemaRef>) -> Result<()> {
         self.finish_writer()?;
 
-        let old_tmp = std::mem::replace(
-            &mut self.tmp,
-            tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
-        );
+        let old_tmp = std::mem::replace(&mut self.tmp, PartFile::new()?);
         self.completed.push(CompletedPart {
             tmp: old_tmp,
             rows: self.rows,
@@ -455,13 +443,7 @@ impl PartWriter {
         self.budget.reset();
 
         if let Some(schema) = enriched {
-            let file = self
-                .tmp
-                .as_file()
-                .try_clone()
-                .or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            let file = BufWriter::with_capacity(256 * 1024, file);
-            self.writer = Some(self.format.writer(schema, file)?);
+            self.writer = Some(self.format.writer(schema, &self.tmp)?);
         }
 
         log::info!("file split: started part {}", self.completed.len() + 1);
@@ -676,14 +658,7 @@ impl BatchSink for ExportSink {
         self.parts
             .format
             .resolve(&dest_schema, self.parts.max_file_size);
-        let file = BufWriter::new(
-            self.parts
-                .tmp
-                .as_file()
-                .try_clone()
-                .or_code(&codes::RUN_PART_NOT_WRITTEN)?,
-        );
-        self.parts.writer = Some(self.parts.format.writer(&enriched, file)?);
+        self.parts.writer = Some(self.parts.format.writer(&enriched, &self.parts.tmp)?);
         self.quality.resolve_columns(&dest_schema)?;
         self.evidence.key = self
             .cursor

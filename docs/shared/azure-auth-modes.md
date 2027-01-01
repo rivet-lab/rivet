@@ -8,11 +8,11 @@
 both is refused at config-load time with a message that names both
 fields.  `account_name` is the prefix in
 `<account>.blob.core.windows.net`; an explicit `endpoint:` takes
-precedence over the derived URL, but only a **loopback** emulator
-endpoint (Azurite) is accepted alongside credentials — a non-loopback
-endpoint is rejected at config load unless `allow_anonymous: true`, which
-itself cannot be combined with credentials, so sovereign clouds are not
-reachable.
+precedence over the derived URL. A **loopback** emulator endpoint
+(Azurite) is accepted as it is; any other host, such as a sovereign cloud
+or a private DNS name, needs `allow_remote_endpoint: true` beside it, and an
+`http://` one also `allow_plaintext: true`. Sovereign clouds have not been
+tested.
 
 The Azure SAS-token body may be pasted with or without the leading `?`
 — Rivet trims it transparently so `sv=…&sig=…` and `?sv=…&sig=…` are

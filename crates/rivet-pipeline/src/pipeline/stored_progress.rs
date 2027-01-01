@@ -144,7 +144,7 @@ fn refuse_unresumable(
             None => Ok(()),
         },
         ExtractionStrategy::Keyset(_) => {
-            crate::pipeline::keyset::refuse_unresumable_anchor(state, plan, progress)
+            crate::pipeline::keyset::anchor::refuse_unresumable_anchor(state, plan, progress)
         }
         ExtractionStrategy::Snapshot
         | ExtractionStrategy::Incremental(_)
@@ -154,9 +154,10 @@ fn refuse_unresumable(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::plan::ChunkedPlan;
+    use crate::pipeline::stored_progress::refuse_unresumable;
     use crate::plan::test_support::test_plan;
+    use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
+    use crate::state::StateStore;
 
     /// A chunked run is refused over the interrupted run of another plan and admitted where none is stored.
     #[test]

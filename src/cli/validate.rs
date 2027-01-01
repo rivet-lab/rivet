@@ -69,7 +69,8 @@ pub fn validate_cli(cmd: &Commands) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::cli::args::{Commands, PlanFormat, ReconcileFormat};
+    use crate::cli::validate::validate_cli;
 
     fn make_run(parallel_exports: bool, parallel_export_processes: bool) -> Commands {
         Commands::Run(crate::cli::args::RunArgs {

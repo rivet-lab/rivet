@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::pipeline::cdc;
 use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
 use crate::pipeline::cdc_admission;
+use crate::pipeline::cdc_position;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
 use crate::pipeline::job::error_class::connect_class;
@@ -659,6 +660,7 @@ fn link<'a>(
 pub(super) fn at_the_anchor(
     stream: cdc_admission::Stream<'_>,
     prior: crate::source::cdc::PriorRun,
+    position: Option<&dyn crate::source::engine_interface::SlotPosition>,
     what: impl FnOnce(
         &dyn crate::source::engine_interface::EngineInterface,
         &crate::source::engine_interface::CdcAnchor<'_>,
@@ -684,7 +686,9 @@ pub(super) fn at_the_anchor(
             tables: &tables,
             capture_instance: cdc.capture_instance.as_deref(),
             checkpoint: checkpoint.as_deref(),
+            position,
             prior,
+            anew: false,
             export_args: Some(&export_args(config_path, &export.name)),
         },
     )
@@ -833,6 +837,7 @@ fn cdc_opts(
         engine: defaults.engine,
         configured_tables: defaults.configured_tables,
         export_args: defaults.export_args,
+        position: defaults.position,
     }
 }
 
@@ -924,8 +929,9 @@ fn run_cdc_inner(
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let config_dir = dir_of(config_path);
-    let url = match config.source.resolve_url() {
-        Ok(u) => u,
+    let kept = cdc_position::kept_by_a_stream(engines, config, export, state);
+    let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
+        Ok(kept) => kept,
         Err(e) => return (Vec::new(), Err(e)),
     };
     let cdc = export.cdc.clone().unwrap_or_default();
@@ -989,7 +995,8 @@ fn run_cdc_inner(
                     admitted.grants(),
                     &all_overrides,
                 )
-                .of_export(export_args(config_path, &export.name)),
+                .of_export(export_args(config_path, &export.name))
+                .keeping(position),
             },
             outputs,
             overrides: all_overrides.clone(),
@@ -1002,7 +1009,7 @@ fn run_cdc_inner(
             state: Some(state),
             kept: stream.kept,
             schema_gate: Some(&schema_gate),
-            refused_open: Some(&|e| admitted.first_refusal(e)),
+            refused_open: Some(&|e| admitted.first_refusal(Some(state), e)),
             meta: meta.map_or(
                 CaptureMeta::Open((engines.of)(config.source.source_type)),
                 CaptureMeta::Lent,
@@ -1329,7 +1336,7 @@ mod tests {
                 &path,
             );
             let admitted = AdmittedStream::of(stream, Some(&state), None, asker);
-            admitted.map(|a| format!("{:#}", a.first_refusal(test_anyhow!("later"))))
+            admitted.map(|a| format!("{:#}", a.first_refusal(None, test_anyhow!("later"))))
         };
         let of_the_server = "the test engine reads nothing";
         write_checkpoint(dir.path());
@@ -1557,10 +1564,16 @@ mod tests {
         );
     }
 
-    use super::*;
-    use crate::config::{DestinationConfig, DestinationType};
-    use crate::pipeline::cdc_admission;
-    use crate::pipeline::cdc_job;
+    use crate::config::capability::EngineCapabilities as _;
+    use crate::config::{DestinationConfig, DestinationType, ExportConfig};
+    use crate::pipeline::cdc_job::{
+        DEFAULT_CDC_ROLLOVER_MEMORY_BYTES, apply_backfill_recipe, cdc_drift_key,
+        cdc_ignored_knobs_warning, cdc_ignored_meta_warning, cdc_ignored_run_flags_warning,
+        cdc_rollover_memory_bytes, rejoins_over_a_baseline, snapshot_plan, synth_snapshot_export,
+        synth_snapshot_export_for_test, writes_before_the_drain,
+    };
+    use crate::pipeline::{cdc_admission, cdc_job};
+    use crate::state::StateStore;
 
     /// #196: cdc_summary must carry bytes_read into the RunSummary (the CDC read leg).
     #[test]

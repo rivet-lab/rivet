@@ -23,8 +23,9 @@ fn of_link(driver: &Driver, e: &(dyn std::error::Error + 'static)) -> Option<Abs
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::{coded_flat, codes, recoded};
+    use crate::error::absent::absent_object;
+    use crate::error::{CodedError, coded_flat, codes, recoded};
+    use anyhow::{AbsentObject, Driver};
 
     /// The reader of a server whose every error names a missing database.
     static GONE: Driver = Driver {

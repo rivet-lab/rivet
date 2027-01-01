@@ -25,6 +25,7 @@ mod text;
 pub(crate) mod url;
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::http::ca_certificates;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
@@ -292,7 +293,7 @@ impl Config {
         Ok(config)
     }
 
-    /// Anchor every relative file a config names (`url_file`, `tls.ca_file`, the load target's key and CA, each export's `credentials_file`) to the config file's directory through the one `Anchor`.
+    /// Anchor every relative file a config names (`url_file`, `tls.ca_file`, the load target's key and CA, each export's `ca_file` and `credentials_file`) to the config file's directory through the one `Anchor`.
     fn anchor_files(
         &mut self,
         config_path: &str,
@@ -331,6 +332,16 @@ impl Config {
             }
         }
         for export in &mut self.exports {
+            if let Some(ca_file) = &mut export.destination.ca_file {
+                let export = format!("export '{}'", export.name);
+                *ca_file = anchor.file(&format!("{export}: destination.ca_file"), ca_file)?;
+                ca_certificates(
+                    &export,
+                    "destination.ca_file",
+                    ca_file,
+                    &crate::error::codes::CONFIG_TLS_CA_INVALID,
+                )?;
+            }
             let Some(written) = export.destination.credentials_file.clone() else {
                 continue;
             };
@@ -964,29 +975,15 @@ impl Config {
 
     /// Destination endpoint, path and credentials are safe and complete.
     fn validate_export_destination(export: &ExportConfig) -> crate::error::Result<()> {
+        let subject = format!("export '{}'", export.name);
         if matches!(
             export.destination.destination_type,
             DestinationType::S3 | DestinationType::Gcs | DestinationType::Azure
         ) && let Some(endpoint) = &export.destination.endpoint
         {
-            let loopback = url::request_host(endpoint).is_some_and(|host| is_loopback_host(&host));
-            if !loopback && !export.destination.allow_anonymous {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_DESTINATION_ENDPOINT_UNSAFE,
-                    "export '{}': destination.endpoint '{}' points at a non-loopback host. \
-                     A custom endpoint redirects every upload there — committing one is a \
-                     data-exfiltration / cleartext-credential risk.\n  \
-                     Hint: drop `endpoint:` to use the provider default, point it at a \
-                     loopback emulator (e.g. http://127.0.0.1:9000 with allow_anonymous: true \
-                     for Minio/Azurite), or set `allow_anonymous: true` for an anonymous \
-                     emulator.",
-                    export.name,
-                    endpoint,
-                );
-            }
+            url::require_allowed_endpoint(endpoint, &export.destination, &subject)?;
         }
 
-        let subject = format!("export '{}'", export.name);
         if seeded!(
             "config-admits-a-bucketless-store",
             false,
@@ -1290,8 +1287,10 @@ mod tests;
 #[cfg(test)]
 mod audit_csv_compression {
     //! Finding #10: `format: csv` + a compression codec is a silent no-op (the file stays uncompressed but the manifest records the codec).
-    use super::*;
+    use crate::config::capability::{Capability, EngineCapabilities as _};
+    use crate::config::{Config, load};
 
+    use crate::config::{CompressionType, FormatType, SourceType, compression_supported};
     fn yaml(format: &str, compression_line: &str) -> String {
         format!(
             "source:\n  type: postgres\n  url: \"postgresql://localhost/test\"\n\
@@ -1463,7 +1462,7 @@ mod audit_csv_compression {
 #[cfg(test)]
 mod row_hash_config {
     //! A DECLARED `meta_columns.row_hash` names ONE table's columns.
-    use super::*;
+    use crate::config::{Config, case_colliding_table_pair};
 
     fn yaml(export_body: &str) -> String {
         format!(
@@ -1546,7 +1545,7 @@ mod row_hash_config {
 #[cfg(test)]
 mod reserved_load_extension {
     //! A downstream first-party loader carries its warehouse target in a top-level `load:` block so ONE config drives export + load.
-    use super::*;
+    use crate::config::Config;
 
     fn loaded_yaml(load: &str) -> String {
         format!(
@@ -1772,7 +1771,7 @@ mod reserved_load_extension {
 #[cfg(test)]
 mod audit_unquoted_template_brace {
     //! yaml-hint: an unquoted `{partition}` (or `{date}`) in a path/prefix value trips serde_yaml_ng's flow-mapping parser with a cryptic message that gives no clue the brace needs quoting.
-    use super::*;
+    use crate::config::{Config, text};
 
     /// A full, otherwise-valid config whose `prefix:` value is whatever the caller passes verbatim (quoted or not).
     fn yaml_with_prefix(prefix_value: &str) -> String {
@@ -1972,7 +1971,7 @@ exports:
 #[cfg(test)]
 mod sec_config_validation_regression {
     //! Regression edge-cases that pin the *compat boundaries* of the config-validation security fixes.
-    use super::*;
+    use crate::config::{Config, is_filename_safe_name, is_loopback_host, url};
 
     /// A full, otherwise-valid config whose single export's `destination:` block is whatever the caller passes verbatim.
     fn yaml_with_destination(dest_block: &str) -> String {
@@ -2107,7 +2106,7 @@ mod sec_config_validation_regression {
 #[cfg(test)]
 mod sec_config_validation {
     //! RED security tests for config-load validation gaps (cluster: config-validation).
-    use super::*;
+    use crate::config::Config;
 
     /// A full, otherwise-valid config whose single export's `destination:` block is whatever the caller passes verbatim.
     fn yaml_with_destination(dest_block: &str) -> String {

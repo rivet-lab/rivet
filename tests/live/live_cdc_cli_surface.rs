@@ -290,14 +290,22 @@ fn a_second_dump_under_one_server_id_ends_the_first(d: &mut Driver) {
     let id = d.value_of(CdcFlag::ServerId);
     let other = (id.parse::<u32>().expect("a number") ^ 1).to_string();
     let url = d.scn.rig.cdc_source_url().to_string();
+    let table = d.scn.table.clone();
     let beside = |id: &str| {
-        let argv = ["cdc", "--source", &url, "--server-id", id];
+        let argv = [
+            "cdc",
+            "--source",
+            &url,
+            "--table",
+            &table,
+            "--server-id",
+            id,
+        ];
         let ceiling = std::time::Duration::from_secs(60);
         run_rivet_args_bounded_env(&argv, &[], ceiling).expect("a bounded drain ends");
     };
     d.drain(&[]);
     let argv = d.argv(&["--stream"]);
-    let table = d.scn.table.clone();
     let mut dump = Dump::start(&argv);
     for (row, seen, neighbour) in [(1, 1, Some(&other)), (2, 2, None)] {
         d.scn.insert(row);

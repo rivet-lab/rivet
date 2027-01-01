@@ -179,7 +179,10 @@ pub fn format_bytes(b: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::resolve::{
+        find_unused_params, literal_parts, masked, parse_file_size, resolve_env_vars, resolve_vars,
+        unmasked, warn_unused_params,
+    };
     use std::collections::BTreeMap;
 
     #[test]

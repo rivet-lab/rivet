@@ -257,7 +257,9 @@ impl RecordedKeyTypes for KnownIdTypes {
 
 #[cfg(test)]
 mod load_probe_tests {
-    use super::*;
+    use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
+    use crate::source::mongo::interface::MongoEngine;
 
     /// A MongoDB source that cannot be reached refuses the grants read and names no capture-instance relation.
     #[test]

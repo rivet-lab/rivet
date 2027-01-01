@@ -545,7 +545,17 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::config::IncrementalCursorMode;
+    use crate::source::CursorEdge;
+    use crate::source::cursor_plan::IncrementalCursorPlan;
+    use crate::source::query::{
+        BuiltQuery, KeyOf, build_edge_query, build_export_query, build_keyset_query,
+        build_keyset_query_bounded, build_tuple_keyset_query, cursor_rhs, first_row_probe_sql,
+        incremental_rows_query, inline_literal, key_tuple_values, tuple_after, tuple_at_most,
+        wrap_key_range,
+    };
+    use crate::sql::dialect::SqlEngine;
+    use crate::types::CursorState;
 
     /// A composite keyset page orders by every key column and seeks past the last tuple.
     #[test]
