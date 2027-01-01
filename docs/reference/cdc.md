@@ -379,6 +379,13 @@ Notes:
 - `binlog_row_image = FULL` is MySQL's default; the risk is a source that has set
   it to `MINIMAL` to shrink the binlog — that path needs the column-mask MERGE,
   not the simple overwrite (see [Output shape](#output-shape)).
+- **JSON documents arrive as MySQL prints them**, the same text a batch export delivers,
+  with a `DECIMAL`, a date, a time or bytes inside them too. An `UPDATE` logged under
+  `binlog_row_value_options = PARTIAL_JSON` is delivered as the whole document after it.
+  One value differs on purpose: MySQL 8.0 and 8.4 (measured on 8.0.13, 8.0.20, 8.0.46 and
+  8.4.13) print a `TIME` of 32 hours or more inside a document as another time, `838:59:59` as
+  `630:59:59`; 9.7.4 prints it right. A batch export and the snapshot of a stream carry the
+  server's text; the change stream delivers the stored time.
 - **Amazon RDS / Aurora MySQL: two managed-only settings, and neither is in
   `my.cnf`.** Both were diagnosed the hard way on a customer replica, a day apart.
   1. **Binary logging follows automated backups.** With backup retention at 0 the
@@ -794,7 +801,7 @@ Notes:
   carries only the changed columns, so the change cannot represent the row; rivet
   refuses such a table and prints the statement above.
 - **Tables rivet refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
-  INTERVAL, BOOLEAN, VECTOR, ROWID or an object type; a name over 30 bytes; and,
+  BOOLEAN, VECTOR, UROWID or an object type; a name over 30 bytes; and,
   before 23ai, an identity column (LogMiner ignores those tables entirely).
 - **Each run commits one empty transaction** (no table is written) and waits for the
   log writer, so commits made with `COMMIT WRITE NOWAIT` are on disk before they are mined.

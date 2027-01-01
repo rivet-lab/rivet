@@ -102,10 +102,58 @@ pub(super) fn resume_anchor(
     };
     log::warn!(
         target: "rivet_pipeline::pipeline::keyset", "export '{export_name}': interrupted run {rid} {why} — starting a fresh pass, which \
-         removes the parts that run left"
+         removes the parts of that run no manifest names"
     );
     remove_parts(st, &rid)?;
     st.cursors().clear_resume_run_id(export_name, scope)?;
+    Ok(None)
+}
+
+/// Every key the interrupted run `rid` stored as the end of a page or range, one value per key column.
+fn stored_keys(st: &StateStore, kp: &KeysetPlan, export: &str, rid: &str) -> Result<Vec<String>> {
+    let pages = st.parts().committed_cursor_highs(rid)?;
+    let ranges = st
+        .keyset_ranges()
+        .load_keyset_ranges(export, rid, &kp.cursor_identity())?;
+    let bounds = ranges.into_iter().flat_map(|r| [r.lo, r.hi, r.max_key]);
+    Ok(pages
+        .into_iter()
+        .chain(bounds.flatten())
+        .flat_map(|key| serde_json::from_str::<Vec<String>>(&key).unwrap_or_else(|_| vec![key]))
+        .collect())
+}
+
+/// The interrupted run `rid`, or `None` when an older rivet read it by seeks that could miss or repeat rows of its keys: its parts go and the export starts again. A `keyset_incremental` run goes on, because its one unique key was never skipped.
+pub(super) fn without_a_misread_run(
+    state: Option<&StateStore>,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    rid: Option<String>,
+) -> Result<Option<String>> {
+    let (Some(run), Some(st), Ok(engine)) = (&rid, state, plan.sql_engine()) else {
+        return Ok(rid);
+    };
+    let export = &plan.export_name;
+    if kp.incremental
+        || seeded!(
+            "resume-trusts-pages-of-an-older-seek",
+            true,
+            st.progress().seeks_in_the_key_type(run)?
+        )
+        || !stored_keys(st, kp, export, run)?
+            .iter()
+            .any(|key| engine.was_sought_off_its_value(key))
+    {
+        return Ok(rid);
+    }
+    log::warn!(
+        target: "rivet_pipeline::pipeline::keyset", "export '{export}': interrupted run {run} was started by an older \
+         rivet, which could skip or repeat rows at a page that ends on a `datetime` key — starting a \
+         fresh pass, which removes the parts of that run no manifest names"
+    );
+    crate::pipeline::dead_parts::remove_abandoned_parts(st, plan, run)?;
+    st.cursors()
+        .clear_resume_run_id(export, &plan.source.state_key())?;
     Ok(None)
 }
 
@@ -136,7 +184,7 @@ pub(super) fn sequential_anchor(
     resume_anchor(
         state,
         (&plan.export_name, &plan.source.state_key()),
-        progress.resume_run_id()?,
+        without_a_misread_run(state, plan, kp, progress.resume_run_id()?)?,
         false,
         &kp.key_column,
         (kp.incremental, None),
@@ -191,8 +239,11 @@ pub(super) fn release_anchor(
 mod tests {
     use crate::error::Result;
     use crate::pipeline::keyset::anchor::{
-        anchor_is_own, releases_anchor_at_data_complete, resume_anchor, seeks_from_persisted_cursor,
+        anchor_is_own, releases_anchor_at_data_complete, resume_anchor,
+        seeks_from_persisted_cursor, sequential_anchor, without_a_misread_run,
     };
+    use crate::plan::KeysetPlan;
+    use crate::state::RunShape;
     use crate::state::StateStore;
 
     fn anchor_key() -> crate::state::ProgressKey {
@@ -263,6 +314,81 @@ mod tests {
             Some("seq".into()),
             "the anchor keeps the crashed run's pages reachable"
         );
+    }
+
+    /// A run an older rivet left at an instant of a SQL Server key is dropped; one this rivet opened, one of another key or engine, and a `keyset_incremental` one go on.
+    #[test]
+    fn only_an_older_run_over_a_sql_server_instant_starts_again() {
+        use crate::config::SourceType::{Mssql, Postgres};
+        let tick = r#"["2026-01-01T00:00:01.003333","7"]"#;
+        let shape = || RunShape::new([("format".to_string(), "p".to_string())].into());
+        for (case, source, last, opened_here, incremental, ranged, goes_on) in [
+            ("page", Mssql, tick, false, false, false, false),
+            ("range", Mssql, tick, false, false, true, false),
+            ("opened here", Mssql, tick, true, false, false, true),
+            (
+                "integer key",
+                Mssql,
+                r#"["5","7"]"#,
+                false,
+                false,
+                false,
+                true,
+            ),
+            ("engine", Postgres, tick, false, false, false, true),
+            ("incremental", Mssql, tick, false, true, false, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let st = StateStore::open_in_memory().unwrap();
+            let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
+            plan.source.source_type = source;
+            let kp = KeysetPlan {
+                key_column: "k".into(),
+                chunk_size: 3,
+                checkpoint: true,
+                incremental,
+                parallel: 1,
+                key_rest: vec!["id".into()],
+            };
+            let (export, scope) = (plan.export_name.clone(), plan.source.state_key());
+            let mut key = anchor_key();
+            (key.export_name, key.source) = (export.clone(), scope.clone());
+            if opened_here {
+                key.shape = shape();
+            }
+            st.cursors().set_resume_run_id(&key, "r").unwrap();
+            if ranged {
+                let ranges = [(None, Some(last.to_string()))];
+                st.keyset_ranges()
+                    .persist_keyset_ranges(&export, &scope, "r", &kp.cursor_identity(), &ranges)
+                    .unwrap();
+            } else {
+                st.parts()
+                    .record_file(crate::state::FilePart {
+                        run_id: "r",
+                        export_name: &export,
+                        file_name: "p.parquet",
+                        rows: 3,
+                        bytes: 5,
+                        format: "parquet",
+                        compression: None,
+                        cursor_high: Some(last),
+                        content_fingerprint: "",
+                        content_md5: "",
+                    })
+                    .unwrap();
+            }
+            let kept = if ranged {
+                without_a_misread_run(Some(&st), &plan, &kp, Some("r".into()))
+            } else {
+                let progress = st.progress().claim(key).unwrap();
+                sequential_anchor(Some(&st), &plan, &kp, &progress)
+            };
+            let kept = kept.unwrap();
+            let anchored = st.cursors().get_resume_run_id(&export, &scope).unwrap();
+            let want = goes_on.then(|| "r".to_string());
+            assert_eq!((&kept, &anchored), (&want, &want), "{case}");
+        }
     }
 
     #[test]
