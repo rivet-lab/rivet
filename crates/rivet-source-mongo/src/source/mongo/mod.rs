@@ -1,7 +1,7 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
 use crate::error::codes;
-use crate::scalar::{to_i64, whole_i64};
+use crate::scalar::{to_i64, to_u32, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::{Arc, Weak};
@@ -422,6 +422,8 @@ pub(crate) struct MongoSource {
     started_as: std::collections::HashMap<String, Vec<u8>>,
     /// The collections whose last listing this source confirmed and no read has used since.
     confirmed: std::collections::HashSet<String>,
+    /// Whether a `mongos` answers, once asked.
+    routed: std::cell::OnceCell<bool>,
 }
 
 impl MongoSource {
@@ -448,6 +450,7 @@ impl MongoSource {
             vetted: std::collections::HashMap::new(),
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
+            routed: std::cell::OnceCell::new(),
         })
     }
 
@@ -523,15 +526,29 @@ impl MongoSource {
         Ok(())
     }
 
-    /// Refuse a full page of `collection` that ends at `last` where a second document has that `_id`: the next page seeks past both. A collection with a UUID has a unique index on `_id`; a view and a time series collection have none.
-    fn refuse_a_split_id(&self, collection: &str, last: &Bson, limit_s: u64) -> Result<()> {
-        let has_uuid = self
-            .started_as
-            .get(collection)
-            .is_some_and(|u| !u.is_empty());
-        if seeded!("mongo-repeated-ids-paged", true, has_uuid) {
-            return Ok(());
-        }
+    /// Whether `collection` can give one `_id` in several documents: only the unique index of an unsharded collection rules it out. A view and a time series collection are listed without a UUID, and behind a `mongos` the index holds one shard alone.
+    fn ids_may_repeat(&self, collection: &str) -> bool {
+        let uuid = self.started_as.get(collection);
+        let one_index = uuid.is_some_and(|uuid| !uuid.is_empty()) && !self.behind_mongos();
+        seeded!("mongo-repeated-ids-paged", false, !one_index)
+    }
+
+    /// Whether a `mongos` answers, or the server does not say; asked once.
+    fn behind_mongos(&self) -> bool {
+        *self.routed.get_or_init(|| {
+            let (client, db) = (self.session.client(), self.session.db());
+            let told = self.session.block_on(cdc::server_identity(client, db));
+            told.map_or(true, |hello| cdc::is_mongos(&hello))
+        })
+    }
+
+    /// Refuse a page of `collection` that took `taken` documents of its last `_id` where the server holds more that are equal to it, as `1` and `1.0` are: the next page seeks past them.
+    fn refuse_a_split_id(
+        &self,
+        collection: &str,
+        (last, taken): (&Bson, usize),
+        limit_s: u64,
+    ) -> Result<()> {
         let coll = self
             .session
             .client()
@@ -540,21 +557,21 @@ impl MongoSource {
         let sharing = coll
             .find(doc! { "_id": { "$eq": last.clone() } })
             .projection(doc! { "_id": 1 })
-            .limit(2)
+            .limit(to_i64(taken + 1))
             .optional(server_limit(limit_s), |read, t| read.max_time(t));
         let sharing = self
             .session
             .block_on(async { sharing.await?.try_collect::<Vec<_>>().await })
             .within(limit_s)?;
-        if sharing.len() < 2 {
+        if sharing.len() <= taken {
             return Ok(());
         }
         crate::rivet_bail!(
             codes::SOURCE_KEYSET_KEY_UNORDERED,
-            "'{collection}' gives more than one document with the same `_id` ({}), as a view with \
-             `$unwind` or a time series collection can: a page seeks past the last `_id`, so the \
-             others would be skipped. Remove `page_size`, `resume` and `parallel` to read it with \
-             a single cursor, or give each document of the view an `_id` of its own.",
+            "'{collection}' gives `_id` values that MongoDB holds equal to {} and that differ in \
+             type or spelling: a page seeks past all of them, so some would be skipped. Remove \
+             `page_size`, `resume` and `parallel` to read it with a single cursor, or give each \
+             document of the view an `_id` of its own.",
             last.clone().into_relaxed_extjson()
         );
     }
@@ -1109,6 +1126,27 @@ fn id_filter(past: &str, after: Option<&Bson>, last: Option<&Bson>) -> Document 
     }
 }
 
+/// The `_id` of a document read.
+fn id_of(raw: &RawDocumentBuf) -> Result<Option<Bson>> {
+    let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
+    id.map(document_text::bson_of).transpose()
+}
+
+/// `find` as a page of `page` documents by `_id`, which the server ends, or the reader where the page `goes_on` to the last document of an `_id`.
+fn one_page(
+    find: mongodb::action::Find<'_, RawDocumentBuf>,
+    order: i32,
+    page: usize,
+    goes_on: bool,
+) -> mongodb::action::Find<'_, RawDocumentBuf> {
+    let find = find.sort(doc! { "_id": order });
+    if !goes_on {
+        return find.limit(to_i64(page));
+    }
+    let batch = to_u32(page).min(FIRST_BATCH_DOCS) + 1;
+    find.batch_size(batch).allow_disk_use(true)
+}
+
 /// How a read pages by `_id`: its row limit, the operator its cursor is compared by and the sort order; an edge read takes one document.
 fn paged_as(
     page_limit: Option<usize>,
@@ -1226,12 +1264,8 @@ impl Source for MongoSource {
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
 
         let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
-        let after_id: Option<Bson> =
-            match request.cursor.and_then(|c| c.last_cursor_value.as_deref()) {
-                Some(token) => Some(decode_id_cursor(token)?),
-                None => None,
-            };
-
+        let token = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
+        let after_id = token.map(decode_id_cursor).transpose()?;
         let last_id = request.upper_bound.map(decode_id_cursor).transpose()?;
 
         match page_limit {
@@ -1240,14 +1274,14 @@ impl Source for MongoSource {
         }
 
         let limit_s = request.tuning.statement_timeout_s;
+        let ends_past =
+            page_limit.filter(|_| request.edge.is_none() && self.ids_may_repeat(coll_name));
         let (total, last_read) = self.session.block_on(async {
             let filter = id_filter(past, after_id.as_ref(), last_id.as_ref());
-            let mut find = coll.find(filter);
-            if let Some(page) = page_limit {
-                find = find.sort(doc! { "_id": order }).limit(to_i64(page));
-            } else {
-                find = find.batch_size(FIRST_BATCH_DOCS);
-            }
+            let mut find = match page_limit {
+                None => coll.find(filter).batch_size(FIRST_BATCH_DOCS),
+                Some(page) => one_page(coll.find(filter), order, page, ends_past.is_some()),
+            };
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
             }
@@ -1264,9 +1298,14 @@ impl Source for MongoSource {
                 sink,
             };
             let mut max_id: Option<Bson> = None;
+            let mut taken = 0;
             while let Some(raw) = cursor.try_next().await.within(limit_s)? {
-                let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
-                let id = id.map(document_text::bson_of).transpose()?;
+                let id = id_of(&raw)?;
+                let same = id == max_id;
+                if !same && ends_past.is_some_and(|page| out.total >= page) {
+                    break;
+                }
+                taken = if same { taken + 1 } else { 1 };
                 let json = text.render(&raw)?;
                 let id_text = id_to_string(id.as_ref());
                 if page_limit.is_some() {
@@ -1278,12 +1317,12 @@ impl Source for MongoSource {
             if let Some(id) = &max_id {
                 out.sink.set_source_cursor(encode_id_cursor(id)?);
             }
-            Ok::<_, anyhow::Error>((out.total, max_id))
+            Ok::<_, anyhow::Error>((out.total, max_id.map(|id| (id, taken))))
         })?;
-        if let (None, Some(last)) = (request.edge, &last_read)
-            && page_limit == Some(total)
+        if let Some((last, taken)) = &last_read
+            && ends_past.is_some_and(|page| total >= page)
         {
-            self.refuse_a_split_id(coll_name, last, limit_s)?;
+            self.refuse_a_split_id(coll_name, (last, *taken), limit_s)?;
         }
 
         seeded!(
@@ -2380,28 +2419,32 @@ mod collection_identity_tests {
         assert_eq!(rows, 2);
     }
 
-    /// Only a full page of a source with no UUID asks whether its last `_id` repeats, and a second document of it is refused.
+    /// A page of a view goes on to the last document of the `_id` it ends on and no further; so does a page through a `mongos`; a page of another collection is limited by the server.
     #[test]
-    fn a_full_page_of_a_view_that_ends_inside_an_id_is_refused() {
-        let twins = || vec![doc! { "_id": 1 }, doc! { "_id": 1 }];
-        let paged = |view: bool, docs: Vec<Document>, limit: usize, alone: bool| {
+    fn a_page_of_a_view_ends_after_the_last_document_of_an_id() {
+        let ids = |ids: &[i32]| ids.iter().map(|i| doc! { "_id": *i }).collect::<Vec<_>>();
+        let paged = |(view, mongos): (bool, bool), docs: Vec<Document>, limit, held: usize| {
             let fake = FakeMongo::serving(&FIRST, docs);
             fake.shelf.lock().unwrap().view = view;
+            fake.shelf.lock().unwrap().mongos = mongos;
             fake.shelf.lock().unwrap().on_find = Some(Box::new(move |shelf, asked| {
-                let by_id = asked
-                    .get_document("filter")
-                    .and_then(|f| f.get_document("_id"));
-                if alone && by_id.is_ok_and(|id| id.contains_key("$eq")) {
-                    shelf.docs.truncate(1);
+                let filter = asked.get_document("filter");
+                let by_id = filter.and_then(|f| f.get_document("_id"));
+                if by_id.is_ok_and(|id| id.contains_key("$eq")) {
+                    shelf.docs = vec![doc! { "_id": 2 }; held];
                 }
             }));
-            read(&mut source(&fake), Some(limit)).0
+            let (outcome, rows) = read(&mut source(&fake), Some(limit));
+            (outcome.map_err(|e| crate::error::error_code(&e)), rows)
         };
-        let refused = paged(true, twins(), 2, false);
-        assert_eq!(code(refused), Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
-        paged(true, twins(), 3, false).expect("a page that is not full is the last");
-        paged(true, documents(2), 2, true).expect("the last `_id` is of one document");
-        paged(false, twins(), 2, false).expect("a collection has a unique index");
+        let docs = ids(&[1, 2, 2, 2, 3, 3]);
+        assert_eq!(paged((false, true), docs.clone(), 2, 3), (Ok(()), 4));
+        assert_eq!(paged((true, false), docs.clone(), 2, 3), (Ok(()), 4));
+        assert_eq!(paged((true, false), docs.clone(), 4, 3), (Ok(()), 4));
+        assert_eq!(paged((true, false), docs.clone(), 7, 0), (Ok(()), 6));
+        assert_eq!(paged((false, false), docs.clone(), 2, 9), (Ok(()), 6));
+        let refused = Err(Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
+        assert_eq!(paged((true, false), docs, 2, 4), (refused, 4));
     }
 
     /// The `_id` token a cursor, a floor or a ceiling carries.

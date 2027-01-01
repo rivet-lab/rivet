@@ -21,6 +21,8 @@ pub(super) struct Shelf {
     pub listing_fails: bool,
     pub listed: usize,
     pub view: bool,
+    /// Whether it says it is a `mongos`.
+    pub mongos: bool,
     pub finds: usize,
     pub on_find: Option<OnFind>,
     pub cut_find: bool,
@@ -101,6 +103,9 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                     .operation_time
                     .map(|at| ("operationTime".to_string(), at.into())),
             );
+            if shelf.mongos {
+                hello.insert("msg", "isdbgrid");
+            }
             hello
         }
         "getmore" => {

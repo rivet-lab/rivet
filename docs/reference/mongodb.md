@@ -697,9 +697,10 @@ Deliberately **N/A** (not gaps):
   `load:` is refused, see [Merging a heterogeneous-`_id` collection](#heterogeneous-id)), and
   [Consuming in the warehouse](#consuming-in-the-warehouse) shows the type-exact
   merge key.
-- **One `_id` in several documents.** A view with `$unwind` or `$unionWith` and a time
-  series collection can give one `_id` more than once. With `page_size` a page that ends
-  on such an `_id` stops the run with `RIVET_SOURCE_KEYSET_KEY_UNORDERED`, because the
-  next page seeks past the whole group; omit `page_size` to read every document, or give
-  each document of the view its own `_id`. A view whose `_id` values do not repeat pages as
-  a collection does, with one more read by `_id` after each full page.
+- **One `_id` in several documents.** A view with `$unwind` or `$unionWith`, a time
+  series collection and a collection sharded by another field than `_id` can give one `_id`
+  more than once. With `page_size` a page over a view or a time series collection, and every
+  page read through `mongos`, goes on to the last document of the `_id` it ends on, so it can hold more documents than
+  `page_size` says, and one more read by `_id` follows each full page. Ids that differ and that
+  MongoDB holds equal (`1` and `1.0`, or `a` and `A` under the collation of a view) stop the run
+  with `RIVET_SOURCE_KEYSET_KEY_UNORDERED`; omit `page_size` to read those.
