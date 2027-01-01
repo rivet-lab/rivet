@@ -247,11 +247,7 @@ fn around<'t>(text: &'t str, scalar: &str) -> Option<(&'t str, &'t str, &'t str)
 
 /// The line breaks of `own` as escaped ones a double-quoted scalar drops, so every later line keeps its number.
 fn breaks_of(own: &str) -> String {
-    let Some((_, last)) = own.rsplit_once('\n') else {
-        return String::new();
-    };
-    let indent: String = last.chars().take_while(|c| *c == ' ').collect();
-    format!("\\\n{indent}").repeat(own.matches('\n').count())
+    "\\\n".repeat(own.matches('\n').count())
 }
 
 /// Whether `value` reads the same inside a scalar of any style, and as a whole plain scalar keeps the type YAML gives it.
