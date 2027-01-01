@@ -1,4 +1,4 @@
-//! The parts a dead run left in the destination, removed where the next run reads their rows again and no published manifest names them.
+//! The parts a dead or failed run left in the destination, removed where the next run reads their rows again and no published manifest names them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -238,17 +238,31 @@ fn candidates<'r>(
         .collect()
 }
 
-/// The WARN text for the parts of a run an older release wrote: kept outside this run's manifest, with how to clear them.
-fn kept_beside_an_older_release(export: &str, run_id: &str, keys: &[String]) -> String {
+/// The names of `keys` for a log line: the first twenty, and whether there are more.
+fn shown(keys: &[String]) -> String {
     const SHOWN: usize = 20;
     let mut names: Vec<&str> = keys.iter().take(SHOWN).map(|k| base(k)).collect();
     if keys.len() > SHOWN {
         names.push("and more");
     }
+    names.join(", ")
+}
+
+/// The WARN text for the parts of `run_id` that stay for the reason `why`: one line, however many they are.
+fn kept_as_published(export: &str, run_id: &str, why: &str, keys: &[String]) -> String {
+    format!(
+        "export '{export}': kept {} part(s) of run {run_id} ({why}): {}; a re-read can deliver their rows twice",
+        keys.len(),
+        shown(keys),
+    )
+}
+
+/// The WARN text for the parts of a run an older release wrote: kept outside this run's manifest, with how to clear them.
+fn kept_beside_an_older_release(export: &str, run_id: &str, keys: &[String]) -> String {
     format!(
         "export '{export}': kept {} part(s) of run {run_id}: {}; {}, and removing them could leave that manifest naming a part that is gone. They stay outside this run's manifest: a reader that follows manifest.json is whole, a reader that globs the directory sees their rows twice. Finish or stop every run of the older release on this export; running the export again publishes a whole manifest, and once no run of the older release is live these parts can be deleted by hand",
         keys.len(),
-        names.join(", "),
+        shown(keys),
         Keep::LeaseLossNotRecorded,
     )
 }
@@ -291,6 +305,7 @@ impl Debris {
             ..Self::default()
         };
         let mut unrecorded: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut published: BTreeMap<(&str, String), Vec<String>> = BTreeMap::new();
         for (run, key) in found {
             match verdict(&evidence, run, &key) {
                 Verdict::Remove => debris
@@ -304,12 +319,17 @@ impl Debris {
                 Verdict::Keep(
                     why
                     @ (Keep::NamedByManifest | Keep::RunPublished | Keep::EvidenceUnreadable(_)),
-                ) => log::warn!(
-                    "export '{}': kept {key} of run {}, ({why}); a re-read can deliver its rows twice",
-                    plan.export_name,
-                    run.run_id
-                ),
+                ) => published
+                    .entry((&run.run_id, why.to_string()))
+                    .or_default()
+                    .push(key),
             }
+        }
+        for ((run_id, why), keys) in &published {
+            log::warn!(
+                "{}",
+                kept_as_published(&plan.export_name, run_id, why, keys)
+            );
         }
         for (run_id, keys) in &unrecorded {
             log::warn!(
@@ -337,12 +357,12 @@ impl Debris {
             }
             if let Err(e) = state.parts().forget_parts(run_id, &removed) {
                 log::warn!(
-                    "export '{}': forgetting the removed parts of dead run {run_id}: {e:#}",
+                    "export '{}': forgetting the removed parts of unfinished run {run_id}: {e:#}",
                     plan.export_name
                 );
             }
             log::warn!(
-                "export '{}': removed {} part(s) of dead run {run_id} before this run re-reads the same rows",
+                "export '{}': removed {} part(s) of unfinished run {run_id} before this run re-reads the same rows",
                 plan.export_name,
                 removed.len()
             );
@@ -382,12 +402,12 @@ const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
     crate::pipeline::cdc_job::MODE_LABEL,
 ];
 
-/// The runs of the plan's export that died and whose parts no run has looked for since: those still recorded as running, and those a run that keeps parts or an operator closed.
+/// The runs of the plan's export that died or failed and whose parts no run has looked for since: those still recorded as running, those that recorded a failure, and those a run that keeps parts or an operator closed.
 fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedRun>> {
     let source = plan.source.state_key();
     let mut dead = state.runs().dead_runs(&plan.export_name, &source)?;
     if !seeded!("dead-run-closed-by-another-forgotten", true, false) {
-        dead.extend(state.runs().dead_runs_nobody_cleaned_after(
+        dead.extend(state.runs().unfinished_runs_nobody_cleaned_after(
             RunScope::new(&plan.export_name, &source),
             &crate::manifest::destination_uri_for_manifest(&plan.destination),
             &KEEP_A_DEAD_RUNS_PARTS,
@@ -775,6 +795,30 @@ mod tests {
         }
     }
 
+    /// A run continued after a second one died or failed keeps the parts it goes on with.
+    #[test]
+    fn a_run_continued_twice_keeps_the_parts_of_the_first() {
+        let dead = "orders_20260101T000000.123_4242";
+        for (strategy, ended) in re_reading_strategies()
+            .into_iter()
+            .flat_map(|s| [(s.clone(), "interrupted"), (s, "failed")])
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = plan_of(dir.path(), strategy);
+            let state = StateStore::open_in_memory().unwrap();
+            start(&state, &plan, dead).unwrap();
+            let part = part_of(dead, &plan, "1a2b3c4d5e6f7a8b");
+            std::fs::write(dir.path().join(&part), b"x").unwrap();
+            for run in ["orders_second", "orders_third"] {
+                job::ledger::begin_batch_run(&state, &plan, "orders", run, Some(dead)).unwrap();
+                state.runs().finish_run(run, ended, "t").unwrap();
+                assert_eq!(names(dir.path()), [&*part], "{run} after one {ended}");
+            }
+            remove(&state, &plan).unwrap();
+            assert_eq!(names(dir.path()), [""; 0], "nobody goes on with it");
+        }
+    }
+
     #[test]
     fn a_time_window_keeps_the_parts_of_a_dead_run() {
         let dir = tempfile::tempdir().unwrap();
@@ -860,9 +904,13 @@ mod tests {
             runs.into_iter().map(|r| r.run_id).collect()
         };
         assert_eq!(ids(&state), ["orders_dead"]);
+        whole_run(&state, &plan, "orders_cut_off", "failed");
+        let mut both = ids(&state);
+        both.sort();
+        assert_eq!(both, ["orders_cut_off", "orders_dead"], "cleaned nothing");
         whole_run(&state, &plan, "orders_next", "success");
         assert!(ids(&state).is_empty());
-        whole_run(&state, &plan, "orders_later", "interrupted");
+        whole_run(&state, &plan, "orders_later", "failed");
         assert_eq!(ids(&state), ["orders_later"]);
     }
 
@@ -1290,6 +1338,21 @@ mod tests {
         assert_eq!(
             Unreadable::SuccessWithoutManifest.to_string(),
             "_SUCCESS is published and manifest.json is not listed"
+        );
+    }
+
+    /// The parts that stay as published are told in one line per run, with the reason and up to twenty names.
+    #[test]
+    fn parts_kept_as_published_are_told_in_one_line() {
+        let keys: Vec<String> = (0..21).map(|i| format!("out/p{i:02}.parquet")).collect();
+        assert_eq!(
+            kept_as_published("orders", "run-1", "why", &keys[..2]),
+            "export 'orders': kept 2 part(s) of run run-1 (why): p00.parquet, p01.parquet; a re-read can deliver their rows twice"
+        );
+        let many = kept_as_published("orders", "run-1", "why", &keys);
+        assert!(
+            many.contains("kept 21 part(s)") && many.contains("p19.parquet, and more;"),
+            "{many}"
         );
     }
 
