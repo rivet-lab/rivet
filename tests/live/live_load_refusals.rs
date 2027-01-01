@@ -414,7 +414,7 @@ fn split_in_two(rig: &Rig, small: &str) {
     assert!(said.contains(&unit), "fixture: no split:\n{said}");
 }
 
-/// A load types its table from the columns the split run delivered: of an export that never ended a whole run, and of one whose source gained a column since its last whole run.
+/// A load types its table from the columns the split run delivered: of an export that never ended a whole run, and of one whose source gained a column since its last whole run. Fix cell of #2194.
 fn a_split_export_loads_the_columns_it_delivered(kind: SourceType) {
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
         unreachable!("the capability seam refuses chunked mode on {kind:?}")
