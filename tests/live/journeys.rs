@@ -1501,7 +1501,7 @@ impl Walker {
         }
         let what = format!("{} `rivet {}`", self.at, cmd.text);
         let writes = matches!(leaf, Leaf::Run | Leaf::Apply);
-        self.outlived &= !writes || self.waits_to_be_continued();
+        self.outlived = self.outlived && (!writes || self.waits_to_be_continued());
         let end = Rig::ends_well(&what, || match self.outlived {
             true => self.ungraded(cmd, None),
             false => self.run(cmd),
