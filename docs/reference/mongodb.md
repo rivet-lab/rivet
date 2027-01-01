@@ -705,4 +705,5 @@ Deliberately **N/A** (not gaps):
   MongoDB holds equal (`1` and `1.0`, or `a` and `A` under the collation of a view) stop the run
   with `RIVET_SOURCE_KEYSET_KEY_UNORDERED`; omit `page_size` to read those. So does a view that builds its `_id` with
   `$set` on MongoDB before 7.0, which finds no document by such an `_id`: build it with
-  `$project`, or omit `page_size`.
+  `$project`, or omit `page_size`. A view with `$unionWith` stops for one such source; to tell, its
+  documents are counted twice before the first page.

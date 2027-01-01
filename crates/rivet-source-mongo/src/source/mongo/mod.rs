@@ -314,6 +314,12 @@ fn not_allowed(e: &mongodb::error::Error) -> bool {
 
 /// The UUIDs (empty for a view) the database lists under `collection`.
 fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Option<Vec<Vec<u8>>>> {
+    let listed = list_collection(session, collection)?;
+    Ok(listed.map(|rows| rows.iter().map(uuid_of_listing).collect()))
+}
+
+/// The rows the database lists under the name `collection`; `None` where the account may not list.
+fn list_collection(session: &MongoSession, collection: &str) -> Result<Option<Vec<Document>>> {
     let listed = session.block_on(async {
         let mut cursor = session
             .client()
@@ -324,12 +330,12 @@ fn list_collection_uuids(session: &MongoSession, collection: &str) -> Result<Opt
             .with_type::<Document>();
         let mut rows = Vec::new();
         while let Some(row) = cursor.try_next().await? {
-            rows.push(uuid_of_listing(&row));
+            rows.push(row);
         }
         Ok::<_, mongodb::error::Error>(rows)
     });
     match listed {
-        Ok(uuids) => Ok(Some(uuids)),
+        Ok(rows) => Ok(Some(rows)),
         Err(e) if seeded!("mongo-listing-failure-fails-open", true, not_allowed(&e)) => Ok(None),
         Err(e) => Err(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MONGO, e).context(format!(
@@ -522,11 +528,12 @@ impl MongoSource {
     /// Guard the order of the pages of `collection` once an export, and keep the span for the pages after.
     fn vet_pages(&mut self, collection: &str, asked: Option<IdSpan>, limit_s: u64) -> Result<()> {
         let span = self.ensure_uniform_id_type(collection, asked)?;
-        if let Some((_, hi)) = &span
+        if let Some((lo, hi)) = &span
             && !self.vetted.contains_key(collection)
             && !self.has_uuid(collection)
         {
             self.refuse_an_unfound_id(collection, hi, limit_s)?;
+            self.refuse_an_unfound_source(collection, lo, limit_s)?;
         }
         self.vetted.insert(collection.to_string(), span);
         Ok(())
@@ -555,14 +562,65 @@ impl MongoSource {
         {
             return Ok(());
         }
-        crate::rivet_bail!(
-            codes::SOURCE_KEYSET_KEY_UNORDERED,
-            "'{collection}' gives a document with the `_id` {} that this MongoDB server does not \
-             find by it, as versions before 7.0 do with an `_id` a view builds by `$set`: every \
-             page after the first would be empty. Remove `page_size`, `resume` and `parallel` to \
-             read it with a single cursor, or build the `_id` of the view with `$project`.",
+        let given = format!(
+            "a document with the `_id` {}",
             id.clone().into_relaxed_extjson()
         );
+        Err(unfound(collection, &given))
+    }
+
+    /// Refuse a view of several sources where the server finds fewer documents by `_id` than a read without a filter gives, `lo` the first: a source whose `_id` it does not find is missing from every page after the first. The two counts are taken in both orders, so writes between them stop nothing.
+    fn refuse_an_unfound_source(
+        &self,
+        collection: &str,
+        lo: &Document,
+        limit_s: u64,
+    ) -> Result<()> {
+        let from = doc! { "_id": { "$gte": lo.get("_id").cloned().unwrap_or(Bson::Null) } };
+        if seeded!("mongo-unfound-id-paged", true, false) || !self.unites_sources(collection)? {
+            return Ok(());
+        }
+        let every = || self.count_matching(collection, doc! {}, limit_s);
+        let by_id = || self.count_matching(collection, from.clone(), limit_s);
+        let (given, found) = (every()?, by_id()?);
+        if found >= given || by_id()? >= every()? {
+            return Ok(());
+        }
+        let lost = given - found;
+        Err(unfound(
+            collection,
+            &format!("{lost} documents with an `_id`"),
+        ))
+    }
+
+    /// Whether `relation` is a view that takes documents from several sources, or one over such a view; an account that may not list collections cannot tell.
+    fn unites_sources(&self, relation: &str) -> Result<bool> {
+        let Some(listed) = list_collection(&self.session, relation)? else {
+            return Ok(true);
+        };
+        let view = listed
+            .first()
+            .and_then(|row| row.get_document("options").ok());
+        let Some((view, under)) = view.and_then(|view| Some((view, view.get_str("viewOn").ok()?)))
+        else {
+            return Ok(false);
+        };
+        let stages = view.get_array("pipeline").map_or(&[][..], Vec::as_slice);
+        let unites = |stage: &Bson| {
+            stage
+                .as_document()
+                .is_some_and(|s| s.contains_key("$unionWith"))
+        };
+        Ok(stages.iter().any(unites) || self.unites_sources(under)?)
+    }
+
+    /// The documents of `collection` that `filter` leaves, counted by the server.
+    fn count_matching(&self, collection: &str, filter: Document, limit_s: u64) -> Result<u64> {
+        let coll = self.documents(collection);
+        let count = coll
+            .count_documents(filter)
+            .optional(server_limit(limit_s), |read, t| read.max_time(t));
+        self.session.block_on(async { count.await }).within(limit_s)
     }
 
     /// How many documents of `collection` the server finds by `id`, counted up to `most`.
@@ -695,18 +753,7 @@ impl MongoSource {
         let Some(coll_name) = last_from_identifier(sql) else {
             return Ok(None);
         };
-        let coll = self
-            .session
-            .client()
-            .database(self.session.db())
-            .collection::<Document>(coll_name);
-        let count = coll
-            .count_documents(doc! {})
-            .optional(server_limit(limit_s), |read, t| read.max_time(t));
-        let n = self
-            .session
-            .block_on(async { count.await })
-            .within(limit_s)?;
+        let n = self.count_matching(coll_name, doc! {}, limit_s)?;
         Ok(Some(n.to_string()))
     }
 
@@ -749,6 +796,19 @@ impl MongoSource {
             Ok(ids)
         })
     }
+}
+
+/// The refusal of pages over `collection`, which gives `documents` the server does not find by it.
+fn unfound(collection: &str, documents: &str) -> anyhow::Error {
+    crate::error::coded(
+        codes::SOURCE_KEYSET_KEY_UNORDERED,
+        format!(
+            "'{collection}' gives {documents} that this MongoDB server does not find by it, as \
+             versions before 7.0 do with an `_id` a view builds by `$set`: a page after the first \
+             would not hold them. Remove `page_size`, `resume` and `parallel` to read it with a \
+             single cursor, or build the `_id` of the view with `$project`."
+        ),
+    )
 }
 
 /// The limit a read of `limit_s` seconds gives the server; `None` for 0, no limit.
@@ -2505,6 +2565,30 @@ mod collection_identity_tests {
         assert_eq!(code(refused), Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
         asked(true, 9).expect("the document is gone");
         asked(false, 2).expect("a collection is not asked");
+    }
+
+    /// A view that unites sources is not paged where two counts by `_id` both find fewer documents than it gives; one short count is a write between the two, and a view of one source is not counted.
+    #[test]
+    fn a_view_with_a_source_the_server_does_not_find_by_id_is_not_paged() {
+        let union = || vec![doc! { "$match": {} }, doc! { "$unionWith": "b" }];
+        for (stages, counts, refused) in [
+            (union(), [3, 1, 1, 3], true),
+            (union(), [3, 2, 3, 3], false),
+            (union(), [3, 3, 1, 3], false),
+            (vec![doc! { "$match": {} }], [3, 1, 1, 3], false),
+        ] {
+            let fake = FakeMongo::serving(&[], vec![doc! { "_id": 1 }]);
+            {
+                let mut shelf = fake.shelf.lock().unwrap();
+                (shelf.view, shelf.stages, shelf.counts) = (true, stages, counts.into());
+            }
+            let mut source = source(&fake);
+            source.confirm_collection("t").unwrap();
+            let paged = source.vet_pages("t", None, 0);
+            let told = format!("{counts:?}: {paged:?}");
+            assert_eq!(paged.is_err(), refused, "{told}");
+            assert!(!refused || told.contains("gives 2 documents"), "{told}");
+        }
     }
 
     /// A page of a view goes on to the last document of the `_id` it ends on and no further; so does a page through a `mongos`; a page of another collection is limited by the server.

@@ -21,6 +21,10 @@ pub(super) struct Shelf {
     pub listing_fails: bool,
     pub listed: usize,
     pub view: bool,
+    /// The stages of the view; it stands on the collection `base`.
+    pub stages: Vec<Document>,
+    /// The answers to the next counts; the documents are counted once they run out.
+    pub counts: std::collections::VecDeque<i64>,
     /// Whether it says it is a `mongos`.
     pub mongos: bool,
     pub finds: usize,
@@ -136,9 +140,9 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 .uuid
                 .iter()
                 .map(|bytes| {
-                    if shelf.view {
+                    if shelf.view && name != "base" {
                         return Bson::Document(
-                            doc! { "name": name.clone(), "type": "view", "options": { "viewOn": "base", "pipeline": [] }, "info": { "readOnly": true } },
+                            doc! { "name": name.clone(), "type": "view", "options": { "viewOn": "base", "pipeline": shelf.stages.clone() }, "info": { "readOnly": true } },
                         );
                     }
                     let uuid = Binary {
@@ -184,7 +188,8 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
             } else if watch {
                 doc! { "cursor": { "id": shelf.stream_cursor, "ns": ns, "firstBatch": [], "postBatchResumeToken": { "_data": "00" } }, "ok": 1.0 }
             } else {
-                let n = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
+                let all = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
+                let n = shelf.counts.pop_front().unwrap_or(all);
                 doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [{ "_id": 1, "n": n }] }, "ok": 1.0 }
             }
         }
