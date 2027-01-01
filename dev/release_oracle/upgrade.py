@@ -845,9 +845,9 @@ class Resumed:
     def __init__(self, engine: str):
         self.engine = engine
 
-    def source(self, url: str, name: str):
-        """The source side, a context."""
-        return _SqlKeys(self.engine, url, name)
+    def source(self, held: ExitStack, url: str, name: str):
+        """The source side, entered on `held`."""
+        return held.enter_context(_SqlKeys(self.engine, url, name))
 
     def config(self, prev: Path, d: Path, env: dict, name: str, proj: str, bucket: str, dset: str) -> str:
         """Write c.yaml: the previous release's own config, with the opt-in it scaffolds commented out switched on; why it could not, or ""."""
@@ -864,9 +864,9 @@ class Resumed:
 class ResumedDocuments(Resumed):
     """The resume-load cell of MongoDB: pages of `_id`."""
 
-    def source(self, url: str, name: str):
-        """The collection, through pymongo."""
-        return _MongoKeys(url, name)
+    def source(self, held: ExitStack, url: str, name: str):
+        """The collection, through pymongo, entered on `held`."""
+        return held.enter_context(_MongoKeys(url, name))
 
     def config(self, prev: Path, d: Path, env: dict, name: str, proj: str, bucket: str, dset: str) -> str:
         """Write c.yaml by hand."""
@@ -919,7 +919,7 @@ def _continued_key_load_leg(led: Ledger, prev: Path, root: Path, engine: str, ur
     with ExitStack() as held:
         cell = (ResumedDocuments if engine in DOCUMENT_ENGINES else Resumed)(engine)
         try:
-            src = held.enter_context(cell.source(url, name))
+            src = cell.source(held, url, name)
         except ImportError:
             led.skipped(*row, f"{tag}: pymongo absent", "no pymongo", cause=SkipCause.ENV)
             return
