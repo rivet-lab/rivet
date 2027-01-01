@@ -4199,6 +4199,27 @@ seeds:
         switch: cdc-variable-taken-for-an-edit
         cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
 
+  - name: cdc-checkpoint-variable-not-told-apart
+    class: "one config whose cdc.checkpoint takes a variable, a file for each value: the first run of a new value is taken for the old one moved elsewhere and starts where that one stopped, so on SQL Server it never gets the changes captured before, exit 0"
+    history: "0.36 before its release: found by an independent check, 2027-01-01; 0.35.0 kept a file per value"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-checkpoint-variable-not-told-apart
+        cells: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"]
+      mysql:
+        switch: cdc-checkpoint-variable-not-told-apart
+        cells: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"]
+      mssql:
+        switch: cdc-checkpoint-variable-not-told-apart
+        cells: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"]
+      mongo:
+        switch: cdc-checkpoint-variable-not-told-apart
+        cells: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"]
+      oracle:
+        switch: cdc-checkpoint-variable-not-told-apart
+        cells: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"]
+
   - name: cdc-variables-edited-goes-on-from-the-last-row
     class: "one config read into two places by a variable, and an edit changes which variables the place takes: no earlier row takes the new set, so the last one written is gone on from, and a value that stood behind it skips the changes between, exit 0"
     history: "0.36 before its release: found by an independent check, 2027-01-01; 0.35.0 kept a file per value"
@@ -8504,7 +8525,6 @@ seeds:
         cells:
           - "lib:a_run_committed_during_the_jobs_keeps_its_canonical_markers_through_cleanup"
           - "lib:every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs"
-          - "lib:a_stateless_cleanup_keeps_a_pair_committed_after_the_plan"
           - "lib:a_canonical_unreadable_at_delete_time_stays_with_its_marker"
 
   - name: cdc-no-policy-name-compare-ignores-the-fold
@@ -13834,6 +13854,25 @@ seeds:
       iceberg:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+
+  - name: load-takes-an-altered-part
+    class: "`rivet load` checks only that the parts a manifest names are listed, so a part written over in the bucket after its run is loaded: exit 0, `integrity` passes on the row count, and the altered values are in the warehouse"
+    history: "2027-01-01 - walk of the hints (g_load_altered): one value altered at the same size, loaded from four SQL engines, while `rivet validate` names the part; in 0.35.0 too"
+    scope: target
+    switch: load-takes-an-altered-part
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      iceberg:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
 
   - name: busy-warehouse-read-as-rejected
     class: "an HTTP 429, 502, 503 or 504 of the warehouse, or of a proxy before it, is coded as a rejected statement, so `rivet load` exits 1 and a scheduler does not try again"

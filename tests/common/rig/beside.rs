@@ -454,6 +454,50 @@ impl Rig {
         self.beside(envs, ready, |r, _| act(r), |_| false, |_, _| {})
     }
 
+    /// Do `act` beside a run of this rig in the middle of its read through `front`: after its first part, or within its only one when the table is a megabyte or more. The run is handed back ungraded, and [`Met::answered_while_alive`] says it was still reading.
+    pub fn mid_read<T>(
+        &self,
+        front: &crate::common::forward::TcpForward,
+        envs: &[(&str, &str)],
+        act: impl FnOnce(&Rig) -> T,
+    ) -> Met<T> {
+        let held = front.hold_mid_read(self.parts_counter());
+        self.beside_a_live_run(envs, |_| held.reached(), |r| held.during(|| act(r)))
+    }
+
+    /// Do `act` beside a `rivet compact` of this rig that waits in the middle of reading a file of the table through `store`; `act` itself may read no file that long. The compact is handed back ungraded.
+    pub fn mid_compact<T>(
+        &self,
+        store: &crate::common::forward::TcpForward,
+        envs: &[(&str, &str)],
+        act: impl FnOnce(&Rig) -> T,
+    ) -> Met<T> {
+        store.hold_answers_after(crate::common::forward::MID_READ);
+        let mut compact = self
+            .signalable_command(&self.cli_argv(&["compact"]), envs)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn rivet compact");
+        let ended = |c: &mut std::process::Child| c.try_wait().expect("try_wait").is_some();
+        let reached = wait_mid_run(|| store.holds_an_answer(), || ended(&mut compact), CEILING);
+        let acted = reached.map(|()| act(self));
+        let outlived = !ended(&mut compact);
+        store.let_answers_through();
+        let run = compact.wait_with_output().expect("reap the compact");
+        let acted = acted.unwrap_or_else(|e| {
+            panic!(
+                "compact: {e}; it said {}",
+                String::from_utf8_lossy(&run.stderr)
+            )
+        });
+        Met {
+            run,
+            acted,
+            outlived,
+        }
+    }
+
     /// [`Rig::beside_a_live_run`] with the run held still while `act` runs, so the run cannot end or move before `act` has.
     pub fn beside_a_held_run<T>(
         &self,

@@ -161,6 +161,12 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
         let back = [1, 2, 3, 8, 9, 10, 11, 12, 13];
         assert_eq!(delivered(kind, &first), back, "every edit taken back");
         assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
+        let third = first.with_file_name("third");
+        scn.insert(14);
+        scn.rig
+            .rebuilt(|rig| rig.export_named("both").dest_path(third.clone()));
+        deliver(&mut scn, 15);
+        assert_eq!(delivered(kind, &third), [14, 15], "a name and a place");
     });
 }
 
@@ -217,6 +223,59 @@ fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
             let edited = delivered(kind, &out.join("eu").join(place));
             let ids = [delivered(kind, &out.join(place)), edited].concat();
             assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7], "{kind:?}, {place}, edited");
+        }
+    });
+}
+
+/// A place new in each run goes on from the one before it, of its own value of the variable the checkpoint takes: each value gets each change once, and another value moves neither.
+fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_apart", url);
+        let values = ["rivet_apart_a", "rivet_apart_b"].map(unique_name);
+        let _slots = (kind == SourceType::Postgres).then(|| values.each_ref().map(Slot::new));
+        let out = scn.rig.out_dir();
+        scn.rig.rebuilt(|mut rig| {
+            let lines = rig.take_cdc_lines();
+            let rig = rig.dest_path(out.join("${D}").join("${RUN}"));
+            lines.iter().fold(rig, |rig, line| {
+                let (key, _) = line.split_once(':').unwrap_or((line, ""));
+                match key {
+                    "checkpoint" | "__CKPT__" => rig.cdc_line("checkpoint: './ck_${D}'"),
+                    "slot" => rig.cdc_line("slot: \"${D}\""),
+                    _ => rig.cdc_line(line),
+                }
+            })
+        });
+        let run = |scn: &CdcScenario, value: &str, run: i64| {
+            let ran = scn
+                .rig
+                .cli_env(&["run"], &[("D", value), ("RUN", &format!("r{run}"))]);
+            assert!(
+                ran.status.success(),
+                "{kind:?}, {value}, run {run}: {ran:?}"
+            );
+        };
+        let [a, b] = values.each_ref().map(String::as_str);
+        run(&scn, a, 0);
+        run(&scn, b, 0);
+        for id in 1..5 {
+            scn.insert(id);
+            scn.settle();
+            for value in [a, b]
+                .into_iter()
+                .filter(|value| *value == a || id % 2 == 0)
+            {
+                run(&scn, value, id);
+            }
+        }
+        for value in [a, b] {
+            let runs = (0..5).map(|n| out.join(value).join(format!("r{n}")));
+            let ids: Vec<_> = runs
+                .filter(|d| d.is_dir())
+                .flat_map(|d| delivered(kind, &d))
+                .collect();
+            assert_eq!(ids, [1, 2, 3, 4], "{kind:?}, {value}");
         }
     });
 }
@@ -356,7 +415,12 @@ fn a_table_that_joins_a_stream_brings_its_position(kind: SourceType) {
     });
 }
 
-/// One table of a stream moves to an export of its own, into a place of its own, and the stream keeps its name: whichever of the two runs first, the changes since the stream last read the table are delivered, and PostgreSQL, where the new export has its own slot, stops until it is told to start over.
+/// `lines` as the rig takes them.
+fn borrowed(lines: &[String]) -> Vec<&str> {
+    lines.iter().map(String::as_str).collect()
+}
+
+/// One table of a stream moves to an export of its own, into a place of its own, and the stream keeps its name: whichever of the two runs first, the changes since the stream last read the table are delivered, and PostgreSQL, where the new export has its own slot, stops until it is told to start over. Then the new export gets another name and another place in one edit, and goes on.
 fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -381,6 +445,7 @@ fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
                 rig.run_ok();
             }
         }
+        let mut cdc_of_moved = Vec::new();
         rig.rebuilt(|mut rig| {
             let lines = rig.take_cdc_lines();
             let of_moved = lines.iter().filter_map(|line| match line.split_once(": ") {
@@ -392,11 +457,13 @@ fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
             if kind == SourceType::Mysql {
                 of_moved.push(format!("server_id: {}", server_id_for(b)));
             }
-            let of_moved: Vec<&str> = of_moved.iter().map(String::as_str).collect();
-            let rig = rig.tables(&[a]).also_cdc_export("moved", b, &of_moved);
+            let rig = rig
+                .tables(&[a])
+                .also_cdc_export("moved", b, &borrowed(&of_moved));
+            cdc_of_moved = of_moved;
             lines.iter().fold(rig, |rig, line| rig.cdc_line(line))
         });
-        let run = |name: &str| {
+        let run = |rig: &Rig, name: &str| {
             let ran = rig.run_args(&["--export", name]);
             assert!(ran.status.success(), "{kind:?}, {name}: {ran:?}");
         };
@@ -409,12 +476,24 @@ fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
                 let reset = rig.cli(&["state", "reset", "--export", name]);
                 assert!(reset.status.success(), "{reset:?}");
             }
-            run(name);
+            run(&rig, name);
         }
         for table in [a, b] {
             (trio.exec)(table, Churn::Insert(3));
         }
-        order.into_iter().for_each(run);
+        for name in order {
+            run(&rig, name);
+        }
+        for table in [a, b] {
+            (trio.exec)(table, Churn::Insert(4));
+        }
+        rig.rebuilt(|rig| {
+            let rig = rig.without_other_exports();
+            rig.also_cdc_export("placed", b, &borrowed(&cdc_of_moved))
+        });
+        for name in ["placed", "shop"] {
+            run(&rig, name);
+        }
         let ids = |of: &Path| {
             let (key, value) = id_and_value(kind);
             let pairs = Warehouse::declared_pairs(of, key, value, false);
@@ -426,9 +505,18 @@ fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
         };
         let shop = rig.out_dir();
         let of_a = [ids(&shop), ids(&shop.join(a))].concat();
-        assert_eq!(sorted(of_a), [1, 2, 3], "{kind:?}: the table that stays");
-        let of_b = [ids(&shop.join(b)), ids(&rig.out_dir_for("moved"))].concat();
-        let want = if pinned { vec![1, 3] } else { vec![1, 2, 3] };
+        assert_eq!(sorted(of_a), [1, 2, 3, 4], "{kind:?}: the table that stays");
+        let of_b = [
+            ids(&shop.join(b)),
+            ids(&rig.out_dir_for("moved")),
+            ids(&rig.out_dir_for("placed")),
+        ]
+        .concat();
+        let want = if pinned {
+            vec![1, 3, 4]
+        } else {
+            vec![1, 2, 3, 4]
+        };
         assert_eq!(sorted(of_b), want, "{kind:?}: the table that moved");
     });
 }
@@ -728,6 +816,42 @@ fn two_values_of_a_variable_are_two_streams_oracle() {
 fn two_values_of_a_variable_are_two_streams_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     two_values_of_a_variable_are_two_streams(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Mongo)
 }
 
 #[test]

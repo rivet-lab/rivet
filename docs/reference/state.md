@@ -148,18 +148,23 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   may be delivered twice, none is skipped. On PostgreSQL each slot has its own log, so a changes-only
   stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
   earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is
-  a new stream and starts as a first run does; an edit of the name and the destination at once is one.
+  a new stream and starts as a first run does.
   One config file run into several places by a variable in `name:` or in the destination (`out/${D}`) is
   a stream for each value. After an edit rivet may not be able to tell which of these streams a place was
   (a renamed variable, a new value, a variable taken out). It then goes on from the earliest position any
   of them stands at, so a place may get a change twice and never skips one. A place that is named anew
   each day should use `{date}`, which is one stream; a variable whose value begins with a date
   (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
-  any variable of a config whose `cdc.checkpoint` names one file for all values.
+  any variable `cdc.checkpoint` does not take. A variable it does take (`checkpoint: ./ck_${REGION}`)
+  keeps a position for each value: a new value starts as a new stream does, and with a destination
+  `out/${REGION}/${RUN}` each run goes on from the last one of its region. So keep a `checkpoint:` line
+  that takes a variable, also once its files are moved into the state.
   A table that leaves an export which keeps its name (`shop: [t1, t2]` becomes `shop: [t1]` and
   `moved: [t2]`) brings its position too, whichever of the two runs first and wherever the new export
   delivers: the row of `shop` keeps what it held for `t2` (`left_behind`), and the export that reads the
-  table goes on from there, as `shop` does when the table is put back. On PostgreSQL the new export has a
+  table goes on from there, as `shop` does when the table is put back. The same holds for a table whose
+  export is gone from the config, or got a new name and a new destination in one edit: the export of this
+  config that reads it now goes on from there. On PostgreSQL the new export has a
   slot of its own, which does not hold those changes, so it is refused, `RIVET_SOURCE_CDC_LOG_GAP`
   (exit 5): give it `initial: snapshot`, or accept the gap with `rivet state reset`. An export with a
   baseline reads the table in full instead. A second export of a table another

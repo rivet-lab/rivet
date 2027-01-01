@@ -1613,8 +1613,8 @@ define_scenarios! {
     RefusalLoadShortPartFull => {
         matrix: FailLoud,
         id: "refusal_load_short_part__full",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Full)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",
@@ -1625,8 +1625,8 @@ define_scenarios! {
     RefusalLoadShortPartChunked => {
         matrix: FailLoud,
         id: "refusal_load_short_part__chunked",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",
@@ -9610,7 +9610,7 @@ define_scenarios! {
     SabotageCdcPositionStreamEdited => {
         matrix: Sabotage,
         id: "cdc_position_of_an_edited_stream",
-        what: "the export name, the destination and then the server address of a CDC export edited in its config, a change written before each edited run, then the edits taken back: the stream goes on from where it stands, each change delivered once",
+        what: "the export name, the destination and then the server address of a CDC export edited in its config, a change written before each edited run, then the edits taken back, then a new name and a new destination in one edit: the stream goes on from where it stands, each change delivered once",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "an_edited_stream_goes_on_from_its_position", stem: "an_edited_stream_goes_on_from_its_position" }),
     };
@@ -9644,6 +9644,13 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "two_values_of_a_variable_are_two_streams", stem: "two_values_of_a_variable_are_two_streams" }),
     };
+    SabotageCdcPositionOfACheckpointVariable => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_checkpoint_variable",
+        what: "one CDC config whose cdc.checkpoint takes one variable and whose place takes that one and another that is new in each run: each value of the first gets each change once, over all its places",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_variable_of_the_checkpoint_keeps_its_values_apart", stem: "a_variable_of_the_checkpoint_keeps_its_values_apart" }),
+    };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,
         id: "takeaway_state_refuses_a_cdc_position",
@@ -9664,6 +9671,13 @@ define_scenarios! {
         what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
+    SabotageLoadLosesItsState => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_of_a_load",
+        what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_load_that_loses_its_state_writes_nothing" }),
     };
     SabotageStateTextWithANul => {
         matrix: Sabotage,

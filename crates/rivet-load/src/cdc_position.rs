@@ -192,7 +192,14 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             before = self.of_no_reader(before);
             if self.changes_only {
                 before.extend(left);
-                before.extend(self.left_by_another_export(written));
+                let mut here = self.left_in_this_config(written);
+                here.retain(|row| {
+                    let same = |was: &CdcPositionRow| {
+                        was.stream == row.stream && was.updated_at == row.updated_at
+                    };
+                    !before.iter().any(same)
+                });
+                before.extend(here);
             }
             before.retain(|row| gained.iter().any(|table| reads(row, table)));
             before.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -222,8 +229,8 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             .collect()
     }
 
-    /// Of `rows` of this config, what it holds for the tables that left an export it still has and that none but this one reads now: such a table came from there, whatever the place of this export is.
-    fn left_by_another_export(&self, rows: Vec<CdcPositionRow>) -> Vec<CdcPositionRow> {
+    /// Of `rows` of this config, what it holds for the tables no export but this one reads now, those of an export it has no more and those that left one it still has: such a table came from there, whatever the name and the place of this export are.
+    fn left_in_this_config(&self, rows: Vec<CdcPositionRow>) -> Vec<CdcPositionRow> {
         let Ok(config) = Config::load(self.me.config()) else {
             return Vec::new();
         };
@@ -237,16 +244,17 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         let is_read = |was: &String| read.iter().any(|now| may_be_one_table(was, now));
         rows.into_iter()
             .filter(|row| row.stream != self.stream && row.stream.source == self.stream.source)
-            .filter(|row| still_read(row).is_some())
             .filter_map(|row| read_no_more(row, true))
-            .filter(|row| {
-                let by = row.reader.as_ref();
-                by.is_some_and(|by| !by.tables.iter().any(is_read))
+            .filter_map(|mut row| {
+                let by = row.reader.as_mut()?;
+                by.tables.retain(|was| !is_read(was));
+                let apart = self.reader.spelling.keeps_apart(&by.spelling);
+                (!apart && !by.tables.is_empty()).then_some(row)
             })
             .collect()
     }
 
-    /// The rows of `rows`, the latest first, the stream may be one of for `table`: of those none of `ended`, the streams no config reads any more, is known to have been later, the ones of its variables and values, else the ones that take some of them more or less, else all. The first of them in the log is gone on from, so whichever it was, no change is skipped.
+    /// The rows of `rows`, the latest first, the stream may be one of for `table`: of those none of `ended`, the streams no config reads any more, is known to have been later, the ones of its variables and values, else the ones that take some of them more or less, else all. The first of them in the log is gone on from, so whichever it was, no change is skipped. Where the server holds the log and all read it through the slot of this one, the slot stands where the last of them stopped.
     fn of_table(
         &self,
         table: &str,
@@ -282,6 +290,13 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         ];
         let found = may_be.into_iter().find(|rows| !rows.is_empty());
         let mut found = found.unwrap_or_default();
+        let read_ours = |row: &CdcPositionRow| {
+            let by = row.reader.as_ref();
+            row.stream != self.stream && by.is_some_and(|by| by.slot == self.reader.slot)
+        };
+        if self.pinned && found.iter().filter_map(|i| rows.get(*i)).all(read_ours) {
+            found.truncate(1);
+        }
         if seeded!(
             "cdc-variables-edited-goes-on-from-the-last-row",
             true,
@@ -355,11 +370,18 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(row != first && !stands_before(first.json(), row.json()))
     }
 
-    /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config; through another slot under another value of a variable it is a stream beside this one.
+    /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config; through another slot under another value of a variable it is a stream beside this one, and so it is under another value of one the checkpoint takes.
     fn was_read_here(&self, row: &CdcPositionRow) -> bool {
         let same_log = |was: &CdcReader| {
             let here = was.config == self.reader.config;
-            was.slot == self.reader.slot || (here && !was.spelling.is_beside(&self.reader.spelling))
+            let (ours, theirs) = (&self.reader.spelling, &was.spelling);
+            !(here
+                && seeded!(
+                    "cdc-checkpoint-variable-not-told-apart",
+                    false,
+                    ours.keeps_apart(theirs)
+                ))
+                && (was.slot == self.reader.slot || (here && !theirs.is_beside(ours)))
         };
         seeded!(
             "cdc-position-taken-from-another-stream",
@@ -1136,6 +1158,109 @@ mod tests {
         });
     }
 
+    /// However tables are moved between exports, taken out and put back, and exports renamed and led elsewhere, no table is read from past the last change of it that was given.
+    #[test]
+    fn no_walk_of_moved_tables_skips_a_change() {
+        each_backend(|state, dir| {
+            for seed in 0..4_usize {
+                let mut roll = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                let mut pick = |n: usize| {
+                    roll ^= roll << 13;
+                    roll ^= roll >> 7;
+                    roll ^= roll << 17;
+                    roll % n
+                };
+                let engine = UNPINNED[[0, 2, 3][pick(3)]];
+                let dir = dir.join(format!("moves{seed}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let path = dir.join("c.yaml").display().to_string();
+                let load = |exports: &[(String, String, Vec<usize>)]| {
+                    let bodies = exports
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (export, out, tables))| {
+                            let tables: Vec<String> =
+                                tables.iter().map(|t| format!("t{t}")).collect();
+                            let of = Of {
+                                engine,
+                                export,
+                                slot: export,
+                                table: &tables.join(", "),
+                                out,
+                                ..O
+                            };
+                            let id = match engine {
+                                "mysql" => format!(", server_id: {}", 7 + i),
+                                _ => String::new(),
+                            };
+                            yaml_of(&dir, of).replace(", checkpoint: ./o.ckpt", &id)
+                        });
+                    let text: Vec<String> = bodies.collect();
+                    let head = text[0].split_once("exports:\n").unwrap().0;
+                    let bodies = text
+                        .iter()
+                        .map(|one| one.split_once("exports:\n").unwrap().1);
+                    let text = format!("{head}exports:\n{}", bodies.collect::<String>());
+                    std::fs::write(&path, text).unwrap();
+                    Config::load(&path).unwrap()
+                };
+                let mut now = vec![
+                    ("e1".to_string(), "p1".to_string(), vec![0, 1]),
+                    ("e2".to_string(), "p2".to_string(), vec![2]),
+                ];
+                let mut was = vec![now.clone()];
+                let mut given = [None::<i64>; 3];
+                let mut walked = vec![format!("{engine}, seed {seed}")];
+                for step in 1..30_i64 {
+                    if pick(3) == 0 {
+                        let (i, table) = (pick(now.len()), pick(3));
+                        match pick(6) {
+                            0 => now[i].0 = format!("n{step}"),
+                            1 => now[i].1 = format!("d{step}"),
+                            2 => (now[i].0, now[i].1) = (format!("n{step}"), format!("d{step}")),
+                            3 => now = was[pick(was.len())].clone(),
+                            to => {
+                                for (_, _, tables) in &mut now {
+                                    tables.retain(|t| *t != table);
+                                }
+                                match to {
+                                    4 => now[i].2.push(table),
+                                    _ if pick(3) == 0 => {}
+                                    _ => {
+                                        let (name, out) = (format!("n{step}"), format!("d{step}"));
+                                        now.push((name, out, vec![table]));
+                                    }
+                                }
+                                now.retain(|(_, _, tables)| !tables.is_empty());
+                                if now.is_empty() {
+                                    now = was[pick(was.len())].clone();
+                                }
+                            }
+                        }
+                        walked.push(format!("{step}: edit {now:?}"));
+                        was.push(now.clone());
+                        continue;
+                    }
+                    let config = load(&now);
+                    let i = pick(now.len());
+                    let place = StreamPosition::of(&config, &config.exports[i], &path, Some(state));
+                    let found = place.load().unwrap();
+                    walked.push(format!("{step}: run {} from {found:?}", now[i].0));
+                    for table in &now[i].2 {
+                        if let Some(to) = given[*table] {
+                            let from = found.as_ref().is_some_and(|from| {
+                                *from == at(to) || stands_before(from.json(), at(to).json())
+                            });
+                            assert!(from, "t{table} was given up to {to}: {walked:#?}");
+                        }
+                        given[*table] = Some(step);
+                    }
+                    place.save(&at(step)).unwrap();
+                }
+            }
+        });
+    }
+
     /// Two streams of two slots cannot be joined without a gap where the server holds the log for its reader: the joined one stops, under a new name or an old one, until it is told to start over.
     #[test]
     fn streams_of_two_slots_are_not_joined() {
@@ -1361,7 +1486,7 @@ mod tests {
                 };
                 let (a, b) = (("D", "a"), ("D", "b"));
                 let eu = ("R", "eu");
-                for (case, first, then) in [("ab", a, b), ("ba", b, a)] {
+                for (case, first, then) in [("a_first", a, b), ("b_first", b, a)] {
                     save(case, "${D}", &[a], 1);
                     save(case, "${D}", &[b], 2);
                     save(case, "${D}", &[a], 5);
@@ -1390,6 +1515,69 @@ mod tests {
                     save("late", "${D}", &[("D", value)], n);
                 }
                 stands("late", "${D}", &[("D", "a2")], 1);
+            }
+        });
+    }
+
+    /// Where the server holds the log, a place new in each run reads on from its one slot, and a value read before the slot moved on keeps its own position, which the slot no longer holds.
+    #[test]
+    fn a_place_new_in_each_run_reads_on_from_its_slot() {
+        each_backend(|state, dir| {
+            let path = dir.join("c.yaml").display().to_string();
+            let of = Of {
+                engine: PINNED,
+                out: "${RUN}",
+                ..O
+            };
+            let yaml = yaml_of(dir, of).replace(", checkpoint: ./o.ckpt", "");
+            std::fs::write(&path, yaml).unwrap();
+            let of_run = |run: i64| {
+                let params = [("RUN".to_string(), format!("r{run}"))];
+                let params = params.into_iter().collect();
+                let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                StreamPosition::of(&config, &config.exports[0], &path, Some(state))
+            };
+            for run in 1..7_i64 {
+                let before = (run > 1).then(|| at(run - 1));
+                assert_eq!(of_run(run).load().unwrap(), before, "run {run}");
+                of_run(run).save(&at(run)).unwrap();
+            }
+            assert_eq!(of_run(2).load().unwrap(), Some(at(2)));
+        });
+    }
+
+    /// A variable the checkpoint takes keeps its values apart from the first run on, and any other only follows: a place new in each run goes on from the one before it, of its own value.
+    #[test]
+    fn a_variable_of_the_checkpoint_keeps_its_values_apart() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED.into_iter().chain([PINNED]) {
+                let dir = dir.join(engine);
+                std::fs::create_dir_all(&dir).unwrap();
+                let path = dir.join("c.yaml").display().to_string();
+                let of = Of {
+                    engine,
+                    out: "${R}/${RUN}",
+                    ..O
+                };
+                let yaml = yaml_of(&dir, of).replace("./o.ckpt", "'./ck_${R}'");
+                std::fs::write(&path, yaml).unwrap();
+                let mut last = [None; 2];
+                for run in 0..8_i64 {
+                    let place = usize::from(run > 2 && run % 2 == 1);
+                    let region = ["eu", "us"][place].to_string();
+                    let params = [("R", region), ("RUN", format!("r{run}"))];
+                    let params = params.map(|(k, v)| (k.to_string(), v));
+                    let params = params.into_iter().collect();
+                    let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                    let one = StreamPosition::of(&config, &config.exports[0], &path, Some(state));
+                    assert_eq!(
+                        one.load().unwrap(),
+                        last[place].map(at),
+                        "{engine}, run {run}"
+                    );
+                    one.save(&at(run + 1)).unwrap();
+                    last[place] = Some(run + 1);
+                }
             }
         });
     }

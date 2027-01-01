@@ -85,13 +85,13 @@ fn changed_key_refusal(fqtn: &str, export: &str, (was, now): (&[String], &[Strin
 /// Refuse to build one table from runs that recorded different keys: the `runs` to load, and the last loaded one while the warehouse holds its rows.
 pub(crate) fn refuse_changed_key(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
-    let Some(state) = state.filter(|_| follows_the_source_key(plan)) else {
+    if !follows_the_source_key(plan) {
         return Ok(());
-    };
+    }
     let specs = state.load_specs();
     let mut keys = Vec::new();
     for (manifest, run) in before_write(oldest_first(runs))? {
@@ -165,15 +165,13 @@ fn wider_key_refusal(
 /// Refuse to load a stream keyed by a column that its `runs`, or the last loaded one while the warehouse holds its rows, were not read by.
 pub(crate) fn refuse_wider_key(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
-    let Some(state) = state.filter(|_| {
-        plan.mode == LoadMode::Cdc && !seeded!("load-by-a-key-the-runs-did-not-read", true, false)
-    }) else {
+    if plan.mode != LoadMode::Cdc || seeded!("load-by-a-key-the-runs-did-not-read", true, false) {
         return Ok(());
-    };
+    }
     let specs = state.load_specs();
     let unit = plan.unit.as_deref();
     let mut read: Vec<Vec<String>> = Vec::new();
@@ -204,12 +202,9 @@ pub(crate) fn refuse_wider_key(
 /// Refuse to merge a buffer by the key of a run whose load is still owed, when the loaded runs recorded another.
 pub fn refuse_merge_by_another_key(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     target: &TargetTable,
 ) -> Result<()> {
-    let Some(state) = state else {
-        return Ok(());
-    };
     let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
     let source_key = match follows_the_source_key(plan) {
         true => before_write(specs.last_loaded_key(&plan.export_name, unit, target))?
