@@ -103,11 +103,6 @@ def _bucket(store: str) -> str:
 # call goes through `_bucket` now.
 BUCKET = "rivet-blessed"
 
-# The dev stand, by engine. `scenarios.cfg("url", engine)` owns the TEMPLATE; the
-# ports here are the stand's, so the same walk runs against a local stand and
-# against the gate's own containers without two copies of the URL grammar.
-STAND_PORT = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "mongo": 27017}
-
 # The GOLDEN batches — what `make seed` / `make seed-release` writes, identical
 # on every engine by construction, so a row count is an absolute expectation
 # rather than whatever the stand happens to hold. Three shapes on purpose: a

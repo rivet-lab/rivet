@@ -16,13 +16,16 @@ directly — never rivet's report.
 
 from __future__ import annotations
 
+from ..pytools import registry
 from .core import Ledger
 from .shared_state import run_rig_tests
 
+STREAMED = {
+    f"a_{'sql_server' if e == 'mssql' else e}_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source": f"cdc:{e}"
+    for e in registry.cdc_services() if e != "mongo"
+}
 CELLS = {
-    "a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source": "cdc:mysql",
-    "a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source": "cdc:postgres",
-    "a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source": "cdc:mssql",
+    **STREAMED,
     "a_load_that_dies_after_appending_is_re_run_without_duplicating_the_view": "cdc:crash",
     "a_full_load_into_clickhouse_replaces_the_table_with_the_current_source": "full",
     "an_incremental_export_into_clickhouse_adopts_the_table_and_serves_the_latest_rows": "incremental",

@@ -10,12 +10,13 @@ import ast
 import re
 from pathlib import Path
 
+from .engines import SQL_SOURCES as SQL_ENGINES
+
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "RIVET_SEED_PROBE"
 CANARY = "café 日本語 \U0001f680"
 MAX_SEED_LITERALS = 3
 MAX_LITERAL_CHARS = 60
-SQL_ENGINES = ("postgres", "mysql", "mssql", "oracle")
 CHARSET_FLAG = "--default-character-set=utf8mb4"
 
 _LITERAL = re.compile(r"N?'([^'\\\r\n&]{1,%d})'" % MAX_LITERAL_CHARS)

@@ -141,6 +141,17 @@ def dialect(engine: str) -> dict:
     return load()["dialects"][engine]
 
 
+def spelled(key: str) -> dict:
+    """engine -> what its `dialects` row holds under `key`, for every engine whose row has it."""
+    return {e: d[key] for e, d in load()["dialects"].items() if key in d}
+
+
+def qualified(engine: str, table: str) -> str:
+    """`table` as the tools name it on `engine`: under the default schema where the stand keeps one, bare elsewhere."""
+    schema = dialect(engine)["default_schema"]
+    return table if not schema or schema == "@user@" else f"{schema}.{table}"
+
+
 def cdc_services() -> dict[str, str]:
     """engine -> the stand service whose changes the CDC tools read."""
     return {e: d["cdc_service"] for e, d in load()["dialects"].items() if "cdc_service" in d}
