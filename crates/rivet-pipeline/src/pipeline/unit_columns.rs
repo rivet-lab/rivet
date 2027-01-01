@@ -309,9 +309,7 @@ pub(super) fn record_unit_columns(
     let gone = own.gone(open, &units);
     let finer = units.finer.clone();
     let later = units.beyond(open);
-    if (later.is_empty() && gone.is_empty())
-        || seeded!("run-records-the-first-page-only", true, false)
-    {
+    if seeded!("run-records-the-first-page-only", true, false) {
         return Ok(());
     }
     let subject = format!("export '{}'", plan.export_name);
@@ -494,6 +492,11 @@ mod tests {
                 assert_eq!(summary.open_finer_than_microsecond, ["at"]);
                 let changed = known.then_some(true);
                 assert_eq!(summary.schema_changed, changed, "told over a baseline");
+                let delivered = crate::pipeline::schema_drift::delivered_columns(
+                    summary.open_mappings.as_deref().unwrap(),
+                );
+                let print = known.then(|| crate::state::schema_fingerprint(&delivered));
+                assert_eq!(summary.schema_fingerprint, print);
             }
         }
     }
@@ -580,6 +583,64 @@ mod tests {
         );
     }
 
+    /// A unit tells something new when it alone brings, lacks, widens, refines or retypes a column, and nothing when it repeats.
+    #[test]
+    fn a_unit_tells_what_it_adds_and_a_repeated_one_tells_nothing() {
+        let plan = test_plan();
+        let id = |of: RivetType| column("id", of, false);
+        let n = column("n", RivetType::Int32, true);
+        let first = page(&plan, &[id(RivetType::Int32), n.clone()], &[]);
+        let bare = UnitColumns::default();
+        let clash = joined(vec![
+            page(&plan, &[id(RivetType::Int32)], &[]),
+            page(&plan, &[id(RivetType::Date)], &[]),
+        ]);
+        let retyped = UnitColumns {
+            retyped: clash.retyped,
+            ..bare.clone()
+        };
+        let partial = UnitColumns {
+            partial: vec!["n".into()],
+            ..bare.clone()
+        };
+        for (what, held, unit) in [
+            ("brings", &bare, first.clone()),
+            ("lacks", &first, page(&plan, &[id(RivetType::Int32)], &[])),
+            (
+                "widens",
+                &first,
+                page(&plan, &[id(RivetType::Int64), n], &[]),
+            ),
+            ("refines", &first, page(&plan, &[], &["n"])),
+            ("lacked before", &first, partial),
+            ("retyped before", &first, retyped),
+        ] {
+            let mut all = held.clone();
+            assert!(all.merge(unit.clone()), "{what}");
+            assert!(!all.merge(unit), "{what}, again");
+        }
+    }
+
+    /// The state gives back a column with the refusal it had, and only a unit that tells more in a run that can be continued is kept.
+    #[test]
+    fn the_state_keeps_what_a_later_process_needs_and_no_more() {
+        let (mut plan, state) = continued_plan();
+        let kept = || state.progress().read_columns_of("r1").unwrap();
+        let refused = column("n", RivetType::Int32, true).with_refusal("cast it");
+        let told = page(&plan, &[refused], &[]);
+        let before = kept();
+        told.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
+        assert_eq!(kept(), before, "told before");
+        let resumable = std::mem::replace(&mut plan.strategy, test_plan().strategy);
+        let none = UnitColumns::default();
+        none.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
+        assert_eq!(kept(), before, "never continued");
+        plan.strategy = resumable;
+        none.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
+        let back = UnitColumns::from_json(&kept().unwrap()).unwrap();
+        assert_eq!(back.read[0].refusal.as_deref(), Some("cast it"));
+    }
+
     /// A run an older rivet left with parts and no columns is judged by the columns of the last finished run.
     #[test]
     fn a_run_of_an_older_rivet_is_judged_by_the_last_finished_run() {
@@ -602,18 +663,19 @@ mod tests {
             })
         };
         let policy = TypePolicy::warn_only();
-        let ended = |now: RivetType, keeps: bool| {
+        let ended_as = |run_id: &str, now: RivetType, keeps: bool| {
             let told = page(&plan, &n(now.clone()), &[]);
             if keeps {
                 let of_one = UnitColumns::default();
-                of_one.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
+                of_one.keep_beyond(&told, &plan, (&state, run_id)).unwrap();
             }
             let mut summary = RunSummary::new(&plan);
-            summary.run_id = "r1".into();
+            summary.run_id = run_id.into();
             summary.open_mappings = Some(n(now).to_vec());
             record_unit_columns((&plan, Some(&state)), &policy, told, &mut summary)
                 .map_err(|e| code_of(&e))
         };
+        let ended = |now: RivetType, keeps: bool| ended_as("r1", now, keeps);
         part("r1").unwrap();
         assert_eq!(ended(RivetType::Date, false), Ok(()), "nothing to ask");
         let last = n(RivetType::Int32).map(|m| LoadSpecColumn::from_mapping(&m));
@@ -626,6 +688,7 @@ mod tests {
         assert_eq!(ended(RivetType::Int32, false), Ok(()), "not changed");
         assert_eq!(ended(RivetType::Date, false), stop, "no page left to read");
         assert_eq!(ended(RivetType::Date, true), stop, "the rest read here");
+        assert_eq!(ended_as("r9", RivetType::Date, false), Ok(()), "no parts");
     }
 
     /// A repair of a finished run takes the columns that run recorded, one of them gone included, and no others.
