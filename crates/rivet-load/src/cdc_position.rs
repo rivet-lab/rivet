@@ -194,7 +194,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(from)
     }
 
-    /// The rows of `rows`, the latest first, the stream may be one of for `table`: of those none of `ended`, the streams no config reads any more, is known to have been later, the ones of its variables and values, else the ones that take some of them more or less, else all. The first of them in the log is gone on from, so whichever it was, no change is skipped.
+    /// The rows of `rows`, the latest first, the stream may be one of for `table`: of those none of `ended`, the streams no config reads any more, is known to have been later, the ones of its variables and values, else the ones that take some of them more or less, else all. The first of them in the log is gone on from, so whichever it was, no change is skipped. Where the server holds the log and all read it through the slot of this one, the slot stands where the last of them stopped.
     fn of_table(
         &self,
         table: &str,
@@ -230,6 +230,13 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         ];
         let found = may_be.into_iter().find(|rows| !rows.is_empty());
         let mut found = found.unwrap_or_default();
+        let read_ours = |row: &CdcPositionRow| {
+            let by = row.reader.as_ref();
+            row.stream != self.stream && by.is_some_and(|by| by.slot == self.reader.slot)
+        };
+        if self.pinned && found.iter().filter_map(|i| rows.get(*i)).all(read_ours) {
+            found.truncate(1);
+        }
         if seeded!(
             "cdc-variables-edited-goes-on-from-the-last-row",
             true,
@@ -1243,6 +1250,33 @@ mod tests {
                 }
                 stands("late", "${D}", &[("D", "a2")], 1);
             }
+        });
+    }
+
+    /// Where the server holds the log, a place new in each run reads on from its one slot, and a value read before the slot moved on keeps its own position, which the slot no longer holds.
+    #[test]
+    fn a_place_new_in_each_run_reads_on_from_its_slot() {
+        each_backend(|state, dir| {
+            let path = dir.join("c.yaml").display().to_string();
+            let of = Of {
+                engine: PINNED,
+                out: "${RUN}",
+                ..O
+            };
+            let yaml = yaml_of(dir, of).replace(", checkpoint: ./o.ckpt", "");
+            std::fs::write(&path, yaml).unwrap();
+            let of_run = |run: i64| {
+                let params = [("RUN".to_string(), format!("r{run}"))];
+                let params = params.into_iter().collect();
+                let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                StreamPosition::of(&config, &config.exports[0], &path, Some(state))
+            };
+            for run in 1..7_i64 {
+                let before = (run > 1).then(|| at(run - 1));
+                assert_eq!(of_run(run).load().unwrap(), before, "run {run}");
+                of_run(run).save(&at(run)).unwrap();
+            }
+            assert_eq!(of_run(2).load().unwrap(), Some(at(2)));
         });
     }
 
