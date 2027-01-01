@@ -1715,7 +1715,8 @@ def _self_test() -> None:
     with dataset_stand_in("p", "d") as stand:
         def ask(path: str) -> int:
             try:
-                return urllib.request.urlopen(f"{stand.url}{path}", timeout=10).status
+                with urllib.request.urlopen(f"{stand.url}{path}", timeout=10) as answer:
+                    return answer.status
             except urllib.error.HTTPError as err:
                 return err.code
 
