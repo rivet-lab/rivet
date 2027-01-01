@@ -80,6 +80,8 @@ NOT_GRADED_HERE = "NOT-GRADED-HERE"
 STAND_DOWN = "STAND-DOWN"
 #: A cell whose red is the stand's own panic, not an assertion about the product.
 STAND = "STAND"
+#: A cell whose red is the rig oracle's own crash: it graded nothing, so it is never a catch.
+CRASHED = "ORACLE-CRASH"
 #: The gate matrix row whose `not_graded_here_ceiling` bounds the NOT-GRADED-HERE rows.
 GATE_MATRIX = ROOT / "docs" / "release-gate-matrix.yaml"
 LIB = "lib:"
@@ -107,6 +109,8 @@ class Verdict:
     row: Row
     status: str
     detail: str
+    #: Each catching cell with the panic it failed on.
+    catches: tuple[tuple[str, str], ...] = ()
 
 
 def host_platform() -> str:
@@ -302,8 +306,22 @@ def drop_skips(skipped: dict[str, str], cell: str) -> None:
         del skipped[k]
 
 
+def failure_cause(panic: str) -> str:
+    """What a failed test's panic says: STAND (the stand's own panic), ORACLE-CRASH (the rig oracle crashed) or FAIL (a finding)."""
+    if not stand_health.from_text(panic).alive:
+        return STAND
+    return CRASHED if panic.startswith(stand_health.ORACLE_CRASH_TEXT) else "FAIL"
+
+
+def finding_panics(out: str, cells: tuple[str, ...]) -> dict[str, str]:
+    """The panic line of each cell of one nextest run that failed on a finding."""
+    panics = nextest_panics(out)
+    found = {c: [p for n, p in panics.items() if is_cell(n, c) and failure_cause(p) == "FAIL"] for c in cells}
+    return {c: lines[0] for c, lines in found.items() if lines}
+
+
 def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> dict[str, str]:
-    """Each cell's verdict in one nextest run: PASS, FAIL (a failed test), STAND (every failure is the stand's own panic), SKIP (self-skipped), ABSENT, or the raw status of a test nextest stopped (TIMEOUT, ABORT, ...)."""
+    """Each cell's verdict in one nextest run: PASS, FAIL (a failed test), STAND (every failure is the stand's own panic), ORACLE-CRASH (every failure is the rig oracle's crash or the stand's panic), SKIP (self-skipped), ABSENT, or the raw status of a test nextest stopped (TIMEOUT, ABORT, ...)."""
     final = nextest_outcomes(out)
     panics = nextest_panics(out)
     res: dict[str, str] = {}
@@ -314,7 +332,8 @@ def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> 
         if not seen:
             res[c] = "ABSENT"
         elif failed:
-            res[c] = STAND if all(not stand_health.from_text(panics.get(n, "")).alive for n in failed) else "FAIL"
+            causes = {failure_cause(panics.get(n, "")) for n in failed}
+            res[c] = next(v for v in ("FAIL", CRASHED, STAND) if v in causes)
         elif any(s not in ("PASS", "LEAK") for s in seen):
             res[c] = next(s for s in seen if s not in ("PASS", "LEAK"))
         else:
@@ -323,8 +342,9 @@ def cell_outcomes(out: str, skipped: dict[str, str], cells: tuple[str, ...]) -> 
 
 
 def grade(row: Row, control: dict[str, str], seeded: dict[str, str] | None,
-          skipped: dict[str, str] | None = None, stand: stand_health.StandVerdict = stand_health.ALIVE) -> Verdict:
-    """CAUGHT iff a cell green on the unpatched tree is red on the patched one; `seeded=None` = the patched tree did not build; `skipped` = each control cell's own skip reason; `stand` = how the stand read while the cells ran (down or unreadable grades nothing)."""
+          skipped: dict[str, str] | None = None, stand: stand_health.StandVerdict = stand_health.ALIVE,
+          panics: dict[str, str] | None = None) -> Verdict:
+    """CAUGHT iff a cell green on the unpatched tree is red on the patched one; `seeded=None` = the patched tree did not build; `skipped` = each control cell's own skip reason; `stand` = how the stand read while the cells ran (down or unreadable grades nothing); `panics` = the panic line of each seeded cell that failed."""
     if row.na:
         return Verdict(row, NA, row.na)
     if row.platform and row.platform != host_platform():
@@ -347,10 +367,10 @@ def grade(row: Row, control: dict[str, str], seeded: dict[str, str] | None,
         said = ", ".join(f"{c}={control.get(c, 'ABSENT')}" for c in row.cells)
         return Verdict(row, NO_CONTROL, f"no declared cell is green on the unpatched tree ({said})")
     if red:
-        return Verdict(row, CAUGHT, ", ".join(red))
+        return Verdict(row, CAUGHT, ", ".join(red), tuple((c, (panics or {}).get(c, "")) for c in red))
     stopped = [f"{c}={seeded[c]}" for c in green if seeded.get(c) not in (None, *CELL_VERDICTS)]
     if stopped:
-        return Verdict(row, ABORTED, f"a control-green cell was stopped, not failed ({', '.join(stopped)}): only a failing "
+        return Verdict(row, ABORTED, f"a control-green cell did not fail on an assertion ({', '.join(stopped)}): only a failing "
                                      "assertion catches a seed, so a hang-class seed needs a watchdog test that fails")
     said = ", ".join(f"{c}={seeded.get(c, 'ABSENT')}" for c in green)
     return Verdict(row, MISSED, f"every control-green cell stayed green under the seed ({said})")
@@ -506,6 +526,7 @@ class Cargo:
                 (t.scheme, f"{t.username}:{t.password}@127.0.0.1:15433", t.path, "", ""))
         self.env = env
         self.skipped: dict[str, str] = {}
+        self.panics: dict[str, str] = {}
 
     def beside(self, state_url: str | None) -> Cargo:
         """A second runner of this build, with its own env and the scratch state DB `state_url`."""
@@ -563,6 +584,7 @@ class Cargo:
         exclusive = [c for c in cells if c.removeprefix(LIB) in alone]
         out: dict[str, str] = {}
         why: dict[str, str] = {}
+        self.panics = {}
         for group, extra, suffix in ((shared, {}, ""), (exclusive, EXCLUSIVE_ENV, ".exclusive")):
             if group:
                 o, w = self._run_group(group, log.with_name(log.stem + suffix + log.suffix), extra)
@@ -585,6 +607,7 @@ class Cargo:
             (log if not tag else log.with_suffix(f"{tag}.log")).write_text(p.stdout)
             skipped = self_skipped(skip_log)
             got = cell_outcomes(p.stdout, skipped, tuple(group))
+            self.panics.update(finding_panics(p.stdout, tuple(group)))
             if p.returncode is None:
                 print(f"✗ nextest hung in {log.name}\n{p.stdout[-60_000:]}", flush=True)
                 got = {c: v if v == "FAIL" else HUNG for c, v in got.items()}
@@ -789,6 +812,7 @@ def grade_seeds(led: Ledger, live: list[Row], control: dict[str, str], control_s
             led.phase(f"SEED {job.patch} — {', '.join(r.engine for r in job.group)} ({len(job.cells)} control-green cell(s))")
             pool.take(job)
             stand = control_stand
+            panics: dict[str, str] = {}
             try:
                 if job.error is not None:
                     raise job.error
@@ -800,11 +824,12 @@ def grade_seeds(led: Ledger, live: list[Row], control: dict[str, str], control_s
                 else:
                     since = book.mark()
                     seeded = job.cargo.run(job.cells, logs / f"{job.name}.log") if job.cells else {}
+                    panics = job.cargo.panics
                     stand = stand_health.classify([control_stand, book.judge("", since)])
             finally:
                 pool.release(job)
             for r in job.group:
-                verdicts[r] = grade(r, control, seeded, control_skips, stand)
+                verdicts[r] = grade(r, control, seeded, control_skips, stand, panics)
     finally:
         pool.close()
     return verdicts
@@ -876,12 +901,13 @@ def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], 
         try:
             with led.split(f"switch {switch}"):
                 seeded = lane.run(mine, logs / f"switch__{switch}.log") if mine else {}
+                panics = lane.panics
         finally:
             lane.env.pop("RIVET_SEED", None)
             free.put(lane)
         stand = stand_health.classify([control_stand, book.judge("", since)])
         led.ok(f"SWITCH {switch} — {', '.join(r.engine for r in group)} ({len(mine)} control-green cell(s))")
-        return {r: grade(r, control, seeded, skips, stand) for r in group}
+        return {r: grade(r, control, seeded, skips, stand, panics) for r in group}
 
     def passing(switch: str) -> list[str]:
         """The control-green cells of `switch`."""
@@ -900,10 +926,21 @@ def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], 
     return out
 
 
+def missing_releases(env: dict[str, str]) -> str:
+    """Why the released binaries `env` names for the cells cannot run ("" = they can), with the one command that fetches them."""
+    gone = [f"{k}={v}" for k, v in sorted(env.items())
+            if k.startswith("RIVET_") and k.endswith("_BIN") and k != "RIVET_BIN" and v
+            and not ((ROOT / v).is_file() and os.access(ROOT / v, os.X_OK))]
+    return f"seeded recall not started: {', '.join(gone)} names no executable file; run `make release-oracle-prev-bin`" if gone else ""
+
+
 def recall(led: Ledger, rows: list[Row], *, complete: bool = True, owed_fails: bool = False, archive: Path | None = None) -> list[Verdict]:
-    """Grade every row (a row of another platform is OWED, a FAIL under `owed_fails`): STALE check, one CONTROL run on the unpatched tree, then one build+run per patch (or the shared `archive` build for the switches); appends the run to the record."""
+    """Grade every row (a row of another platform is OWED, a FAIL under `owed_fails`): STALE check, one CONTROL run on the unpatched tree, then one build+run per patch (or the shared `archive` build for the switches); appends the run to the record. A named release that is not on disk refuses the whole run at its start."""
     t0 = time.perf_counter()
     led.phase("Seeded-defect recall — does the harness catch known bug classes re-introduced?")
+    if refused := missing_releases(dict(os.environ)):
+        led.failed("-", "seeded", "pinned_releases", "-", refused)
+        return []
     verdicts: dict[Row, Verdict] = {}
     for r, c in unknown_cells(rows):
         verdicts[r] = Verdict(r, STALE, f"cell {c} names no test in the tree: update the manifest")
@@ -954,7 +991,8 @@ def recall(led: Ledger, rows: list[Row], *, complete: bool = True, owed_fails: b
     green = record(led, out, owed_fails=owed_fails) and not (isinstance(led, StrictLedger) and led.red)
     dirty = evidence.tree_dirty(ROOT)
     run_record.append_run(base / run_record.RUNS_FILE, sha=sha, complete=complete, green=green, dirty=dirty,
-                          seeds=sorted({r.seed for r in rows}), not_graded_here=sum(v.status == NOT_GRADED_HERE for v in out))
+                          seeds=sorted({r.seed for r in rows}), not_graded_here=sum(v.status == NOT_GRADED_HERE for v in out),
+                          catches={f"{v.row.seed} × {v.row.engine}": dict(v.catches) for v in out if v.catches})
     print(render(out))
     print(f"  seeded-defect recall took {(time.perf_counter() - t0) / 60:.1f} min; logs under {logs}")
     return out
@@ -1011,7 +1049,7 @@ def pool_self_test() -> None:
 
     class Fake:
         def __init__(self, tree: Path, world: World) -> None:
-            self.tree, self.world, self.skipped = tree, world, {}
+            self.tree, self.world, self.skipped, self.panics = tree, world, {}, {}
 
         def build(self, cells, log):
             w = self.world
@@ -1137,7 +1175,7 @@ def stand_gate_self_test() -> None:
     ran: list[list[str]] = []
 
     class Fake:
-        tree, env, again, skipped = Path("/t"), {}, None, {}
+        tree, env, again, skipped, panics = Path("/t"), {}, None, {}, {}
 
         def binaries(self, cells):
             return ["--lib"] if cells[0].startswith(LIB) else ["--test", "live_suite"]
@@ -1182,7 +1220,7 @@ def switch_lanes_self_test() -> None:
         running, beside = [0], {}
 
         class Fake:
-            tree, again, skipped = Path("/t"), None, {}
+            tree, again, skipped, panics = Path("/t"), None, {}, {}
 
             def __init__(self) -> None:
                 self.env: dict[str, str] = {}
@@ -1509,6 +1547,32 @@ def self_test() -> int:
 
         with mock.patch.dict(globals(), {"recall": one_control}):
             assert main(["--seeds", real_seed]) == int(red), f"the exit code of a run whose control cell is {verdict}"
+    broke = ("        FAIL [   0.2s] (1/2) rivet-cli::live_suite live_a::t1\n"
+             "        FAIL [   0.2s] (2/2) rivet-cli::live_suite live_a::t2\n"
+             "  stderr ───\n\n    thread 'live_a::t1' panicked at tests/common/verify.rs:255:13:\n"
+             "    the oracle's grade panicked; rivet's own verdict was: exit Some(0)\n"
+             "    --- oracle panic ---\n    oracle crashed: dev/release_oracle/rig_oracle.py grade exited exit status: 1 after 0.4s\n"
+             "    stderr:\n    Traceback (most recent call last):\n    KeyError: 'rows'\n\n"
+             "    thread 'live_a::t2' panicked at tests/x.rs:3:3:\n    P-00: delivered 6 of 10\n")
+    both = {"t1": "PASS", "t2": "PASS"}
+    seen = cell_outcomes(broke, {}, ("t1", "t2"))
+    assert seen == {"t1": CRASHED, "t2": "FAIL"}, seen
+    v = grade(pg, both, {**both, "t1": CRASHED})
+    assert v.status == ABORTED and CRASHED in v.detail, ("a traceback of the oracle is no catch", v)
+    v = grade(pg, both, seen, panics=finding_panics(broke, ("t1", "t2")))
+    assert v.status == CAUGHT and v.catches == (("t2", "P-00: delivered 6 of 10"),), ("the catch names its cell and its panic", v)
+    with tempfile.TemporaryDirectory() as d:
+        tool = Path(d) / "rivet"
+        for env in ({}, {"RIVET_LEASE_CARRIER_BIN": ""}, {"RIVET_BIN": str(tool)}):
+            assert missing_releases(env) == "", env
+        assert "RIVET_LEASE_CARRIER_BIN" in missing_releases({"RIVET_LEASE_CARRIER_BIN": str(tool)})
+        refusing = StrictLedger(colour=False)
+        with mock.patch.dict(os.environ, {"RIVET_LEASE_CARRIER_BIN": str(tool)}), \
+                mock.patch.dict(globals(), {"prepare_tree": mock.Mock(side_effect=AssertionError("the recall went on past a missing release"))}):
+            assert recall(refusing, [pg]) == [] and refusing.red
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(0o755)
+        assert missing_releases({"RIVET_LEASE_CARRIER_BIN": str(tool)}) == ""
     cells = ("t1", "t2", "t3", "t4", "t5")
     assert cell_outcomes(crashed, {}, cells) == {"t1": STAND, "t2": STAND, "t3": "FAIL", "t4": "FAIL", "t5": "FAIL"}, \
         "a red whose panic is the oracle's own crash graded nothing, a disagreement or a product io error is a verdict"
@@ -1664,9 +1728,12 @@ def self_test() -> int:
         assert "no seeded-recall record" in run_record.refusal("a" * 40, rec, want)
         run_record.append_run(rec, sha="a" * 40, complete=False, green=True, dirty=False, seeds=["s1"])
         assert "no run of it covers" in run_record.refusal("a" * 40, rec, want), "a run of half the seeds must not read as a whole recall"
-        run_record.append_run(rec, sha="a" * 40, complete=False, green=True, dirty=False, seeds=["s2"], not_graded_here=1)
+        run_record.append_run(rec, sha="a" * 40, complete=False, green=True, dirty=False, seeds=["s2"], not_graded_here=1,
+                              catches={"s2 × mysql": {"t1": "delivered 6 of 10"}})
         assert run_record.refusal("a" * 40, rec, want) is None and run_record.refusal("b" * 40, rec, want) is not None, "two runs that together cover the ledger must be the ones the tag rule reads"
-        assert json.loads(rec.read_text().splitlines()[-1])["not_graded_here"] == 1, "a run must record its NOT-GRADED-HERE rows"
+        last = json.loads(rec.read_text().splitlines()[-1])
+        assert last["not_graded_here"] == 1, "a run must record its NOT-GRADED-HERE rows"
+        assert last["catches"] == {"s2 × mysql": {"t1": "delivered 6 of 10"}}, "a run must record which cell caught each seed and on what"
     with tempfile.TemporaryDirectory() as td:
         stale, live = Path(td) / "stale", Path(td) / "live"
         (stale / "src").mkdir(parents=True)

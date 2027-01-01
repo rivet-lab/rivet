@@ -57,9 +57,11 @@ pub struct DestinationConfig {
     /// Cap on the RAM one-shot (single-PUT) upload buffers may hold, in MB
     /// (default 64; cloud destinations only). A one-shot PUT buffers the whole part;
     /// on GCS and Azure the store then records a `Content-MD5` that `validate` checks,
-    /// and on every store it is one request instead of a sequential multipart (S3
+    /// and on every store it is one request instead of a multipart upload (S3
     /// verifies size-only either way). A part that does not fit the remaining budget
-    /// streams instead (memory-bounded). `0` streams every non-empty part.
+    /// streams instead, in several pieces of 5 MB at once; all streams together hold at
+    /// most half of this value on top of it. `0` streams every non-empty part, one
+    /// piece after another.
     /// Each distinct value is one pool per rivet process, shared by every destination
     /// configured with it (including each table of a CDC export). Different values
     /// are separate pools, so worst-case one-shot RAM is the sum of the distinct

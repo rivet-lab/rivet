@@ -66,6 +66,7 @@ fn cdc_ignored_knobs_warning(export: &ExportConfig) -> Option<String> {
             export.shape_drift_warn_factor.is_some(),
         ),
         ("skip_empty", export.skip_empty),
+        ("upload_parallelism", export.upload_parallelism.is_some()),
     ];
     let named: Vec<&str> = set.iter().filter(|(_, on)| *on).map(|(k, _)| *k).collect();
     (!named.is_empty()).then(|| {

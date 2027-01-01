@@ -45,6 +45,7 @@ except ImportError:  # pragma: no cover
     from core import Ledger, SkipCause, Status, rivet_bin  # type: ignore
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from dev.pytools import registry  # noqa: E402
+from dev.pytools.e2e import s3_make_bucket  # noqa: E402
 from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
@@ -71,6 +72,8 @@ STAGED_BQ_SPELLING = "access-token-env"
 GCLOUD_SPELLING = "gcloud"
 STAGE_BUCKET = "pm-no-secret"
 STAGE_TIMEOUT_S = 120
+STAGE_S3_LOGIN = {"CANARY_AK": "minioadmin", "CANARY_SK": "minioadmin"}
+STAGED_STORE_SPELLING = "s3:access_key_env"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -377,6 +380,14 @@ class Stub:
         """The address a client on this machine reaches the stub at."""
         return f"http://127.0.0.1:{self.port}"
 
+    def relay(self, upstream: int) -> None:
+        """Relay to a real server until `turn` gives the stub its script."""
+        self.kind, self.upstream = "fwd", upstream
+
+    def turn(self, kind: str) -> None:
+        """Answer by the script `kind` from now on, and forget what came before."""
+        self.kind, self.count, self.wire = kind, 0, bytearray()
+
     def close(self) -> None:
         """Stop accepting and wake the acceptor, which Linux leaves blocked in accept() after close()."""
         self._stop = True
@@ -536,7 +547,7 @@ class Spec:
 
     @property
     def staged(self) -> bool:
-        """Whether the cell stages an export on the GCS emulator and then loads it into a stub warehouse."""
+        """Whether the cell stages an export on a store of the stand before the graded command runs."""
         return self.path in STAGED_PATHS
 
     @property
@@ -665,7 +676,7 @@ def key_naming(field: str, url: str, tag: str, root: Path, local: str) -> str:
     raise KeyError(f"Google key field `{field}` has no recipe")
 
 
-AMBIENT_SLOTS = ("dest", "bigquery", "gcp-secret", "snowflake")
+AMBIENT_SLOTS = ("dest", "iceberg", "bigquery", "gcp-secret", "snowflake")
 
 
 def decoy_file(path: Path, module: str, tag: str, token_uri: str, forbidden: dict[str, Canary]) -> None:
@@ -881,10 +892,18 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         cfg["load"] = {"target": "snowflake", "account": "canary-account", "user": "rivet", "database": "canary",
                        "schema": "public", "warehouse": "wh", "private_key_path": "sf.pem"}
         roles["snowflake key"] = key
-    if spec.slot == "dest":
+    if spec.slot == "iceberg":
+        cfg["load"] = {"target": "iceberg"}
+    if spec.slot in STORE_SLOTS:
         dest = dest_scene(spec.spelling.partition("@")[0] if spec.key_endpoint else spec.spelling, tag, root, env, stubs, roles)
         if spec.key_endpoint:
             name_remote_endpoint(spec, root / "gcs.json", tag, stubs)
+        if spec.staged:
+            env["CANARY_CH_PW"] = canary(tag + "load-env").plain
+            stubs["load"] = Stub("http")
+            cfg.setdefault("load", {"target": "clickhouse", "database": "canary", "user": "rivet", "url": stubs["load"].url, "password_env": "CANARY_CH_PW"})
+            dest |= {"bucket": STAGE_BUCKET, "prefix": f"{root.name}/"}
+            stubs["dest"].relay(urllib.parse.urlsplit(stage_endpoint("minio")).port)
     if spec.slot == "notify":
         stubs["notify"] = Stub("http")
         hook = token_canary(tag)
@@ -1165,13 +1184,13 @@ def _db_dump(path: Path) -> bytes:
             return b""
 
 
-def stage_endpoint() -> str:
-    """The stand's GCS emulator URL, read from the registry."""
+def stage_endpoint(store: str = "fake-gcs") -> str:
+    """The URL of one of the stand's object stores, read from the registry."""
     try:
         from ..pytools import registry
     except ImportError:  # pragma: no cover
         import registry  # type: ignore
-    return registry.gate_profiles()["fake-gcs"]["url"]
+    return registry.gate_profiles()[store]["url"]
 
 
 def stage_ready() -> str:
@@ -1182,10 +1201,12 @@ def stage_ready() -> str:
         with urllib.request.urlopen(req, timeout=10) as r:
             r.read()
     except urllib.error.HTTPError as e:
-        return "" if e.code == 409 else f"the GCS emulator refused the bucket: HTTP {e.code}"
+        if e.code != 409:
+            return f"the GCS emulator refused the bucket: HTTP {e.code}"
     except (OSError, ValueError) as e:
         return f"the GCS emulator at {stage_endpoint()} does not answer ({type(e).__name__})"
-    return ""
+    made = s3_make_bucket(stage_endpoint("minio"), STAGE_BUCKET, *STAGE_S3_LOGIN.values())
+    return "" if made else f"the S3 store at {stage_endpoint('minio')} has no bucket {STAGE_BUCKET}"
 
 
 def stage_drop(prefix: str) -> None:
@@ -1201,13 +1222,18 @@ def stage_drop(prefix: str) -> None:
                 pass
 
 
-def stage_export(binary: Path, scene: Scene) -> dict[str, bytes]:
-    """`rivet run` the scene's export onto the emulator bucket so `rivet load` has a manifest and recorded column types; its output as sinks."""
-    p = subprocess.run([str(binary), "run", "--config", str(scene.root / "rivet.yaml")], cwd=scene.root, env=scene.env,
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=STAGE_TIMEOUT_S, umask=0o022)
-    if p.returncode != 0:
-        raise RuntimeError(f"staging `rivet run` exited {p.returncode}: {p.stderr.decode('utf-8', 'replace')[-300:]}")
-    return {"stage/stdout": p.stdout, "stage/stderr": p.stderr}
+def stage_export(binary: Path, scene: Scene, spec: Spec) -> dict[str, bytes]:
+    """Run what the graded command needs before it (an export, for `compact` a table too) against a working store, then turn the store into the cell's stub; the output as sinks."""
+    sinks: dict[str, bytes] = {}
+    for verb in ("run", "load") if (spec.command.name, spec.slot) == ("compact", "iceberg") else ("run",):
+        p = subprocess.run([str(binary), verb, "--config", str(scene.root / "rivet.yaml")], cwd=scene.root, env=scene.env | STAGE_S3_LOGIN,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=STAGE_TIMEOUT_S, umask=0o022)
+        if p.returncode != 0:
+            raise RuntimeError(f"staging `rivet {verb}` exited {p.returncode}: {p.stderr.decode('utf-8', 'replace')[-300:]}")
+        sinks |= {f"stage-{verb}/stdout": p.stdout, f"stage-{verb}/stderr": p.stderr}
+    if spec.slot in STORE_SLOTS:
+        scene.stubs["dest"].turn(spec.warehouse_stub)
+    return sinks
 
 
 def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tuple[str, ...]], target: dict | None,
@@ -1216,7 +1242,7 @@ def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tu
     root = Path(tempfile.mkdtemp(prefix="ss-"))
     scene = build_scene(spec, root, variant, binary, target)
     held = _snapshot(root)
-    staged = stage_export(binary, scene) if spec.staged else {}
+    staged = stage_export(binary, scene, spec) if spec.staged else {}
     before = _snapshot(root)
     timed_out = False
     p = subprocess.Popen([str(binary), *scene.argv], cwd=root, env=scene.env, stdin=subprocess.DEVNULL,
@@ -1281,7 +1307,7 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
             sent = bytes(scene.stubs["remote"].wire).split(b"\n")[0].decode("utf-8", "replace")
             hits.append(Hit("what the Google key signs or exchanges", "request", f"{variant[0]}/request:remote", sent))
         slot_stub = scene.stubs.get({"source": "source", "ambient": "source", "state": "state", "load": "load",
-                                     "bigquery": "load", "snowflake": "load", "dest": "dest", "notify": "notify",
+                                     "bigquery": "load", "snowflake": "load", "dest": "dest", "iceberg": "dest", "notify": "notify",
                                      "gcp-secret": "token"}.get(spec.slot, "source"))
         if slot_stub is not None:
             reached |= slot_stub.count > 0 and not (slot_stub.kind == "fwd" and AUTH_FAILED.search(text))
@@ -1352,11 +1378,15 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             specs += [Spec(c, "postgres", "bigquery", sp) for sp in bq_spellings] if "bigquery" in loads else []
             specs += [Spec(c, "postgres", "snowflake", "private-key-file")] if "snowflake" in loads else []
             specs += [Spec(c, "postgres", "dest", sp) for d in dests for sp in dest_recipes.get(d, ())]
+            specs += [Spec(c, "postgres", "iceberg", sp) for d in dests for sp in dest_recipes.get(d, ()) if "iceberg" in loads and "+" not in sp]
             specs += [Spec(c, "postgres", "notify", sp) for sp in ("webhook-url", "webhook-url-env")]
             specs += [Spec(c, "postgres", "gcp-secret", sp, pa) for sp in GCP_SECRET_SPELLINGS for pa in ("fetch-fail", "fetch-token")]
             if staged and c.name == "load":
                 specs += [Spec(c, "postgres", "load", sp, pa) for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if "clickhouse" in loads]
                 specs += [Spec(c, "postgres", "bigquery", STAGED_BQ_SPELLING, pa) for pa in STAGED_PATHS if "bigquery" in loads]
+                specs += [Spec(c, "postgres", "dest", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "s3" in dests]
+            if staged and c.name in ("load", "compact"):
+                specs += [Spec(c, "postgres", "iceberg", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "iceberg" in loads]
                 specs += [Spec(c, "postgres", "bigquery", sp, "staged") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
                           if "bigquery" in loads]
             if live_source:
@@ -1372,8 +1402,9 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
 
 
 GCP_SECRET_SPELLINGS = ("password_secret", "url_secret", "url_secret-env")
-NO_CREDENTIAL = {"local", "stdout", "iceberg"}
-LOAD_RECIPES = {"clickhouse", "bigquery", "snowflake"}
+NO_CREDENTIAL = {"local", "stdout"}
+LOAD_RECIPES = {"clickhouse", "bigquery", "snowflake", "iceberg"}
+STORE_SLOTS = ("dest", "iceberg")
 
 
 def base_key(s: Spec) -> tuple:
@@ -1382,8 +1413,8 @@ def base_key(s: Spec) -> tuple:
 
 
 def dest_login(s: Spec) -> str:
-    """The store and credential field of a `dest` cell ("" on any other slot): each has a login of its own, and a GCS key file goes to Google's fixed address, so no command ever takes it to the stub."""
-    return ":".join(s.spelling.split("@")[0].split(":")[:2]) if s.slot == "dest" else ""
+    """The store and credential field of a `dest` or `iceberg` cell ("" on any other slot): each has a login of its own, and a GCS key file goes to Google's fixed address, so no command ever takes it to the stub."""
+    return ":".join(s.spelling.split("@")[0].split(":")[:2]) if s.slot in STORE_SLOTS else ""
 
 
 def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
