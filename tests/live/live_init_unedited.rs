@@ -124,6 +124,29 @@ fn unready(kind: SourceType) -> (String, String, Box<dyn std::any::Any>) {
     }
 }
 
+/// `cfg` runs as written, on slots dropped with the call.
+fn runs_as_written(case: &str, cfg: &InitConfig) {
+    let yaml = cfg.yaml();
+    let slots = yaml
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("slot: "))
+        .filter_map(|l| l.split_whitespace().next());
+    let _slots: Vec<_> = slots.map(|s| Slot::new(s.to_string())).collect();
+    let ran = cfg.cli(&["run"]);
+    assert!(ran.status.success(), "{case}: {}", said(&ran));
+}
+
+/// The run of `cfg` is refused over `table`, in words that hold `why`.
+fn run_is_refused_over(table: &str, why: &str, cfg: &InitConfig) {
+    let ran = cfg.cli(&["run"]);
+    let told = said(&ran);
+    assert!(!ran.status.success(), "{table}: {told}");
+    assert!(
+        told.contains(table) && told.contains(why),
+        "{table}: {told}"
+    );
+}
+
 /// The refusal of `cfg`'s run is what init said when it wrote it.
 fn said_what_the_run_refuses(case: &str, cfg: &InitConfig) {
     cfg.yaml();
@@ -181,7 +204,7 @@ fn asked_of_the_source(config: &Config, of: usize, url: &str) -> ((usize, usize)
     (cost, refused.map(|e| format!("{e:#}")))
 }
 
-/// What init asks the source of a CDC config is asked once for all its streams: three more of them add no connection and less than a request each, and the last one is still refused when its table is gone.
+/// What init asks the source of a CDC config is asked once for all its streams: three more of them add no connection and less than a request each, and the last one is still refused when its table is gone. The run of each scaffold agrees.
 pub(crate) fn a_cdc_init_asks_its_source_once_for_all_streams(kind: SourceType) {
     needs_stream::<()>(kind);
     let streams: Vec<_> = (0..5)
@@ -191,12 +214,11 @@ pub(crate) fn a_cdc_init_asks_its_source_once_for_all_streams(kind: SourceType) 
     let here: Vec<_> = (streams.iter())
         .filter(|s| s.rig.cdc_source_url() == url)
         .collect();
-    let configs: Vec<Config> = (here.iter().cycle().take(5))
-        .map(|s| {
-            let args = ["--mode", "cdc", "--table", s.rig.cdc_table()];
-            let yaml = InitConfig::generate(url, &args).yaml();
-            Config::from_yaml(&yaml).expect("the scaffold")
-        })
+    let scaffolds: Vec<_> = (here.iter())
+        .map(|s| InitConfig::generate(url, &["--mode", "cdc", "--table", s.rig.cdc_table()]))
+        .collect();
+    let configs: Vec<Config> = (scaffolds.iter().cycle().take(5))
+        .map(|s| Config::from_yaml(&s.yaml()).expect("the scaffold"))
         .collect();
     let mut all = configs[0].clone();
     all.exports = configs.into_iter().flat_map(|c| c.exports).collect();
@@ -221,9 +243,18 @@ pub(crate) fn a_cdc_init_asks_its_source_once_for_all_streams(kind: SourceType) 
     let (_, refused) = asked_of_the_source(&all, 5, url);
     let named = refused.as_ref().is_some_and(|e| e.contains("_gone"));
     assert!(named, "{kind:?}: {refused:?}");
+
+    for scaffold in &scaffolds {
+        runs_as_written(&format!("{kind:?}"), scaffold);
+    }
+    let (scaffold, table) = (&scaffolds[0], &here[0].table);
+    let gone = format!("{table}_gone");
+    let yaml = scaffold.yaml().replace(table.as_str(), &gone);
+    std::fs::write(scaffold.dir().join("rivet.yaml"), yaml).expect("the edited scaffold");
+    run_is_refused_over(&gone, "", scaffold);
 }
 
-/// Of several streams over whole capture instances, the one whose instance lacks a column, keeps text in another codepage or is gone is told.
+/// Of several streams over whole capture instances, the one whose instance lacks a column, keeps text in another codepage or is gone is told, as its run is refused.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_schema_wide_cdc_init_tells_the_one_stream_whose_capture_is_short() {
@@ -238,22 +269,24 @@ fn a_schema_wide_cdc_init_tells_the_one_stream_whose_capture_is_short() {
         args.extend(others.iter().map(|t| t.table.as_str()));
         let cfg = InitConfig::generate(mssql_cdc_url(), &args);
         cfg.yaml();
-        said(&cfg.init)
+        (said(&cfg.init), cfg)
     };
     let whole = [made("v INT"), made("v INT, d AS v * 2")];
-    let told = asked(&[&whole[0], &whole[1]]);
+    let (told, cfg) = asked(&[&whole[0], &whole[1]]);
     assert!(!told.contains(WARNED), "{told}");
+    runs_as_written("whole instances", &cfg);
     let grown = made("v INT");
     mssql_cdc_exec(&format!("ALTER TABLE dbo.{} ADD w INT", grown.table));
     let foreign = made("v VARCHAR(9) COLLATE Cyrillic_General_CI_AS");
     for (short, why) in [(grown, "do not carry every column"), (foreign, "codepage")] {
-        let told = asked(&[&whole[0], &whole[1], &short]);
+        let (told, cfg) = asked(&[&whole[0], &whole[1], &short]);
         assert!(told.contains(WARNED) && told.contains(why), "{told}");
         assert!(told.contains(&short.table), "{told}");
+        run_is_refused_over(&short.table, why, &cfg);
     }
 }
 
-/// A table PostgreSQL does not publish whole, which a stream reads through the other plugin, does not hide from init that the table beside it has no key to publish.
+/// A table PostgreSQL does not publish whole, which a stream reads through the other plugin, does not hide from init that the table beside it has no key to publish, which its run is refused for.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_schema_wide_cdc_init_tells_a_keyless_table_beside_one_that_is_not_published() {
@@ -271,11 +304,13 @@ fn a_schema_wide_cdc_init_tells_a_keyless_table_beside_one_that_is_not_published
     alone.yaml();
     let told = said(&alone.init);
     assert!(!told.contains(WARNED), "{told}");
+    runs_as_written("not published whole", &alone);
     let _keyless = pg_table_on(db.url(), &keyless, "id int");
     let beside = init();
     beside.yaml();
     let told = said(&beside.init);
     assert!(told.contains(WARNED) && told.contains(&keyless), "{told}");
+    run_is_refused_over(&keyless, "", &beside);
 }
 
 /// A schema-wide CDC init whose streams each have a slot of their own is refused for both tables while neither is published, and init is silent once each has its own publication, as the run is.
