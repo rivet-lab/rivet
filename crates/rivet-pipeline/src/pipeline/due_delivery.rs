@@ -9,6 +9,7 @@ use crate::destination::ObjectMeta;
 use crate::manifest::census::ManifestCensus;
 use crate::manifest::{ManifestPart, PartStatus, RunManifest, join_key, run_unique_manifest_name};
 use crate::pipeline::commit;
+use crate::pipeline::finalize::stands_on_a_later_day;
 use crate::pipeline::manifest_reconcile::{PartPresence, listed_by_key, presence_of};
 use crate::pipeline::prefix_gate::mode_class;
 use crate::pipeline::prefix_verdict::ModeClass;
@@ -111,6 +112,8 @@ pub(crate) type Told<T> = std::result::Result<T, String>;
 pub(crate) struct DueLedger {
     state: Told<Option<StateStore>>,
     source: String,
+    /// Where each run stands, by URI and by a time of that day, that recorded the folder of an earlier day.
+    moved: BTreeMap<String, (String, String)>,
 }
 
 impl DueLedger {
@@ -119,6 +122,7 @@ impl DueLedger {
         Self {
             state: Ok(None),
             source: String::new(),
+            moved: BTreeMap::new(),
         }
     }
 
@@ -127,7 +131,41 @@ impl DueLedger {
         Self {
             state: StateStore::open_if_present(config_path).map_err(|e| coded_line(&e)),
             source: source.state_key(),
+            moved: BTreeMap::new(),
         }
+    }
+
+    /// Look for the runs of `export` that an older release finished on a later day than it began, under the folder `on` names of a day; a state that does not answer is told by the question that needs it.
+    pub(crate) fn follow(
+        &mut self,
+        export: &str,
+        on: impl Fn(NaiveDate) -> DestinationConfig,
+    ) -> Told<()> {
+        let one = NaiveDate::default();
+        let Ok(Some(state)) = &self.state else {
+            return Ok(());
+        };
+        if on(one).uri() == on(one + chrono::Days::new(400)).uri() {
+            return Ok(());
+        }
+        for run in self.due_of(state, export).unwrap_or_default() {
+            let stands = stands_on_a_later_day(&run, &on).map_err(|e| coded_line(&e))?;
+            self.moved.extend(stands.map(|at| (run.run_id, at)));
+        }
+        Ok(())
+    }
+
+    /// The due runs of `export`, each at the folder it stands in.
+    fn due_of(&self, state: &StateStore, export: &str) -> Told<Vec<DueRun>> {
+        let history = state.history(RunScope::new(export, &self.source));
+        let mut due = history.due_runs().map_err(|e| coded_line(&e))?;
+        for run in &mut due {
+            if let Some((uri, at)) = self.moved.get(&run.run_id) {
+                run.prefix.clone_from(uri);
+                run.started_at.clone_from(at);
+            }
+        }
+        Ok(due)
     }
 
     /// The runs of `export` due at `dest` itself.
@@ -136,10 +174,7 @@ impl DueLedger {
             return Ok(Vec::new());
         };
         let uri = dest.uri();
-        let due = state
-            .history(RunScope::new(export, &self.source))
-            .due_runs();
-        let mut due = due.map_err(|e| coded_line(&e))?;
+        let mut due = self.due_of(state, export)?;
         due.retain(|run| run.is_at(&uri));
         Ok(due)
     }
@@ -156,8 +191,7 @@ impl DueLedger {
         };
         let mut days = BTreeSet::new();
         for export in exports {
-            let history = state.history(RunScope::new(export, &self.source));
-            for run in history.due_runs().map_err(|e| coded_line(&e))? {
+            for run in self.due_of(state, export)? {
                 let began = chrono::DateTime::parse_from_rfc3339(&run.started_at);
                 let began = began.ok().map(|at| at.naive_utc().date());
                 let mut around = began.into_iter().flat_map(|day| day.iter_days().take(2));
@@ -308,6 +342,8 @@ fn recorded_runs_gone(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use crate::config::{Config, DestinationConfig};
     use crate::destination::ObjectMeta;
     use crate::manifest::census::ManifestCensus;
@@ -442,6 +478,7 @@ mod tests {
         let ledger = DueLedger {
             state: Ok(Some(state)),
             source: "s".into(),
+            moved: BTreeMap::new(),
         };
         let on = |day: chrono::NaiveDate| dest(&day.to_string());
         let days = ledger
@@ -449,6 +486,56 @@ mod tests {
             .unwrap();
         let days: Vec<String> = days.iter().map(ToString::to_string).collect();
         assert_eq!(days, ["2026-12-28", "2026-12-30"]);
+    }
+
+    /// A run that an older release finished the day after it began is due in the folder that holds its parts, not in the one it recorded, and a destination of one folder is not looked through.
+    #[test]
+    fn a_run_finished_a_day_later_is_due_where_it_stands() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = |folder: &str| DestinationConfig {
+            destination_type: crate::config::DestinationType::Local,
+            path: Some(root.path().join(folder).display().to_string()),
+            ..Default::default()
+        };
+        let on = |day: chrono::NaiveDate| dest(&day.to_string());
+        let (began, ended) = ("2026-12-28T23:00:00Z", "2026-12-29T01:00:00Z");
+        let state = StateStore::open_in_memory().unwrap();
+        let recorded = dest("2026-12-28").uri();
+        state.runs().begin_run("r", "e", &recorded, began).unwrap();
+        state.runs().record_run_source("r", "s").unwrap();
+        state.runs().finish_run("r", "success", ended).unwrap();
+        let part = FilePart {
+            run_id: "r",
+            export_name: "e",
+            file_name: "p",
+            rows: 1,
+            bytes: 1,
+            format: "parquet",
+            compression: None,
+            cursor_high: None,
+            content_fingerprint: "",
+            content_md5: "",
+        };
+        state.parts().record_file(part).unwrap();
+        for day in ["2026-12-28", "2026-12-29"] {
+            std::fs::create_dir_all(root.path().join(day)).unwrap();
+        }
+        std::fs::write(root.path().join("2026-12-29/p"), "x").unwrap();
+        let mut ledger = DueLedger {
+            state: Ok(Some(state)),
+            source: "s".into(),
+            moved: BTreeMap::new(),
+        };
+        let at = |ledger: &DueLedger| {
+            ["2026-12-28", "2026-12-29"].map(|day| ledger.at("e", &dest(day)).unwrap().len())
+        };
+        ledger.follow("e", |_| dest("2026-12-28")).unwrap();
+        assert_eq!(at(&ledger), [1, 0]);
+        ledger.follow("e", on).unwrap();
+        assert_eq!(at(&ledger), [0, 1]);
+        let days = ledger.other_days(&["e".into()], &dest("today"), on);
+        let days: Vec<String> = days.unwrap().iter().map(ToString::to_string).collect();
+        assert_eq!(days, ["2026-12-29"]);
     }
 
     /// The ledger answers with the runs at the destination itself, and for a table of a stream with that table's files under their names there.
@@ -483,6 +570,7 @@ mod tests {
         let ledger = DueLedger {
             state: Ok(Some(state)),
             source: "s".into(),
+            moved: BTreeMap::new(),
         };
         let names = |runs: Vec<DueRun>| -> Vec<String> {
             let files = runs.into_iter().flat_map(|r| r.files);
@@ -503,6 +591,7 @@ mod tests {
         let unread = DueLedger {
             state: Err("[CODE] no state".into()),
             source: "s".into(),
+            moved: BTreeMap::new(),
         };
         assert_eq!(unread.at("e", &dest("/out")), Err("[CODE] no state".into()));
     }
@@ -541,6 +630,15 @@ mod tests {
             parts_gone: 2,
             rows: 3,
         });
+        let line = told.to_string();
+        for part in [
+            "records 2 run(s)",
+            "manifest-r1.json",
+            "2 of their 3",
+            "3 row(s)",
+        ] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
         assert_eq!(found(&lost), (vec!["3".to_string()], Some(told)));
     }
 

@@ -2041,7 +2041,18 @@ mod tests {
                 cursor_low: None,
                 cursor_high: None,
                 schema_fingerprint: None,
-                files: Vec::new(),
+                files: vec![crate::state::FileRecord {
+                    run_id: "r1".into(),
+                    export_name: "daily".into(),
+                    file_name: "part-000002.parquet".into(),
+                    row_count: 10,
+                    bytes: 4,
+                    format: "parquet".into(),
+                    compression: None,
+                    created_at: String::new(),
+                    content_fingerprint: "xxh3:2222222222222222".into(),
+                    content_md5: String::new(),
+                }],
             };
             let v = verify_with_due(&dest, "", ValidateDepth::Full, &[due]).unwrap();
             assert!(v.manifest_found && !v.passed, "{v:?}");
