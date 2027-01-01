@@ -8,7 +8,7 @@
   - H11: 28 of 34 matrices are generated; attestation, cdc-evidence, guarantee, perf, release-gate and type-capability are written by hand.
   - H13: not started.
   - H14: steps 1, 2 and 3 are done; step 4 is done for the live cells and the GIF fixtures, `dev/pytools/statement_truth_mysql.py` is left; step 5 is not started.
-  - H15: the registry, its offline checks and the live walks are in, and `dev/release_oracle/operator_walk.py` is a gate stage; of decision 4 the breakages of a step (repeated, skipped, swapped, killed) are generated, the damage to what stands around a walk (`Refuse`, `Stop`, `Takeaway`, `Corrupt`, `Reshape`) and the migration of the old hand chains are open.
+  - H15: the registry, its offline checks and the live walks are in, and `dev/release_oracle/operator_walk.py` is a gate stage; of decision 4 the breakages of a step (repeated, skipped, swapped, killed) are generated every refusal a page describes (`Refuse`) is walked, and what stands around a walk is stopped, taken away, damaged and moved; a same-named table elsewhere (`Reshape`) and the migration of the old hand chains are open.
 - **Date:** 2026-12-11 (owner approved the direction and decisions 1-7 on 2026-12-11)
 - **Context:** Facts at `origin/main` da28da9c, each re-measured at that commit unless marked **(reported)** (coordinator, not re-measured) or **(estimate)**. The first six counts are the H0 pins and are re-measured by the census test on every offline run.
   - **Measurement scope.** The counts in the steps table that the census does not pin (hand engine lists 74, Python `engine ==` comparisons 312, sibling families 13, `STATE_TABLES` 24 rows, lock-helper call counts, healthcheck counts, the 33 of 69 preflight coverage) are the harness-lens measurements of the draft's revision 2, checked by rivet-verifier at da28da9c; H1-H11 re-measure each one before it is used as a done check.
@@ -291,7 +291,7 @@ H15 PR 3 as built (the live walks of J06-J10 and J12-J16). What it settles diffe
 - **J08 is graded per engine and flag set,** because `rivet cdc` differs there: PostgreSQL goes on from its slot, `--checkpoint` from the file; MySQL and MongoDB without one start at the log's end on every run, and stay up with `--stream` until they are stopped; SQL Server reads all its capture instance retains and refuses to start without one; Oracle refuses to start without a checkpoint, and refuses `--stream`. The commands name no `--slot`, so the PostgreSQL cell takes the server in turn for the default slot.
 - **J09 kills with SIGKILL** once one part is committed and the next one staged. Its reconcile finds every range matching, so `repair --execute` has to write nothing; a repair of a flagged range stays with `live_reconcile_repair.rs`.
 - **J12 pins its state to SQLite** whatever backend is graded, and reads the PostgreSQL copy from the last run on.
-- **The unhappy paths of J07, J09, J13 and J15 wait for the injectors of PR 4;** only J04's are walked.
+- **The unhappy paths of J07, J09, J13 and J15 waited** for "H15 unhappy paths as built" below; only J04's were walked here.
 - **The walked table has a timestamp without zone** (`seen`), read back from ClickHouse to the microsecond in J06: the type a load most easily gets wrong.
 
 H15 PR 4 as built (the generated breakages of decision 4). What it settles differently from the text below:
@@ -301,7 +301,27 @@ H15 PR 4 as built (the generated breakages of decision 4). What it settles diffe
 - **A refusal that asks for something is walked out of:** a load that died leaves a table the next load refuses to touch (`RIVET_LOAD_TARGET_NOT_RIVETS`); the walk drops it as told, and the load must deliver.
 - **A named crash point must be reached.** `crash_points` derives the points from how the journey starts, the command and its flags; a walk whose command does not die there is red. Points only some engines reach in the same step (the keyset baseline of J07) are left to the journeys where every engine reaches them.
 - **A night walks a share.** A cell prints `RIVET-JOURNEY-SEED`, then one line per breakage, `RIVET-JOURNEY <journey> step <n> <breakage> on <engine>: <ok or RED> <time>`. The share turns with the UTC day, so every breakage has its turn in a few nights. `RIVET_JOURNEY_SEED=<day>` replays a night, `=all` walks everything, `='step 7 Crashed'` walks the lines that hold the words. It replaces the covering array, which has two axes less here: the warehouse is ClickHouse alone and the state backend is the suite's.
-- **Open:** `Refuse`, `Stop`, `Takeaway`, `Corrupt` and `Reshape`, and with them the unhappy paths of J07, J09, J13 and J15.
+- **Open:** `Refuse`, `Stop`, `Takeaway`, `Corrupt` and `Reshape`. They are the next two lists.
+
+H15 unhappy paths as built. What it settles differently from the text below:
+
+- **An `unhappy:` entry is a walk of its own:** `after` (how many steps of the journey come first), `cli` (the command that is refused), `code` (absent for a killed command), `remedy` (the command that leads out, where the page names one) and `then` (the command that must end well afterwards, where it is not the refused one). `step` and `mutation` are gone: the command names its step and the code says that it is refused.
+- **Each is walked by the happy cell of its journey** on every engine of that cell, on a source and a state of its own: the journey's first steps, the damage, the command refused twice with its code and the exit of its class, the remedy, then the command that must deliver. It prints `RIVET-JOURNEY <journey> into <code> on <engine>: ok`.
+- **J13 walks on SQLite** whatever backend is graded, because the damage is done to the state file. The migration refusals start from a state the pinned older release wrote, and are skipped, with the skip recorded, without that binary.
+- **The lease of `RIVET_STATE_LOCK_TIMEOUT` is held by the test itself,** through rivet's own state store and under the key of the walked config's export and source, as the sabotage cell of `state reset` does.
+- **`repair` refuses a prefix without a manifest only when it has a chunk to write,** so J09 deletes a source row first and gives `--execute`.
+- **J07's interrupted `compact`** has nothing to interrupt on ClickHouse. It is said in the cell's output and stays with the BigQuery and Snowflake legs.
+- **J15 has no such path on MongoDB,** whose batch export grades no column lossy or unsupported.
+
+H15 damage around a walk as built (`Stop`, `Takeaway`, `Corrupt`, `Reshape`). What it settles differently from the text below:
+
+- **They are breakages of the same generated cells** `<journey>_broken_<engine>`, in the same nightly share and the same `RIVET-JOURNEY` lines: `Stopped`, `Taken(Source | State | Destination)`, `Damaged(Manifest | Part)` and `Moved`. After each the command is given again and the rest of the journey is walked as after any other breakage, so the last word is that the destination holds the source.
+- **`Stopped`** is SIGTERM while the run holds a part staged and not committed; it may not end with exit 0.
+- **`Taken` happens before the command, not beside a live run:** the rows `takeaway_*` of the sabotage matrix do the latter. The source is a port nothing listens on, the destination a path something else occupies, the state a file something else occupies or a server that does not answer. A command that needs it fails with exit 1 to 5 and an `Error:` line.
+- **`Damaged`** is done to a finished export: its manifest cut in half or a part gone. `validate` must fail on it. Any other command fails loudly or ends well, and the file is put back unless the command wrote it anew.
+- **`Moved`** moves the directory of a config `rivet init` wrote, with its state and files. The other two shapes of decision 3: another state database is J12, a same-named table in another schema is open.
+- **Destinations in a bucket** (J06, J07) are neither taken away nor damaged here.
+- **Left out: the destination out of reach after `state reset-chunks`** (two branches of J09). The walk found that the next run then forgets the part of the killed run; the condition in `breakages` goes with that fix.
 
 #### H15 operator journeys (owner 2026-12-18)
 

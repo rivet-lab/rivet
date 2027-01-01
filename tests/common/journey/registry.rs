@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use clap::parser::ValueSource;
 use clap::{ArgMatches, Command, CommandFactory, FromArgMatches};
 use rivet::cli_for_tests::{Cli, Leaf, validate_cli};
-use rivet::error::ExitClass;
+use rivet::error::{Code, ExitClass};
 use serde::Deserialize;
 
 /// Where the registry lives, repo-relative.
@@ -189,10 +189,10 @@ pub enum ConfigEdit {
     Warehouse,
 }
 
-/// How an unhappy path is reached: the step is refused with a code, or it is killed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// How an unhappy path is reached: the command is refused with a code, or it is killed.
+#[derive(Debug, Clone, Copy)]
 pub enum Mutation {
-    Refuse(&'static str),
+    Refuse(&'static Code),
     Kill,
 }
 
@@ -216,12 +216,14 @@ pub struct Branch {
     pub steps: Vec<Step>,
 }
 
-/// An unhappy path the pages describe: the step it is reached at and the command that leads out.
+/// An unhappy path the pages describe: the command it befalls after the first `after` steps, the command that leads out and the one that then ends well.
 #[derive(Debug, Clone)]
 pub struct Unhappy {
-    pub step: Leaf,
+    pub after: usize,
+    pub cmd: Cmd,
     pub mutation: Mutation,
     pub remedy: Option<Cmd>,
+    pub then: Option<Cmd>,
 }
 
 /// An engine the owner wants in the journey while the capability seam refuses it.
@@ -318,10 +320,13 @@ impl Journey {
             .collect()
     }
 
-    /// Every command the journey names, the remedies of its unhappy paths included.
+    /// Every command the journey names, those of its unhappy paths included.
     pub fn commands_and_remedies(&self) -> Vec<&Cmd> {
-        let remedies = self.unhappy.iter().filter_map(|u| u.remedy.as_ref());
-        self.commands().into_iter().chain(remedies).collect()
+        let unhappy = self.unhappy.iter().flat_map(|u| {
+            let out = [&u.remedy, &u.then].into_iter().flatten();
+            std::iter::once(&u.cmd).chain(out)
+        });
+        self.commands().into_iter().chain(unhappy).collect()
     }
 }
 
@@ -386,10 +391,11 @@ struct RawEdit {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawUnhappy {
-    step: String,
-    mutation: String,
+    after: usize,
+    cli: String,
     code: Option<String>,
     remedy: Option<String>,
+    then: Option<String>,
 }
 
 /// Types one step.
@@ -418,35 +424,32 @@ fn steps(raw: Vec<RawStep>) -> Result<Vec<Step>, String> {
         .collect()
 }
 
-/// Types one unhappy path.
-fn unhappy(raw: RawUnhappy) -> Result<Unhappy, String> {
-    let code = raw
-        .code
-        .map(|id| {
+/// Types one unhappy path of a journey of `len` steps.
+fn unhappy(raw: RawUnhappy, len: usize) -> Result<Unhappy, String> {
+    if raw.after > len {
+        return Err(format!("`after: {}` is past the last step", raw.after));
+    }
+    let mutation = match raw.code {
+        None => Mutation::Kill,
+        Some(id) => {
             let known = rivet::error::codes::ALL.iter().find(|c| c.id == id);
-            known
-                .map(|c| c.id)
-                .ok_or_else(|| format!("{id} is no error code"))
-        })
-        .transpose()?;
+            Mutation::Refuse(known.ok_or_else(|| format!("{id} is no error code"))?)
+        }
+    };
+    let read = |text: Option<String>| text.as_deref().map(Cmd::read).transpose();
     Ok(Unhappy {
-        step: Leaf::ALL
-            .iter()
-            .copied()
-            .find(|l| l.path() == raw.step)
-            .ok_or_else(|| format!("`step: {}` names no command", raw.step))?,
-        mutation: match (raw.mutation.as_str(), code) {
-            ("refuse", Some(code)) => Mutation::Refuse(code),
-            ("kill", None) => Mutation::Kill,
-            (other, code) => return Err(format!("`mutation: {other}` with code {code:?}")),
-        },
-        remedy: raw.remedy.as_deref().map(Cmd::read).transpose()?,
+        after: raw.after,
+        cmd: Cmd::read(&raw.cli)?,
+        mutation,
+        remedy: read(raw.remedy)?,
+        then: read(raw.then)?,
     })
 }
 
 /// Types one journey.
 fn journey(raw: RawJourney) -> Result<Journey, String> {
     let main = steps(raw.steps)?;
+    let len = main.len();
     let mut branches = Vec::new();
     for b in raw.branches {
         if b.after > main.len() {
@@ -471,7 +474,7 @@ fn journey(raw: RawJourney) -> Result<Journey, String> {
         unhappy: raw
             .unhappy
             .into_iter()
-            .map(|u| unhappy(u).map_err(|e| format!("unhappy path: {e}")))
+            .map(|u| unhappy(u, len).map_err(|e| format!("unhappy path: {e}")))
             .collect::<Result<_, _>>()?,
     })
 }
