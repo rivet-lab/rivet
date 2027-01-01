@@ -742,7 +742,7 @@ fn an_incremental_load_after_an_older_state(kind: SourceType) {
     an_older_state_put_back_stops_the_load(Served::incremental_export::<()>(kind));
 }
 
-/// A `keyset_incremental` export whose state was put back from an older copy, then ones whose runs do not record where they began. Fix cell of #2217.
+/// A `keyset_incremental` export whose state was put back from an older copy, then ones whose runs do not record where they began. Fix cell of #2218.
 fn a_keyset_incremental_load_after_an_older_state(kind: SourceType) {
     an_older_state_put_back_stops_the_load(Served::keyset_export(kind, "parallel: 1"));
     for workers in ["parallel: 1", "parallel: 3"] {
@@ -750,7 +750,7 @@ fn a_keyset_incremental_load_after_an_older_state(kind: SourceType) {
     }
 }
 
-/// A MongoDB `resume: true` export after an older state, then one whose runs do not record where they began. Fix cell of #2217.
+/// A MongoDB `resume: true` export after an older state, then one whose runs do not record where they began. Fix cell of #2218.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_load_after_an_older_state() {

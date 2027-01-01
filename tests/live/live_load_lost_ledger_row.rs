@@ -131,7 +131,7 @@ fn a_first_load_beside_an_ending_run(served: Option<Served>, rounds: usize) {
     assert_eq!(s.served_by(&db), s.source_keys(), "the next load");
 }
 
-/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended. Fix cell of #2217.
+/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended. Fix cell of #2218.
 fn a_full_load_whose_first_ledger_row_was_lost(kind: SourceType) {
     a_first_load_beside_an_ending_run(full_export(kind), 0);
     a_first_load_beside_an_ending_run(full_export(kind), 1);
