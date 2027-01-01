@@ -847,6 +847,11 @@ impl SqlEngine {
         }
     }
 
+    /// Whether the server numbers columns on, and so proves a rename.
+    pub fn numbers_columns(self) -> bool {
+        matches!(self, SqlEngine::Pg | SqlEngine::Mssql)
+    }
+
     /// `rig` restaged to `mode` with `lines`, each key column spelled as this engine's catalog holds it (Oracle: upper case).
     pub fn staged(self, rig: Rig, mode: &str, lines: &[&str]) -> Rig {
         const KEYS: &[&str] = &[
@@ -978,6 +983,24 @@ impl Reader {
     /// The source URL that logs in as this reader.
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Let this login read the values the server keeps for the rows older than a column added with a default.
+    pub fn may_read_kept_defaults(&self) {
+        let n = &self.name;
+        match self.engine {
+            SqlEngine::Pg => {}
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("GRANT PROCESS ON *.* TO '{n}'@'%'"))
+                .expect("mysql grant as root"),
+            SqlEngine::Mssql => self
+                .engine
+                .exec(&format!("ALTER ROLE db_owner ADD MEMBER {n}")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                crate::common::ora_system_exec(&format!("GRANT SELECT ANY DICTIONARY TO {n}"));
+            }
+        }
     }
 
     /// `GRANT SELECT ... TO` or `REVOKE SELECT ... FROM` this reader on its table, as the engine's administrator.

@@ -1170,7 +1170,7 @@ fn told_of_the_older_rows(
     specs: &[TargetColumnSpec],
 ) -> Result<u64> {
     let told: Vec<&TargetColumnSpec> = specs.iter().filter(|s| s.fill.is_some()).collect();
-    if told.is_empty() {
+    if told.is_empty() || seeded!("adoption-refuses-a-filled-column", true, false) {
         return Ok(0);
     }
     let held = loader.column_names(table)?;

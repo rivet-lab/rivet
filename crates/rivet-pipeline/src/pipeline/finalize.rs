@@ -6,8 +6,8 @@ use crate::error::codes;
 use crate::pipeline::commit;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::prefix_gate;
-use crate::pipeline::schema_drift;
 use crate::pipeline::validate_manifest;
+use crate::pipeline::{changed_columns, schema_drift};
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 use anyhow::OrCode as _;
@@ -42,6 +42,10 @@ pub(super) fn finalize_export(
             plan.schema_drift_policy,
             summary,
         )?;
+    }
+
+    if let Some(st) = state {
+        changed_columns::hold_for_the_next(plan, st, summary);
     }
 
     if plan.shape_drift_warn_factor > 0.0
@@ -378,7 +382,12 @@ fn run_manifest(
     }
     builder.set_source_row_count(summary.source_count);
     builder.set_from_first_key(summary.from_first_key);
-    builder.finalize(status)
+    let earlier = &summary.earlier_rows;
+    crate::manifest::RunManifest {
+        filled_columns: (!earlier.filled.is_empty()).then(|| earlier.filled.clone()),
+        renamed_columns: (!earlier.renamed.is_empty()).then(|| earlier.renamed.clone()),
+        ..builder.finalize(status)
+    }
 }
 
 fn write_run_manifest(

@@ -215,15 +215,15 @@ fn refused_before_reading<'a>(
     plan: &ResolvedRunPlan,
     state: &'a StateStore,
     summary: &mut RunSummary,
-    strict: bool,
+    (strict, engines): (bool, crate::source::engine_interface::Engines),
     unresolved: Option<anyhow::Error>,
     asked: incarnation::Asked,
 ) -> Result<TypesFrom<'a>> {
     let answered = asked.told_to(summary);
     let types = if read_tells_types(plan) {
-        TypesFrom::the_read(state, strict)
+        TypesFrom::the_read(state, strict, engines)
     } else {
-        judge_open_columns(plan, state, summary, strict, unresolved)?;
+        judge_open_columns(plan, state, summary, (strict, engines), unresolved)?;
         TypesFrom::Question
     };
     frame::RunnerFrame::refuse_cross_shape_prefix(plan)?;
@@ -395,7 +395,8 @@ pub(super) fn execute_resolved_plan(
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
-    let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
+    let judging = (run.strict, meta.engines());
+    let gate = refused_before_reading(plan, state, &mut summary, judging, cause, bound.asked);
     let source = (tail.runner_config_path, tail.chunk_source);
     let claimed = (&progress, &run_lease);
     let (result, lease_lost) =
@@ -634,7 +635,14 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         let state = StateStore::open_in_memory().unwrap();
         let refused = |plan: &ResolvedRunPlan, asked| {
-            refused_before_reading(plan, &state, &mut RunSummary::new(plan), false, None, asked)
+            refused_before_reading(
+                plan,
+                &state,
+                &mut RunSummary::new(plan),
+                (false, crate::pipeline::TEST_ENGINES),
+                None,
+                asked,
+            )
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;

@@ -227,6 +227,7 @@ pub const PHASES: &[(&str, Phase)] = &[
     ("RIVET_DEST_CONTROL_ARTIFACT_INVALID", Phase::Later(By::Command)),
     ("RIVET_DEST_PART_ROWS_MISMATCH", Phase::Later(By::Run)),
     ("RIVET_RUN_UNITS_FAILED", Phase::Later(By::Run)),
+    ("RIVET_RUN_COLUMN_REPLACED", Phase::Before(Cell::Row(Scenario::SabotageSourceColumnReplacedIncremental))),
     ("RIVET_RUN_RECONCILE_UNVERIFIED", Phase::Later(By::Run)),
     ("RIVET_RUN_QUALITY_UNVERIFIED", Phase::Later(By::Flag)),
     ("RIVET_INTERNAL_RUN_INVARIANT", Phase::Internal),

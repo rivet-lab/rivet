@@ -111,6 +111,11 @@ impl Fills {
         })
     }
 
+    /// The values as a manifest states them.
+    pub(crate) fn stated(self) -> Vec<ColumnFill> {
+        self.stated
+    }
+
     /// These fills with the columns `renamed` since the stream last read the table.
     pub(crate) fn under_new_names(self, renamed: Vec<ColumnRename>) -> Self {
         Self { renamed, ..self }
