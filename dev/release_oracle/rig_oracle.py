@@ -2934,13 +2934,13 @@ def _mysql_text_decimal_self_test() -> None:
 
 
 def _mysql_source_text_decimal_self_test() -> None:
-    """A MySQL table whose only scanner-misread decimal is narrow (a scale 0 or an unsigned one) is read through a CHAR cast, never as the bare relation; a signed scaled one is read bare."""
+    """A MySQL table whose only scanner-misread decimal is narrow (a scale 0 or an unsigned one) is read through a CHAR cast, never as the bare relation; a signed scaled one is read bare, unless a second database differs from it only in letter case."""
 
     class Catalog:
         """A MySQL catalog answering the queries `_source` makes for one table of two columns."""
 
-        def __init__(self, amount: str) -> None:
-            self.amount = amount
+        def __init__(self, amount: str, databases: tuple[str, ...] = ("d",)) -> None:
+            self.amount, self.databases = amount, databases
 
         def rows(self, sql: str) -> list:
             """The catalog's answer to one `mysql_query` the source builder issues."""
@@ -2952,6 +2952,8 @@ def _mysql_source_text_decimal_self_test() -> None:
                 return []
             if "INVISIBLE" in sql:
                 return []
+            if "SCHEMATA" in sql:
+                return [(d,) for d in self.databases]
             raise AssertionError(sql)
 
     spec = {"engine": "mysql", "url": "mysql://u@h:1/d", "database": "d", "table": "d.t"}
@@ -2961,6 +2963,8 @@ def _mysql_source_text_decimal_self_test() -> None:
         assert "CAST(`id` AS CHAR)" not in src, (narrow, src)
     src, _key, _native = _source(Catalog("decimal(10,2)"), spec, {})
     assert src == "my.d.t", src
+    src, _key, _native = _source(Catalog("decimal(10,2)", ("d", "D")), spec, {})
+    assert src.startswith("mysql_query(") and "FROM `d`.`t`" in src, src
 
 
 def _numeric_cursor_bound_self_test() -> None:
