@@ -11,13 +11,15 @@ const CURSOR_KEY: &str = "é'z";
 pub(crate) enum Mode {
     Sequential,
     Parallel,
+    Composite,
     Incremental,
     KeysetIncremental,
 }
 
-pub(crate) const MODES: [Mode; 4] = [
+pub(crate) const MODES: [Mode; 5] = [
     Mode::Sequential,
     Mode::Parallel,
+    Mode::Composite,
     Mode::Incremental,
     Mode::KeysetIncremental,
 ];
@@ -61,14 +63,27 @@ pub(crate) fn key_types(engine: SqlEngine) -> &'static [(&'static str, &'static 
 /// Instants a tick of 1/300 s apart, the coarsest step a fraction column of any engine keeps.
 const TICKS: [&str; 7] = ["000", "003", "007", "010", "013", "017", "020"];
 
-/// The key column types of `engine` that hold a fraction of a second.
-fn instant_types(engine: SqlEngine) -> &'static [&'static str] {
+/// The modes of a key with a time zone, which a composite key refuses by design.
+const ZONED: [Mode; 4] = [
+    Mode::Sequential,
+    Mode::Parallel,
+    Mode::Incremental,
+    Mode::KeysetIncremental,
+];
+
+/// The key column types of `engine` that hold a fraction of a second, each with the modes it seeks in.
+fn instant_types(engine: SqlEngine) -> &'static [(&'static str, &'static [Mode])] {
     match engine {
-        SqlEngine::Pg => &["TIMESTAMP", "TIMESTAMPTZ(3)"],
-        SqlEngine::Mysql => &["DATETIME(6)", "TIMESTAMP(3)"],
-        SqlEngine::Mssql => &["DATETIME", "DATETIME2(3)", "DATETIME2(6)", "VARCHAR(40)"],
+        SqlEngine::Pg => &[("TIMESTAMP", &MODES), ("TIMESTAMPTZ(3)", &ZONED)],
+        SqlEngine::Mysql => &[("DATETIME(6)", &MODES), ("TIMESTAMP(3)", &ZONED)],
+        SqlEngine::Mssql => &[
+            ("DATETIME", &MODES),
+            ("DATETIME2(3)", &MODES),
+            ("DATETIME2(6)", &MODES),
+            ("VARCHAR(40)", &MODES),
+        ],
         #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => &["TIMESTAMP(3)", "TIMESTAMP(6)"],
+        SqlEngine::Oracle => &[("TIMESTAMP(3)", &MODES), ("TIMESTAMP(6)", &MODES)],
     }
 }
 
@@ -124,13 +139,9 @@ fn split_at_cursor(engine: SqlEngine, table: &str) -> (Vec<String>, Vec<String>)
 
 /// One cell: seed the hostile keys, run `mode`, and let the rig oracle grade the delivered keys against the source.
 fn cell(engine: SqlEngine, column_type: &str, mode: Mode) {
-    let keyed = format!(
-        "k {column_type} PRIMARY KEY, id {} NOT NULL",
-        engine.int64()
-    );
-    let (table, rig, _guard) = seeking(engine, &keyed, mode);
+    let (table, rig, _guard) = seeking(engine, column_type, ("PRIMARY KEY", "NOT NULL"), mode);
     match mode {
-        Mode::Sequential | Mode::Parallel => {
+        Mode::Sequential | Mode::Parallel | Mode::Composite => {
             insert(engine, &table, &HOSTILE_KEYS, 0);
             rig.run_ok();
         }
@@ -153,29 +164,47 @@ fn cell(engine: SqlEngine, column_type: &str, mode: Mode) {
 
 /// One cell over [`TICKS`]: a one-pass mode reads them all, a continued one meets each as its newest row, runs again over an unchanged source, and every row is delivered once.
 fn instant_cell(engine: SqlEngine, column_type: &str, mode: Mode) {
-    let keyed = format!(
-        "k {column_type} NOT NULL UNIQUE, id {} PRIMARY KEY",
-        engine.int64()
-    );
-    let (table, rig, _guard) = seeking(engine, &keyed, mode);
-    for (id, tick) in TICKS.iter().enumerate() {
+    let one_key = ("NOT NULL UNIQUE", "PRIMARY KEY");
+    let (table, rig, _guard) = seeking(engine, column_type, one_key, mode);
+    let rows_of_a_tick = if mode == Mode::Composite { 2 } else { 1 };
+    for (i, tick) in TICKS.iter().enumerate() {
         let at = engine.timestamp_literal(&format!("2026-01-01 00:00:01.{tick}"));
-        insert_keys(engine, &table, &[at], id);
+        insert_keys(
+            engine,
+            &table,
+            &vec![at; rows_of_a_tick],
+            i * rows_of_a_tick,
+        );
         if matches!(mode, Mode::Incremental | Mode::KeysetIncremental) {
             rig.run_ok();
             rig.run_ok();
         }
     }
-    if matches!(mode, Mode::Sequential | Mode::Parallel) {
+    if matches!(mode, Mode::Sequential | Mode::Parallel | Mode::Composite) {
         rig.run_ok();
     }
     let (ids, rows) = ids_and_rows(&read_all_parts(&rig.out_dir()));
-    assert_eq!((ids.len(), rows), (TICKS.len(), TICKS.len()), "{ids:?}");
+    let all = TICKS.len() * rows_of_a_tick;
+    assert_eq!((ids.len(), rows), (all, all), "{ids:?}");
 }
 
-/// An empty table of `columns`, the rig that exports it by its key `k` in `mode`, and the table's guard.
-fn seeking(engine: SqlEngine, columns: &str, mode: Mode) -> (String, Rig, Box<dyn std::any::Any>) {
-    let (table, guard) = engine.create("oes", columns);
+/// An empty table with a key `k` and an `id` constrained as `(k, id)` says, or keyed by both in [`Mode::Composite`]; the rig that exports it in `mode`, and the table's guard.
+fn seeking(
+    engine: SqlEngine,
+    column_type: &str,
+    (k, id): (&str, &str),
+    mode: Mode,
+) -> (String, Rig, Box<dyn std::any::Any>) {
+    let int = engine.int32();
+    let columns = match mode {
+        Mode::Composite => {
+            format!("k {column_type} NOT NULL, id {int} NOT NULL, PRIMARY KEY (k, id)")
+        }
+        Mode::Sequential | Mode::Parallel | Mode::Incremental | Mode::KeysetIncremental => {
+            format!("k {column_type} {k}, id {int} {id}")
+        }
+    };
+    let (table, guard) = engine.create("oes", &columns);
     let export = if let SqlEngine::Pg = engine {
         format!("public.{table}")
     } else {
@@ -184,6 +213,7 @@ fn seeking(engine: SqlEngine, columns: &str, mode: Mode) -> (String, Rig, Box<dy
     let seek = match mode {
         Mode::Sequential => vec!["chunk_by_key: k", "chunk_size: 2"],
         Mode::Parallel => vec!["chunk_by_key: k", "chunk_size: 2", "parallel: 2"],
+        Mode::Composite => vec!["chunk_by_key: [k, id]", "chunk_size: 3"],
         Mode::Incremental => vec!["cursor_column: k"],
         Mode::KeysetIncremental => vec![
             "chunk_by_key: k",
@@ -209,10 +239,14 @@ fn grade(engine: SqlEngine) {
     engine.alive();
     let mut red = Vec::new();
     let (text, instants): (Cell, Cell) = (cell, instant_cell);
-    let text = key_types(engine).iter().map(|(n, t)| (*n, *t, text));
-    let instants = instant_types(engine).iter().map(|t| (*t, *t, instants));
-    for (name, column_type, body) in text.chain(instants) {
-        for mode in MODES {
+    let text = key_types(engine)
+        .iter()
+        .map(|(n, t)| (*n, *t, &MODES[..], text));
+    let instants = instant_types(engine)
+        .iter()
+        .map(|(t, modes)| (*t, *t, *modes, instants));
+    for (name, column_type, modes, body) in text.chain(instants) {
+        for &mode in modes {
             let verdict = catch_unwind(AssertUnwindSafe(|| body(engine, column_type, mode)));
             let word = if verdict.is_ok() { "PASS" } else { "FAIL" };
             println!("ORDER-EQUALS-SEEK {word} {engine:?}/{name}/{mode:?}");

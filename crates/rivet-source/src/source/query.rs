@@ -337,7 +337,13 @@ pub(crate) fn build_tuple_keyset_query(
             })
             .collect()
     };
+    let floor = last
+        .and_then(<[String]>::first)
+        .and_then(|lead| engine.seek_floor(lead))
+        .zip(cols.first())
+        .map(|(floor, lead)| format!("{lead} > {floor}"));
     let preds: Vec<String> = [
+        floor,
         last.map(|v| tuple_after(cols.get(..v.len()).unwrap_or_default(), &lits(v)))
             .transpose()?,
         upper
@@ -548,6 +554,10 @@ mod tests {
         for sql in reads {
             assert!(sql.contains(floor), "{sql}");
         }
+        let (key, last) = (["k", "id"], [tick.to_string(), "7".to_string()]);
+        let page = build_tuple_keyset_query(base, &key, Some(&last), None, 5, engine).unwrap();
+        let lead = floor.replace("[k] > ISNULL(", "[k] >= ISNULL(");
+        assert!(page.sql.contains(&lead), "{}", page.sql);
         let plain = wrap_key_range(base, "k", Some("7"), None, engine);
         assert!(plain.ends_with("WHERE [k] > '7'"), "{plain}");
     }
