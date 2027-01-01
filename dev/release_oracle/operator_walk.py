@@ -60,8 +60,8 @@ def verify_operator_walk(led: Ledger) -> None:
         def graded(sub: Ledger) -> None:
             """Walk it twice and compare."""
             with sub.span(f"walk {name} {engine}"):
-                before = walk(name, JOURNEYS[name], engine, Path(prev).resolve(), older, root / "previous", graded=False)
-                now = walk(name, JOURNEYS[name], engine, rivet_bin().resolve(), older, root / "this", graded=True)
+                before = walk(name, JOURNEYS[name], engine, Path(prev).resolve(), older, root / "previous", graded=False, previous=Path(prev).resolve())
+                now = walk(name, JOURNEYS[name], engine, rivet_bin().resolve(), older, root / "this", graded=True, previous=Path(prev).resolve())
             red, both = judge(before, now)
             for line in both:
                 sub.skip(f"{name}[{engine}] fails on both releases: {line}")
