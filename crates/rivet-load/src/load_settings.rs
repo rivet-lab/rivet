@@ -153,9 +153,7 @@ pub(crate) fn cdc_layout(
     use crate::config::load::LayoutChoice;
     match (mode, choice) {
         (LoadMode::Full, _) => CdcLayout::LogAndView,
-        (_, Some(LayoutChoice::BaseBuffer)) if support != BaseSupport::Never => {
-            CdcLayout::BaseAndBuffer
-        }
+        (_, Some(LayoutChoice::BaseBuffer)) if support.compacts() => CdcLayout::BaseAndBuffer,
         (_, None)
             if seeded!("snowflake-base-buffer-not-the-default", false, true)
                 && support == BaseSupport::Default =>

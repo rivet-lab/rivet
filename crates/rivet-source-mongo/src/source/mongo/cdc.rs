@@ -20,6 +20,7 @@ use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
 use crate::source::mongo::stored::StoredEvent;
+use crate::source::mongo::stream_cursor::HeldStream;
 use crate::source::mongo::{DocumentText, MongoSession, id_to_string};
 use std::collections::HashMap;
 
@@ -34,7 +35,7 @@ static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
 
 pub(crate) struct MongoChangeStream {
     /// Before `session`: fields drop in order, and the session waits for its cursors.
-    stream: DriverStream<StoredEvent>,
+    stream: HeldStream<StoredEvent>,
     session: MongoSession,
     capture: Capture,
     /// The end of the oplog when the run opened.
@@ -43,19 +44,17 @@ pub(crate) struct MongoChangeStream {
     ids: IdWatch,
     /// Orders events that share a clusterTime.
     clock: OrdinalClock,
-    /// The token a bounded drain ended on: every change up to it was handed out.
-    drained: Option<Position>,
 }
 
 /// How far a stream reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Reading {
     /// Up to the end of the oplog at open (the scheduler model).
     ToTheEnd,
     /// On, waiting for more: whether it read the oplog to its end at open, and an event since it last paused.
     On { caught_up: bool, woke: bool },
-    /// No further.
-    Over,
+    /// No further: at the token up to which every change was handed out, none when the stream left a change it had read or lost its cursor.
+    Over(Option<Position>),
 }
 
 impl Reading {
@@ -66,7 +65,7 @@ impl Reading {
                 caught_up: before || now,
                 woke,
             },
-            false => Self::Over,
+            false => Self::Over(None),
         }
     }
 }
@@ -324,12 +323,14 @@ pub(crate) fn refuse_a_removed_capture(
         .mongo()?
         .get_timestamp("operationTime")
         .ok();
-    let removals = doc! { "$match": { "operationType": {
+    let place = token_data(&from.0);
+    let removals = doc! { "operationType": {
         "$in": ["drop", "rename", "dropDatabase", "invalidate"]
-    } } };
-    let saved = token_data(&from.0).as_deref().and_then(token_time);
+    } };
+    let removals = column_grants::kept_events(vec![removals], place.as_deref());
+    let saved = place.as_deref().and_then(token_time);
     let token = decode_resume_token(&from.0)?;
-    let mut stream = session.block_on(async {
+    let mut stream = session.held(session.block_on(async {
         let database = session.client().database(&db);
         let watch = database
             .watch()
@@ -341,11 +342,11 @@ pub(crate) fn refuse_a_removed_capture(
         }
         .map(DriverStream::with_type::<StoredEvent>)
         .map_err(diagnose_stream_error)
-    })?;
+    })?);
     let since = std::time::Instant::now();
     loop {
         match session
-            .block_on(stream.next_if_any())
+            .block_on(stream.driver.next_if_any())
             .map_err(diagnose_stream_error)?
         {
             Some(cse) if past_time_bound(true, cse.cluster_time, now) => return Ok(()),
@@ -355,7 +356,7 @@ pub(crate) fn refuse_a_removed_capture(
             }
             Some(cse) => refuse_a_ddl_event(&cse, &db, configured)?,
             None => {
-                let token = stream.resume_token();
+                let token = stream.driver.resume_token();
                 let reached = token.and_then(|t| serde_json::to_value(&t).ok());
                 let reached = reached.as_ref().and_then(token_data);
                 if reached.is_none_or(|data| token_reached_bound(&data, now)) {
@@ -583,7 +584,7 @@ pub(crate) fn refuse_an_unreadable_log(url: &str, tls: Option<&TlsConfig>) -> Re
         Ok(()),
         session
             .block_on(async { session.client().database(session.db()).watch().await })
-            .map(drop)
+            .map(|stream| drop(session.held(stream)))
             .map_err(diagnose_stream_error)
     )
 }
@@ -730,10 +731,7 @@ impl MongoChangeStream {
         let until_current = mode.is_bounded();
         let session = MongoSession::connect(url, tls)?;
         let db_name = session.db().to_string();
-        let loaded = match checkpoint {
-            Some(p) => Position::load(p)?,
-            None => None,
-        };
+        let loaded = checkpoint.map(Position::load).transpose()?.flatten();
         let clock = loaded
             .as_ref()
             .map(|pos| {
@@ -754,6 +752,7 @@ impl MongoChangeStream {
             .as_ref()
             .map(|pos| decode_resume_token(&pos.0))
             .transpose()?;
+        let place = loaded.as_ref().and_then(|pos| token_data(&pos.0));
         let is_fresh = resume.is_none();
         let cap = probe_capability_on(&session);
         cap.log_tier();
@@ -767,15 +766,20 @@ impl MongoChangeStream {
                     .optional(cap.before_image_request(), |w, v| {
                         w.full_document_before_change(v)
                     })
-                    .optional(column_grants::stream_pipeline(grants), |w, p| w.pipeline(p))
+                    .pipeline(column_grants::stream_pipeline(
+                        configured_tables,
+                        place.as_deref(),
+                        grants,
+                    ))
                     .max_await_time(std::time::Duration::from_millis(500))
                     .resume_after(resume)
                     .await
                     .map(DriverStream::with_type)
             })
             .map_err(diagnose_stream_error)?;
+        let stream = session.held(stream);
         refuse_absent_collections(&session, (url, tls), configured_tables, loaded.as_ref())?;
-        let end = open_bound(&session, &db_name, read_to(&stream), until_current)?;
+        let end = open_bound(&session, &db_name, read_to(&stream.driver), until_current)?;
         let this = Self {
             session,
             stream,
@@ -800,7 +804,6 @@ impl MongoChangeStream {
                 warned: false,
             },
             clock,
-            drained: None,
         };
         if is_fresh
             && let Some(ckpt) = checkpoint
@@ -830,6 +833,7 @@ impl MongoChangeStream {
     /// The stream's current resume token as a position stamped `at`.
     fn position_at(&self, at: (u64, u64)) -> Option<Position> {
         self.stream
+            .driver
             .resume_token()
             .and_then(|t| encode_resume_token(&t, at).ok())
     }
@@ -842,7 +846,7 @@ impl MongoChangeStream {
         match self.reading {
             Reading::ToTheEnd => self.next_to_the_end(waiting),
             Reading::On { caught_up, woke } => self.next_on(caught_up, woke),
-            Reading::Over => None,
+            Reading::Over(_) => None,
         }
     }
 
@@ -855,7 +859,7 @@ impl MongoChangeStream {
             };
             return None;
         }
-        let stream = &mut self.stream;
+        let stream = &mut self.stream.driver;
         let read = self.session.block_on(async { stream.next_if_any().await });
         let at_end = match &read {
             Ok(Some(cse)) => self.end.passed_by(cse.cluster_time),
@@ -867,23 +871,35 @@ impl MongoChangeStream {
         read.map_err(diagnose_stream_error).transpose()
     }
 
-    /// The next event of a bounded drain, `None` at the end of the oplog at open.
+    /// The next event of a bounded drain, `None` at the end of the oplog at open, after which nothing is read.
     fn next_to_the_end(
         &mut self,
         waiting: &mut Option<std::time::Instant>,
     ) -> Option<Result<StoredEvent>> {
-        let (stream, bound) = (&mut self.stream, &self.end);
+        let (stream, bound) = (&mut self.stream.driver, &self.end);
         loop {
             match self.session.block_on(async { stream.next_if_any().await }) {
-                Ok(Some(cse)) if past_time_bound(true, cse.cluster_time, bound.at) => return None,
+                Ok(Some(cse)) if past_time_bound(true, cse.cluster_time, bound.at) => {
+                    self.reading = seeded!(
+                        "mongo-cdc-reads-on-past-a-change-it-left",
+                        Reading::ToTheEnd,
+                        Reading::Over(None)
+                    );
+                    return None;
+                }
                 Ok(Some(cse)) => return Some(Ok(cse)),
                 Ok(None) if bound.ends_at(read_to(stream).as_deref(), waiting) => break,
                 Ok(None) => {}
                 Err(e) => return Some(Err(diagnose_stream_error(e))),
             }
         }
-        self.drained = self.position_at((self.clock.ct, self.clock.ord));
+        self.reading = self.over_here();
         None
+    }
+
+    /// The end of a stream that handed out every change up to its current token.
+    fn over_here(&self) -> Reading {
+        Reading::Over(self.position_at((self.clock.ct, self.clock.ord)))
     }
 }
 
@@ -1293,17 +1309,13 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     }
     if names_oversize_event(&text) {
         return crate::source::cdc::checkpoint_identity::undecodable(format!(
-            "mongodb cdc: a single change event exceeds MongoDB's 16 MB BSON limit — \
-             the event carries the post-image, the pre-image and the envelope in ONE \
-             document, so a document over roughly 8 MB can cross it on an update. \
-             This is not a setup problem and it does not clear on retry: the run stops \
-             at the same event every time. Recovery is a re-baseline, whose snapshot \
-             reads the document rather than an event carrying two copies of it \
-             (verified: a batch read of the same 9 MB document succeeds). {} Deleting \
-             the checkpoint WITHOUT the baseline re-anchors at NOW and drops the change \
-             with nothing standing in for it. Turning `changeStreamPreAndPostImages` off \
-             does NOT unstick THIS event either — the pre-image was already recorded when \
-             the change happened — though it does prevent the next one. Server error: {text}",
+            "mongodb cdc: a single change event exceeds MongoDB's 16 MB BSON limit, though \
+             rivet asks the server for one image of the document, its key and the envelope \
+             only. This is not a setup problem and it does not clear on retry: the run stops \
+             at the same event every time. Recovery is a re-baseline, whose snapshot reads \
+             the document and not the event. {} Deleting the checkpoint WITHOUT the baseline \
+             re-anchors at NOW and drops the change with nothing standing in for it. Server \
+             error: {text}",
             crate::source::cdc::checkpoint_identity::RECOVER
         ));
     }
@@ -1360,8 +1372,7 @@ impl Waiting for MongoChangeStream {
 
     /// End at the resume token the stream read up to.
     fn stop(&mut self) -> Result<()> {
-        self.reading = Reading::Over;
-        self.drained = self.position_at((self.clock.ct, self.clock.ord));
+        self.reading = self.over_here();
         Ok(())
     }
 }
@@ -1436,9 +1447,12 @@ impl ChangeStream for MongoChangeStream {
     }
 
     fn drained_frontier(&self) -> Option<Position> {
-        self.drained
-            .clone()
-            .filter(|_| seeded!("quiet-source-leaves-the-checkpoint-behind", false, true))
+        match &self.reading {
+            Reading::Over(at) => at
+                .clone()
+                .filter(|_| seeded!("quiet-source-leaves-the-checkpoint-behind", false, true)),
+            Reading::ToTheEnd | Reading::On { .. } => None,
+        }
     }
 }
 
@@ -2380,8 +2394,80 @@ mod stream_answer_tests {
         assert_eq!(stream.readable_columns("t"), None);
         assert_eq!(stream.drained_frontier(), None);
         let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
-        stream.drained = Some(end.clone());
+        stream.reading = Reading::Over(Some(end.clone()));
         assert_eq!(stream.drained_frontier(), Some(end));
+    }
+
+    /// A bounded drain that met a change made after its open leaves the checkpoint before that change, though the log goes quiet behind it.
+    #[test]
+    fn a_change_past_the_open_is_left_before_the_checkpoint() {
+        use crate::source::cdc::{Drain, Read};
+        use mongodb::bson::{Timestamp, doc};
+        let at = |time: u32| Timestamp { time, increment: 0 };
+        let insert = |id: i32, time: u32, token: &str| {
+            doc! {
+                "_id": { "_data": token }, "operationType": "insert", "clusterTime": at(time),
+                "ns": { "db": "shop", "coll": "t" }, "documentKey": { "_id": id },
+                "fullDocument": { "_id": id },
+            }
+        };
+        let [before, past, quiet] = ["820000005A", "820000006E", "8200000078"];
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        {
+            let mut shelf = fake.shelf.lock().unwrap();
+            shelf.stream_cursor = 7;
+            shelf.operation_time = Some(at(100));
+            shelf.stream_batches = [
+                (vec![insert(1, 90, before)], before),
+                (vec![insert(2, 110, past)], past),
+                (Vec::new(), quiet),
+                (Vec::new(), quiet),
+            ]
+            .into();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint = dir.path().join("ck");
+        let mut stream = MongoChangeStream::open(
+            &fake.url("shop"),
+            None,
+            None,
+            DocumentText::default(),
+            DrainMode::BoundedAtOpen,
+            &[],
+            &[],
+            None,
+        )
+        .expect("a stream opens on the fake server");
+        let mut drain = Drain::new(&mut stream, &[], Some(&checkpoint), None);
+        let mut handed = Vec::new();
+        loop {
+            match drain.read().unwrap() {
+                Read::Change(ev) => {
+                    handed.push(ev.position.json()["_data"].clone());
+                    drain.commit(ev.position);
+                    drain.save_last().unwrap();
+                    drain.ack().unwrap();
+                }
+                Read::PassOver => {}
+                Read::End => break,
+            }
+        }
+        drain.close().unwrap();
+        assert_eq!(handed, [before], "the change past the open is left");
+        let saved = crate::source::cdc::Position::load(&checkpoint).unwrap();
+        assert_eq!(saved.unwrap().json()["_data"], before);
+    }
+
+    /// The look for a removed collection starts from the saved token, so a damaged one is refused.
+    #[test]
+    fn a_look_from_a_damaged_checkpoint_is_refused() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        let look = |token: serde_json::Value| {
+            let from = crate::source::cdc::Position::new(token);
+            crate::source::mongo::cdc::refuse_a_removed_capture(&fake.url("shop"), None, &from, &[])
+        };
+        look(serde_json::json!({"_data": "82"})).expect("nothing was removed");
+        look(serde_json::json!({"_data": 7})).expect_err("no token to look from");
     }
 
     #[test]
@@ -2423,7 +2509,7 @@ mod stream_answer_tests {
             None,
         )
         .expect("a stream opens on the fake server");
-        assert_eq!(read_to(&opened.stream).as_deref(), Some("00"));
+        assert_eq!(read_to(&opened.stream.driver).as_deref(), Some("00"));
     }
 
     /// A stream over a collection the server does not list is refused by the open and before it, and so is one over a view; a login that may not list is served.
@@ -2516,7 +2602,7 @@ mod stream_answer_tests {
             ([true, false], false, true, on(true, false)),
             ([false, true], false, true, on(true, false)),
             ([false, false], true, false, on(false, true)),
-            ([true, true], false, false, Reading::Over),
+            ([true, true], false, false, Reading::Over(None)),
         ] {
             assert_eq!(Reading::after(caught_up, woke, alive), then);
         }

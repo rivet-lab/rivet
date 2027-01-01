@@ -337,22 +337,9 @@ fn render_recovery(out: &mut String, report: &ExportTypeReport, target: Option<E
     if let Some(sql) = &report.recovery_sql {
         ln!(out, "");
         let label = target.map(|t| t.label()).unwrap_or("target");
-        if target == Some(ExportTarget::BigQuery) {
-            ln!(
-                out,
-                "  {label} type recovery — bare autoload degrades JSON/UUID→BYTES, naive"
-            );
-            ln!(
-                out,
-                "  timestamp→TIMESTAMP, array→RECORD; load with --autodetect then run:"
-            );
-        } else {
-            ln!(
-                out,
-                "  {label} type recovery for Parquet loaded without `rivet load` (which declares"
-            );
-            ln!(out, "  these types itself):");
-        }
+        let [first, second] = target.map_or(ExportTarget::RECOVERY_NOTE, |t| t.recovery_note());
+        ln!(out, "  {label} type recovery {first}");
+        ln!(out, "  {second}");
         for line in sql.lines() {
             ln!(out, "    {line}");
         }

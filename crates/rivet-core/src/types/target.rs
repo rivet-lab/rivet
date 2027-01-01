@@ -49,6 +49,25 @@ impl ExportTarget {
         }
     }
 
+    /// The heading of the statements that give back the types a bare Parquet load loses.
+    pub const RECOVERY_NOTE: [&'static str; 2] = [
+        "for Parquet loaded without `rivet load` (which declares",
+        "these types itself):",
+    ];
+
+    /// The heading of this target's type recovery statements, after its name.
+    pub fn recovery_note(self) -> [&'static str; 2] {
+        match self {
+            Self::BigQuery => [
+                "— bare autoload degrades JSON/UUID→BYTES, naive",
+                "timestamp→TIMESTAMP, array→RECORD; load with --autodetect then run:",
+            ],
+            Self::DuckDb | Self::Snowflake | Self::ClickHouse | Self::Iceberg => {
+                Self::RECOVERY_NOTE
+            }
+        }
+    }
+
     /// Resolve one already-mapped column against this target.
     pub fn resolve_column(self, input: TargetInput<'_>) -> TargetColumnSpec {
         let mut spec = match self {
@@ -67,13 +86,16 @@ impl ExportTarget {
 
     /// Flags a column name `rivet load` renames (BigQuery look-alikes) or refuses.
     fn grade_column_name(self, spec: &mut TargetColumnSpec) {
-        if self == ExportTarget::DuckDb
-            || crate::types::ident::is_safe_load_ident(&spec.column_name)
-        {
+        let folds = match self {
+            Self::DuckDb => return,
+            Self::BigQuery => true,
+            Self::Snowflake | Self::ClickHouse | Self::Iceberg => false,
+        };
+        if crate::types::ident::is_safe_load_ident(&spec.column_name) {
             return;
         }
         let (status, note) = match crate::types::ident::latin_fold(&spec.column_name) {
-            Some(latin) if self == ExportTarget::BigQuery => (
+            Some(latin) if folds => (
                 TargetStatus::Warn,
                 format!("Cyrillic look-alike letters: loads as `{latin}`"),
             ),

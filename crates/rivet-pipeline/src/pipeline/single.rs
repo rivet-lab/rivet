@@ -70,7 +70,8 @@ pub(crate) fn run_with_reconnect(
     (config_path, configured_as): (&str, &str),
     chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
-    let engines = meta.engines();
+    let assembly = meta.assembly();
+    let engines = assembly.engines;
     let mut last_err: Option<anyhow::Error> = None;
     let before_first_attempt = summary.clone();
 
@@ -116,7 +117,7 @@ pub(crate) fn run_with_reconnect(
 
         match run_export(
             Reader {
-                engines,
+                assembly,
                 src: &mut src,
                 types,
             },
@@ -240,9 +241,9 @@ fn decide_export_retry(
     ExportRetry::Retry
 }
 
-/// The run's held reader and the engine assembly that opens a fresh one.
+/// The run's held reader and the assembly that opens a fresh one.
 pub(crate) struct Reader<'a> {
-    pub(crate) engines: crate::source::engine_interface::Engines,
+    pub(crate) assembly: crate::pipeline::Assembly,
     pub(crate) src: &'a mut Box<dyn Source>,
     pub(crate) types: TypesFrom<'a>,
 }
@@ -259,7 +260,7 @@ impl Reader<'_> {
         if summary.files_committed_here() == 0 {
             return read(&mut **self.src);
         }
-        let engines = self.engines;
+        let engines = self.assembly.engines;
         let src = std::cell::RefCell::new(&mut *self.src);
         let tally = attempt::RetryTally::default();
         let unit = attempt::run_with_retries(
@@ -318,7 +319,7 @@ fn single_query(plan: &ResolvedRunPlan) -> Result<String> {
 
 pub(crate) fn run_export(
     Reader {
-        engines,
+        assembly,
         src,
         types,
     }: Reader<'_>,
@@ -335,7 +336,7 @@ pub(crate) fn run_export(
         BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
             return run_chunked_sequential_checkpoint(
                 Reader {
-                    engines,
+                    assembly,
                     src,
                     types,
                 },
@@ -349,7 +350,7 @@ pub(crate) fn run_export(
         }
         BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
             let reader = Reader {
-                engines,
+                assembly,
                 src,
                 types,
             };
@@ -357,7 +358,7 @@ pub(crate) fn run_export(
         }
         BatchRunner::KeysetParallel => {
             return keyset::parallel::run_keyset_parallel(
-                engines,
+                assembly.engines,
                 &mut **src,
                 plan,
                 summary,
@@ -367,7 +368,7 @@ pub(crate) fn run_export(
         }
         BatchRunner::KeysetSequential => {
             let reader = Reader {
-                engines,
+                assembly,
                 src,
                 types,
             };
@@ -762,7 +763,7 @@ mod tests {
             let reset =
                 || crate::test_stub::socket_failed(std::io::ErrorKind::ConnectionReset, "reset");
             let out: Result<()> = Reader {
-                engines: crate::pipeline::TEST_ENGINES,
+                assembly: crate::pipeline::TEST_ASSEMBLY,
                 src: &mut src,
                 types: TypesFrom::Question,
             }
