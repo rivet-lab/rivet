@@ -280,7 +280,7 @@ mod tests {
                 "INTERVAL DAY(3) TO SECOND(9)",
                 "7FFFFFFB38393A78A432EB",
                 None,
-                None,
+                text("P-5DT-4H-3M-2.123456789S"),
             ),
             ("INTERVAL DAY(3) TO SECOND(9)", "7FFFFFFB38", None, None),
             ("INTERVAL YEAR(3) TO MONTH", "7FFFFFF43939", None, None),

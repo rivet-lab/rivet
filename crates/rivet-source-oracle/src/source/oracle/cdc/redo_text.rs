@@ -3,7 +3,14 @@
 use crate::source::oracle::cdc::statement::Side;
 
 /// What one image holds of each captured column: `None` when the text does not name it, `Some(None)` for NULL.
-type Image = Vec<Option<Option<String>>>;
+type Image = Vec<Option<Printed>>;
+
+/// One value of the SQL text: `Ok(None)` for NULL.
+pub(super) type Printed = Result<Option<String>, NoUtf8>;
+
+/// A text with half of a surrogate pair, which has no UTF-8 form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NoUtf8;
 
 /// The SQL text of a change has a shape this reader does not know.
 #[derive(Debug)]
@@ -40,7 +47,7 @@ pub(super) struct Images {
 
 impl Images {
     /// Column `j` of `side`.
-    pub(super) fn take(&mut self, j: usize, side: Side) -> Option<Option<String>> {
+    pub(super) fn take(&mut self, j: usize, side: Side) -> Option<Printed> {
         let image = match side {
             Side::Redo => &mut self.redo,
             Side::Undo => &mut self.undo,
@@ -87,26 +94,29 @@ impl Rest<'_> {
     }
 
     /// A value: NULL, or one or more literals joined by `||`; the pieces of `UNISTR` are read as one, because a character can be split between two.
-    fn value(&mut self) -> Option<Option<String>> {
+    fn value(&mut self) -> Option<Printed> {
         if self.eat("NULL").is_some() {
-            return Some(None);
+            return Some(Ok(None));
         }
+        let mut units: Vec<u16> = Vec::new();
         let mut out = String::new();
-        let mut escaped = String::new();
+        let mut whole = true;
         loop {
-            if self.eat("UNISTR(").is_some() {
-                escaped.push_str(&self.quoted('\'')?);
+            let escaped = self.eat("UNISTR(").is_some();
+            if escaped {
+                units.extend(unistr(&self.quoted('\'')?)?);
                 self.eat(")")?;
             } else {
-                out.push_str(&unistr(&std::mem::take(&mut escaped))?);
+                whole &= read_into(&mut out, &mut units);
                 out.push_str(&self.literal()?);
             }
             if self.eat("||").is_none() {
                 break;
             }
         }
-        out.push_str(&unistr(&escaped)?);
-        Some(Some(out))
+        whole &= read_into(&mut out, &mut units);
+        let whole = seeded!("oracle-cdc-broken-text-replaced", true, whole);
+        Some(whole.then_some(Some(out)).ok_or(NoUtf8))
     }
 
     /// One quoted text, or the first argument of a conversion LogMiner prints around it.
@@ -133,7 +143,7 @@ impl Rest<'_> {
     }
 
     /// Give `set` the name and the value of each column the `where` clause names.
-    fn conditions(&mut self, mut set: impl FnMut(&str, Option<String>)) -> Option<()> {
+    fn conditions(&mut self, mut set: impl FnMut(&str, Printed)) -> Option<()> {
         self.eat("where")?;
         loop {
             if self.eat("ROWID").is_some() {
@@ -142,7 +152,7 @@ impl Rest<'_> {
             } else {
                 let name = self.quoted('"')?;
                 let value = match self.eat("IS NULL") {
-                    Some(()) => None,
+                    Some(()) => Ok(None),
                     None => {
                         self.eat("=")?;
                         self.value()?
@@ -173,7 +183,7 @@ pub(super) fn locator_key(sql: &str, key: &[&str]) -> Option<Vec<String>> {
     rest.conditions(|name, value| {
         let named = key.iter().zip(&mut values).find(|(k, _)| **k == name);
         if let Some((_, slot)) = named {
-            *slot = value;
+            *slot = value.ok().flatten();
         }
     })?;
     rest.eat("for update")?;
@@ -183,8 +193,20 @@ pub(super) fn locator_key(sql: &str, key: &[&str]) -> Option<Vec<String>> {
     values.into_iter().collect()
 }
 
-/// The text `UNISTR` makes: `\XXXX` is one UTF-16 unit and `\\` a backslash.
-fn unistr(text: &str) -> Option<String> {
+/// Move the text of `units` to the end of `out`; `false` when they hold half of a surrogate pair.
+fn read_into(out: &mut String, units: &mut Vec<u16>) -> bool {
+    let read = String::from_utf16(units);
+    out.push_str(
+        &read
+            .as_ref()
+            .map_or_else(|_| String::from_utf16_lossy(units), Clone::clone),
+    );
+    units.clear();
+    read.is_ok()
+}
+
+/// The UTF-16 units `UNISTR` makes: `\XXXX` is one and `\\` a backslash.
+fn unistr(text: &str) -> Option<Vec<u16>> {
     let mut parts = text.split('\\');
     let mut units: Vec<u16> = parts.next()?.encode_utf16().collect();
     while let Some(part) = parts.next() {
@@ -197,7 +219,7 @@ fn unistr(text: &str) -> Option<String> {
         units.push(u16::from_str_radix(hex, 16).ok()?);
         units.extend(plain.encode_utf16());
     }
-    String::from_utf16(&units).ok()
+    Some(units)
 }
 
 /// Read an `insert`, `update` or `delete` LogMiner printed for a table with `columns`; `None` for a text of another shape.
@@ -207,7 +229,7 @@ pub(super) fn images(sql: &str, columns: &[String]) -> Option<Images> {
         redo: vec![None; columns.len()],
     };
     let mut hint = 0;
-    let mut set = |image: &mut Image, name: &str, value: Option<String>| {
+    let mut set = |image: &mut Image, name: &str, value: Printed| {
         if columns.get(hint).is_none_or(|c| c != name) {
             hint = columns.iter().position(|c| c == name).unwrap_or(usize::MAX);
         }
@@ -262,7 +284,7 @@ fn ends(rest: &Rest<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::oracle::cdc::redo_text::{images, locator_key, unistr};
+    use crate::source::oracle::cdc::redo_text::{NoUtf8, images, locator_key, unistr};
     use crate::source::oracle::cdc::statement::Side;
 
     /// Each column of `sql` as `(redo, undo)`: `-` is not named, `NULL` is NULL.
@@ -271,8 +293,9 @@ mod tests {
         let mut images = images(sql, &columns)?;
         let mut side = |j, side| match images.take(j, side) {
             None => "-".to_string(),
-            Some(None) => "NULL".to_string(),
-            Some(Some(text)) => format!("[{text}]"),
+            Some(Ok(None)) => "NULL".to_string(),
+            Some(Ok(Some(text))) => format!("[{text}]"),
+            Some(Err(NoUtf8)) => "no UTF-8".to_string(),
         };
         Some(
             (0..columns.len())
@@ -390,8 +413,6 @@ mod tests {
             r#"insert into "O"."T"("ID") values ('1"#,
             r#"insert into "O"."T"("ID","V") values ('1');"#,
             r#"insert into "O"."T"("ID") values (EMPTY_CLOB());"#,
-            r#"insert into "O"."T"("ID") values (UNISTR('\D83D'));"#,
-            r#"insert into "O"."T"("ID") values (UNISTR('\D83D') || 'x' || UNISTR('\DE00'));"#,
             r#"insert into "O"."T"("ID") values ('1') returning 1;"#,
             r#"update "O"."T" set "ID" = Unsupported Type where "ID" = '1';"#,
             r#"update "O"."T" set "ID" = '1';"#,
@@ -401,11 +422,28 @@ mod tests {
         }
     }
 
+    /// Half of a surrogate pair is told apart from a text of another shape, in its own column only.
+    #[test]
+    fn half_of_a_surrogate_pair_has_no_utf8_form() {
+        for literal in [
+            r"UNISTR('\D83D')",
+            r"UNISTR('\DE00x')",
+            r"UNISTR('\D83D') || 'x' || UNISTR('\DE00')",
+            r"'x' || UNISTR('\D83D')",
+            r"UNISTR('\D83D') || 'x'",
+        ] {
+            let sql = format!(r#"insert into "O"."T"("ID","V") values ('1',{literal});"#);
+            let read = read(&sql, &["ID", "V"]).unwrap_or_else(|| panic!("{sql}"));
+            assert_eq!([&read[0].0, &read[1].0], ["[1]", "no UTF-8"], "{sql}");
+        }
+    }
+
     #[test]
     fn unistr_reads_units_and_a_doubled_backslash() {
-        assert_eq!(unistr(r"a\\b\005Cc").as_deref(), Some(r"a\b\c"));
-        assert_eq!(unistr(r"\\\\0416").as_deref(), Some(r"\\0416"));
-        for bad in [r"\041", r"\zzzz", r"\D83D", r"\"] {
+        let text = |escaped: &str| String::from_utf16(&unistr(escaped)?).ok();
+        assert_eq!(text(r"a\\b\005Cc").as_deref(), Some(r"a\b\c"));
+        assert_eq!(text(r"\\\\0416").as_deref(), Some(r"\\0416"));
+        for bad in [r"\041", r"\zzzz", r"\"] {
             assert_eq!(unistr(bad), None, "{bad}");
         }
     }

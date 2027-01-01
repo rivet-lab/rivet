@@ -68,11 +68,11 @@ pub fn ora_exec_on(url: &str, sql: &str) {
     ora(conn.commit(), "commit");
 }
 
-/// Wait until the row history of `table` can be read from this moment on: the server dates a DDL to within seconds.
+/// Wait until the row history of `table` can be read from three seconds ago on: the server dates a DDL and a moment to within seconds.
 pub fn ora_await_history(table: &str) {
     let conn = ora_conn();
     let sql = format!(
-        "DECLARE n NUMBER; now NUMBER := TIMESTAMP_TO_SCN(SYSTIMESTAMP); BEGIN \
+        "DECLARE n NUMBER; now NUMBER := TIMESTAMP_TO_SCN(SYSTIMESTAMP - NUMTODSINTERVAL(3, 'SECOND')); BEGIN \
          EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM {table} VERSIONS BETWEEN SCN ' || now || \
          ' AND MAXVALUE WHERE 1 = 0' INTO n; END;"
     );

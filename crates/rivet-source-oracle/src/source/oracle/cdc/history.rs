@@ -3,13 +3,13 @@
 use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
-use crate::source::oracle::cdc::cell::{ColKind, mined_cell};
+use crate::source::oracle::cdc::cell::{ColKind, mined_cell, no_utf8_form};
 use crate::source::oracle::cdc::names::{Place, Read, Sought, rowid_digit, rows_named};
 use crate::source::oracle::cdc::statement::{LOCATOR, UNDECODED, lookup_key, row_operation};
 use crate::source::oracle::cdc::tables::{Captured, names_a_row};
 use crate::source::oracle::cdc::{Change, MINED_ROWS, Mine, Mined};
 use crate::source::oracle::{FIRST_ROWS, Ora, arrow_convert, server_blamed, server_said};
-use oracledb::{Connection, ToDbValue};
+use oracledb::{Connection, Cursor, ToDbValue};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -293,6 +293,7 @@ struct CommitGroup {
 type Column = (String, ColKind);
 
 /// One question for the versions of a table.
+#[derive(Clone)]
 struct Question {
     sql: String,
     binds: Vec<String>,
@@ -713,22 +714,47 @@ fn history_lost(t: &Captured, e: anyhow::Error) -> anyhow::Error {
     )
 }
 
-/// Puts questions to the server through `conn`, a session in the container of the tables.
+/// The rows `conn` answers `q` with.
+fn rows_through(conn: &Connection, q: &Question) -> std::result::Result<Cursor, oracledb::Error> {
+    let binds: Vec<&dyn ToDbValue> = q.binds.iter().map(as_bind).collect();
+    let ask = conn.statement(&q.sql)?;
+    let ask = ask.fetch_array_size(q.fetch).prefetch_rows(1).build()?;
+    ask.query(&binds)
+}
+
+/// The refusal of `e`, met in an answer to `q`: by the column of `t` whose text has no UTF-8 form, found by asking for each alone.
+fn unread(conn: &Connection, t: &Captured, q: &Question, e: &oracledb::Error) -> anyhow::Error {
+    let broken =
+        |e: &oracledb::Error| matches!(e.kind(), oracledb::ErrorKind::InvalidEncodedString);
+    let holds = |column: &&Column| {
+        let alone = Question {
+            sql: rows_sql(t, q.binds.len() - 2, std::slice::from_ref(*column)),
+            binds: q.binds.clone(),
+            fetch: q.fetch,
+            columns: vec![(*column).clone()],
+        };
+        let read = rows_through(conn, &alone)
+            .and_then(|rows| rows.collect::<std::result::Result<Vec<_>, _>>());
+        read.is_err_and(|e| broken(&e))
+    };
+    let named = broken(e).then(|| q.columns.iter().find(holds)).flatten();
+    match named {
+        Some((name, _)) => no_utf8_form((&t.owner, &t.table, name)),
+        None => crate::source::oracle::coded_failure(e),
+    }
+}
+
+/// The server asked over `conn`.
 fn asked_through(conn: Connection) -> Ask {
+    let conn = Arc::new(conn);
     Box::new(move |t, q| {
-        let binds: Vec<&dyn ToDbValue> = q.binds.iter().map(as_bind).collect();
-        let rows = conn.statement(&q.sql).ora()?;
-        let rows = rows
-            .fetch_array_size(q.fetch)
-            .prefetch_rows(1)
-            .build()
-            .ora()?;
-        let mut t = t.clone();
-        t.columns.clone_from(&q.columns);
-        let rows = rows.query(&binds).ora()?;
+        let rows = rows_through(&conn, q).map_err(|e| unread(&conn, t, q, &e))?;
+        let (conn, t, q) = (Arc::clone(&conn), t.clone(), q.clone());
+        let mut read = t.clone();
+        read.columns.clone_from(&q.columns);
         Ok(Rows(Box::new(rows.map(move |row| {
-            let row = row.ora()?;
-            version(&t, &|i| row.get(i).ora(), &|i| row.get(i).ora())
+            let row = row.map_err(|e| unread(&conn, &t, &q, &e))?;
+            version(&read, &|i| row.get(i).ora(), &|i| row.get(i).ora())
         }))))
     })
 }

@@ -275,7 +275,7 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
         }
         ColKind::IntervalDs => {
             let fields = interval_ds_fields(text).ok_or_else(bad)?;
-            RivetValue::Bytes(fields.text().ok_or_else(bad)?.into_bytes())
+            RivetValue::Bytes(fields.text().into_bytes())
         }
         ColKind::Rowid => RivetValue::Bytes(rowid_text(text).ok_or_else(bad)?.into_bytes()),
         ColKind::StampText => stamp_fields(text).ok_or_else(bad)?.text(),
@@ -341,16 +341,11 @@ fn interval_ds_fields(text: &str) -> Option<IntervalDsFields> {
 }
 
 impl IntervalDsFields {
-    /// The ISO 8601 text a batch export delivers, or `None` for a fraction it refuses.
-    fn text(self) -> Option<String> {
+    /// The ISO 8601 text a batch export delivers.
+    fn text(self) -> String {
         let [h, mi, s] = self.clock;
-        arrow_convert::interval_ds_iso("", self.days, h, mi, s, self.nanos).ok()
+        arrow_convert::interval_ds_iso(self.days, h, mi, s, self.nanos)
     }
-}
-
-/// Whether `text` is an INTERVAL DAY TO SECOND with a fraction finer than the microseconds rivet writes.
-fn is_sub_microsecond_interval(kind: ColKind, text: &str) -> bool {
-    kind == ColKind::IntervalDs && interval_ds_fields(text).is_some_and(|f| f.nanos % 1_000 != 0)
 }
 
 /// The value of `digits` of a rowid's base-64 alphabet, or `None` for another character.
@@ -528,6 +523,19 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// The refusal of a captured text with half of a surrogate pair.
+pub(super) fn no_utf8_form((owner, table, name): (&str, &str, &str)) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
+        format!(
+            "oracle cdc: `{owner}.{table}`.{name} holds a text with half of a surrogate pair, so \
+             it has no UTF-8 form, and rivet does not replace characters. Correct the value at \
+             the source. The redo log still holds the old one: {}",
+            crate::source::cdc::checkpoint_identity::RECOVER
+        ),
+    )
+}
+
 /// One cell LogMiner printed, or why it has no faithful value.
 pub(super) fn mined_cell(
     raw: Option<&str>,
@@ -544,17 +552,6 @@ pub(super) fn mined_cell(
                  stores it). rivet refuses rather than writing a finite number for an \
                  infinite value, as the batch export does. Set the column to a finite \
                  value at the source; the redo that holds the infinity is read again on \
-                 resume, so re-baseline the stream past it. {}",
-                crate::source::cdc::checkpoint_identity::RECOVER
-            ),
-        )),
-        Some(s) if is_sub_microsecond_interval(kind, s) => Err(crate::error::coded(
-            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-            format!(
-                "oracle cdc: `{owner}.{table}`.{name} holds an INTERVAL DAY TO SECOND with a \
-                 sub-microsecond fraction (`{s}`): rivet writes microseconds and refuses rather \
-                 than dropping the last digits, as the batch export does. Round the column to \
-                 microseconds at the source; the redo that holds the value is read again on \
                  resume, so re-baseline the stream past it. {}",
                 crate::source::cdc::checkpoint_identity::RECOVER
             ),
@@ -683,7 +680,7 @@ mod tests {
     use crate::source::cdc::value::RivetValue;
     use crate::source::oracle::cdc::cell::{
         ColKind, SIGNED_YEAR_PIN, canonical_number, days_in_month, decode, is_number_infinity,
-        is_stamp_type, mined_cell, parse_datetime, read_any_text, read_as_text,
+        is_stamp_type, parse_datetime, read_any_text, read_as_text,
     };
     use crate::types::decimal_plain;
     use chrono::NaiveDateTime;
@@ -1138,6 +1135,11 @@ mod tests {
                 "P999999999DT1H2M3.500000S",
             ),
             (ColKind::IntervalDs, "+00 00:00:00", "PT0S"),
+            (
+                ColKind::IntervalDs,
+                "-1 02:03:04.000000005",
+                "P-1DT-2H-3M-4.000000005S",
+            ),
             (ColKind::Rowid, "AAAR3sAAEAAAACXA+/", "AAAR3sAAEAAAACXA+/"),
             (ColKind::Rowid, "AAAAABAAAAAAAAAAAA", "AAAAABAAAAAAAAAAAA"),
             (ColKind::Rowid, "AAAAAAAAAAAAAAAAAA", "00000000.0000.0000"),
@@ -1158,7 +1160,6 @@ mod tests {
             (ColKind::IntervalDs, "+1 23:00:60"),
             (ColKind::IntervalDs, "+1 23:00"),
             (ColKind::IntervalDs, "+1 01:02:03.1234567890"),
-            (ColKind::IntervalDs, "+1 01:02:03.000000001"),
             (ColKind::Rowid, ""),
             (ColKind::Rowid, "AAAR3sAAEAAAACXAA"),
             (ColKind::Rowid, "AAAR3sAAEAAAACXAAAA"),
@@ -1166,24 +1167,6 @@ mod tests {
         ] {
             assert!(decode(kind, mined).is_err(), "{kind:?} {mined}");
         }
-    }
-
-    /// A fraction the batch export refuses stops the stream by the same code; one it keeps does not.
-    #[test]
-    fn a_sub_microsecond_interval_is_refused_by_the_batch_code() {
-        let cell = |kind, mined: &str| mined_cell(Some(mined), kind, ("O", "T", "D"));
-        let refused = cell(ColKind::IntervalDs, "-1 02:03:04.000000005").unwrap_err();
-        assert_eq!(
-            crate::error::code_of(&refused),
-            Some(crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE)
-        );
-        let said = format!("{refused:#}");
-        assert!(
-            said.contains("`O.T`.D") && said.contains("04.000000005"),
-            "{said}"
-        );
-        assert!(cell(ColKind::IntervalDs, "-1 02:03:04.000005000").is_ok());
-        assert!(cell(ColKind::Text, "-1 02:03:04.000000005").is_ok());
     }
 
     #[test]

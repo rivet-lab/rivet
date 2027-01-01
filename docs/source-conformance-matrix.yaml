@@ -155,7 +155,7 @@ scenarios:
     mongo: { test: source_readable_columns_mongo }
 
   - id: source_column_nullable
-    what: "the catalog's column_nullable answers the server's NOT NULL flag of a described column, and unknown for a column the query lacks (MongoDB: always unknown)"
+    what: "the catalog's column_nullable proves a NOT NULL column of a table, refutes a nullable one, and does not know a column the query lacks (MongoDB: always unknown)"
     postgres: { test: source_column_nullable_postgres }
     mysql: { test: source_column_nullable_mysql }
     mssql: { test: source_column_nullable_mssql }

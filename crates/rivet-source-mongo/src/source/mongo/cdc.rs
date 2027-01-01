@@ -18,6 +18,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
+use crate::source::mongo::broken_text::{Reader, readable};
 use crate::source::mongo::stored::StoredEvent;
 use crate::source::mongo::stream_cursor::HeldStream;
 use crate::source::mongo::{DocumentText, MongoSession, id_to_string};
@@ -164,14 +165,14 @@ struct IdWatch {
 impl IdWatch {
     /// Record the `_id` of `cse`, refused when a keyed collection already delivered another type; the first mix is warned of.
     fn admit(&mut self, cse: &StoredEvent) -> Result<()> {
+        let key = cse.key()?;
         id_types::admit_change(
             &mut self.delivered,
             &self.keyed_tables,
             cse.ns.as_ref().and_then(|n| n.coll.as_deref()),
-            cse.document_key.as_ref(),
+            key.as_ref(),
         )?;
-        let bracket = cse
-            .document_key
+        let bracket = key
             .as_ref()
             .and_then(|dk| dk.get("_id"))
             .and_then(mongo::id_bracket);
@@ -551,9 +552,28 @@ fn token_time(data: &str) -> Option<mongodb::bson::Timestamp> {
     })
 }
 
-/// Whether the server that answered `hello` serves change streams: a replica-set member or a mongos.
-fn serves_change_streams(hello: &Document) -> bool {
-    hello.contains_key("setName") || hello.get_str("msg") == Ok("isdbgrid")
+/// How the server that answered `hello` is deployed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Deployment {
+    ReplicaSet,
+    /// A sharded cluster, reached through `mongos`.
+    Sharded,
+    /// A lone server, the one deployment without change streams.
+    Standalone,
+}
+
+impl Deployment {
+    /// The deployment a `hello` answer describes.
+    fn of(hello: &Document) -> Self {
+        if hello.contains_key("setName") {
+            Self::ReplicaSet
+        } else if is_mongos(hello) && seeded!("mongo-doctor-calls-a-mongos-standalone", false, true)
+        {
+            Self::Sharded
+        } else {
+            Self::Standalone
+        }
+    }
 }
 
 /// Refuse a standalone server, which serves no change stream.
@@ -561,7 +581,7 @@ fn refuse_a_standalone(session: &MongoSession) -> Result<()> {
     let hello = session
         .block_on(server_identity(session.client(), session.db()))
         .mongo()?;
-    if serves_change_streams(&hello) {
+    if Deployment::of(&hello) != Deployment::Standalone {
         return Ok(());
     }
     seeded!(
@@ -1030,7 +1050,7 @@ pub(crate) fn refuse_absent_captures(
 pub(crate) struct MongoCdcCapability {
     pub server_version: String,
     pub major: u32,
-    pub is_replica_set: bool,
+    pub deployment: Deployment,
 }
 
 impl MongoCdcCapability {
@@ -1092,7 +1112,7 @@ impl MongoCdcCapability {
     }
 }
 
-/// Probe server version + replica-set membership on an existing session.
+/// Probe the server version and the deployment on an existing session.
 fn probe_capability_on(session: &MongoSession) -> MongoCdcCapability {
     session.block_on(async {
         let db = session.client().database(session.db());
@@ -1107,13 +1127,13 @@ fn probe_capability_on(session: &MongoSession) -> MongoCdcCapability {
             .next()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        let is_replica_set = server_identity(session.client(), session.db())
+        let deployment = server_identity(session.client(), session.db())
             .await
-            .is_ok_and(|d| d.get_str("setName").is_ok());
+            .map_or(Deployment::Standalone, |hello| Deployment::of(&hello));
         MongoCdcCapability {
             server_version: version,
             major,
-            is_replica_set,
+            deployment,
         }
     })
 }
@@ -1149,7 +1169,7 @@ fn to_change_event(
         .unwrap_or_default();
 
     let id_str = cse
-        .document_key
+        .key()?
         .as_ref()
         .map(|dk| id_to_string(dk.get("_id")))
         .unwrap_or_default();
@@ -1163,7 +1183,9 @@ fn to_change_event(
         cse.full_document.as_ref()
     };
     let doc_val = match doc_source {
-        Some(d) => RivetValue::Bytes(text.render(d)?.into_bytes()),
+        Some(d) => RivetValue::Bytes(
+            readable(d, Reader::Changes(cse.collection()), text.render(d))?.into_bytes(),
+        ),
         None => RivetValue::Null,
     };
 
@@ -1558,7 +1580,7 @@ mod tests {
         let cap = |major: u32| cdc::MongoCdcCapability {
             server_version: format!("{major}.0.0"),
             major,
-            is_replica_set: true,
+            deployment: cdc::Deployment::ReplicaSet,
         };
         let six = cap(6);
         let five = cap(5);
@@ -1588,7 +1610,7 @@ mod tests {
             cdc::MongoCdcCapability {
                 server_version: version.to_string(),
                 major,
-                is_replica_set: true,
+                deployment: cdc::Deployment::ReplicaSet,
             }
             .before_image_request()
         };
@@ -1611,10 +1633,10 @@ mod tests {
 
     use crate::source::mongo::cdc;
     use crate::source::mongo::cdc::{
-        BOUND_WAIT_CEILING, OpClass, bound_unmet, classify_op, ddl_refusal, ddl_removes_a_capture,
-        decode_resume_token, error_names_its_own_cause, idle_poll_stops, is_mongos,
-        past_time_bound, server_identity, serves_change_streams, token_floor, token_reached_bound,
-        token_time, until_current_bound, was_read,
+        BOUND_WAIT_CEILING, Deployment, OpClass, bound_unmet, classify_op, ddl_refusal,
+        ddl_removes_a_capture, decode_resume_token, error_names_its_own_cause, idle_poll_stops,
+        is_mongos, past_time_bound, server_identity, token_floor, token_reached_bound, token_time,
+        until_current_bound, was_read,
     };
     use mongodb::bson::{Document, doc};
     use mongodb::change_stream::event::OperationType;
@@ -1842,13 +1864,17 @@ mod tests {
         assert_eq!(token_time("81000000640000000A"), None);
     }
 
-    /// Change streams are served by a replica set and a mongos, not by a standalone.
+    /// A `hello` answer names a replica set, a mongos or a standalone.
     #[test]
-    fn only_a_replica_set_or_a_mongos_serves_change_streams() {
-        assert!(serves_change_streams(&doc! { "setName": "rs0" }));
-        assert!(serves_change_streams(&doc! { "msg": "isdbgrid" }));
-        assert!(!serves_change_streams(&doc! { "msg": "other" }));
-        assert!(!serves_change_streams(&doc! { "ismaster": true }));
+    fn a_hello_answer_names_the_deployment() {
+        for (hello, want) in [
+            (doc! { "setName": "rs0" }, Deployment::ReplicaSet),
+            (doc! { "msg": "isdbgrid" }, Deployment::Sharded),
+            (doc! { "msg": "other" }, Deployment::Standalone),
+            (doc! { "ismaster": true }, Deployment::Standalone),
+        ] {
+            assert_eq!(Deployment::of(&hello), want, "{hello}");
+        }
     }
 
     #[test]
@@ -2096,8 +2122,38 @@ mod vanished_document_tests {
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{ChangeEvent, ChangeOp};
     use crate::source::mongo::DocumentText;
-    use crate::source::mongo::cdc::{MongoCdcCapability, to_change_event};
+    use crate::source::mongo::cdc::{Deployment, MongoCdcCapability, to_change_event};
     use crate::source::mongo::stored::StoredEvent;
+
+    /// The stream refuses a second `_id` type of a keyed collection, and an `_id` that is not UTF-8.
+    #[test]
+    fn a_stream_admits_only_the_ids_it_can_deliver() {
+        use mongodb::bson::{RawDocumentBuf, doc};
+        let mut ids = crate::source::mongo::cdc::IdWatch {
+            keyed_tables: vec!["orders".to_string()],
+            delivered: Default::default(),
+            first: None,
+            warned: false,
+        };
+        let mut admit = |key: Vec<u8>| {
+            let mut event = change("insert", None);
+            event.document_key = Some(RawDocumentBuf::from_bytes(key).expect("a key"));
+            ids.admit(&event)
+        };
+        let key = |doc| mongodb::bson::to_vec(&doc).expect("its bytes");
+        admit(key(doc! { "_id": 7_i32 })).expect("the first type");
+        let mixed = admit(key(doc! { "_id": "x" })).expect_err("a second type");
+        let code = crate::error::code_of(&mixed).map(|c| c.id);
+        assert_eq!(code, Some("RIVET_SOURCE_ID_TYPES_MIXED"));
+        let mut broken = key(doc! { "_id": "ZZ" });
+        let at = broken
+            .windows(2)
+            .position(|w| w == b"ZZ")
+            .expect("the text");
+        broken[at] = 0xc3;
+        let refused = admit(broken).expect_err("not UTF-8");
+        crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    }
 
     /// One driver change event of `op` on `shop.orders` with `_id` 7 and the given post-image.
     fn change(op: &str, full_document: Option<mongodb::bson::Document>) -> StoredEvent {
@@ -2150,7 +2206,7 @@ mod vanished_document_tests {
             let tier = MongoCdcCapability {
                 server_version: format!("{major}.0.0"),
                 major,
-                is_replica_set: true,
+                deployment: Deployment::ReplicaSet,
             }
             .tier();
             assert!(
@@ -2179,7 +2235,7 @@ mod vanished_document_tests {
 #[cfg(test)]
 mod absent_and_tier_log_tests {
     use crate::source::mongo::cdc::{
-        BOUND_WAIT_CEILING, MongoCdcCapability, OpenBound, absent_collections,
+        BOUND_WAIT_CEILING, Deployment, MongoCdcCapability, OpenBound, absent_collections,
     };
     use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
@@ -2214,7 +2270,7 @@ mod absent_and_tier_log_tests {
             let cap = MongoCdcCapability {
                 server_version: format!("{major}.9.9"),
                 major,
-                is_replica_set: true,
+                deployment: Deployment::ReplicaSet,
             };
             cap.log_tier();
             assert_eq!(

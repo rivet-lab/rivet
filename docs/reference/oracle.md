@@ -73,7 +73,7 @@ nor a `BINARY_FLOAT`/`BINARY_DOUBLE` or zoned `TIMESTAMP` keyset key.
 `columns:` override keys match the result's column names exactly; a key that
 matches one only when case is ignored (`created_at` for `CREATED_AT`) is refused
 (`RIVET_CONFIG_COLUMN_OVERRIDE_CASE`) by `rivet check`, `doctor`, `plan` and the run, rather than
-silently skipped.
+silently skipped, and so is a key that matches none (`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN`).
 
 ### Column overrides
 
@@ -145,13 +145,11 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   digits, and `text` carries the batch text byte for byte (`SYYYY-MM-DDTHH24:MI:SS.FF6`,
   nine fraction digits when a value is finer than a microsecond; the stream used to print
   a space and a variable fraction). Such a column is also refused as an incremental cursor.
-- An `INTERVAL DAY TO SECOND(7..9)` value with a sub-microsecond fraction is refused with
-  `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column; a value that holds only
-  microseconds is delivered as before. Select `TO_CHAR(col) AS col` to export the exact text.
-  A change stream refuses the same value with the same code; there is no query to change, so round
-  the column at the source and re-baseline the stream.
+- An `INTERVAL DAY TO SECOND(7..9)` value with a fraction finer than a microsecond is delivered
+  with nine fraction digits (`P1DT2H3M4.000000005S`); any other fraction has six, in
+  batch and in a change stream.
 - A `NUMBER` or `FLOAT` value of Oracle's infinity (what FLOAT arithmetic that overflows
-  9.99E125 stores), and an exact `1E125`, which the client prints with the same bytes, are refused
+  9.99E125 stores) is refused
   with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column. Select
   `TO_CHAR(col) AS col` to export the server's own text (infinity prints as `~`).
 - CDC (LogMiner) runs only as a bounded drain, to the SCN
@@ -176,6 +174,12 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   non-Latin text (Cyrillic, CJK, a supplementary character) in
   `NVARCHAR2`/`NCHAR`/`NCLOB` arrive byte-exact. Other single-byte and multi-byte
   character sets are untested.
+- A CDC run refuses an `NVARCHAR2`, `NCHAR` or `NCLOB` value with half of a surrogate pair, which has no
+  UTF-8 form (`RIVET_SOURCE_CDC_CELL_UNSUPPORTED`, exit 5, with the name of the column). The redo
+  log keeps the old value, so correct it at the source, then
+  [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. An update that
+  replaces a value broken before the stream began is delivered.
+  A table with a CLOB, NCLOB, BLOB, JSON or BOOLEAN column is also refused for that update.
 - A table of exactly 1000 columns that has LOBs: the server-side empty-value flags
   would exceed Oracle's 1000-column select list, so zero-length LOBs read as NULL,
   with a warning. On 21c an export of such a table by `chunk_by_key` fails with

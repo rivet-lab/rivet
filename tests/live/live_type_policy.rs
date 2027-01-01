@@ -351,7 +351,7 @@ fn oracle_export(
     (rig.run_args(&[]), t)
 }
 
-/// An Oracle NUMBER infinity or an exact 1E125 is refused with a code, the column and the `TO_CHAR` remedy, which then delivers the server's own text; finite values are delivered as before.
+/// An Oracle NUMBER infinity is refused with a code, the column and the `TO_CHAR` remedy, which then delivers the server's own text.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_oracle_number_infinity_is_refused_by_code_and_to_char_delivers_the_server_text() {
@@ -359,31 +359,25 @@ fn an_oracle_number_infinity_is_refused_by_code_and_to_char_delivers_the_server_
     let d = tempfile::tempdir().unwrap();
     let cols = "id NUMBER(10) PRIMARY KEY, v FLOAT(10), n NUMBER";
     let inf = "1, 9.9999999999999999999999999999999999999E125, 1";
-    let exact = "2, 1, 1E125";
     let fin = "3, 1.5, 123.456";
-    for (n, row) in [inf, exact].into_iter().enumerate() {
-        let out = d.path().join(format!("refused{n}"));
-        let (run, _t) = oracle_export(cols, &[row], Some("SELECT id, v, n FROM {t}"), &out);
-        let err = String::from_utf8_lossy(&run.stderr);
-        assert_eq!(run.status.code(), Some(5), "{err}");
-        assert!(err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), "{err}");
-        let col = if n == 0 { "V" } else { "N" };
-        assert!(err.contains(&format!("column `{col}`")), "{err}");
-        assert!(err.contains(&format!("`TO_CHAR({col}) AS {col}`")), "{err}");
-        assert_eq!(parquet_parts(&out), 0, "a refused run wrote a part");
-    }
+    let exact = "4, 1, 1E125";
+    let out = d.path().join("refused");
+    let (run, _t) = oracle_export(cols, &[exact, inf], Some("SELECT id, v, n FROM {t}"), &out);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(5), "{err}");
+    assert!(err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), "{err}");
+    assert!(err.contains("column `V`"), "{err}");
+    assert!(err.contains("`TO_CHAR(V) AS V`"), "{err}");
+    assert_eq!(parquet_parts(&out), 0, "a refused run wrote a part");
     let out = d.path().join("remedy");
     let (run, _t) = oracle_export(
         cols,
-        &[inf, exact.replace("2,", "4,").as_str(), fin],
+        &[inf, exact, fin],
         Some("SELECT id, TO_CHAR(v) AS v, TO_CHAR(n) AS n FROM {t}"),
         &out,
     );
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{err}");
     let filter = "(\"ID\" = 1 AND \"V\" = '~') OR (\"ID\" = 4 AND \"N\" LIKE '1.0%E+125') OR (\"ID\" = 3 AND \"V\" = '1.5' AND \"N\" = '123.456')";
     assert_eq!(duckdb_dir_scalar(&out, "count(*)", Some(filter)), 3);
 }
@@ -420,48 +414,41 @@ fn an_oracle_number_infinity_in_a_float64_override_is_refused_and_finite_is_deli
     assert_eq!(parquet_parts(&out), 1);
 }
 
-/// An Oracle INTERVAL DAY TO SECOND with a sub-microsecond fraction is refused with a code, the column and the `TO_CHAR` remedy, which delivers the server's text.
+/// An Oracle INTERVAL DAY TO SECOND(9) is delivered with every nanosecond, either sign.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn an_oracle_interval_with_nanoseconds_is_refused_by_code_and_to_char_delivers_the_text() {
+fn an_oracle_interval_with_nanoseconds_is_delivered_whole() {
     let (_oracle, _duckdb) = needs::<(Oracle, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
-    let cols = "id NUMBER(10) PRIMARY KEY, iv INTERVAL DAY(9) TO SECOND(9)";
-    let ns = "1, INTERVAL '1 02:03:04.000000005' DAY(9) TO SECOND(9)";
-    let out = d.path().join("refused");
-    let (run, _t) = oracle_export(cols, &[ns], None, &out);
-    let err = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(run.status.code(), Some(5), "{err}");
-    assert!(err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), "{err}");
-    assert!(
-        err.contains("column `IV`") && err.contains("(5 ns)"),
-        "{err}"
-    );
-    assert!(err.contains("`TO_CHAR(IV) AS IV`"), "{err}");
-    assert_eq!(parquet_parts(&out), 0, "a refused run wrote a part");
-    let out = d.path().join("remedy");
-    let (run, _t) = oracle_export(
-        cols,
-        &[ns],
-        Some("SELECT id, TO_CHAR(iv) AS iv FROM {t}"),
-        &out,
-    );
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(
-        duckdb_dir_scalar(
-            &out,
-            "count(*)",
-            Some("\"IV\" = '+000000001 02:03:04.000000005'")
+    let rows = [
+        ("1 02:03:04.000000005", "P1DT2H3M4.000000005S"),
+        ("-1 02:03:04.000000005", "P-1DT-2H-3M-4.000000005S"),
+        (
+            "999999999 23:59:59.999999999",
+            "P999999999DT23H59M59.999999999S",
         ),
-        1
-    );
+        ("0 00:00:00.000000001", "PT0.000000001S"),
+        ("1 02:03:04.123456000", "P1DT2H3M4.123456S"),
+    ];
+    let literal = |v: &str| format!("INTERVAL '{v}' DAY(9) TO SECOND(9)");
+    let inserted: Vec<String> = (1..)
+        .zip(rows)
+        .map(|(id, (v, _))| format!("{id}, {}", literal(v)))
+        .collect();
+    let inserted: Vec<&str> = inserted.iter().map(String::as_str).collect();
+    let out = d.path().join("out");
+    let cols = "id NUMBER(10) PRIMARY KEY, iv INTERVAL DAY(9) TO SECOND(9)";
+    let (run, _t) = oracle_export(cols, &inserted, None, &out);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{err}");
+    for (id, (v, iso)) in (1..).zip(rows) {
+        let filter = format!("\"ID\" = {id} AND \"IV\" = '{iso}'");
+        let found = duckdb_dir_scalar(&out, "count(*)", Some(&filter));
+        assert_eq!(found, 1, "{v} is {iso}");
+    }
 }
 
-/// Finite Oracle NUMBER and FLOAT values (also the largest 38-digit one) and a microsecond-exact INTERVAL DAY TO SECOND are delivered unchanged.
+/// Finite Oracle NUMBER and FLOAT values (also the largest 38-digit one and exactly 1E125) and a microsecond-exact INTERVAL DAY TO SECOND are delivered unchanged.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn finite_oracle_numbers_and_a_microsecond_interval_are_delivered_unchanged() {
@@ -475,6 +462,7 @@ fn finite_oracle_numbers_and_a_microsecond_interval_are_delivered_unchanged() {
         &[
             fin,
             "5, 1.5E124, 9.9999999999999999999999999999999999999E125",
+            "6, 1, 1E125",
         ],
         None,
         &out,
@@ -484,7 +472,8 @@ fn finite_oracle_numbers_and_a_microsecond_interval_are_delivered_unchanged() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(duckdb_dir_scalar(&out, "count(*)", None), 2);
+    let exact = "\"N\" = CASE \"ID\" WHEN 3 THEN '123.456' WHEN 5 THEN repeat('9', 38) || repeat('0', 88) ELSE '1' || repeat('0', 125) END";
+    assert_eq!(duckdb_dir_scalar(&out, "count(*)", Some(exact)), 3);
     let cols = "id NUMBER(10) PRIMARY KEY, iv INTERVAL DAY(9) TO SECOND(9)";
     let us = "2, INTERVAL '1 02:03:04.123456000' DAY(9) TO SECOND(9)";
     let out = d.path().join("micro");

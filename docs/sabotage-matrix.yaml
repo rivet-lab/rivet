@@ -20,6 +20,7 @@
 #   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.
 #   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.
 #   lost_<table>    derived from `TABLE_ROLES`: every row of one state table gone between two runs (tests/scenarios/src/sabotage.rs).
+#   around_<change>  derived from `Change::ALL`: what moves in the source, the delivered files or the warehouse table at each moment of a run and its load (tests/scenarios/src/around.rs).
 #   beside_<command>  derived from `Leaf::ALL` for each command no other `beside_*` row walks.
 #   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).
 #
@@ -330,6 +331,54 @@ scenarios:
     mssql: { test: beside_journal_mssql }
     oracle: { test: beside_journal_oracle }
     mongo: { test: beside_journal_mongo }
+
+  - id: around_row_written
+    what: "one row added at the source and nothing after it before a run, at each phase of it, before each message a stream's run sends its source, between its manifest and its end, before its load and during it, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    postgres: { test: around_row_written_postgres }
+    mysql: { test: around_row_written_mysql }
+    mssql: { test: around_row_written_mssql }
+    oracle: { test: around_row_written_oracle }
+    mongo: { test: around_row_written_mongo }
+
+  - id: around_transaction_committed
+    what: "a transaction open since before a stream's run committed at each phase of the run, between its manifest and its end, and before its load, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    postgres: { test: around_transaction_committed_postgres }
+    mysql: { test: around_transaction_committed_mysql }
+    mssql: { test: around_transaction_committed_mssql }
+    oracle: { test: around_transaction_committed_oracle }
+    mongo: { test: around_transaction_committed_mongo }
+
+  - id: around_part_gone
+    what: "a part deleted between a run and its load and during it, over every mode class: ClickHouse holds the source, or rivet stops by a code twice"
+    postgres: { test: around_part_gone_postgres }
+    mysql: { test: around_part_gone_mysql }
+    mssql: { test: around_part_gone_mssql }
+    oracle: { test: around_part_gone_oracle }
+    mongo: { test: around_part_gone_mongo }
+
+  - id: around_part_cut
+    what: "a part cut in half between a run and its load and during it, over every mode class: ClickHouse holds the source, or rivet stops by a code twice"
+    postgres: { test: around_part_cut_postgres }
+    mysql: { test: around_part_cut_mysql }
+    mssql: { test: around_part_cut_mssql }
+    oracle: { test: around_part_cut_oracle }
+    mongo: { test: around_part_cut_mongo }
+
+  - id: around_table_dropped
+    what: "the warehouse table dropped before a run, before its load and during it, over every mode class: ClickHouse holds the source, or rivet stops by a code twice"
+    postgres: { test: around_table_dropped_postgres }
+    mysql: { test: around_table_dropped_mysql }
+    mssql: { test: around_table_dropped_mssql }
+    oracle: { test: around_table_dropped_oracle }
+    mongo: { test: around_table_dropped_mongo }
+
+  - id: around_first_load
+    what: "the first load ever made between a run's manifest and its end, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    postgres: { test: around_first_load_postgres }
+    mysql: { test: around_first_load_mysql }
+    mssql: { test: around_first_load_mssql }
+    oracle: { test: around_first_load_oracle }
+    mongo: { test: around_first_load_mongo }
 
   - id: cdc_added_column_the_server_fills
     what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. On PostgreSQL a renamed column holds its values in those rows too, between runs and under an open one, and a column dropped and added again under its name, or rewritten by ALTER TYPE ... USING under one type, stops the same three commands; MySQL and Oracle go on after these without a word. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills."
@@ -818,6 +867,36 @@ scenarios:
     varies: none
     cell: { test: a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql }
 
+  - id: refusal_source_value_unrepresentable_for_a_text_with_no_utf8_form
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is a text that is not valid in its own encoding (half of a surrogate pair, a code page's unused bytes) in each wire type that can hold one: refused twice by the name of its column, and the cast to varbinary the text names delivers the server's bytes; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
+    varies: none
+    cell: { test: a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column }
+
+  - id: refusal_source_cdc_cell_unsupported_for_a_text_with_no_utf8_form
+    what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The SQL Server cell is a captured nvarchar with half of a surrogate pair: refused twice by the name of its column, still refused once the value is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
+    varies: none
+    cell: { test: a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined }
+
+  - id: refusal_source_value_unrepresentable_for_a_document_with_a_broken_text
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MongoDB cell is a document with a string that is not UTF-8, at the top and inside a list, read whole, by pages and by ranges: refused twice by its field and by the `_id` of its document, and the view the text names and the corrected document each deliver; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
+    varies: none
+    cell: { test: a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field }
+
+  - id: refusal_source_cdc_cell_unsupported_for_half_of_a_surrogate_pair
+    what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The Oracle cell is a captured NVARCHAR2 with half of a surrogate pair: refused twice by the name of its column and never delivered with a replaced character, still refused once the value is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
+    varies: none
+    cell: { test: oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined }
+
+  - id: refusal_source_cdc_cell_unsupported_for_a_document_with_a_broken_text
+    what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The MongoDB cell is a captured document with a string that is not UTF-8: refused twice by its field and by the `_id` of its document, still refused once the document is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites"
+    code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
+    varies: none
+    cell: { test: a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined }
+
   - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column
     what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The Oracle cell is one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites"
     code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
@@ -1224,7 +1303,7 @@ scenarios:
     mongo: { test: a_second_baseline_waits_for_an_emptied_log_mongo }
 
   - id: source_key_changed__cdc
-    what: "the PRIMARY KEY of a captured table changes after an UPDATE, between runs that wait for one load and again after a load into ClickHouse: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; SQL Server refuses the change of a captured table's key, and MongoDB's `_id` cannot change"
+    what: "the PRIMARY KEY of a captured table changes after an UPDATE, between runs that wait for one load and again after a load into ClickHouse: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; before that `load.pk` takes a column in by hand while runs wait: refused the same way until the old key is put back; SQL Server refuses the change of a captured table's key, and MongoDB's `_id` cannot change"
     code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
     needs: [mode_cdc, cdc_load_clickhouse]
     postgres: { test: a_changed_source_key_stops_a_stream_load_postgres }
@@ -1934,6 +2013,15 @@ scenarios:
     mysql: { test: nullable_cursor_is_refused_mysql }
     mssql: { test: nullable_cursor_is_refused_mssql }
     oracle: { test: nullable_cursor_is_refused_oracle }
+
+  - id: refusal_plan_cursor_nullable__made_by_the_query
+    what: "RIVET_PLAN_CURSOR_NULLABLE: the cursor column is NOT NULL in its table and an outer join, an expression, a scalar subquery, a rollup or a union, sent as a query or read from a view, makes NULL of it: every row is delivered while the query returns no NULL, and once a row has one check, doctor, plan and run are refused, exit 5; MySQL, and a view its catalog calls nullable, are refused from the start"
+    code: [RIVET_PLAN_CURSOR_NULLABLE]
+    needs: [mode_incremental]
+    postgres: { test: a_null_the_query_makes_is_refused_postgres }
+    mysql: { test: a_null_the_query_makes_is_refused_mysql }
+    mssql: { test: a_null_the_query_makes_is_refused_mssql }
+    oracle: { test: a_null_the_query_makes_is_refused_oracle }
 
   - id: refusal_plan_cursor_type_unsupported
     what: "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED: an incremental `cursor_column` whose landed type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond)"

@@ -641,7 +641,7 @@ fn seed_types_with(table: &str, rest: &str) {
          NULL, NULL, NULL, NULL, NULL",
         "4, -0.000000000000000000000000000000000000001, 0.5, 0, 0, -0.1, 0.1, NULL, NULL, \
          NULL, NULL, NULL, NULL, NULL, NULL, NULL, INTERVAL '-0-1' YEAR TO MONTH, \
-         INTERVAL '1 00:00:00.000001' DAY TO SECOND, CHARTOROWID('12ABCDEF.0123.03FF')",
+         INTERVAL '-1 02:03:04.000000005' DAY TO SECOND(9), CHARTOROWID('12ABCDEF.0123.03FF')",
     ];
     let rows = rows.map(|row| format!("{row}{rest}"));
     add_each(table, &rows.each_ref().map(String::as_str));
@@ -1334,32 +1334,70 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
-/// A NUMBER infinity or an interval finer than a microsecond in the stream stops the run by the batch export's code and names its column, on a retry too.
+/// A NUMBER infinity in the stream stops the run by the batch export's code and names its column, on a retry too.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_number_infinity_is_refused_by_code() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let fine = "INTERVAL '-1 02:03:04.000000005' DAY TO SECOND(9)";
-    for (column, value) in [("f", "UTL_RAW.CAST_TO_NUMBER('FF65')"), ("d", fine)] {
-        let mut s = graded(
-            &format!("ora_inf_{column}"),
-            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT, d INTERVAL DAY TO SECOND(9)",
+    let mut s = graded(
+        "ora_inf",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
+    );
+    s.rig.run_ok();
+    s.insert(1);
+    s.rig.run_ok();
+    let t = s.table.clone();
+    s.sql(&format!(
+        "UPDATE {t} SET f = UTL_RAW.CAST_TO_NUMBER('FF65') WHERE id = 1"
+    ));
+    for _ in 0..2 {
+        let err = s.rig.run_expect_fail();
+        assert!(
+            err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("`.F holds"),
+            "{err}"
         );
+    }
+    s.rig
+        .assert_complete("ID", 1, "only the row both modes can write is delivered");
+}
+
+/// A captured text with half of a surrogate pair stops the stream by code and column, never delivered with a replaced character, and the value corrected at the source does not lift it; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    for columns in ["n NVARCHAR2(20)", "n NVARCHAR2(20), c CLOB", "n NCLOB"] {
+        let mut s = graded(
+            "ora_half",
+            &format!("id NUMBER(18) PRIMARY KEY, v NUMBER(18), {columns}"),
+        );
+        ora_await_history(&s.table);
         s.rig.run_ok();
         s.insert(1);
         s.rig.run_ok();
-        let t = s.table.clone();
-        s.sql(&format!("UPDATE {t} SET {column} = {value} WHERE id = 1"));
-        let named = format!("`.{} holds", column.to_uppercase());
-        for _ in 0..2 {
-            let err = s.rig.run_expect_fail();
-            assert!(
-                err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains(&named),
-                "{err}"
-            );
-        }
-        s.rig
-            .assert_complete("ID", 1, "only the row both modes can write is delivered");
+        let (t, half) = (s.table.clone(), "UTL_RAW.CAST_TO_NVARCHAR2('D83D0078')");
+        s.sql(&format!("UPDATE {t} SET n = {half} WHERE id = 1"));
+        s.sql(&format!("UPDATE {t} SET n = N'x' WHERE id = 1"));
+        let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        let said = s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong(
+                    "corrects the value and runs again",
+                    Then::Refuses(same),
+                    |_| {},
+                ),
+                Remedy::new(
+                    "Re-baseline the stream in one run",
+                    Then::DeliversTheSource,
+                    |r| apply_rebaseline_remedy(r, false),
+                ),
+            ],
+        );
+        assert!(said.contains(".N holds a text with half"), "{said}");
+        run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
     }
 }
 
