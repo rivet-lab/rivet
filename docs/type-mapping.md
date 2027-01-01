@@ -382,6 +382,7 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `enum` | `enum` | `Utf8` + logical=enum | label text | custom PG enum | type_roundtrip |
 | `text[]` | `list<string>` | `List<Utf8>` | — | 1-D arrays | type_roundtrip |
 | `integer[]` | `list<int32>` | `List<Int32>` | — | 1-D arrays | type_roundtrip |
+| `numeric(p,s)[]` | `list<decimal(p,s)>` | `List<DECIMAL(p,s)>` | — | 1-D arrays of a declared precision up to 38 and a scale of 0 or more, read from one table; any other `numeric[]` (no precision, more than 38 digits, a negative scale, an expression of a `query:`) is the server's text; an element of `NaN` and an array of arrays are refused, declare the column `text` under `columns:` for the server's own text | type capability ledger |
 | `date[]` | `list<date>` | `List<Date32>` | — | 1-D arrays; an element of `infinity` or `-infinity` is refused, declare the column `text` under `columns:` for the server's own text, or map it to a bound in the query | type capability ledger |
 | `timestamp[]` / `timestamptz[]` | `list<timestamp>` | `List<Timestamp(µs)>` / `List<Timestamp(µs, UTC)>` | — | 1-D arrays; the same `infinity` refusal and remedy | type capability ledger |
 | `time[]` | `list<time>` | `List<Time64(µs)>` | — | 1-D arrays; an element of `24:00:00` is refused, declare the column `text` under `columns:` for the server's own text | type capability ledger |

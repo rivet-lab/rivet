@@ -2893,7 +2893,7 @@ mod tests {
     fn the_schema_declares_the_planned_type_and_refuses_an_unbuildable_one_by_column() {
         let unbuildable = DataType::List(std::sync::Arc::new(Field::new(
             "item",
-            DataType::Decimal128(10, 2),
+            DataType::Decimal256(60, 10),
             true,
         )));
         assert!(

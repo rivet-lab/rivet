@@ -1231,11 +1231,11 @@ fn reads_a_whole_relation(query: &str) -> bool {
     whole_relation(query).is_some()
 }
 
-/// The digits a statement's description tells for its NUMERIC columns.
+/// The digits a statement's description tells for its NUMERIC columns and NUMERIC array columns.
 fn described_digits(columns: &[postgres::Column]) -> NumericDigits {
     let told: HashMap<_, _> = columns
         .iter()
-        .filter(|c| *c.type_() == Type::NUMERIC)
+        .filter(|c| [Type::NUMERIC, Type::NUMERIC_ARRAY].contains(c.type_()))
         .filter_map(|c| Some((c.name().to_string(), digits_of_modifier(c.type_modifier())?)))
         .collect();
     (!told.is_empty()).then_some(told)
@@ -1304,7 +1304,7 @@ fn pg_fetch_numeric_catalog_hints(
         return Ok(None);
     };
     let locate_sql = format!(
-        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text \
+        "SELECT n.nspname::pg_catalog.text, c.relname::pg_catalog.text, c.oid \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE c.oid = {NAMED_RELATION}"
@@ -1321,12 +1321,19 @@ fn pg_fetch_numeric_catalog_hints(
     };
     let schema: String = row.get(0);
     let table: String = row.get(1);
+    let relation: u32 = row.get(2);
     let rows = client.query(
         "SELECT column_name::pg_catalog.text, data_type::pg_catalog.text, numeric_precision, numeric_scale \
              FROM information_schema.columns \
              WHERE table_schema = $1 AND table_name = $2 \
-             ORDER BY ordinal_position",
-        &[&schema, &table],
+         UNION ALL \
+         SELECT a.attname::pg_catalog.text, 'numeric', \
+                information_schema._pg_numeric_precision(1700, information_schema._pg_truetypmod(a.*, y.*)), \
+                information_schema._pg_numeric_scale(1700, information_schema._pg_truetypmod(a.*, y.*)) \
+             FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type y ON y.oid = a.atttypid \
+             WHERE a.attrelid = $3 AND a.attnum > 0 AND NOT a.attisdropped \
+               AND information_schema._pg_truetypid(a.*, y.*) = 1231",
+        &[&schema, &table, &relation],
     ).pg()?;
 
     let columns: Vec<(String, String, Option<i32>, Option<i32>)> = rows
@@ -1343,7 +1350,7 @@ fn pg_fetch_numeric_catalog_hints(
     Ok(map)
 }
 
-/// The DECIMAL parameters of each numeric column in `(name, data_type, precision, scale)` rows, or none when no column has them.
+/// The DECIMAL parameters of each numeric column, or column of numeric arrays, in `(name, data_type, precision, scale)` rows, or none when no column has them.
 fn numeric_hints_of(
     columns: &[(String, String, Option<i32>, Option<i32>)],
 ) -> Option<HashMap<String, (u8, i8)>> {

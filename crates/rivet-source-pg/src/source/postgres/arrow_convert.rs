@@ -331,6 +331,9 @@ fn is_delivered(t: &Type) -> bool {
     })
 }
 
+/// The widest decimal an array of `numeric` is delivered as a list of; a wider one is the server's text.
+const LISTED_DECIMAL_DIGITS: u8 = 38;
+
 /// The type of a `numeric` column whose precision and scale the wire does not carry.
 fn bare_numeric() -> RivetType {
     RivetType::Unsupported {
@@ -368,18 +371,33 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
     }
 }
 
-/// The type of column `name` read as wire type `t`; a `numeric` takes its catalog hint when it has one.
+/// The type a catalog hint gives column `name` of wire type `t`: a `numeric` is that decimal, and an array of `numeric` a list of it where every target holds it.
+fn hinted_numeric(
+    t: &Type,
+    name: &str,
+    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+) -> Option<RivetType> {
+    let (precision, scale) = *numeric_hints.and_then(|h| h.get(name))?;
+    let decimal = RivetType::Decimal { precision, scale };
+    if pg_common_kind(t) == Some(CommonKind::Dec) {
+        return Some(decimal);
+    }
+    let listed = *t == Type::NUMERIC_ARRAY
+        && precision <= LISTED_DECIMAL_DIGITS
+        && scale >= 0
+        && seeded!("pg-numeric-array-delivered-as-text", false, true);
+    listed.then(|| RivetType::List {
+        inner: Box::new(decimal),
+    })
+}
+
+/// The type of column `name` read as wire type `t`, its catalog hint before the type's own.
 fn pg_column_rivet_type(
     t: &Type,
     name: &str,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> RivetType {
-    if pg_common_kind(t) == Some(CommonKind::Dec)
-        && let Some(&(precision, scale)) = numeric_hints.and_then(|h| h.get(name))
-    {
-        return RivetType::Decimal { precision, scale };
-    }
-    pg_type_to_rivet(t)
+    hinted_numeric(t, name, numeric_hints).unwrap_or_else(|| pg_type_to_rivet(t))
 }
 
 /// Whether `r` has no Arrow mapping, alone or as the element of a list.
@@ -451,9 +469,12 @@ fn pg_text_projected(
     column_overrides: &ColumnOverrides,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> bool {
+    let hinted = hinted_numeric(t, name, numeric_hints).is_some();
     if pg_common_kind(t) == Some(CommonKind::Dec) {
-        return !column_overrides.contains_key(name)
-            && !numeric_hints.is_some_and(|h| h.contains_key(name));
+        return !column_overrides.contains_key(name) && !hinted;
+    }
+    if hinted {
+        return pg_text_declared(t, name, column_overrides);
     }
     pg_server_text(t) || pg_text_declared(t, name, column_overrides)
 }
@@ -1214,6 +1235,64 @@ where
     Ok(Arc::new(lists.finish()))
 }
 
+/// Build a `List<Decimal128>` from an array of `numeric`, each element read off the row's own bytes.
+fn build_pg_decimal_list(
+    precision: u8,
+    scale: i8,
+    col_idx: usize,
+    rows: &[Row],
+) -> Result<Arc<dyn Array>> {
+    let item = Decimal128Builder::new().with_data_type(DataType::Decimal128(precision, scale));
+    let mut lists = ListBuilder::new(item);
+    for row in rows {
+        let cell = row
+            .try_get::<_, Option<Vec<Option<PgNumericWire<'_>>>>>(col_idx)
+            .map_err(|e| pg_array_decode_error(rows, col_idx, &e))?;
+        let present = cell.is_some();
+        for element in cell.into_iter().flatten() {
+            let value = match element {
+                Some(wire) => {
+                    let column = pg_column(row, col_idx)?.name();
+                    Some(scaled_numeric(&wire, column, precision, scale)?)
+                }
+                None => None,
+            };
+            lists.values().append_option(value);
+        }
+        lists.append(present);
+    }
+    Ok(Arc::new(lists.finish()))
+}
+
+/// The scaled integer of one finite `numeric` of `column`, or the refusal of a value no such decimal holds.
+fn scaled_numeric(
+    wire: &PgNumericWire<'_>,
+    column: &str,
+    precision: u8,
+    scale: i8,
+) -> Result<i128> {
+    if let Some(v) = numeric_wire_to_scaled_i128(wire.0, scale) {
+        return Ok(v);
+    }
+    let Some(plain) = numeric_wire_plain_at_display_scale(wire.0) else {
+        return Err(not_finite(column));
+    };
+    crate::types::decimal::decimal_str_to_scaled_i128(&plain, scale)
+        .ok_or_else(|| unheld_decimal(column, plain, precision, scale))
+}
+
+/// The refusal of a `numeric` of `column` that is NaN or an infinity.
+fn not_finite(column: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "postgres: column `{column}` holds NaN or an infinity, which no decimal holds — \
+             rivet refuses rather than writing NULL. Declare `{column}: text` to deliver the \
+             server's text, or leave these rows out in the export's `query:`."
+        ),
+    )
+}
+
 /// The refusal of an array column whose elements have no list builder.
 fn undecodable_elements(rows: &[Row], col_idx: usize, other: &DataType) -> anyhow::Error {
     let col = rows
@@ -1289,6 +1368,7 @@ fn build_pg_list_array(
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
         DataType::Utf8 => build_pg_utf8_list(pg_type, col_idx, rows),
+        DataType::Decimal128(p, s) => build_pg_decimal_list(*p, *s, col_idx, rows),
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(
                 chrono::NaiveDate,
@@ -1342,15 +1422,7 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
     match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx) {
         Ok(Some(wire)) => match numeric_wire_plain_at_display_scale(wire.0) {
             Some(plain) => Ok(non_empty_text(plain)),
-            None => Err(crate::error::coded(
-                crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                format!(
-                    "postgres: column `{col}` holds NaN or an infinity, which no decimal holds — \
-                     rivet refuses rather than writing NULL. Declare `{col}: text` to deliver the \
-                     server's text, or leave these rows out in the export's `query:`.",
-                    col = pg_column(row, col_idx)?.name()
-                ),
-            )),
+            None => Err(not_finite(pg_column(row, col_idx)?.name())),
         },
         Ok(None) => Ok(None),
         Err(_) => match row.try_get::<_, Option<PgDecimalFallback>>(col_idx) {
@@ -1688,7 +1760,7 @@ mod server_text_projection_tests {
         }
     }
 
-    /// A `numeric` the catalog or a `columns:` override types keeps its wire read; one nothing types, and a numeric array, is read as text.
+    /// A `numeric` the catalog or a `columns:` override types keeps its wire read; one nothing types is read as text, and an array of it follows the same hint.
     #[test]
     fn a_numeric_is_read_as_text_only_where_nothing_types_it() {
         let hints: HashMap<String, (u8, i8)> = [("hinted".to_string(), (10, 2))].into();
@@ -1697,7 +1769,14 @@ mod server_text_projection_tests {
         assert!(projected(&Type::NUMERIC, "bare"));
         assert!(!projected(&Type::NUMERIC, "hinted"));
         assert!(!projected(&Type::NUMERIC, "declared"));
-        assert!(projected(&Type::NUMERIC_ARRAY, "hinted"));
+        assert!(projected(&Type::NUMERIC_ARRAY, "bare"));
+        assert!(!projected(&Type::NUMERIC_ARRAY, "hinted"));
+        assert!(pg_text_projected(
+            &Type::NUMERIC_ARRAY,
+            "declared",
+            &overrides,
+            Some(&[("declared".to_string(), (10, 2))].into())
+        ));
         assert!(projected(&Type::INET, "declared"));
         assert!(!projected(&Type::INT4, "bare"));
         assert!(pg_text_projected(
@@ -2078,6 +2157,26 @@ mod type_map_tests {
             pg_column_rivet_type(&Type::FLOAT8, "amount", Some(&hints)),
             RivetType::Float64
         );
+    }
+
+    /// A hinted array of `numeric` is a list of that decimal up to 38 digits and no negative scale; any other stays the server's text.
+    #[test]
+    fn a_numeric_hint_types_an_array_every_target_can_hold() {
+        let typed = |precision: u8, scale: i8| {
+            let hints = HashMap::from([("a".to_string(), (precision, scale))]);
+            pg_column_rivet_type(&Type::NUMERIC_ARRAY, "a", Some(&hints))
+        };
+        let text = pg_type_to_rivet(&Type::NUMERIC_ARRAY);
+        for (precision, scale) in [(10, 2), (38, 0), (38, 38)] {
+            let inner = Box::new(RivetType::Decimal { precision, scale });
+            assert_eq!(typed(precision, scale), RivetType::List { inner });
+        }
+        for (precision, scale) in [(39, 0), (60, 10), (4, -1)] {
+            assert_eq!(typed(precision, scale), text, "{precision},{scale}");
+        }
+        let hints = HashMap::from([("a".to_string(), (10, 2))]);
+        let other = pg_column_rivet_type(&Type::INT4_ARRAY, "a", Some(&hints));
+        assert_eq!(other, pg_type_to_rivet(&Type::INT4_ARRAY));
     }
 
     /// The two timestamp arms differ ONLY in the timezone field, which is the whole point (roadmap §13.

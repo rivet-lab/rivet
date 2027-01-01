@@ -1,19 +1,69 @@
 //! A printed value as rivet delivers it, spelled as the batch export spells it.
 
 use crate::error::{Result, codes};
-use crate::source::cdc::value::{RivetValue, decode_hex};
+use crate::source::cdc::value::{CellFix, CellRefusal, RivetValue, WireLabels, decode_hex};
 use crate::source::postgres::td_line::utf8_len;
 use crate::source::postgres::{arrow_convert, date_text};
 use anyhow::OrCode as _;
+use arrow::datatypes::DataType;
 
-/// What a PostgreSQL change stream does to a captured cell: a uuid in a text column printed as the server prints it.
+/// What a PostgreSQL change stream does to a captured cell: a uuid in a text column printed as the server prints it, and a printed array of `numeric` read as a list where its column is one.
 pub(crate) const CELL_RULES: crate::source::cdc::value::CellRules =
     crate::source::cdc::value::CellRules {
-        fix: |_, _, _| None,
+        fix: fix_of,
         reprints: |native| native.eq_ignore_ascii_case("uuid"),
         text: server_text,
         text_is_utf8: false,
     };
+
+/// The fix of the cells of a column built as `built_as`.
+fn fix_of(
+    _event: &crate::source::cdc::ChangeEvent,
+    _column: &crate::types::TypeMapping,
+    built_as: &DataType,
+) -> Option<Box<dyn CellFix>> {
+    if is_decimal_list(built_as) {
+        return Some(Box::new(NumericArray));
+    }
+    None
+}
+
+/// Whether a column is built as a list of decimals.
+fn is_decimal_list(built_as: &DataType) -> bool {
+    matches!(built_as, DataType::List(item) if matches!(item.data_type(), DataType::Decimal128(..)))
+}
+
+/// Reads the server's text of a `numeric` array, which carries no scale, for a column the catalog gives one.
+struct NumericArray;
+
+impl CellFix for NumericArray {
+    /// The elements of a printed one-dimensional array; any other cell stays for the list builder to refuse.
+    fn apply_cell(
+        &self,
+        _row: usize,
+        v: &RivetValue,
+        _wire: Option<&WireLabels>,
+        _table: &str,
+    ) -> std::result::Result<RivetValue, CellRefusal> {
+        let listed = if let RivetValue::Bytes(text) = v {
+            std::str::from_utf8(text).ok().and_then(numeric_elements)
+        } else {
+            None
+        };
+        Ok(listed.map_or_else(|| v.clone(), RivetValue::Array))
+    }
+
+    /// A `numeric` array holds no date.
+    fn nulled_a_date(&self, _input: &RivetValue, _out: &RivetValue) -> bool {
+        false
+    }
+}
+
+/// The elements of a one-dimensional `numeric` array the server printed, its own lower bound left out.
+fn numeric_elements(text: &str) -> Option<Vec<RivetValue>> {
+    let unbounded = text.trim_start_matches(|c| c != '{');
+    parse_pg_array_literal("numeric", unbounded)
+}
 
 /// The 16 bytes of a uuid as the server prints them, every other cell untouched.
 fn server_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::value::RivetValue {
@@ -321,10 +371,10 @@ pub(super) fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::value::{CellFix, RivetValue};
     use crate::source::postgres::cdc::cell::{
-        array_elem_is_listed, array_is_server_text, map_pg_value, parse_pg_array_literal,
-        parse_pg_timestamp,
+        NumericArray, array_elem_is_listed, array_is_server_text, is_decimal_list, map_pg_value,
+        parse_pg_array_literal, parse_pg_timestamp,
     };
 
     /// A date or timestamp before year 1 or past year 9999 reads as the instant the batch export delivers.
@@ -424,6 +474,32 @@ mod tests {
             !array_is_server_text(900_003, "e"),
             "an enum array stays a list"
         );
+    }
+
+    /// The printed text of a `numeric` array is read as its elements under a list of decimals alone; an array of arrays and another cell stay as read.
+    #[test]
+    fn a_printed_numeric_array_is_read_as_a_list_for_a_list_column_only() {
+        use arrow::datatypes::{DataType, Field};
+        let list = |item| DataType::List(Field::new("item", item, true).into());
+        for other in [DataType::Utf8, list(DataType::Int32)] {
+            assert!(!is_decimal_list(&other), "{other:?}");
+        }
+        assert!(is_decimal_list(&list(DataType::Decimal128(10, 2))));
+        let text = |t: &str| RivetValue::Bytes(t.as_bytes().to_vec());
+        let read = |v: &RivetValue| NumericArray.apply_cell(0, v, None, "t").unwrap();
+        let elements = RivetValue::Array(vec![text("1.50"), RivetValue::Null, text("NaN")]);
+        assert_eq!(read(&text("{1.50,NULL,NaN}")), elements);
+        assert_eq!(read(&text("[0:2]={1.50,NULL,NaN}")), elements);
+        assert_eq!(read(&text("{}")), RivetValue::Array(Vec::new()));
+        for kept in [
+            text("{{1},{2}}"),
+            text("[1:1][1:1]={{1}}"),
+            text("x"),
+            RivetValue::Null,
+        ] {
+            assert_eq!(read(&kept), kept);
+            assert!(!NumericArray.nulled_a_date(&kept, &RivetValue::Null));
+        }
     }
 
     #[test]

@@ -11,12 +11,12 @@ use postgres::Client;
 use postgres::types::Type;
 use std::collections::HashMap;
 
-/// Every column of the tables named in `$2`, each table behind its number in `$1`: its mark, its place in the primary key, and its DECIMAL parameters as `information_schema.columns` shows them to this account. It reads the catalog alone, so it takes no lock on a captured table.
+/// Every column of the tables named in `$2`, each table behind its number in `$1`: its mark, its place in the primary key, and its DECIMAL parameters, an array's being those of its elements, where this account may see them. It reads the catalog alone, so it takes no lock on a captured table.
 const FACTS_SQL: &str = "SELECT t.at, a.attname::pg_catalog.text, a.attnum::pg_catalog.int8, a.xmin::pg_catalog.text, \
             COALESCE(pg_catalog.pg_relation_filenode(c.oid)::pg_catalog.text, ''), \
             pg_catalog.array_position(k.indkey::pg_catalog.int2[], a.attnum), a.atttypid, \
-            CASE WHEN d.shown THEN information_schema._pg_numeric_precision(d.typid, d.typmod)::pg_catalog.int4 END, \
-            CASE WHEN d.shown THEN information_schema._pg_numeric_scale(d.typid, d.typmod)::pg_catalog.int4 END \
+            CASE WHEN d.shown THEN information_schema._pg_numeric_precision(1700, d.typmod)::pg_catalog.int4 END, \
+            CASE WHEN d.shown THEN information_schema._pg_numeric_scale(1700, d.typmod)::pg_catalog.int4 END \
        FROM unnest($1::pg_catalog.int4[], $2::pg_catalog.text[]) AS t(at, name) \
        CROSS JOIN LATERAL (SELECT oid, relkind, relowner FROM pg_catalog.pg_class \
                             WHERE oid = pg_catalog.to_regclass(t.name) OFFSET 0) c \
@@ -24,7 +24,7 @@ const FACTS_SQL: &str = "SELECT t.at, a.attname::pg_catalog.text, a.attnum::pg_c
        JOIN pg_catalog.pg_type y ON y.oid = a.atttypid \
        CROSS JOIN LATERAL (SELECT information_schema._pg_truetypid(a.*, y.*) AS typid, \
                                   information_schema._pg_truetypmod(a.*, y.*) AS typmod, \
-                                  information_schema._pg_truetypid(a.*, y.*) = 1700 AND c.relkind IN ('r', 'v', 'f', 'p') \
+                                  information_schema._pg_truetypid(a.*, y.*) IN (1700, 1231) AND c.relkind IN ('r', 'v', 'f', 'p') \
                                   AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                                        OR pg_catalog.has_column_privilege(c.oid, a.attnum, \
                                           'SELECT, INSERT, UPDATE, REFERENCES')) AS shown) d \
@@ -40,7 +40,7 @@ struct Column {
     /// The place of the column in the primary key.
     in_key: Option<i32>,
     type_oid: u32,
-    /// The declared precision and scale of a NUMERIC column the account may see.
+    /// The declared precision and scale of a NUMERIC or NUMERIC array column the account may see.
     decimal: Option<(i32, i32)>,
 }
 
@@ -252,6 +252,7 @@ mod tests {
             (2, "a", None, int8, None),
             (2, "hidden", None, ENUM_OID, None),
             (2, "n", None, numeric, Some((5, 1))),
+            (0, "ns", None, Type::NUMERIC_ARRAY.oid(), Some((10, 2))),
         ];
         let tables = [
             captured("s.t", None),
@@ -263,12 +264,16 @@ mod tests {
             panic!("{facts:?}");
         };
         let decimal = |p, s| format!("Decimal128({p}, {s})");
+        let item = arrow::datatypes::DataType::Decimal128(10, 2);
+        let item = arrow::datatypes::Field::new("item", item, true);
+        let list = format!("{:?}", arrow::datatypes::DataType::List(item.into()));
         assert_eq!(
             typed(t),
             [
                 ("id", "Int64".into()),
                 ("n", decimal(12, 3)),
-                ("region", "Utf8".into())
+                ("region", "Utf8".into()),
+                ("ns", list)
             ]
         );
         assert_eq!(t.key, Some(vec!["region".into(), "id".into()]));
@@ -280,7 +285,7 @@ mod tests {
             definition: "xmin".into(),
             rows: "node".into(),
         };
-        assert_eq!(t.marks, ["id", "n", "region"].map(mark));
+        assert_eq!(t.marks, ["id", "n", "region", "ns"].map(mark));
         assert_eq!(g.marks, ["a", "hidden", "n"].map(mark));
         assert_eq!(asked.len(), 1, "{asked:?}");
     }
