@@ -211,6 +211,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `error.rs` | `rivet-core` | `categorize_source_error` and `source_error_hint` move in from `preflight`; the `#[cfg(test)]` `error::assert_coded` moves behind the testkit seam | crate table (*Decision*) | 1 |
 | `lenient.rs` | `rivet-core` | none (added 2026-12-27: `best_effort`, the one place that lets a failure go to the debug log) | no code edge; `error` re-exports it | 1 |
 | `engine.rs` | `rivet-core` | none | crate table (`SourceType` and its pure methods) | 1 |
+| `answer.rs` | `rivet-core` | none (added 2027-01-01, ADR-0047: the answer of an engine with its evidence) | code edge `engine` (the `enum_with_all!` macro); read by `rivet-source` and by the engine crates (layer 4) | 1 |
 | `change_order.rs` | `rivet-core` | moved from `source/cdc/order.rs` | code edges: none; read by `config/capability.rs` (layer 2) and by the target crates, which name no source module for it | ADR-0042 closing (2026-12-22) |
 | `durable.rs` | `rivet-core` | none | code edge `seeded`; read by the local destination (layer 5) and by the CDC position in `source/cdc/mod.rs` (layer 4) | 1 |
 | `private_file.rs` | `rivet-core` | none (added 2027-01-01, issue #1100: a new file of rivet's own is readable by its owner only) | code edge `seeded`; used by `rivet-state`, `rivet-source`, `rivet-load` and `rivet-pipeline` | 1 |

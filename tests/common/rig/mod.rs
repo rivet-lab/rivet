@@ -1148,6 +1148,8 @@ pub struct CdcScenario {
     pub rig: Rig,
     pub table: String,
     exec: ScnExec,
+    /// What commits the transaction that is open now.
+    open: Option<Box<dyn FnOnce()>>,
     _guards: Vec<Box<dyn std::any::Any>>,
 }
 
@@ -1309,6 +1311,7 @@ impl CdcScenario {
             rig: shape(Rig::mysql_cdc(&table), &table),
             table,
             exec: ScnExec::MySql(conn),
+            open: None,
             _guards: vec![Box::new(guard)],
         }
     }
@@ -1372,6 +1375,7 @@ impl CdcScenario {
             rig: shape(Rig::pg_cdc(&table, &slot).source_url(url), &table),
             table,
             exec: ScnExec::Pg(Box::new(client)),
+            open: None,
             _guards: vec![Box::new(tguard), Box::new(sguard)],
         }
     }
@@ -1433,6 +1437,7 @@ impl CdcScenario {
             rig: shape(rig, &table),
             table,
             exec: ScnExec::Mongo(m),
+            open: None,
             _guards: vec![Box::new(guard)],
         }
     }
@@ -1453,6 +1458,7 @@ impl CdcScenario {
             rig: shape(Rig::oracle_cdc(&table), &table),
             table,
             exec: ScnExec::Oracle,
+            open: None,
             _guards: vec![Box::new(t)],
         }
     }
@@ -1492,6 +1498,7 @@ impl CdcScenario {
             rig: shape(Rig::mssql_cdc(&table, &ci), &table),
             table,
             exec: ScnExec::Mssql { ci, changes: 0 },
+            open: None,
             _guards: vec![Box::new(guard)],
         }
     }
@@ -1688,6 +1695,57 @@ impl CdcScenario {
     pub fn insert(&mut self, id: i64) {
         self.churn(
             |m, table| m.insert_many(table, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
+            |t| insert_into(t, "id, v", &format!("{id}, {id}")),
+        );
+    }
+
+    /// [`Self::insert`] on a connection of its own, in a transaction that stays open until [`Self::commit`].
+    pub fn insert_open(&mut self, id: i64) {
+        let row = insert_into(&self.qualified(), "id, v", &format!("{id}, {id}"));
+        let url = self.rig.cdc_source_url();
+        self.open = Some(match &self.exec {
+            ScnExec::MySql(_) => {
+                use mysql::prelude::Queryable as _;
+                let mut conn = cdc_conn();
+                conn.query_drop("BEGIN").expect("begin (mysql)");
+                conn.query_drop(row).expect("the open insert (mysql)");
+                Box::new(move || conn.query_drop("COMMIT").expect("commit (mysql)"))
+            }
+            ScnExec::Pg(_) => {
+                let url = forward::behind(url);
+                let mut client = postgres::Client::connect(&url, postgres::NoTls)
+                    .expect("a second session (pg)");
+                let begun = client.batch_execute(&format!("BEGIN; {row}"));
+                begun.expect("the open insert (pg)");
+                Box::new(move || client.batch_execute("COMMIT").expect("commit (pg)"))
+            }
+            ScnExec::Mssql { .. } => {
+                let held = mssql::MssqlOpenTransaction::holding_on(1434, &row);
+                Box::new(move || held.commit())
+            }
+            ScnExec::Mongo(m) => mongo::MongoTest::connect(env::mongo_rs_port(), m.name())
+                .open_insert(&self.table, id),
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                let conn = crate::common::ora_conn();
+                conn.execute(&row, &[]).expect("the open insert (oracle)");
+                Box::new(move || conn.commit().expect("commit (oracle)"))
+            }
+        });
+    }
+
+    /// Commit the transaction of [`Self::insert_open`].
+    pub fn commit(&mut self) {
+        self.open.take().expect("an open transaction")();
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            *changes += 1;
+        }
+    }
+
+    /// [`Self::insert`] with the MongoDB `_id` as text of four digits, which a warehouse can order.
+    pub fn insert_text_id(&mut self, id: i64) {
+        self.churn(
+            |m, table| m.append_one(table, format!("{id:04}"), &id.to_string()),
             |t| insert_into(t, "id, v", &format!("{id}, {id}")),
         );
     }

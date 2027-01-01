@@ -714,6 +714,12 @@ Notes:
   longer than retention, the saved LSN falls below `sys.fn_cdc_get_min_lsn()` and
   the read errors — [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.
 
+- **A captured text that is not valid in its own encoding stops the stream.** SQL Server stores an
+  `nvarchar` with half of a surrogate pair, which has no UTF-8 form. The run stops with
+  `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) and names the column. The change table keeps the
+  old value, so correct it at the source, then
+  [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.
+
 #### SQL Server — column grants (`source.columns_from: grants`)
 
 SQL Server enforces the policy itself. Batch reads (and the baseline snapshot) `SELECT` an
