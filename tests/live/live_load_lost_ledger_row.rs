@@ -109,8 +109,32 @@ fn a_lost_later_row_is_loaded_again(served: Option<Served>) {
     assert_eq!(parts_staged(&s), 0, "a recorded load removes its files");
 }
 
-/// A lost first ledger row of a full export.
+/// The first load ever comes while a run of the export is between its manifest and its end, over `rounds` rounds of rows: it exits 0, and the next round loads too.
+fn a_first_load_beside_an_ending_run(served: Option<Served>, rounds: usize) {
+    let Some(mut s) = served else { return };
+    match rounds {
+        0 => s.export_rig().run_ok(),
+        _ => (0..rounds).for_each(|_| s.export_a_round()),
+    }
+    let db = s.w.database().to_string();
+    let (envs, is_held) = s
+        .export_rig()
+        .held_at("manifest_before_success_marker", 6000);
+    let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let met = s
+        .export_rig()
+        .beside_a_live_run(&envs, is_held, |rig| s.w.load(rig));
+    assert!(met.run.status.success(), "the held run: {:?}", met.run);
+    assert_eq!(s.served_by(&db), s.source_keys(), "the first load");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the next load");
+}
+
+/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended. Fix cell of #2218.
 fn a_full_load_whose_first_ledger_row_was_lost(kind: SourceType) {
+    a_first_load_beside_an_ending_run(full_export(kind), 0);
+    a_first_load_beside_an_ending_run(full_export(kind), 1);
     a_lost_first_row_is_walked_out(full_export(kind));
 }
 

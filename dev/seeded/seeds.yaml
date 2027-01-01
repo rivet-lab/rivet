@@ -5648,6 +5648,22 @@ seeds:
         cells: [an_incremental_load_after_an_older_state_oracle, a_keyset_incremental_load_after_an_older_state_oracle]
       mongo:
         cells: [a_resume_load_after_an_older_state]
+  - name: unrecorded-start-not-looked-for
+    class: "a manifest field added by a newer release is absent from the manifests of an older one, and its absence is read as `no`: a keyset run of rivet 0.34 that read the whole table counts as a tail, and the first load after the upgrade refuses a table it holds every file of"
+    history: "2027-01-01 - regression hunt of main against 0.34.0: runs of 0.34.0 not loaded yet, then a run and a load of main: RIVET_LOAD_TARGET_MISSING in 7 of 8 walks, 0 of 8 on 0.35.0; came with #2131"
+    scope: source
+    switch: unrecorded-start-not-looked-for
+    engines:
+      postgres:
+        cells: [a_keyset_incremental_load_after_an_older_state_postgres]
+      mysql:
+        cells: [a_keyset_incremental_load_after_an_older_state_mysql]
+      mssql:
+        cells: [a_keyset_incremental_load_after_an_older_state_mssql]
+      oracle:
+        cells: [a_keyset_incremental_load_after_an_older_state_oracle]
+      mongo:
+        cells: [a_resume_load_after_an_older_state]
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"
@@ -7980,6 +7996,25 @@ seeds:
         cells:
           - "lib:a_retry_after_a_failed_first_load_refuses_a_table_that_appeared_since"
           - "lib:a_table_is_rivets_own_only_after_its_first_successful_load"
+
+  - name: load-of-a-writing-run-owns-nothing
+    class: "the first load of a table reads only a run that has not ended, and its ledger row names no run: the table it made reads as someone else's, and every later load is refused RIVET_LOAD_TARGET_NOT_RIVETS"
+    history: "found 2027-01-01 by the bug hunt for 0.36 (finding D), ClickHouse, five engines; RED on 0.35.0"
+    scope: source
+    switch: load-of-a-writing-run-owns-nothing
+    engines:
+      postgres:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_postgres]
+      mysql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mysql]
+      mssql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mssql]
+      mongo:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mongo]
+      oracle:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_oracle]
+      lib:
+        cells: ["lib:a_first_load_beside_an_ending_run_owns_its_table"]
 
   - name: clickhouse-paren-sorting-key
     class: "an existing ClickHouse change log's key is read from `system.tables.sorting_key` text without its tuple parentheses taken off, so ClickHouse 26's `(id)` reads as another key than `load.pk` and every CDC load into an existing log is refused RIVET_LOAD_TARGET_OBJECT_CONFLICT"
