@@ -320,24 +320,24 @@ fn when_object(path: &str, filtered: Document) -> Document {
     doc! { "$cond": [{ "$eq": [{ "$type": path }, "object"] }, filtered, path] }
 }
 
-/// The keys of the object at `path` whose first segment is allowed, as an object.
+/// The keys of the object at `path` whose first segment is allowed, as an object that holds no value of them.
 fn kept_keys(path: &str) -> Document {
-    doc! { "$arrayToObject": { "$filter": {
-        "input": { "$objectToArray": path },
+    doc! { "$arrayToObject": { "$map": {
+        "input": { "$filter": {
+            "input": { "$objectToArray": path },
+            "as": "f",
+            "cond": { "$in": [{ "$arrayElemAt": [{ "$split": ["$$f.k", "."] }, 0] }, "$$allowed"] },
+        } },
         "as": "f",
-        "cond": { "$in": [{ "$arrayElemAt": [{ "$split": ["$$f.k", "."] }, 0] }, "$$allowed"] },
+        "in": { "k": "$$f.k", "v": true },
     } } }
 }
 
-/// The change-stream pipeline that keeps events of `grants`' collections and removes every field outside each one's list.
-pub(crate) fn event_pipeline(grants: &HashMap<String, ReadableColumns>) -> Vec<Document> {
+/// The change-stream stage that removes every field outside the list `grants` holds for the event's collection.
+fn readable_fields(grants: &HashMap<String, ReadableColumns>) -> Document {
     let by_name: BTreeMap<&str, &[String]> = grants
         .iter()
         .map(|(t, r)| (t.as_str(), r.columns.as_slice()))
-        .collect();
-    let tables: Vec<Bson> = by_name
-        .keys()
-        .map(|t| Bson::String((*t).to_string()))
         .collect();
     let image = |path: &str| {
         with_allowed(
@@ -371,32 +371,55 @@ pub(crate) fn event_pipeline(grants: &HashMap<String, ReadableColumns>) -> Vec<D
             },
         ),
     );
-    vec![
-        doc! { "$match": { "$or": [
-            { "ns.coll": { "$in": &tables } },
-            { "operationType": "rename", "to.coll": { "$in": &tables } },
-            { "operationType": { "$in": ["dropDatabase", "invalidate"] } },
-        ] } },
-        doc! { "$project": {
-            "_id": 1, "operationType": 1, "clusterTime": 1, "ns": 1, "to": 1, "documentKey": 1,
-            "fullDocument": 1, "fullDocumentBeforeChange": 1, "updateDescription": 1,
-        } },
-        doc! { "$addFields": {
-            "documentKey": when_object("$documentKey", doc! { "_id": "$documentKey._id" }),
-            "fullDocument": image("$fullDocument"),
-            "fullDocumentBeforeChange": image("$fullDocumentBeforeChange"),
-            "updateDescription": described,
-        } },
-    ]
+    doc! { "$addFields": {
+        "documentKey": when_object("$documentKey", doc! { "_id": "$documentKey._id" }),
+        "fullDocument": image("$fullDocument"),
+        "fullDocumentBeforeChange": image("$fullDocumentBeforeChange"),
+        "updateDescription": described,
+    } }
 }
 
-/// The pipeline a change stream opens with: none without grants.
+/// The stage that keeps the events of `tables`, a rename onto one of them and the end of the database.
+fn captured_events(tables: &[String]) -> Document {
+    doc! { "$match": { "$or": [
+        { "ns.coll": { "$in": tables } },
+        { "operationType": "rename", "to.coll": { "$in": tables } },
+        { "operationType": { "$in": ["dropDatabase", "invalidate"] } },
+    ] } }
+}
+
+/// The stage that keeps what rivet reads of an event, one image of the document at most, so a document the server can hold fits in its event.
+fn read_parts(described: bool) -> Document {
+    let mut kept = doc! {
+        "_id": 1, "operationType": 1, "clusterTime": 1, "ns": 1, "to": 1, "documentKey": 1, "fullDocument": 1,
+        "fullDocumentBeforeChange": { "$cond": [
+            { "$eq": ["$operationType", "delete"] }, "$fullDocumentBeforeChange", "$$REMOVE",
+        ] },
+    };
+    if described {
+        kept.insert("updateDescription", 1);
+    }
+    doc! { "$project": kept }
+}
+
+/// The pipeline a change stream over `tables` opens with; no table means every collection of the database.
 pub(crate) fn stream_pipeline(
+    tables: &[String],
     grants: Option<&HashMap<String, ReadableColumns>>,
-) -> Option<Vec<Document>> {
-    grants
+) -> Vec<Document> {
+    let of_tables = (!tables.is_empty()).then(|| captured_events(tables));
+    let fields = grants
         .filter(|_| !seeded!("mongo-cdc-pipeline-unprojected", true, false))
-        .map(event_pipeline)
+        .map(readable_fields);
+    seeded!(
+        "mongo-cdc-whole-events-of-every-collection",
+        fields.into_iter().collect(),
+        of_tables
+            .into_iter()
+            .chain([read_parts(fields.is_some())])
+            .chain(fields)
+            .collect()
+    )
 }
 
 /// The collections a stream filters, by name.
@@ -435,8 +458,8 @@ mod tests {
     use crate::error::codes;
     use crate::source::cdc::ReadableColumns;
     use crate::source::mongo::column_grants::{
-        event_pipeline, exposed_by, includes, is_hidden_only_update, privileges_reaching,
-        refuse_unless_view_only, view_fields,
+        exposed_by, includes, is_hidden_only_update, privileges_reaching, refuse_unless_view_only,
+        stream_pipeline, view_fields,
     };
     use mongodb::bson::{Bson, Document, doc};
     use std::collections::HashMap;
@@ -517,7 +540,8 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_under_grants_still_hears_a_collection_renamed_onto_its_own() {
+    fn a_stream_asks_for_its_collections_and_one_image_of_a_document() {
+        let orders = ["orders".to_string()];
         let grants = HashMap::from([(
             "orders".to_string(),
             ReadableColumns {
@@ -526,11 +550,30 @@ mod tests {
                 unreadable: Vec::new(),
             },
         )]);
-        let matched = event_pipeline(&grants)[0].to_string();
-        assert!(
-            matched.contains(r#""operationType": "rename", "to.coll": { "$in": ["orders"] }"#),
-            "{matched}"
-        );
+        let stages = |tables: &[String], grants| -> Vec<String> {
+            let asked = stream_pipeline(tables, grants);
+            asked.iter().map(ToString::to_string).collect()
+        };
+        for (grants, described, count) in [(None, false, 2), (Some(&grants), true, 3)] {
+            let asked = stages(&orders, grants);
+            assert_eq!(asked.len(), count, "{asked:?}");
+            assert!(
+                asked[0].contains(r#"{ "ns.coll": { "$in": ["orders"] } }"#)
+                    && asked[0]
+                        .contains(r#""operationType": "rename", "to.coll": { "$in": ["orders"] }"#),
+                "{asked:?}"
+            );
+            assert_eq!(asked[1].contains("updateDescription"), described);
+            assert!(
+                asked[1].contains(
+                    r#"[{ "$eq": ["$operationType", "delete"] }, "$fullDocumentBeforeChange", "$$REMOVE"]"#
+                ),
+                "{asked:?}"
+            );
+        }
+        let whole = stages(&[], None);
+        assert_eq!(whole.len(), 1, "{whole:?}");
+        assert!(whole[0].starts_with(r#"{ "$project""#), "{whole:?}");
     }
 
     fn privilege(db: &str, coll: &str, actions: &[&str]) -> Bson {

@@ -766,7 +766,7 @@ impl MongoChangeStream {
                     .optional(cap.before_image_request(), |w, v| {
                         w.full_document_before_change(v)
                     })
-                    .optional(column_grants::stream_pipeline(grants), |w, p| w.pipeline(p))
+                    .pipeline(column_grants::stream_pipeline(configured_tables, grants))
                     .max_await_time(std::time::Duration::from_millis(500))
                     .resume_after(resume)
                     .await
@@ -1236,17 +1236,13 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     }
     if names_oversize_event(&text) {
         return crate::source::cdc::checkpoint_identity::undecodable(format!(
-            "mongodb cdc: a single change event exceeds MongoDB's 16 MB BSON limit — \
-             the event carries the post-image, the pre-image and the envelope in ONE \
-             document, so a document over roughly 8 MB can cross it on an update. \
-             This is not a setup problem and it does not clear on retry: the run stops \
-             at the same event every time. Recovery is a re-baseline, whose snapshot \
-             reads the document rather than an event carrying two copies of it \
-             (verified: a batch read of the same 9 MB document succeeds). {} Deleting \
-             the checkpoint WITHOUT the baseline re-anchors at NOW and drops the change \
-             with nothing standing in for it. Turning `changeStreamPreAndPostImages` off \
-             does NOT unstick THIS event either — the pre-image was already recorded when \
-             the change happened — though it does prevent the next one. Server error: {text}",
+            "mongodb cdc: a single change event exceeds MongoDB's 16 MB BSON limit, though \
+             rivet asks the server for one image of the document, its key and the envelope \
+             only. This is not a setup problem and it does not clear on retry: the run stops \
+             at the same event every time. Recovery is a re-baseline, whose snapshot reads \
+             the document and not the event. {} Deleting the checkpoint WITHOUT the baseline \
+             re-anchors at NOW and drops the change with nothing standing in for it. Server \
+             error: {text}",
             crate::source::cdc::checkpoint_identity::RECOVER
         ));
     }

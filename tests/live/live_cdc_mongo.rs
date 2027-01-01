@@ -370,6 +370,63 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
     );
 }
 
+/// Updates of 9 MB fields and replaced 9 MB documents, in a captured collection and in one no export names, pass the 16 MB limit of an event.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream() {
+    let _mongo = needs::<MongoRs>();
+    let db = unique_name("cdc_big");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    for collection in ["orders", "audit"] {
+        m.create_empty_collection(collection);
+        m.upsert_set(collection, 1, "v", "small");
+        m.upsert_set(collection, 2, "v", "small");
+        assert_eq!(
+            m.enable_pre_images(collection),
+            m.server_major() >= 6,
+            "pre-images follow the server version"
+        );
+    }
+    let rig = cdc(&db, "orders");
+    rig.run_ok();
+
+    let body = |letter: &str| letter.repeat(9_000_000);
+    m.upsert_set("audit", 1, "v", &body("a"));
+    m.upsert_set("audit", 1, "v", &body("b"));
+    m.upsert_set("orders", 1, "v", &body("c"));
+    m.upsert_set("orders", 1, "v", &body("d"));
+    m.upsert_set("orders", 2, "v", &body("e"));
+    m.delete_one("orders", 2);
+    rig.run_ok();
+
+    let changes = read_mongo_cdc_changes(&rig.out_dir());
+    let told = |id: &str| -> Vec<(String, Option<char>, usize)> {
+        let of = changes.iter().filter(|c| c.id == id);
+        of.map(|c| {
+            let body = c.document.split("\"v\":\"").nth(1);
+            let letter = body.and_then(|b| b.chars().next());
+            (c.op.clone(), letter, c.document.len())
+        })
+        .collect()
+    };
+    let updates = told("1");
+    assert_eq!(updates.len(), 2, "both updates of document 1: {updates:?}");
+    assert!(
+        updates
+            .iter()
+            .all(|(op, letter, size)| op == "update" && *letter == Some('d') && *size > 9_000_000),
+        "{updates:?}"
+    );
+    let removed = told("2");
+    let (op, letter, _) = removed.last().expect("the delete of document 2");
+    let image = (m.server_major() >= 6).then_some('e');
+    assert_eq!((op.as_str(), *letter), ("delete", image), "{removed:?}");
+    assert!(
+        changes.iter().all(|c| c.id == "1" || c.id == "2"),
+        "no change of the collection no export names"
+    );
+}
+
 /// A document of every BSON type is delivered by a change as a batch export has it, each text read back by `verify_json`.
 pub(crate) fn every_bson_type_streams_as_it_exports() -> (String, String) {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
