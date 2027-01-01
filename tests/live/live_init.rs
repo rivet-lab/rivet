@@ -158,6 +158,44 @@ fn init_pg_out_flag_writes_file_and_nothing_to_stdout() {
     );
 }
 
+/// A table whose name is no path segment gets an export name rivet accepts, and its neighbours in the scaffold run too. Fix cell of #2170.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn init_names_a_table_with_a_slash_so_that_the_scaffold_runs() {
+    let _pg = needs::<Postgres>();
+    let db = SqlEngine::Pg.scratch_database("rivet_init_names");
+    let table = unique_name("rivet_init_user");
+    db.table_with(&table, 1..=10);
+    db.table_with("\"a/b\"", 1..=1);
+    let cfg = scaffold_that_runs(&db.url(), &table);
+    let c = cfg.run_export_after_check("a_b_75860604");
+    let said = String::from_utf8_lossy(&c.run.stderr);
+    let delivered = total_parquet_rows(&cfg.dir().join("output/a_b_75860604"));
+    assert_eq!(delivered, 1, "{said}\n{}", cfg.yaml());
+}
+
+/// A `--param` value with a line break in it stays one value and adds no setting to the export. Fix cell of #2170.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_param_value_adds_no_setting_to_the_config() {
+    let _pg = needs::<Postgres>();
+    let table = seed_pg_numeric_table(3);
+    let dir = tempfile::tempdir().expect("config dir");
+    let cfg = dir.path().join("rivet.yaml");
+    let text = format!(
+        "source: {{ type: postgres, url: '{POSTGRES_URL}' }}\nexports:\n  - name: e\n    table: ${{T}}\n    \
+         format: parquet\n    destination: {{ type: local, path: '{}' }}\n",
+        dir.path().join("out").display()
+    );
+    std::fs::write(&cfg, text).expect("write the config");
+    for (added, exit) in [("", 0), ("\n    mode: full", 1)] {
+        let param = format!("T={}{added}", table.name());
+        let out = run_rivet(&["run", "-c", cfg.to_str().unwrap(), "--param", &param]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(exit), "{added:?}: {said}");
+    }
+}
+
 // ─── I4: schema-wide MySQL init → seeded table appears in YAML ────────────────
 
 #[test]
