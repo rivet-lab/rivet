@@ -282,7 +282,7 @@ fn emit_report(report: &ReconcileReport, format: &ReconcileOutputFormat) -> Resu
         }
         ReconcileOutputFormat::Json(Some(path)) => {
             let json = report.to_json_pretty()?;
-            std::fs::write(path, &json).map_err(|e| {
+            crate::private_file::write(Path::new(path), &json).map_err(|e| {
                 crate::error::coded(
                     crate::error::codes::CLI_OUTPUT_UNWRITABLE,
                     format!("cannot write reconcile report '{}': {}", path, e),

@@ -528,7 +528,7 @@ pub(super) fn write_json(path: &Path, agg: &RunAggregate) -> Result<()> {
             format!("serde_json: {:#}", e),
         )
     })?;
-    std::fs::write(path, json).map_err(|e| {
+    crate::private_file::write(path, json).map_err(|e| {
         let what = format!("write({})", path.display());
         crate::error::coded_io(crate::error::codes::CLI_OUTPUT_UNWRITABLE, what, e)
     })?;
