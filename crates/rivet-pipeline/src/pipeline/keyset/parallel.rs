@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::pipeline::chunked::attempt;
-use crate::pipeline::keyset::anchor::{reads_from_first_key, resume_anchor};
+use crate::pipeline::keyset::anchor::{reads_from_first_key, resume_anchor, without_a_misread_run};
 use crate::pipeline::keyset::boundaries::{ranges_for, sample_key_boundaries, sampled_relation};
 use crate::pipeline::keyset::pages::{
     key_plan_of, keyset_plan, next_seek, rehydrate_keyset_pages_probed,
@@ -298,6 +298,7 @@ fn planned_ranges(
         None
     };
     let cursor = progress.cursor()?.last_cursor_value;
+    let resume_run_id = without_a_misread_run(state, plan, kp, resume_run_id)?;
     let resume_run_id = resume_anchor(
         state,
         (&plan.export_name, &scope),

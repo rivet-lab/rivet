@@ -1809,7 +1809,7 @@ fn commands<'a>(steps: &[&'a Step]) -> impl DoubleEndedIterator<Item = &'a Cmd> 
     })
 }
 
-/// Every breakage of the steps from `after` on, with the step it befalls; a destination out of reach after `state reset-chunks` is left out, because the next run then forgets the part of the killed one.
+/// Every breakage of the steps from `after` on, with the step it befalls.
 fn breakages(
     start: Start,
     kind: SourceType,
@@ -1836,11 +1836,8 @@ fn breakages(
         let points = crash_points(start, kind, cmd, again);
         let writes = ["after_file_write", "after_chunk_file:2"];
         let writes = writes.iter().any(|p| points.contains(p));
-        let forgot =
-            (0..i).any(|j| command(j).is_some_and(|c| c.parsed.leaf == Leaf::StateResetChunks));
-        let met = |b: &Breakage| !(forgot && *b == Breakage::Taken(Resource::Destination));
-        let around = around(start, cmd, again, writes).into_iter().filter(met);
-        out.extend(around.map(|b| (i, b)));
+        let around = around(start, cmd, again, writes);
+        out.extend(around.into_iter().map(|b| (i, b)));
         out.extend(
             points
                 .into_iter()

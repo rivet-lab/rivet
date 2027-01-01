@@ -9,6 +9,9 @@ use crate::state::cursor::Progress;
 /// What the shape field of a table's number in the source's catalog is named with, before the table.
 const SOURCE_TABLE: &str = "source table ";
 
+/// The shape field a run is opened with by a rivet whose page seeks compare in the key's own type.
+const KEY_TYPED_SEEK: &str = "key-typed seek";
+
 /// The shape field that holds the number the source's catalog gives `table`.
 pub fn source_table_field(table: &str) -> String {
     format!("{SOURCE_TABLE}{table}")
@@ -52,10 +55,11 @@ impl RunShape {
         self.0.keys().cloned().collect()
     }
 
-    /// The shape as recorded for a run this rivet opens: marked as one that keeps the columns it reads.
+    /// The shape as recorded for a run this rivet opens: how it seeks and that it keeps the columns it reads are marked, and never compared.
     pub(super) fn opened(&self) -> RunShape {
         let mut fields = self.0.clone();
         if !fields.is_empty() {
+            fields.insert(KEY_TYPED_SEEK.into(), "1".into());
             fields.insert(READ_COLUMNS.into(), String::new());
         }
         Self(fields)
@@ -101,6 +105,12 @@ impl Progress<'_> {
                 |r| r.text(0),
             )?
             .and_then(|json| RunShape::from_json(&json)))
+    }
+
+    /// Whether `run_id` was opened by a rivet whose page seeks compare in the key's own type.
+    pub fn seeks_in_the_key_type(&self, run_id: &str) -> Result<bool> {
+        let shape = self.stored_run_shape(run_id)?;
+        Ok(shape.is_some_and(|s| s.0.contains_key(KEY_TYPED_SEEK)))
     }
 
     /// Forget the shape of `run_id`, as its run is abandoned or leaves nothing to resume.
@@ -232,6 +242,20 @@ mod tests {
             s.progress().run_shape_changes("e", "r1", &b).unwrap(),
             vec!["compression"]
         );
+    }
+
+    /// A run opened here is marked with how it seeks; one adopted from before shapes were recorded is not, and neither is refused over it.
+    #[test]
+    fn only_a_run_opened_here_is_marked_as_seeking_in_the_key_type() {
+        let s = StateStore::open_in_memory().expect("in-memory state");
+        let (p, now) = (s.progress(), shape(&[("compression", "a")]));
+        p.record_run_shape("here", &now.opened()).unwrap();
+        for run in ["here", "older"] {
+            let changes = p.run_shape_changes("e", run, &now).unwrap();
+            assert!(changes.is_empty(), "{run}: {changes:?}");
+            assert_eq!(p.seeks_in_the_key_type(run).unwrap(), run == "here");
+        }
+        assert!(RunShape::default().opened().is_empty());
     }
 
     #[test]
