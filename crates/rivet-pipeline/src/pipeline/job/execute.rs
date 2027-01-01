@@ -393,7 +393,7 @@ pub(super) fn execute_resolved_plan(
 
     let harm = HarmBracket::open_on(meta.get());
 
-    let run = &tail.run;
+    let (run, policy) = (&tail.run, TypePolicy::from_strict(tail.run.strict));
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
     let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
@@ -403,13 +403,9 @@ pub(super) fn execute_resolved_plan(
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(
-            plan,
-            Some(state),
-            run.split_quality,
-            &TypePolicy::from_strict(run.strict),
-            &mut summary,
-        ),
+        Ok(()) => {
+            finalize::finalize_export(plan, Some(state), run.split_quality, &policy, &mut summary)
+        }
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, run.cdc_leg, &meta))

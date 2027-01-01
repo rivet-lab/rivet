@@ -205,7 +205,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_RUN_QUALITY_FAILED` | integrity | 3 | check the rows the message names at the source, or change the export's `quality:` rule if it is wrong; `rivet load` does not read the run |
 | `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet reconcile` to see what was delivered, then run the export again into a clean prefix, or use a mode with a checkpoint |
 | `RIVET_RUN_SCHEMA_DRIFT` | drift | 4 | review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back |
-| `RIVET_RUN_COLUMN_TYPE_CHANGED` | drift | 4 | run the export again: it reads the rows of the failed run again under the type the column has then; `rivet load` does not read the failed run |
+| `RIVET_RUN_COLUMN_TYPE_CHANGED` | drift | 4 | let the change at the source finish, then run the export again: it reads the rows of the failed run again under the type the column has then; `rivet load` does not read the failed run |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
 | `RIVET_RUN_QUALITY_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it |
 | `RIVET_INTERNAL_RUN_INVARIANT` | internal | 6 | a run invariant did not hold — a bug; report it with the message |

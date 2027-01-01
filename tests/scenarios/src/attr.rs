@@ -1622,6 +1622,14 @@ define_scenarios! {
             test: "the_chunked_gate_judges_the_catalog_mappings_against_the_stored_baseline",
         }),
     };
+    RunColumnTypeChanged => {
+        matrix: FailLoud,
+        id: "run_column_type_changed",
+        what: "RIVET_RUN_COLUMN_TYPE_CHANGED: a column of times becomes one of numbers while a `keyset_incremental` run is held after its first page: the run exits 4, and the next run and load deliver the source under the new type",
+        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_while_a_run_reads_stops_it", stem: "a_column_retyped_while_a_run_reads_stops_it" }),
+    };
     RefusalPlanArtifactStale => {
         matrix: FailLoud,
         id: "refusal_plan_artifact_stale",
@@ -9168,15 +9176,6 @@ define_scenarios! {
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_added_while_a_run_reads_is_loaded", stem: "a_column_added_while_a_run_reads_is_loaded" }),
-    };
-    SabotageRunChangedColumnRetyped => {
-        matrix: Sabotage,
-        also: &[Matrix::FailLoud],
-        id: "refusal_run_column_type_changed",
-        what: "RIVET_RUN_COLUMN_TYPE_CHANGED: a column of times becomes one of numbers while a `keyset_incremental` run is held after its first page: the run exits 4, and the next run and load deliver the source under the new type",
-        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
-        needs: CHUNKED,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_while_a_run_reads_stops_it", stem: "a_column_retyped_while_a_run_reads_stops_it" }),
     };
     SabotageRunChangedColumnOlder => {
         matrix: Sabotage,

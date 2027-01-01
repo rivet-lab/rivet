@@ -989,6 +989,20 @@ fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
     e
 }
 
+/// Adapt the batch size to the pressure the server reports now.
+fn adapt_batch_size(ctl: &mut AdaptiveBatchController, sample_pool: Option<&Pool>) {
+    if let Some((new, under_pressure)) =
+        ctl.after_batch(|| sample_pool.and_then(mysql_sample_extraction_pressure))
+    {
+        let why = if under_pressure {
+            "pressure"
+        } else {
+            "recovery"
+        };
+        log::info!(target: "rivet::source::mysql", "adaptive batch size → {new} ({why})");
+    }
+}
+
 /// Whether the table was altered after the connection prepared its cached statement: the server answers with other columns than the statement holds.
 fn altered_since_prepared(prepared: &[mysql::Column], answered: &[mysql::Column]) -> bool {
     let shape = |c: &mysql::Column| {
@@ -1084,22 +1098,7 @@ fn mysql_run_export(
             sink.on_batch(&batch)?;
             ctl.throttle(batch.num_rows());
             if ctl.completes_portion(batch.num_rows()) {
-                if let Some((new, under_pressure)) = ctl.after_batch(|| {
-                    sample_pool
-                        .as_ref()
-                        .and_then(mysql_sample_extraction_pressure)
-                }) {
-                    log::info!(target: "rivet::source::mysql",
-                        "adaptive batch size → {} ({})",
-                        new,
-                        if under_pressure {
-                            "pressure"
-                        } else {
-                            "recovery"
-                        }
-                    );
-                }
-
+                adapt_batch_size(&mut ctl, sample_pool.as_ref());
                 log::info!(target: "rivet::source::mysql", "fetched {} rows so far...", total_rows);
             }
         }

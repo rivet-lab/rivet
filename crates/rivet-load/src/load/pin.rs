@@ -81,6 +81,15 @@ pub fn keep_columns_of_older_runs(
     }
 }
 
+/// The former name of each column one of `runs` states renamed.
+fn renamed_by(runs: &[(String, crate::manifest::RunManifest)]) -> Vec<String> {
+    runs.iter()
+        .filter_map(|(_, m)| m.renamed_columns.as_deref())
+        .flatten()
+        .map(|r| r.from.clone())
+        .collect()
+}
+
 /// `plan` retyped from the spec of the NEWEST loadable run under its own prefix.
 pub fn pin_plan_to_its_run(
     plan: &load::plan::LoadPlan,
@@ -112,12 +121,7 @@ pub fn pin_plan_to_its_run(
         Ok(runs) => runs,
         Err(e) => return unpinned(&format!("could not list its runs ({e:#})")),
     };
-    let renamed: Vec<String> = runs
-        .iter()
-        .filter_map(|(_, m)| m.renamed_columns.as_deref())
-        .flatten()
-        .map(|r| r.from.clone())
-        .collect();
+    let renamed = renamed_by(&runs);
     let mut newest_first: Vec<(String, String)> = runs
         .into_iter()
         .map(|(_, m)| (m.finished_at.clone(), m.run_id))

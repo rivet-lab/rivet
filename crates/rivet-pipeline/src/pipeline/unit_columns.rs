@@ -100,8 +100,9 @@ impl UnitColumns {
             format!(
                 "export '{export}': the source changed while this run read it: parts of the run \
                  hold {}, and one table cannot take the values of both as they are. The run is \
-                 recorded failed, so `rivet load` does not read it. Run the export again: it reads \
-                 the rows of this run again, each column under the type it has then",
+                 recorded failed, so `rivet load` does not read it. Let the change at the source finish, \
+                 then run the export again: it reads the rows of this run again, each column under \
+                 the type it has then",
                 told.join("; ")
             ),
         ))

@@ -62,7 +62,7 @@ fn a_column_added_while_a_run_reads_is_loaded(kind: SourceType) {
     let fill = format!("UPDATE {table} SET c2 = id * 7 WHERE id > {FIRST_PAGE}");
     let add = format!("ALTER TABLE {table} ADD c2 {}", e.int64());
     let run = run_over(&s, e, &[add, fill.clone()]);
-    assert!(run.status.success(), "the run that met it: {run:?}");
+    assert_eq!(run.status.code(), Some(0), "the run that met it: {run:?}");
     s.w.load(s.export_rig());
     serves_sevens(&mut s, e, "c2", FIRST_PAGE, "the run that met it");
     s.add_a_round();
@@ -124,35 +124,6 @@ fn a_column_only_an_older_waiting_run_read_is_loaded(kind: SourceType) {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_column_added_while_a_run_reads_is_loaded_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_column_added_while_a_run_reads_is_loaded(SourceType::Postgres)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_column_added_while_a_run_reads_is_loaded_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_column_added_while_a_run_reads_is_loaded(SourceType::Mysql)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_column_added_while_a_run_reads_is_loaded_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_column_added_while_a_run_reads_is_loaded(SourceType::Mssql)
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_column_added_while_a_run_reads_is_loaded_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_column_added_while_a_run_reads_is_loaded(SourceType::Oracle)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn a_column_retyped_while_a_run_reads_stops_it_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_column_retyped_while_a_run_reads_stops_it(SourceType::Postgres)
@@ -178,6 +149,35 @@ fn a_column_retyped_while_a_run_reads_stops_it_mssql() {
 fn a_column_retyped_while_a_run_reads_stops_it_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_column_retyped_while_a_run_reads_stops_it(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Oracle)
 }
 
 #[test]
