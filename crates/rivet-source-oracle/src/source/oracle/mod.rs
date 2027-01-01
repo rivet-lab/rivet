@@ -1130,8 +1130,24 @@ fn owner_and_table(name: &[crate::sql::NamePart]) -> Option<(Option<String>, Str
     }
 }
 
-/// The read of the owner a table is found under, a synonym followed to the object it stands for; a bare name is looked up among the public synonyms last.
-fn schema_of_sql() -> String {
+/// The schema a name is looked up in: the one it carries, or the session's.
+const NAMED_OR_CURRENT_SCHEMA: &str = "NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'))";
+
+/// What `all_objects` says of a table, view or materialized view: its owner and number, and for a table the second it was last altered in and `Y` once that second is over; one text for every caller, because parsing a read of `all_objects` is among the dearest of the dictionary.
+fn object_sql() -> String {
+    format!(
+        "SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
+         || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL), \
+         MAX(DECODE(o.object_type, 'TABLE', o.timestamp)), \
+         CASE WHEN MAX(DECODE(o.object_type, 'TABLE', o.timestamp)) \
+         < TO_CHAR(SYSDATE, 'YYYY-MM-DD:HH24:MI:SS') THEN 'Y' END FROM all_objects o \
+         WHERE o.owner = {NAMED_OR_CURRENT_SCHEMA} AND o.object_name = :tab \
+         AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')"
+    )
+}
+
+/// The read of the owner a synonym stands for; a bare name is looked up among the public synonyms last.
+fn synonym_owner_sql() -> String {
     let synonym = |of: &str| {
         format!(
             "(SELECT MIN(s.table_owner || NVL2(s.db_link, '@' || s.db_link, '') || CHR(30) || b.object_id) \
@@ -1140,15 +1156,21 @@ fn schema_of_sql() -> String {
              WHERE s.owner = {of} AND s.synonym_name = :tab)"
         )
     };
-    let owner = "NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'))";
     format!(
-        "SELECT COALESCE((SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
-         || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL) FROM all_objects o WHERE o.owner = {owner} \
-         AND o.object_name = :tab \
-         AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')), {}, {}) FROM dual",
-        synonym(owner),
+        "SELECT COALESCE({}, {}) FROM dual",
+        synonym(NAMED_OR_CURRENT_SCHEMA),
         synonym("NVL2(:own, NULL, 'PUBLIC')")
     )
+}
+
+/// The first answer of `ask` to the object read and then the synonym read; the synonyms are not asked for a name that is an object, because parsing `all_synonyms` is among the dearest reads of the dictionary.
+fn schema_answer(mut ask: impl FnMut(&str) -> Result<TextRows>) -> Result<Option<String>> {
+    for sql in [object_sql(), synonym_owner_sql()] {
+        if let Some(found) = ask(&sql)?.into_iter().flatten().next().flatten() {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
 }
 
 impl Catalog for OracleSource {
@@ -1253,15 +1275,14 @@ impl Catalog for OracleSource {
         &mut self,
         relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
-        let sql = schema_of_sql();
         relations
             .iter()
             .map(|name| {
                 let Some((owner, table)) = owner_and_table(name) else {
                     return Ok(None);
                 };
-                let rows = rows_about(&self.conn, &sql, owner.as_deref(), &table)?;
-                let found = rows.into_iter().flatten().flatten().next();
+                let found =
+                    schema_answer(|sql| rows_about(&self.conn, sql, owner.as_deref(), &table))?;
                 Ok(found.and_then(|f| crate::sql::answers_of(&f).pop().flatten()))
             })
             .collect()
@@ -1573,7 +1594,33 @@ fn introspect_oracle_on(
 #[cfg(test)]
 mod tests {
     use crate::source::oracle;
-    use crate::source::oracle::{SeekBind, SeekKey, described_columns, owner_and_table, seek_bind};
+    use crate::source::oracle::{
+        SeekBind, SeekKey, described_columns, object_sql, owner_and_table, schema_answer,
+        seek_bind, synonym_owner_sql,
+    };
+
+    /// The synonyms are asked only for a name the objects do not hold, and the first answer counts.
+    #[test]
+    fn the_synonyms_are_asked_only_for_a_name_that_is_no_object() {
+        let some = |s: &str| Some(s.to_string());
+        for (object, synonym, answer, asked) in [
+            (some("APP"), some("HR"), some("APP"), 1),
+            (None, some("HR"), some("HR"), 2),
+            (None, None, None, 2),
+        ] {
+            let mut seen = Vec::new();
+            let found = schema_answer(|sql| {
+                seen.push(sql.to_string());
+                let is_object = sql == object_sql();
+                Ok(match is_object {
+                    true => vec![vec![object.clone(), some("2027-01-01:00:00:00"), some("Y")]],
+                    false => vec![vec![synonym.clone()]],
+                })
+            });
+            assert_eq!(found.unwrap(), answer);
+            assert_eq!(seen, [object_sql(), synonym_owner_sql()][..asked]);
+        }
+    }
 
     /// A bare name has no owner, a qualified one its own, unquoted parts in upper case; a name of three parts is not asked.
     #[test]
