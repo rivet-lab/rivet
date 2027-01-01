@@ -1798,6 +1798,91 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
+    /// A load with nothing to write makes a dropped view again, whether no run waits or one that found nothing; not under base-and-buffer, not in place of an object that is there, and not over a change log no load of this table is on record for.
+    #[test]
+    fn a_load_with_nothing_to_write_makes_a_dropped_view_again() {
+        use load::ObjectKind::{Absent, Table, View};
+        use load::cdc::{CompactOrder, CursorKey};
+        use load::plan::{CdcLayout, LoadMode};
+        let view = ["view unseen".to_string()];
+        for (mode, layout, home, kinds, made) in [
+            (
+                LoadMode::Cdc,
+                CdcLayout::LogAndView,
+                "db",
+                (Absent, Table),
+                true,
+            ),
+            (
+                LoadMode::Incremental,
+                CdcLayout::LogAndView,
+                "db",
+                (Absent, Table),
+                true,
+            ),
+            (
+                LoadMode::Cdc,
+                CdcLayout::LogAndView,
+                "db",
+                (View, Table),
+                false,
+            ),
+            (
+                LoadMode::Incremental,
+                CdcLayout::LogAndView,
+                "db",
+                (Table, Absent),
+                false,
+            ),
+            (
+                LoadMode::Cdc,
+                CdcLayout::LogAndView,
+                "was",
+                (Absent, Table),
+                false,
+            ),
+            (
+                LoadMode::Cdc,
+                CdcLayout::BaseAndBuffer,
+                "db",
+                (Absent, Table),
+                false,
+            ),
+        ] {
+            for waits in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let plan = plan_of(&dir, "unseen", mode, layout);
+                delivered_before(&state, &plan, &format!("{home}.unseen"), "r-0", "cdc", 6);
+                if waits {
+                    stage_run(&dir, "r-1", mode.ledger_str());
+                    stage_no_row(&dir, "r-1");
+                }
+                let fake = crate::load_tests::fake_loader(1)
+                    .with_kind("unseen", kinds.0)
+                    .with_kind("unseen__changes", kinds.1)
+                    .holding("unseen__changes", 6);
+                let writes = fake.writes();
+                let mut job = cdc_job(&dir, &state, &plan);
+                job.mode = mode;
+                job.loader = Box::new(fake);
+                job.view_order = Some(match mode {
+                    LoadMode::Cdc => CompactOrder::Cdc(crate::config::SourceType::Postgres),
+                    LoadMode::Incremental | LoadMode::Full => {
+                        CompactOrder::Cursor(CursorKey::of("id", &plan.specs))
+                    }
+                });
+                load_nothing(job);
+                let wanted = if made { &view[..] } else { &[] };
+                assert_eq!(
+                    *writes.borrow(),
+                    wanted,
+                    "{mode:?} {layout:?} {home} {kinds:?} a run waits: {waits}"
+                );
+            }
+        }
+    }
+
     /// Record `key` as the source key run `run` of `plan` read under.
     fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
         let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());

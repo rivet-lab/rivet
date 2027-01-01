@@ -9084,6 +9084,29 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_an_emptied_table", stem: "a_stream_load_over_an_emptied_table" }),
     };
+    SabotageWarehouseViewDroppedIncremental => {
+        matrix: Sabotage,
+        id: "warehouse_view_dropped__incremental",
+        what: "an incremental export whose ClickHouse view was dropped while its change log was not: a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_a_dropped_view", stem: "an_incremental_load_over_a_dropped_view" }),
+    };
+    SabotageWarehouseViewDroppedResume => {
+        matrix: Sabotage,
+        id: "warehouse_view_dropped__resume",
+        what: "a MongoDB `resume: true` export whose ClickHouse view was dropped while its change log was not: a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_over_a_dropped_view" }),
+    };
+    SabotageWarehouseViewDroppedCdc => {
+        matrix: Sabotage,
+        id: "warehouse_view_dropped__cdc",
+        what: "a change stream whose ClickHouse view was dropped while its change log was not: a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_a_dropped_view", stem: "a_stream_load_over_a_dropped_view" }),
+    };
     SabotageWarehouseLogOnOneReplicaIncremental => {
         matrix: Sabotage,
         id: "warehouse_log_on_one_replica__incremental",

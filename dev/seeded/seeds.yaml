@@ -13737,6 +13737,34 @@ seeds:
           - an_incremental_load_over_a_dropped_table_oracle
           - a_stream_load_into_another_database_oracle
 
+  - name: dropped-view-reads-as-up-to-date
+    class: "the view `<table>` was dropped in the warehouse and its change log was not: `rivet load` with nothing new prints up to date over it, exit 0, and the table people read does not exist"
+    history: "2027-01-01 - a generated journey dropped the view and ran the load again with nothing new: no table served on every source engine, on main and on 0.35.0"
+    scope: source
+    switch: dropped-view-reads-as-up-to-date
+    engines:
+      postgres:
+        cells:
+          - an_incremental_load_over_a_dropped_view_postgres
+          - a_stream_load_over_a_dropped_view_postgres
+          - "lib:a_load_with_nothing_to_write_makes_a_dropped_view_again"
+      mysql:
+        cells:
+          - an_incremental_load_over_a_dropped_view_mysql
+          - a_stream_load_over_a_dropped_view_mysql
+      mssql:
+        cells:
+          - an_incremental_load_over_a_dropped_view_mssql
+          - a_stream_load_over_a_dropped_view_mssql
+      mongo:
+        cells:
+          - a_resume_load_over_a_dropped_view
+          - a_stream_load_over_a_dropped_view_mongo
+      oracle:
+        cells:
+          - an_incremental_load_over_a_dropped_view_oracle
+          - a_stream_load_over_a_dropped_view_oracle
+
   - name: load-over-a-changed-key
     class: "`rivet load` of a change stream builds one table from runs read under two PRIMARY KEYs of the source table, so an old version of a row stays beside the new one, exit 0"
     history: "2026-12-31 - a check before 0.35.0: an UPDATE of a column, then a key change that takes the column in, then run and load; both versions served by BigQuery and Snowflake, and by ClickHouse in 0.34.0 when all the runs wait for one load"

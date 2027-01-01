@@ -7,7 +7,7 @@ use crate::load;
 use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::missing_tables::{
-    is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
+    is_whole_pass, make_dropped_view_again, refuse_changes_without_a_base, refuse_missing_table,
 };
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
@@ -1418,12 +1418,7 @@ pub fn execute_load<R>(
         {
             ctx.active_at_fetch.clone_from(&i.active_at_fetch);
             ctx.marker_active.clone_from(&i.marker_active);
-            if let Err(e) = carry_renames(&job, &ctx, &i) {
-                ctx.record(&[], 0, closing_status(&e, &[]));
-                return Err(e);
-            }
-            print_up_to_date(&job);
-            ctx.record_empty_runs(&i.source_run_ids);
+            end_without_a_write(&job, &ctx, Some(&i))?;
             return Ok(None);
         }
         Ok(Some(i)) => {
@@ -1433,8 +1428,7 @@ pub fn execute_load<R>(
             i
         }
         Ok(None) => {
-            print_up_to_date(&job);
-            ctx.record_skip();
+            end_without_a_write(&job, &ctx, None)?;
             return Ok(None);
         }
     };
@@ -1474,6 +1468,29 @@ pub fn execute_load<R>(
         .consumed(inputs.uris.len(), inputs.source_run_ids.len(), rows);
     done(&inputs, &mut report, cleaned);
     Ok(Some(report))
+}
+
+/// End a load that has no row to write: the names `empty` runs changed are carried, a dropped view is made again, and the runs are recorded as read.
+fn end_without_a_write(
+    job: &LoadJob<'_>,
+    ctx: &LoadCtx<'_>,
+    empty: Option<&LoadInputs>,
+) -> Result<()> {
+    let carried = empty.map_or(Ok(()), |i| carry_renames(job, ctx, i));
+    let served = carried.and_then(|()| {
+        let ownership = ownership_of(job.state, &ctx.target, "load");
+        make_dropped_view_again(job.plan, &ownership, &*job.loader, job.view_order.as_ref())
+    });
+    if let Err(e) = served {
+        ctx.record(&[], 0, closing_status(&e, &[]));
+        return Err(e);
+    }
+    print_up_to_date(job);
+    match empty {
+        Some(i) => ctx.record_empty_runs(&i.source_run_ids),
+        None => ctx.record_skip(),
+    }
+    Ok(())
 }
 
 /// Give the loaded tables the column names the runs of `inputs` ended with.
@@ -2330,7 +2347,10 @@ fn load_one_incremental(
         loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
-        view_order: None,
+        view_order: Some(load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(
+            &cursor,
+            &plan.specs,
+        ))),
     };
     let target = target_of(&*job.loader, state, &plan.table)?;
     let fqtn = &target.table;

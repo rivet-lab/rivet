@@ -1,9 +1,10 @@
 //! The stop for a warehouse table that is gone while the runs to load hold only what changed since.
 
 use crate::error::Result;
+use crate::load::cdc::CompactOrder;
 use crate::load::orchestrate::is_baseline_leg;
 use crate::load::plan::{LoadMode, LoadPlan};
-use crate::load::{ObjectKind, TargetLoader, before_write, refused};
+use crate::load::{ObjectKind, Ownership, TargetLoader, before_write, refused};
 use crate::manifest::ReadStart;
 use crate::state::{DeliveredRun, StateStore};
 
@@ -224,6 +225,39 @@ fn is_emptied(loader: &dyn TargetLoader, table: &str, changes: &str, held: Held)
         && tables
             .iter()
             .all(|name| matches!(loader.row_count(name), Ok(0)))
+}
+
+/// Make the view `<table>` again over the change log earlier loads left, where the view alone is gone.
+pub(crate) fn make_dropped_view_again(
+    plan: &LoadPlan,
+    ownership: &Ownership,
+    loader: &dyn TargetLoader,
+    order: Option<&CompactOrder>,
+) -> Result<()> {
+    let Some(order) = order.filter(|_| !plan.layout.compacts() && *ownership == Ownership::Own)
+    else {
+        return Ok(());
+    };
+    let changes = format!("{}__changes", plan.table);
+    let only_the_view_is_gone = before_write(loader.object_kind(&plan.table))?
+        == ObjectKind::Absent
+        && before_write(loader.object_kind(&changes))? == ObjectKind::Table;
+    if !seeded!(
+        "dropped-view-reads-as-up-to-date",
+        false,
+        only_the_view_is_gone
+    ) {
+        return Ok(());
+    }
+    let pk: Vec<&str> = plan.pk.iter().map(String::as_str).collect();
+    loader.create_current_view(&plan.table, &pk, order)?;
+    eprintln!(
+        "  note: the view `{}` did not exist in the warehouse — it is made again over `{}`, which \
+         still holds its rows",
+        loader.fqtn(&plan.table),
+        loader.fqtn(&changes)
+    );
+    Ok(())
 }
 
 /// Refuse a load whose table is gone when `runs` carry only what changed since; an emptied table gets the note this returns.
