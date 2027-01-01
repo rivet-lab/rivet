@@ -195,6 +195,7 @@ mod load_ledger_tests {
 
     fn ctx<'a>(state: &'a StateStore, load_id: &'a str) -> LoadCtx<'a> {
         LoadCtx {
+            last_row: None,
             source_ident: String::new(),
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
@@ -1704,6 +1705,130 @@ mod load_ledger_tests {
                 noted(layout, table, rows, changes, changed, runs),
                 None,
                 "{why}"
+            );
+        }
+    }
+
+    /// A table that lost the newest row of the last load is told of in both modes, naming the table, the row and the way on; nothing is said when a table of the load holds the row, was not touched, when the runs bring the whole table, and once another load began to write.
+    #[test]
+    fn only_a_table_without_the_last_loads_newest_row_is_told_of() {
+        use load::ObjectKind::{Absent, Table, View};
+        use load::plan::{CdcLayout, LoadMode};
+        let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
+        let told =
+            |mode, layout, tables: [(load::ObjectKind, Option<u64>); 2], runs: &[_], writes| {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let plan = plan_of(&dir, "older", mode, layout);
+                delivered_before(&state, &plan, "db.older", "r-0", "keyset", 6);
+                let column = if mode == LoadMode::Cdc { "__pos" } else { "id" };
+                let row = format!(r#"{{"column":"{column}","value":"6"}}"#);
+                state.loads().set_last_row("L-r-0", &row).unwrap();
+                if writes {
+                    let mut next = ctx(&state, "L-next");
+                    next.target = "db.older".into();
+                    next.record_writing().unwrap();
+                }
+                let mut fake = crate::load_tests::fake_loader(0);
+                for (table, (kind, rows)) in ["older", "older__changes"].into_iter().zip(tables) {
+                    let asked = format!("{table} {column}=6");
+                    fake = fake.with_kind(table, kind).with_rows_at(&asked, rows);
+                }
+                load::last_row::older_copy(&plan, Some(&state), &fake, runs).unwrap()
+            };
+        let (gone, there, untouched) = (Some(0), Some(1), None);
+        let old_log = [(View, there), (Table, gone)];
+        for (mode, way) in [
+            (LoadMode::Incremental, "run `rivet state reset -c <config>"),
+            (LoadMode::Cdc, "(TRUNCATE TABLE) right before that load"),
+        ] {
+            let note = told(mode, log, old_log, &[], false).expect("an older copy");
+            assert!(
+                note.starts_with("[RIVET_LOAD_TABLE_OLDER] `db.older__changes` does not hold")
+                    && note.contains("= 6)")
+                    && note.contains(way),
+                "{note}"
+            );
+        }
+        let (batch, whole) = (LoadMode::Incremental, whole_pass());
+        assert!(told(batch, base, [(Table, gone), (Absent, gone)], &[], false).is_some());
+        assert!(told(batch, base, [(Table, gone), (Table, gone)], &[], false).is_some());
+        for (tables, runs, writes, why) in [
+            (
+                [(Table, gone), (Table, there)],
+                &[][..],
+                false,
+                "in the buffer",
+            ),
+            (
+                [(Table, there), (Table, gone)],
+                &[][..],
+                false,
+                "in the base",
+            ),
+            (
+                [(View, gone), (Table, untouched)],
+                &[][..],
+                false,
+                "untouched",
+            ),
+            ([(Absent, gone), (Absent, gone)], &[][..], false, "no table"),
+            (old_log, &whole[..], false, "the whole table comes"),
+            (old_log, &[][..], true, "a later load began to write"),
+        ] {
+            assert_eq!(told(batch, base, tables, runs, writes), None, "{why}");
+        }
+    }
+
+    /// A run that reads the whole table.
+    fn whole_pass() -> [(String, crate::manifest::RunManifest); 1] {
+        let mut m = live_only_decisions::success_manifest("r-1", "p.parquet");
+        m.source.extraction = Some(
+            serde_json::from_value(serde_json::json!({
+                "strategy": "incremental", "cursor_column": "id", "cursor_high": "9",
+            }))
+            .unwrap(),
+        );
+        [("k".to_string(), m)]
+    }
+
+    /// The question of each warehouse that is asked: a text it cannot read counts as a row, so it never reads as a loss.
+    #[test]
+    fn each_warehouse_counts_the_rows_of_the_last_load() {
+        use crate::config::load::LoadTargetKind::{Bigquery, Clickhouse, Snowflake};
+        use crate::types::target::{BqType, ChType, SfType, TargetType};
+        for (kind, ty, value, from) in [
+            (
+                Bigquery,
+                TargetType::BigQuery(BqType::Int64),
+                "SAFE_CAST('6' AS INT64)",
+                "`d.s.t` WHERE `id`",
+            ),
+            (
+                Snowflake,
+                TargetType::Snowflake(SfType::Date),
+                "TRY_CAST('6' AS DATE)",
+                "d.s.t WHERE id",
+            ),
+            (
+                Clickhouse,
+                TargetType::ClickHouse(ChType::Int64),
+                "accurateCastOrNull('6', 'Int64')",
+                "`d`.`s`.`t` WHERE `id`",
+            ),
+        ] {
+            assert_eq!(
+                load::last_row::rows_at_sql(
+                    (crate::targets::WAREHOUSES.of)(kind),
+                    "d.s.t",
+                    "id",
+                    ("'6'", &ty)
+                )
+                .unwrap(),
+                format!(
+                    "SELECT COUNT(*) + CASE WHEN {value} IS NULL THEN 1 ELSE 0 END AS N_ FROM \
+                     {from} = {value}"
+                )
             );
         }
     }
@@ -3624,6 +3749,7 @@ mod load_ledger_tests {
     #[test]
     fn record_is_a_noop_without_a_state_store() {
         let c = LoadCtx {
+            last_row: None,
             source_ident: String::new(),
             active_at_fetch: None,
             marker_active: Default::default(),
@@ -4484,6 +4610,7 @@ mod live_only_decisions {
     /// A `LoadCtx` over an arbitrary target — the sibling helper in the other test module is pinned to one table, and the ownership question is per-table.
     fn ctx_for<'a>(state: &'a StateStore, load_id: &'a str, target: &'a str) -> LoadCtx<'a> {
         LoadCtx {
+            last_row: None,
             state: Some(state),
             load_id,
             export_name: "orders",
@@ -4566,6 +4693,7 @@ mod live_only_decisions {
         assert_eq!(ownership(&state), load::Ownership::Foreign);
 
         let ctx = LoadCtx {
+            last_row: None,
             state: Some(&state),
             load_id: "load-1",
             export_name: "orders",
@@ -4610,6 +4738,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         let ctx = LoadCtx {
+            last_row: None,
             state: Some(&state),
             load_id: "load-marker",
             export_name: "orders",
@@ -4948,6 +5077,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         LoadCtx {
+            last_row: None,
             state: Some(&state),
             load_id: "load-0",
             export_name: "orders",
@@ -5520,6 +5650,7 @@ mod live_only_decisions {
             .unwrap();
 
         let ctx = LoadCtx {
+            last_row: None,
             state: Some(&state),
             load_id: "load-1",
             export_name: "orders",

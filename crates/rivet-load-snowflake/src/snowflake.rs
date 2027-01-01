@@ -3,6 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
+use crate::load::last_row::{LastRow, rows_at_sql};
 use crate::load::target::Warehouse as _;
 use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
@@ -360,6 +361,35 @@ impl TargetLoader for SnowflakeLoader {
                 "row count ran but N_ was not in the answer",
             )
         })
+    }
+
+    fn rows_at(
+        &self,
+        table: &str,
+        row: &LastRow,
+        ty: &TargetType,
+        _loaded_at: &str,
+    ) -> Result<Option<u64>> {
+        let text = literal(&row.value);
+        let fqtn = self.fqtn(table);
+        let Some(count) = rows_at_sql(self.warehouse(), &fqtn, &row.column, (&text, ty)) else {
+            return Ok(None);
+        };
+        let sql = format!(
+            "ALTER SESSION SET QUERY_TAG = '{tag}', TIMEZONE = 'UTC';\n\
+             USE WAREHOUSE {wh};\n\
+             {count};",
+            tag = self.query_tag(table),
+            wh = self.warehouse,
+        );
+        extract_named(&self.run_sql(&sql)?, "N_")
+            .map(Some)
+            .ok_or_else(|| {
+                crate::error::coded(
+                    crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                    "the search for the last load's row ran but N_ was not in the answer",
+                )
+            })
     }
 
     fn flag_absent_from_buffer(

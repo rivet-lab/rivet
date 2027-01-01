@@ -134,6 +134,16 @@ confirmed. A stream without a `checkpoint:` whose slot stands past that position
 accepts the loss. The v43 migration only adds the table, empty. The copy it leaves behind restores v42, and
 the previous release refuses a v43 state until that copy is put back ("Rolling back an upgrade").
 
+## The newest row of the last load (v45)
+
+`load_run.last_row` holds the column and the value of the newest row a load wrote: the cursor of an
+`incremental`, `keyset_incremental` or MongoDB `resume` export, and `__pos` of a change log. The next
+`rivet load` looks for that value in the table and warns with `RIVET_LOAD_TABLE_OLDER` when it is not there.
+It is emptied when a load begins to write. The value is a value of your source, as the cursor in
+`export_state` is. The v45 migration only adds the column, empty, so the first warning can come after one load
+by this release. The copy it leaves behind restores v44, and the previous release refuses a v45 state until
+that copy is put back ("Rolling back an upgrade").
+
 ## An upgrade beside a live run of the older release
 
 A migration changes the schema under every process that has the state open, and the older release

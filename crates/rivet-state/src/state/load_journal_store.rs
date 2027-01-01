@@ -172,6 +172,36 @@ impl Loads<'_> {
         })
     }
 
+    /// Record `row` as the newest row the load `load_id` wrote.
+    pub fn set_last_row(&self, load_id: &str, row: &str) -> Result<()> {
+        self.store.db.execute(
+            "UPDATE load_run SET last_row = ?2 WHERE load_id = ?1",
+            &[load_id.into(), row.into()],
+        )?;
+        Ok(())
+    }
+
+    /// Forget the newest row of `target`: a load is about to change the table.
+    pub fn forget_last_row(&self, target: &TargetTable) -> Result<()> {
+        self.store.db.execute(
+            &format!("UPDATE load_run SET last_row = '' WHERE {OF_TARGET} AND last_row <> ''"),
+            &target.params(),
+        )?;
+        Ok(())
+    }
+
+    /// The newest row the last load into `target` wrote, and when that load was recorded.
+    pub fn last_row(&self, target: &TargetTable) -> Result<Option<(String, String)>> {
+        self.store.db.query_opt(
+            &format!(
+                "SELECT last_row, finished_at FROM load_run WHERE {OF_TARGET} AND last_row <> '' \
+                 ORDER BY finished_at DESC LIMIT 1"
+            ),
+            &target.params(),
+            |r| (r.text(0), r.text(1)),
+        )
+    }
+
     /// Record as failed every load into `target` left as `writing`: the caller holds the table's lease, so no process is writing it.
     pub fn close_dead(&self, target: &TargetTable) -> Result<()> {
         if seeded!("dead-load-left-writing", true, false) {
@@ -482,6 +512,31 @@ mod tests {
             "a later failure does not disown it"
         );
         assert!(!s.loads().has_landed_load(&"p.d.none".into()).unwrap());
+    }
+
+    /// The newest row is told per table, is the last load's, and is gone once the next load begins to write.
+    #[test]
+    fn the_newest_row_of_a_table_is_the_last_loads_until_the_next_write() {
+        let s = StateStore::open_in_memory().unwrap();
+        let (table, other) = (TargetTable::from("p.d.t"), TargetTable::from("p.d.other"));
+        for (id, target, at) in [
+            ("a", "p.d.t", "01"),
+            ("b", "p.d.t", "02"),
+            ("c", "p.d.other", "03"),
+        ] {
+            let mut load = rec(id, target, &[id], 1, "success");
+            load.finished_at = at.into();
+            s.loads().store_load(&load).unwrap();
+        }
+        assert_eq!(s.loads().last_row(&table).unwrap(), None);
+        for id in ["b", "a", "c"] {
+            s.loads().set_last_row(id, &format!("row {id}")).unwrap();
+        }
+        let told = |t| s.loads().last_row(t).unwrap();
+        assert_eq!(told(&table), Some(("row b".into(), "02".into())));
+        s.loads().forget_last_row(&table).unwrap();
+        assert_eq!(told(&table), None);
+        assert_eq!(told(&other), Some(("row c".into(), "03".into())));
     }
 
     /// Only a successful compaction that merged rows counts; a load, a skip, a failure or another table does not.

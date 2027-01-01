@@ -1,13 +1,14 @@
 //! Warehouse load layer — the `TargetLoader` seam, its per-warehouse adapters, and the warehouse-neutral load driver.
 
 pub use crate::destination::gcs::{GcsStore, Seen, StoreWriter};
-use crate::types::target::{TargetColumnSpec, TargetStatus};
+use crate::types::target::{TargetColumnSpec, TargetStatus, TargetType};
 use anyhow::Result;
 use std::sync::Arc;
 
 pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod key_change;
+pub(crate) mod last_row;
 pub(crate) mod ledger;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
@@ -189,6 +190,15 @@ pub trait TargetLoader {
 
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;
+
+    /// How many rows of `table` hold `row`, whose column lands as `ty`; `None` when nothing touched the table after `loaded_at` (RFC 3339), or this target is not asked.
+    fn rows_at(
+        &self,
+        table: &str,
+        row: &last_row::LastRow,
+        ty: &TargetType,
+        loaded_at: &str,
+    ) -> Result<Option<u64>>;
 
     /// Rename `table` to `<table>__changes` and add `__op` / `__pos` / `__seq` (NULL on every existing row), keeping its rows, partitioning and clustering.
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;

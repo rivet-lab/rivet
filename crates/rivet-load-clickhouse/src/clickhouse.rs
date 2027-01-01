@@ -25,11 +25,12 @@ use crate::clickhouse::server::{Repeat, Server, parse_pair};
 use crate::clickhouse::types::{DEFAULT, column_type, default_clause};
 use crate::clickhouse::warehouse::{ClickHouse, clickhouse_final_view, literal, swap_table};
 use crate::error::codes;
+use crate::load::last_row::{LastRow, rows_at_sql};
 use crate::load::renamed::{HeldColumn, RenameControl};
 use crate::load::target::Warehouse;
 use crate::load::{GcsStore, ObjectKind, TargetLoader, cdc};
 use crate::scalar::to_i64;
-use crate::types::target::TargetColumnSpec;
+use crate::types::target::{TargetColumnSpec, TargetType};
 use anyhow::{Context as _, OrCode as _, Result};
 use std::sync::OnceLock;
 
@@ -567,6 +568,19 @@ impl TargetLoader for ClickhouseLoader {
     fn row_count(&self, table: &str) -> Result<u64> {
         self.server
             .number(&format!("SELECT count() FROM {}", self.quoted(table)))
+    }
+
+    fn rows_at(
+        &self,
+        table: &str,
+        row: &LastRow,
+        ty: &TargetType,
+        _loaded_at: &str,
+    ) -> Result<Option<u64>> {
+        let (fqtn, text) = (TargetLoader::fqtn(self, table), literal(&row.value));
+        rows_at_sql(self.warehouse(), &fqtn, &row.column, (&text, ty))
+            .map(|sql| self.server.number(&sql))
+            .transpose()
     }
 
     fn check_adoption(

@@ -980,6 +980,36 @@ scenarios:
     oracle: { test: a_stream_load_over_an_emptied_table_oracle }
     mongo: { test: a_stream_load_over_an_emptied_table_mongo }
 
+  - id: warehouse_table_from_an_older_copy__incremental
+    what: "the change log of an incremental export loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and `rivet state reset`, `rivet run`, then load deliver the source"
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_over_an_older_table_postgres }
+    mysql: { test: an_incremental_load_over_an_older_table_mysql }
+    mssql: { test: an_incremental_load_over_an_older_table_mssql }
+    oracle: { test: an_incremental_load_over_an_older_table_oracle }
+
+  - id: warehouse_table_from_an_older_copy__keyset_parallel
+    what: "the change log of a `keyset_incremental` export with `parallel: 3` loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and `rivet state reset`, `rivet run`, then load deliver the source"
+    needs: [mode_chunked]
+    postgres: { test: a_parallel_keyset_load_over_an_older_table_postgres }
+    mysql: { test: a_parallel_keyset_load_over_an_older_table_mysql }
+    mssql: { test: a_parallel_keyset_load_over_an_older_table_mssql }
+    oracle: { test: a_parallel_keyset_load_over_an_older_table_oracle }
+
+  - id: warehouse_table_from_an_older_copy__resume
+    what: "the change log of a MongoDB `resume: true` export loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and `rivet state reset`, `rivet run`, then load deliver the source"
+    varies: none
+    cell: { test: a_resume_load_over_an_older_table }
+
+  - id: warehouse_table_from_an_older_copy__cdc
+    what: "the change log of a change stream loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and a new `destination.prefix`, `rivet run`, the log emptied, then load deliver the source"
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_over_an_older_table_postgres }
+    mysql: { test: a_stream_load_over_an_older_table_mysql }
+    mssql: { test: a_stream_load_over_an_older_table_mssql }
+    oracle: { test: a_stream_load_over_an_older_table_oracle }
+    mongo: { test: a_stream_load_over_an_older_table_mongo }
+
   - id: warehouse_log_on_one_replica__incremental
     what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of an incremental export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas"
     code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]

@@ -62,6 +62,9 @@ The state database records each load with the server it went to: the host and po
   new address, or it holds every row the old one was given, run
   `rivet state move-target -c rivet.yaml --from <old url> --to <new url>` and load again. If its
   copy is older, drop the table there and load.
+- **The table was put back from an older copy on the same server.** The load goes on and warns with
+  `RIVET_LOAD_TABLE_OLDER`: the rows loaded after that copy are missing, and the warning says how to
+  deliver the whole table again.
 - **One state database feeds two servers.** Load into each with its own config. Keep
   `cleanup_source` off in both: the first load would delete the files the second one still needs,
   and that load reports `up to date`.

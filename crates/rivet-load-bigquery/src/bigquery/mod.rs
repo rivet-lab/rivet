@@ -3,6 +3,7 @@
 use crate::bq_rest::BigQueryApi;
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
+use crate::load::last_row::{LastRow, rows_at_sql};
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
 use crate::load::target::Warehouse as _;
@@ -287,6 +288,11 @@ fn probe_answer(row: &[Option<String>]) -> compaction::CompactProbe {
     }
 }
 
+/// Whether `at`, in milliseconds since 1970, comes after the RFC 3339 time `then`; also when `then` cannot be read.
+fn is_later(at: i64, then: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(then).map_or(true, |then| at > then.timestamp_millis())
+}
+
 impl TargetLoader for BigQueryLoader {
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool> {
         let fqtn = self.fqtn(&format!("{table}__changes"));
@@ -329,6 +335,30 @@ impl TargetLoader for BigQueryLoader {
 
     fn row_count(&self, table: &str) -> Result<u64> {
         self.count_rows(table)
+    }
+
+    fn rows_at(
+        &self,
+        table: &str,
+        row: &LastRow,
+        ty: &TargetType,
+        loaded_at: &str,
+    ) -> Result<Option<u64>> {
+        let api = self.api()?;
+        let meta = api.table_metadata(&self.dataset, table)?;
+        let modified = meta.as_ref().and_then(crate::bq_rest::modified_at);
+        if modified.is_some_and(|at| !is_later(at, loaded_at)) {
+            return Ok(None);
+        }
+        let text = ddl::sql_string(&row.value);
+        rows_at_sql(
+            self.warehouse(),
+            &self.fqtn(table),
+            &row.column,
+            (&text, ty),
+        )
+        .map(|sql| api.run_query_scalar(&sql, &self.labels("load", table)))
+        .transpose()
     }
 
     fn check_adoption(

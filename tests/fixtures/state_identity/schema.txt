@@ -197,7 +197,8 @@ table load_run
   column status TEXT notnull=1 default=None pk=0
   column finished_at TEXT notnull=1 default=None pk=0
   column target_server TEXT notnull=1 default='' pk=0
-  sql CREATE TABLE load_run ( load_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, target_table TEXT NOT NULL, warehouse TEXT NOT NULL, mode TEXT NOT NULL, source_run_ids TEXT NOT NULL, rows_loaded INTEGER NOT NULL, status TEXT NOT NULL, finished_at TEXT NOT NULL , target_server TEXT NOT NULL DEFAULT '')
+  column last_row TEXT notnull=1 default='' pk=0
+  sql CREATE TABLE load_run ( load_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, target_table TEXT NOT NULL, warehouse TEXT NOT NULL, mode TEXT NOT NULL, source_run_ids TEXT NOT NULL, rows_loaded INTEGER NOT NULL, status TEXT NOT NULL, finished_at TEXT NOT NULL , target_server TEXT NOT NULL DEFAULT '', last_row TEXT NOT NULL DEFAULT '')
   index idx_load_run_target unique=0 partial=0 on (target_table,finished_at) sql CREATE INDEX idx_load_run_target ON load_run(target_table, finished_at DESC)
   index <auto pk> unique=1 partial=0 on (load_id) sql -
 table load_spec_version
@@ -293,4 +294,4 @@ table strategy_snapshot
   column probe_w INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
   index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
-schema_version 44
+schema_version 45

@@ -4,9 +4,10 @@
 use crate::bq_rest::stand::StandApi as _;
 use crate::destination::gcs::GcsStore;
 use crate::error::Refused;
-use crate::types::target::{TargetColumnSpec, TargetStatus};
+use crate::types::target::{TargetColumnSpec, TargetStatus, TargetType};
 use crate::{bigquery, snowflake};
 use anyhow::Result;
+use rivet_load::facade::load::last_row::LastRow;
 use rivet_load::facade::load::*;
 use std::sync::Arc;
 
@@ -219,11 +220,16 @@ pub(crate) struct Held {
     prior_changes: bool,
     /// Whether a table that takes merges says rivet made it; no such table when unset.
     says_rivets: Option<bool>,
+    /// What `rows_at` answers for `<table> <column>=<value>`, one row where it is not named.
+    pub(crate) rows_at: RefCell<std::collections::HashMap<String, Option<u64>>>,
+    /// Make `rows_at` fail with this text.
+    pub(crate) rows_at_error: Option<String>,
 }
 
 /// What the load asked of the fake.
 #[derive(Default)]
 struct Seen {
+    rows_at_asked: RefCell<Vec<String>>,
     materialized: RefCell<Vec<String>>,
     appended: RefCell<Vec<String>>,
     over_held: RefCell<Vec<Option<i64>>>,
@@ -294,6 +300,12 @@ impl FakeLoader {
             .counts
             .borrow_mut()
             .insert(table.to_string(), rows);
+        self
+    }
+
+    /// Answer `asked`, `<table> <column>=<value>`, with `rows`.
+    pub(crate) fn with_rows_at(self, asked: &str, rows: Option<u64>) -> Self {
+        self.held.rows_at.borrow_mut().insert(asked.into(), rows);
         self
     }
 
@@ -417,6 +429,20 @@ impl TargetLoader for FakeLoader {
     }
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
+    }
+    fn rows_at(&self, table: &str, row: &LastRow, _: &TargetType, _: &str) -> Result<Option<u64>> {
+        if let Some(e) = &self.held.rows_at_error {
+            test_bail!("{e}");
+        }
+        let asked = format!("{table} {}={}", row.column, row.value);
+        self.seen.rows_at_asked.borrow_mut().push(asked.clone());
+        Ok(self
+            .held
+            .rows_at
+            .borrow()
+            .get(&asked)
+            .copied()
+            .unwrap_or(Some(1)))
     }
     fn check_adoption(
         &self,
@@ -1210,6 +1236,9 @@ fn a_rename_that_loses_rows_is_reported() {
             n: Option<u64>,
         ) -> Result<u64> {
             self.0.materialize(t, s, u, n)
+        }
+        fn rows_at(&self, t: &str, r: &LastRow, ty: &TargetType, at: &str) -> Result<Option<u64>> {
+            self.0.rows_at(t, r, ty, at)
         }
         fn append_changelog(
             &self,

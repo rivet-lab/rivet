@@ -9044,6 +9044,37 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_an_emptied_table", stem: "a_stream_load_over_an_emptied_table" }),
     };
+    SabotageWarehouseTableOlderIncremental => {
+        matrix: Sabotage,
+        id: "warehouse_table_from_an_older_copy__incremental",
+        what: "the change log of an incremental export loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_an_older_table", stem: "an_incremental_load_over_an_older_table" }),
+    };
+    SabotageWarehouseTableOlderKeysetParallel => {
+        matrix: Sabotage,
+        id: "warehouse_table_from_an_older_copy__keyset_parallel",
+        what: "the change log of a `keyset_incremental` export with `parallel: 3` loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_parallel_keyset_load_over_an_older_table", stem: "a_parallel_keyset_load_over_an_older_table" }),
+    };
+    SabotageWarehouseTableOlderResume => {
+        matrix: Sabotage,
+        id: "warehouse_table_from_an_older_copy__resume",
+        what: "the change log of a MongoDB `resume: true` export loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and `rivet state reset`, `rivet run`, then load deliver the source",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_over_an_older_table" }),
+    };
+    SabotageWarehouseTableOlderCdc => {
+        matrix: Sabotage,
+        id: "warehouse_table_from_an_older_copy__cdc",
+        what: "the change log of a change stream loaded into ClickHouse was put back from a copy made before the last load: loads with nothing new and a load of the next run go on with the warning RIVET_LOAD_TABLE_OLDER, a healthy table gets none, and a new `destination.prefix`, `rivet run`, the log emptied, then load deliver the source",
+        codes: &[],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_an_older_table", stem: "a_stream_load_over_an_older_table" }),
+    };
     SabotageWarehouseLogOnOneReplicaIncremental => {
         matrix: Sabotage,
         id: "warehouse_log_on_one_replica__incremental",

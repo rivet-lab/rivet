@@ -154,6 +154,8 @@ An export with `partition_by` keeps one cursor per partition (`<export>__<value>
 
 A delta is loaded only beside the rows delivered before it. When the warehouse no longer has the table (it was dropped or renamed, or `load:` names another database) and the load does not read the files of the earlier runs again, `rivet load` is refused with `RIVET_LOAD_TARGET_MISSING` and writes nothing, also when no new run is waiting. Put the table or the database back and load again, or deliver the whole table again: `rivet state reset -c <config> --export <name>`, `rivet run`, `rivet load`. A table that is there and holds no row (a `TRUNCATE`) is loaded: the load warns, and the table then holds only what changed since. The check reads the load ledger, so a load without a state database does not make it.
 
+A table put back from an older copy lacks the rows loaded after that copy, and no later delta brings them. `rivet load` looks for the newest row its last load wrote, and when the table does not hold it, warns with `RIVET_LOAD_TABLE_OLDER` and goes on; its exit does not change. Deliver the whole table again as the warning says. If the newest rows were deleted on purpose, nothing is needed. The warning repeats until the next load that writes rows, so act on the first one. Not noticed: an Iceberg table, a cursor of type uuid, float or binary, rows missing only from the middle, and a table last loaded by a release without this check.
+
 ## Settle window
 
 Some rows keep changing for a while after they are inserted, and no column records when: a page view's time-on-page arrives with the next hit, a session's totals grow until it closes. A cursor exports such a row as soon as it appears, before its final values exist, and never sees the later write.

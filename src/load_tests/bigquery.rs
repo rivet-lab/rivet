@@ -72,6 +72,48 @@ fn a_rebaseline_buffers_a_tombstone_for_each_base_row_the_buffer_does_not_hold()
     assert!(inserted.load(std::sync::atomic::Ordering::SeqCst));
 }
 
+/// Only a table changed after the last load is searched, so a healthy load is billed nothing for the question.
+#[test]
+fn only_a_table_changed_since_the_last_load_is_searched() {
+    use crate::types::target::{BqType, TargetType};
+    let stand = Stand::start(|seen, _| match seen.path.contains("/datasets/d/tables/") {
+        true => json(
+            200,
+            r#"{"type":"TABLE","lastModifiedTime":"1704067200000"}"#,
+        ),
+        false if seen.path.contains("/queries/") => {
+            json(200, r#"{"jobComplete":true,"rows":[{"f":[{"v":"0"}]}]}"#)
+        }
+        false => {
+            let id = seen.body["jobReference"]["jobId"]
+                .as_str()
+                .unwrap_or("none");
+            json(
+                200,
+                &format!(
+                    r#"{{"jobReference":{{"projectId":"p","jobId":"{id}"}},"status":{{"state":"DONE"}}}}"#
+                ),
+            )
+        }
+    });
+    let row = last_row::LastRow {
+        column: "c".into(),
+        value: "a\"b".into(),
+    };
+    let ty = TargetType::BigQuery(BqType::String);
+    let rows = |at: &str| on(&stand).rows_at("t", &row, &ty, at).unwrap();
+    assert_eq!(rows("2024-01-01T00:00:00+00:00"), None, "loaded last");
+    assert_eq!(rows("2024-01-01T05:00:01+05:00"), None, "loaded last");
+    assert_eq!(statements(&stand), Vec::<String>::new(), "no query job");
+    assert_eq!(rows("2023-12-31T23:59:59+00:00"), Some(0), "changed since");
+    let asked = statements(&stand);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].contains(r#"`c` = SAFE_CAST("a\"b" AS STRING)"#),
+        "{asked:?}"
+    );
+}
+
 static IDENTITY_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A stand that mints `tok-<who>` at `/<who>/token` and answers any other path as a failing BigQuery.

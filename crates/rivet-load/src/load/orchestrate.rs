@@ -5,6 +5,7 @@ use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
 use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
+use crate::load::last_row;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
@@ -1126,6 +1127,8 @@ pub struct LoadCtx<'a> {
     pub active_at_fetch: Option<std::collections::HashSet<String>>,
     /// [`LoadInputs::marker_active`] — the BUCKET's liveness answer, unioned into the record-time sample below.
     pub marker_active: std::collections::HashSet<String>,
+    /// The newest row this load brings, and the run that brings it.
+    pub last_row: Option<(String, last_row::LastRow)>,
 }
 
 /// The source runs this load may record as CONSUMED.
@@ -1229,6 +1232,14 @@ impl LoadCtx<'_> {
             finished_at: chrono::Utc::now().to_rfc3339(),
         };
         s.loads().store_load(&rec)?;
+        if let Some((run, row)) = &self.last_row
+            && status == LoadStatus::Success.as_str()
+            && source_run_ids.contains(run)
+        {
+            let row = serde_json::to_string(row)
+                .or_code(&crate::error::codes::INTERNAL_LOAD_INVARIANT)?;
+            s.loads().set_last_row(self.load_id, &row)?;
+        }
         Ok(left_out)
     }
     /// Nothing new to load — the ledger already covers every run.
@@ -1242,6 +1253,9 @@ impl LoadCtx<'_> {
 
     /// About to touch the warehouse.
     pub fn record_writing(&self) -> Result<()> {
+        if let Some(s) = self.state {
+            s.loads().forget_last_row(&self.target)?;
+        }
         self.try_record(&[], 0, LoadStatus::Writing.as_str())
             .context("load: the ledger cannot record that this load is about to write, so it does not write — a table written without that record reads as foreign to the next load")?;
         Ok(())
@@ -1324,6 +1338,8 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
         if let Some(note) = note {
             log::warn!(target: "rivet::load::missing_tables", "{note}");
+        } else {
+            warn_of_an_older_copy(job, runs);
         }
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
@@ -1333,6 +1349,24 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         }
         Ok(inputs)
     })
+}
+
+/// Warn of a table put back from an older copy; a question the warehouse or the ledger leaves open stops no load.
+fn warn_of_an_older_copy(job: &LoadJob<'_>, runs: &[(String, crate::manifest::RunManifest)]) {
+    let found = seeded!(
+        "load-over-an-older-table-is-silent",
+        Ok(None),
+        last_row::older_copy(job.plan, job.state, &*job.loader, runs)
+    );
+    match found {
+        Ok(None) => {}
+        Ok(Some(note)) => log::warn!(target: "rivet::load::last_row", "{note}"),
+        Err(e) => log::warn!(
+            target: "rivet::load::last_row",
+            "`{}`: whether the table still holds the last load's rows was not checked ({e:#})",
+            job.plan.table
+        ),
+    }
 }
 
 /// Refuse, before anything is written, a load its target cannot take.
@@ -1395,6 +1429,7 @@ pub fn execute_load<R>(
         source_ident: String::new(),
         active_at_fetch: None,
         marker_active: std::collections::HashSet::new(),
+        last_row: None,
     };
     let prepared = prepare_for_target(&job, &target);
     let inputs = match seeded!(
@@ -1427,6 +1462,7 @@ pub fn execute_load<R>(
             ctx.source_ident.clone_from(&i.source_ident);
             ctx.active_at_fetch.clone_from(&i.active_at_fetch);
             ctx.marker_active.clone_from(&i.marker_active);
+            ctx.last_row = last_row::newest_row(store, job.plan, &i.runs);
             i
         }
         Ok(None) => {

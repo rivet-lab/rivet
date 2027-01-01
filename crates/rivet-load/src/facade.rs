@@ -62,6 +62,9 @@ pub mod load {
             Exported, Merge, MergeControl, Merged, Rewritten, Swept, load_by_merge,
         };
     }
+    pub mod last_row {
+        pub use crate::load::last_row::{LastRow, older_copy, rows_at_sql};
+    }
     pub mod missing_tables {
         pub use crate::load::missing_tables::refuse_missing_table;
     }

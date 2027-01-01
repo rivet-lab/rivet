@@ -16,6 +16,7 @@ use crate::iceberg::table::{Held, Place};
 use crate::iceberg::warehouse::Iceberg;
 use crate::load::GcsStore;
 use crate::load::cdc::CompactOrder;
+use crate::load::last_row::LastRow;
 use crate::load::merge::{Exported, Merge, MergeControl, Merged, Rewritten, Swept};
 use crate::load::renamed::RenameControl;
 use crate::load::target::Warehouse;
@@ -355,6 +356,16 @@ impl TargetLoader for IcebergLoader {
         let rows: i64 = held.files.iter().map(|f| f.data_file.record_count).sum();
         let gone = held.vectors.iter().map(|v| v.data_file.record_count);
         Ok(crate::scalar::count_u64(rows - gone.sum::<i64>()))
+    }
+
+    fn rows_at(
+        &self,
+        _table: &str,
+        _row: &LastRow,
+        _ty: &TargetType,
+        _loaded_at: &str,
+    ) -> Result<Option<u64>> {
+        Ok(None)
     }
 
     fn adopt_as_changelog(&self, _table: &str) -> Result<()> {

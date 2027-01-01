@@ -2182,7 +2182,7 @@ fn kind_exit(kind: ErrorKind) -> &'static str {
     }
 }
 
-/// What `rivet validate` found wrong at a destination, under its stable id. A finding ends no process by itself: the exit comes from the [`codes`] entry its verdict is raised as.
+/// What `rivet validate` found wrong at a destination, or what `rivet load` warns of, under its stable id. A finding ends no process by itself: the exit comes from the [`codes`] entry its verdict is raised as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Finding {
     pub id: &'static str,
@@ -2196,7 +2196,7 @@ impl Finding {
     }
 }
 
-/// Every finding of `rivet validate`.
+/// Every finding of `rivet validate` and every coded warning of `rivet load`.
 pub mod findings {
     use crate::error::Finding;
 
@@ -2329,6 +2329,14 @@ pub mod findings {
         CHECKSUM_NOT_RECORDED,
         CELLS_WRITTEN_AS_NULL,
     ];
+
+    pub const LOAD_TABLE_OLDER: Finding = Finding::new(
+        "RIVET_LOAD_TABLE_OLDER",
+        "if the table was put back from an older copy, deliver the whole table again as the message names; if its newest rows were deleted on purpose, nothing is needed",
+    );
+
+    /// Every coded warning of `rivet load`.
+    pub const OF_LOAD: &[Finding] = &[LOAD_TABLE_OLDER];
 }
 
 /// The Markdown error-code reference, generated from [`codes::ALL`].
@@ -2367,6 +2375,13 @@ pub fn codes_markdown() -> String {
          warning changes nothing.\n\n| finding | what to do |\n|---|---|\n",
     );
     for f in findings::ALL {
+        out.push_str(&format!("| `{}` | {} |\n", f.id, f.action));
+    }
+    out.push_str(
+        "\n## Warnings of `rivet load`\n\nThe load goes on and its exit does not change.\n\n\
+         | warning | what to do |\n|---|---|\n",
+    );
+    for f in findings::OF_LOAD {
         out.push_str(&format!("| `{}` | {} |\n", f.id, f.action));
     }
     out.push_str(

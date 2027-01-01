@@ -23,7 +23,7 @@ pub(crate) fn is_whole_pass(m: &crate::manifest::RunManifest) -> bool {
 }
 
 /// Whether `runs` deliver the whole table again: an incremental run from the start, or a baseline leg of a stream.
-fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
+pub(crate) fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
     match mode {
         LoadMode::Full => true,
         LoadMode::Incremental => runs.iter().any(|(_, m)| is_whole_pass(m)),
