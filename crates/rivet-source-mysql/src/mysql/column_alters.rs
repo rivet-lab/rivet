@@ -279,8 +279,8 @@ fn adds_one(spec: &[Tok<'_>], at: usize, alter: &mut ColumnAlter) {
     let Some(name) = name_at(spec, at) else {
         return;
     };
-    let given = words_from(spec, at + 1)
-        .any(|i| word_is(spec, i, "default") && !word_is(spec, i + 1, "null"));
+    let given =
+        words_from(spec, at).any(|i| word_is(spec, i, "default") && !word_is(spec, i + 1, "null"));
     if given || fills(spec, at + 1) {
         alter.filled.push(name.clone());
     }
@@ -300,7 +300,7 @@ fn fills(spec: &[Tok<'_>], from: usize) -> bool {
 /// The places of `spec` from `from` on that are outside parentheses.
 fn words_from<'a>(spec: &'a [Tok<'_>], from: usize) -> impl Iterator<Item = usize> + 'a {
     let next = |at: &usize| Some(past_group(spec, *at)?.max(at + 1));
-    std::iter::successors(Some(from), next).take_while(|at| *at < spec.len())
+    std::iter::successors(Some(from), next).take_while(|at| spec.get(*at).is_some())
 }
 
 /// The type that starts at `at`, its arguments and its sign with it, as the catalog spells one.
@@ -557,6 +557,10 @@ mod tests {
     fn a_statement_tells_which_columns_it_filled() {
         for (sql, want) in [
             ("ADD c INT", ""),
+            ("ADD c INT DEFAULT NULL", ""),
+            ("ADD serial INT", ""),
+            ("MODIFY serial INT", ""),
+            ("CHANGE c serial INT", ""),
             ("ADD c INT NULL DEFAULT NULL COMMENT 'DEFAULT 7'", ""),
             ("ADD c INT UNIQUE KEY CHECK (c IS NOT NULL)", ""),
             ("ADD c INT, ADD COLUMN v INT DEFAULT 7", "v"),

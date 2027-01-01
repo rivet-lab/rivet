@@ -269,9 +269,10 @@ mod tests {
     use crate::source::catalog::LastDescribed;
     use crate::source::catalog::scripted::ScriptedCatalog;
     use crate::source::catalog::{
-        Catalog, Declared, HoldsNull, column_named, declared_nullability, primary_key_of,
-        primary_key_or_empty,
+        Catalog, Declared, Filled, HoldsNull, Since, column_named, declared_nullability,
+        primary_key_of, primary_key_or_empty,
     };
+    use crate::source::cdc::value::RivetValue;
     use crate::sql::TableName;
     use crate::types::ColumnOverrides;
 
@@ -284,6 +285,24 @@ mod tests {
 
     fn plain_failure() -> anyhow::Error {
         test_anyhow!("connection reset")
+    }
+
+    /// What the log says was filled joins what the catalog told, once and for the columns asked about.
+    #[test]
+    fn what_the_log_filled_joins_what_the_catalog_told() {
+        let filled = ["a", "b", "z"].map(String::from);
+        let of = |column: &str, value: Option<RivetValue>| Filled {
+            column: column.to_string(),
+            value,
+        };
+        let since = Since {
+            rewritten: false,
+            filled: &filled,
+        };
+        let told = vec![of("a", Some(RivetValue::Int(7)))];
+        let added = ["a", "b", "c"].map(String::from);
+        let want = [of("a", Some(RivetValue::Int(7))), of("b", None)];
+        assert_eq!(since.and_logged(told, &added), want);
     }
 
     #[test]

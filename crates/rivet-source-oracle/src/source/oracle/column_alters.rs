@@ -174,11 +174,11 @@ fn columns(toks: &[Token], at: usize) -> Vec<&[Token]> {
 /// Whether the definition of an added column gives the rows there are a value: a default other than NULL or a generated value.
 fn fills(column: &[Token]) -> bool {
     let is = |i: usize, word: &str| words_at(column, i, &[word]);
-    let mut depth = 0_u32;
+    let mut depth = 0_i32;
     let outside = |i: &usize| {
         if column.get(*i) == Some(&Token::Mark('(')) {
             depth += 1;
-        } else if column.get(*i) == Some(&Token::Mark(')')) && depth > 0 {
+        } else if column.get(*i) == Some(&Token::Mark(')')) {
             depth -= 1;
         }
         depth == 0

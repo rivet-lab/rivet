@@ -1026,7 +1026,7 @@ mod tests {
             warehouse: crate::pipeline::TEST_ASSEMBLY.warehouses.of_config(&config),
             marks: None,
         };
-        let mut catalog = ScriptedCatalog::default().marks(marks);
+        let mut catalog = ScriptedCatalog::default().marks(marks).held("held");
         let known = known(state, &now);
         let settled = asked.settle(&mut catalog, &known, &now).unwrap();
         (known, settled)
@@ -1259,6 +1259,17 @@ mod tests {
         assert!(rows_stand(&of("1"), &of("1")));
         assert!(!rows_stand(&of("1"), &of("2")));
         assert!(!rows_stand(&[col("id")], &of("1")));
+    }
+
+    /// The catalog is told that the rows were written anew only where they were, and a value it then finds in an added column stops the stream.
+    #[test]
+    fn a_value_in_rows_written_anew_stops_the_stream() {
+        let state = streamed_as(&[("id", 1)], "int", "1");
+        for (rows, unknown) in [("1", &[][..]), ("2", &["held"][..])] {
+            let now = [("id", 1, "int", rows), ("held", 2, "int", rows)];
+            let (_, settled) = settled_marks(&state, &now, "");
+            assert_eq!(settled.unknown, unknown, "rows in the file {rows}");
+        }
     }
 
     /// A source without column numbers: the numbers given by the log are recorded, carry a rename over later runs, and tell a replaced column.
