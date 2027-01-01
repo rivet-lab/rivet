@@ -1,0 +1,121 @@
+# The one table the performance checks read (ADR-0043, H14 step 5): `rivet_perf`, the same rows on every engine.
+# Row `i` is a pure function of `i`; dev/release_oracle/perf_table.py writes the statements and holds the expected values.
+rows: 300000
+table: rivet_perf
+# A column is NULL on the rows whose `i % 10` is its number here.
+nulls: {c_int: 1, c_bigint: 2, c_decimal: 3, c_text_short: 4, c_text_long: 5, c_ts: 6, c_tstz: 7, c_date: 8, c_bool: 9, c_json: 0, c_binary: 0}
+engines:
+  postgres:
+    or_null: "CASE WHEN i % 10 = {r} THEN NULL ELSE {x} END"
+    insert: "INSERT INTO {t} ({cols}) SELECT {vals} FROM generate_series({lo}, {hi}) AS i"
+    after: "ANALYZE {t}"
+    changes: &changes
+      - "UPDATE {t} SET c_bigint = c_bigint + 1 WHERE id BETWEEN {lo} AND {hi} AND id % 10 = 0"
+      - "DELETE FROM {t} WHERE id BETWEEN {lo} AND {hi} AND id % 17 = 0"
+    capture: ["ALTER TABLE {t} REPLICA IDENTITY FULL"]
+    columns:
+      id: ["BIGINT", "i"]
+      updated_at: ["TIMESTAMP", "TIMESTAMP '2026-01-01' + i * INTERVAL '1 second'"]
+      c_int: ["INTEGER", "(i::bigint * 7919 % 2000003 - 1000001)::int"]
+      c_bigint: ["BIGINT", "i::bigint * 1000000007"]
+      c_decimal: ["NUMERIC(18,4)", "i % 100000000 + (i % 10000) / 10000.0"]
+      c_text_short: ["VARCHAR(50)", "'k' || lpad(i::text, 15, '0')"]
+      c_text_long: ["TEXT", "lpad(i::text, 20, '0') || substr('{k}', (i * 37 % 509)::int + 1, 492)"]
+      c_ts: ["TIMESTAMP", "TIMESTAMP '2000-01-01' + i * INTERVAL '7 seconds' + i % 1000 * INTERVAL '1 millisecond'"]
+      c_tstz: ["TIMESTAMPTZ", "TIMESTAMPTZ '2000-01-01 00:00:00+00' + i * INTERVAL '7 seconds' + i % 1000 * INTERVAL '1 millisecond'"]
+      c_date: ["DATE", "DATE '2000-01-01' + (i % 36524)::int"]
+      c_bool: ["BOOLEAN", "i % 3 = 0"]
+      c_json: ["JSONB", "jsonb_build_object('g', i % 97, 'k', i)"]
+      c_binary: ["BYTEA", "int8send(i::bigint) || int8send(i * 2654435761::bigint)"]
+  mysql:
+    or_null: "CASE WHEN i % 10 = {r} THEN NULL ELSE {x} END"
+    before: "SET SESSION cte_max_recursion_depth = 10000000, time_zone = '+00:00'"
+    insert: "INSERT INTO {t} ({cols}) WITH RECURSIVE g(i) AS (SELECT {lo} UNION ALL SELECT i + 1 FROM g WHERE i < {hi}) SELECT {vals} FROM g"
+    after: "ANALYZE TABLE {t}"
+    changes: *changes
+    columns:
+      id: ["BIGINT", "i"]
+      updated_at: ["DATETIME(6)", "'2026-01-01' + INTERVAL i SECOND"]
+      c_int: ["INT", "i * 7919 % 2000003 - 1000001"]
+      c_bigint: ["BIGINT", "i * 1000000007"]
+      c_decimal: ["DECIMAL(18,4)", "i % 100000000 + (i % 10000) / 10000"]
+      c_text_short: ["VARCHAR(50)", "CONCAT('k', LPAD(i, 15, '0'))"]
+      c_text_long: ["TEXT", "CONCAT(LPAD(i, 20, '0'), SUBSTR('{k}', i * 37 % 509 + 1, 492))"]
+      c_ts: ["DATETIME(6)", "'2000-01-01' + INTERVAL 7 * i SECOND + INTERVAL i % 1000 * 1000 MICROSECOND"]
+      c_tstz: ["TIMESTAMP(6) NULL", "'2000-01-01' + INTERVAL 7 * i SECOND + INTERVAL i % 1000 * 1000 MICROSECOND"]
+      c_date: ["DATE", "'2000-01-01' + INTERVAL i % 36524 DAY"]
+      c_bool: ["BOOLEAN", "i % 3 = 0"]
+      c_json: ["JSON", "JSON_OBJECT('g', i % 97, 'k', i)"]
+      c_binary: ["VARBINARY(255)", "UNHEX(CONCAT(LPAD(HEX(i), 16, '0'), LPAD(HEX(i * 2654435761), 16, '0')))"]
+  mssql:
+    # A change stream of rivet reads one capture instance, so one table.
+    tables_in_a_stream: 1
+    or_null: "CASE WHEN i % 10 = {r} THEN NULL ELSE {x} END"
+    insert: "INSERT INTO {t} ({cols}) SELECT {vals} FROM (SELECT TOP ({n}) {lo} - 1 + ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b) g"
+    after: "UPDATE STATISTICS {t}"
+    changes: *changes
+    capture:
+      - "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db"
+      - "EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"
+    # A run over new changes compiles its reads anew and its sort spills; the next reader of the same changes would get the corrected plan and read a third less.
+    fresh: ["EXEC sp_recompile 'cdc.dbo_{t}_CT'"]
+    release: ["EXEC sys.sp_cdc_disable_table @source_schema='dbo', @source_name='{t}', @capture_instance='dbo_{t}'"]
+    columns:
+      id: ["BIGINT", "i"]
+      updated_at: ["DATETIME2(6)", "DATEADD(second, i, CAST('2026-01-01' AS DATETIME2(6)))"]
+      c_int: ["INT", "i * 7919 % 2000003 - 1000001"]
+      c_bigint: ["BIGINT", "i * 1000000007"]
+      c_decimal: ["DECIMAL(18,4)", "CAST(i % 100000000 AS DECIMAL(18,4)) + CAST(i % 10000 AS DECIMAL(18,4)) / 10000"]
+      c_text_short: ["VARCHAR(50)", "'k' + RIGHT(REPLICATE('0', 15) + CAST(i AS VARCHAR(20)), 15)"]
+      c_text_long: ["VARCHAR(MAX)", "RIGHT(REPLICATE('0', 20) + CAST(i AS VARCHAR(20)), 20) + SUBSTRING('{k}', i * 37 % 509 + 1, 492)"]
+      c_ts: ["DATETIME2(6)", "DATEADD(millisecond, i % 1000, DATEADD(second, 7 * i, CAST('2000-01-01' AS DATETIME2(6))))"]
+      c_tstz: ["DATETIMEOFFSET(6)", "DATEADD(millisecond, i % 1000, DATEADD(second, 7 * i, CAST('2000-01-01 00:00:00 +00:00' AS DATETIMEOFFSET(6))))"]
+      c_date: ["DATE", "DATEADD(day, i % 36524, CAST('2000-01-01' AS DATE))"]
+      c_bool: ["BIT", "CASE WHEN i % 3 = 0 THEN 1 ELSE 0 END"]
+      c_json: ["NVARCHAR(MAX)", "CONCAT('{{\"g\":', i % 97, ',\"k\":', i, '}}')"]
+      c_binary: ["VARBINARY(16)", "CAST(i AS BINARY(8)) + CAST(CAST(i * 2654435761 AS BIGINT) AS BINARY(8))"]
+  oracle:
+    or_null: "CASE WHEN MOD(i, 10) = {r} THEN NULL ELSE {x} END"
+    insert: "INSERT INTO {t} ({cols}) SELECT {vals} FROM (SELECT LEVEL + {lo} - 1 AS i FROM dual CONNECT BY LEVEL <= {n}) g"
+    after: "CALL DBMS_STATS.GATHER_TABLE_STATS(USER, '{T}')"
+    changes:
+      - "UPDATE {t} SET c_bigint = c_bigint + 1 WHERE id BETWEEN {lo} AND {hi} AND MOD(id, 10) = 0"
+      - "DELETE FROM {t} WHERE id BETWEEN {lo} AND {hi} AND MOD(id, 17) = 0"
+    # rivet's CDC refuses a BOOLEAN and a JSON column here (the 0.35 series and before).
+    not_captured: [c_bool, c_json]
+    capture: ["ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", 'GRANT SELECT ON {t} TO "C##RIVETCDC"']
+    columns:
+      id: ["NUMBER(18)", "i"]
+      updated_at: ["TIMESTAMP(6)", "TIMESTAMP '2026-01-01 00:00:00' + NUMTODSINTERVAL(i, 'SECOND')"]
+      c_int: ["NUMBER(9)", "MOD(i * 7919, 2000003) - 1000001"]
+      c_bigint: ["NUMBER(18)", "i * 1000000007"]
+      c_decimal: ["NUMBER(18,4)", "MOD(i, 100000000) + MOD(i, 10000) / 10000"]
+      c_text_short: ["VARCHAR2(50)", "'k' || LPAD(i, 15, '0')"]
+      c_text_long: ["VARCHAR2(4000)", "LPAD(i, 20, '0') || SUBSTR('{k}', MOD(i * 37, 509) + 1, 492)"]
+      c_ts: ["TIMESTAMP(6)", "TIMESTAMP '2000-01-01 00:00:00' + NUMTODSINTERVAL(7 * i + MOD(i, 1000) / 1000, 'SECOND')"]
+      c_tstz: ["TIMESTAMP(6) WITH TIME ZONE", "TIMESTAMP '2000-01-01 00:00:00 +00:00' + NUMTODSINTERVAL(7 * i + MOD(i, 1000) / 1000, 'SECOND')"]
+      c_date: ["DATE", "DATE '2000-01-01' + MOD(i, 36524)"]
+      c_bool: ["BOOLEAN", "CASE WHEN MOD(i, 3) = 0 THEN TRUE ELSE FALSE END"]
+      c_json: ["JSON", "JSON('{{\"g\":' || MOD(i, 97) || ',\"k\":' || i || '}}')"]
+      c_binary: ["RAW(16)", "HEXTORAW(LPAD(TO_CHAR(i, 'FMXXXXXXXXXXXXXXXX'), 16, '0') || LPAD(TO_CHAR(i * 2654435761, 'FMXXXXXXXXXXXXXXXX'), 16, '0'))"]
+  mongo:
+    create: "db.createCollection('{t}')"
+    or_null: "i % 10 === {r} ? null : {x}"
+    insert: "for (let from = {lo}; from <= {hi}; from += 10000) {{ const docs = []; for (let i = from; i < from + 10000 && i <= {hi}; i++) docs.push({{{fields}}}); db.{t}.insertMany(docs, {{ordered: false}}); }}"
+    changes:
+      - "db.{t}.updateMany({{_id: {{$gte: {lo}, $lte: {hi}, $mod: [10, 0]}}}}, {{$inc: {{c_bigint: Long.fromNumber(1)}}}})"
+      - "db.{t}.deleteMany({{_id: {{$gte: {lo}, $lte: {hi}, $mod: [17, 0]}}}})"
+    columns:
+      id: [_id, "Long.fromNumber(i)"]
+      updated_at: [updated_at, "new Date(Date.UTC(2026, 0, 1) + 1000 * i)"]
+      c_int: [c_int, "NumberInt(i * 7919 % 2000003 - 1000001)"]
+      c_bigint: [c_bigint, "Long.fromNumber(i * 1000000007)"]
+      c_decimal: [c_decimal, "NumberDecimal(i % 100000000 + '.' + String(i % 10000).padStart(4, '0'))"]
+      c_text_short: [c_text_short, "'k' + String(i).padStart(15, '0')"]
+      c_text_long: [c_text_long, "String(i).padStart(20, '0') + '{k}'.substr(i * 37 % 509, 492)"]
+      c_ts: [c_ts, "new Date(Date.UTC(2000, 0, 1) + 7000 * i + i % 1000)"]
+      c_tstz: [c_tstz, "new Date(Date.UTC(2000, 0, 1) + 7000 * i + i % 1000)"]
+      c_date: [c_date, "new Date(Date.UTC(2000, 0, 1) + 86400000 * (i % 36524))"]
+      c_bool: [c_bool, "i % 3 === 0"]
+      c_json: [c_json, "{{g: NumberInt(i % 97), k: Long.fromNumber(i)}}"]
+      c_binary: [c_binary, "Binary.createFromHexString(i.toString(16).padStart(16, '0') + (i * 2654435761).toString(16).padStart(16, '0'), 0)"]

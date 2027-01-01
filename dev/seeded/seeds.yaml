@@ -5265,6 +5265,38 @@ seeds:
         cells: [a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo]
       oracle:
         na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds"
+  - name: mongo-doctor-calls-a-mongos-standalone
+    class: "a preflight check fails a deployment the run reads, because it knows one of the two kinds that serve the stream"
+    history: "2027-01-01 - `doctor` exited 1 on a sharded cluster with `server 7.0.37 is standalone` while `run` exited 0 on the same config, through 0.35.0"
+    scope: source
+    switch: mongo-doctor-calls-a-mongos-standalone
+    engines:
+      postgres:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mysql:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mssql:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mongo:
+        cells: [lib:a_hello_answer_names_the_deployment]
+      oracle:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+  - name: mongo-doctor-silent-without-server-status
+    class: "an account that may not read the harm metrics is not told that they will be absent"
+    history: "2027-01-01 - a MongoDB login with only `read` ran without harm metrics and `doctor` printed all green, through 0.35.0; SQL Server and Oracle print a note"
+    scope: source
+    switch: mongo-doctor-silent-without-server-status
+    engines:
+      postgres:
+        na: "the harm views are readable by every login"
+      mysql:
+        na: "the harm status is readable by every login"
+      mssql:
+        na: "the note is read from HAS_PERMS_BY_NAME, another question; its live cells are in live_mssql_harm_permission.rs"
+      mongo:
+        cells: [lib:the_harm_note_is_for_a_login_refused_server_status]
+      oracle:
+        na: "the note is read from a parse of the views, another question; its live cells are in live_oracle.rs"
   - name: mongo-cdc-absent-collection-passes
     class: "a change stream over a relation the source does not hold reports success with zero rows on every run"
     history: "2026-12-27 - the live run of check_equals_run: `mode: cdc` over a misspelled MongoDB collection exited 0 with 0 rows, `check` and `doctor` said good; in a database that holds other collections the run logged a warning, in an empty one nothing"
