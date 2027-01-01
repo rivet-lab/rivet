@@ -236,7 +236,7 @@ pub(crate) fn begin(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) 
                     // A run that later fails still delivered what its Success manifests declare.
                     case.stream_dirs(e, &out);
                 }
-                Ok(Case::manifests_of(e, &out))
+                Ok(case.manifests_of(e, &out))
             })
             .collect();
         // Every row changed before a CDC run opens its stream must be in it: image the source first.
@@ -519,7 +519,11 @@ fn parse(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) -> Option<C
                     m.insert("query".into(), query.as_str().into());
                 }
             }
+            let days = days_root(&e);
             resolve_placeholders(&mut e, &date);
+            if let Some(root) = days {
+                e[DAYS] = root.into();
+            }
             per_table(&e)
         })
         .collect();
@@ -835,7 +839,7 @@ impl Case {
                 .filter_map(|(e, before)| {
                     let out = self.local_out(e).ok()?;
                     let [seen, _] = before.as_ref().ok()?;
-                    let [now, _] = Self::manifests_of(e, &out);
+                    let [now, _] = self.manifests_of(e, &out);
                     Some(
                         usize::try_from(
                             now.difference(seen)
@@ -873,7 +877,7 @@ impl Case {
         }
         let out = &self.local_out(e)?;
         let snap = &out.join("snapshot");
-        let [now, now_snap] = Self::manifests_of(e, out);
+        let [now, now_snap] = self.manifests_of(e, out);
         // No new manifest: a snapshot run must have had an empty source (the oracle asks it); CDC and delta are still graded cumulatively.
         let nothing_new = now.is_subset(&seen) && now_snap.is_subset(&seen_snap);
         // CDC and delta modes grade the cumulative output; a snapshot run grades only what it declared.
@@ -988,7 +992,7 @@ impl Case {
         }
         self.local_out(e).is_ok_and(|out| {
             !parquet::declared_manifests(&out).is_empty()
-                && Self::manifests_of(e, &out).iter().all(BTreeSet::is_empty)
+                && self.manifests_of(e, &out).iter().all(BTreeSet::is_empty)
         })
     }
 
@@ -1378,7 +1382,10 @@ impl Case {
         } else {
             "prefix"
         };
-        let (root, _) = split_partition(s(dest, field).unwrap_or(""), e)?;
+        let (mut root, _) = split_partition(s(dest, field).unwrap_or(""), e)?;
+        if let Some(days) = s(e, DAYS).filter(|_| self.is_delta(e)) {
+            root = days.to_string();
+        }
         if s(dest, "type") == Some("local") {
             // As rivet anchors it: the config's directory, unless only the working directory holds it (a run of a release before 0.32).
             let (by_cfg, by_cwd) = (self.config_dir.join(&root), self.cwd.join(&root));
@@ -1440,7 +1447,10 @@ impl Case {
     }
 
     /// Success manifest names (relative to `out`) of the export's destination and its `snapshot/` leg; a `{partition}` template lists every `<col>=…` directory.
-    fn manifests_of(e: &Value, out: &Path) -> ManifestSnapshot {
+    fn manifests_of(&self, e: &Value, out: &Path) -> ManifestSnapshot {
+        if s(e, DAYS).is_some() && self.is_delta(e) {
+            return [manifests_by_day(out), BTreeSet::new()];
+        }
         let dest = e.get("destination");
         let field = if dest.and_then(|d| s(d, "type")) == Some("local") {
             "path"
@@ -1498,6 +1508,33 @@ fn split_partition(template: &str, e: &Value) -> Result<(String, Option<String>)
         );
     }
     Ok((head.to_string(), Some(tail.to_string())))
+}
+
+/// The key an export with one folder per day carries the root of those folders under.
+const DAYS: &str = "__days";
+
+/// The root of a local destination whose last component is `{date}`: a delta's rows lie over the folders of several days.
+fn days_root(e: &Value) -> Option<String> {
+    let dest = e
+        .get("destination")
+        .filter(|d| s(d, "type") == Some("local"))?;
+    let root = s(dest, "path")?
+        .trim_end_matches('/')
+        .strip_suffix("/{date}")?;
+    (!root.contains('{') && e.get("partition_by").is_none()).then(|| root.to_string())
+}
+
+/// The names of the Success manifests in every folder of a day under `root`, relative to it.
+fn manifests_by_day(root: &Path) -> BTreeSet<String> {
+    let is_day = |name: &str| chrono::NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok();
+    let days = std::fs::read_dir(root).into_iter().flatten().flatten();
+    days.map(|d| d.file_name().to_string_lossy().into_owned())
+        .filter(|day| is_day(day))
+        .flat_map(|day| {
+            let names = success_manifests(&root.join(&day));
+            names.into_iter().map(move |n| format!("{day}/{n}"))
+        })
+        .collect()
 }
 
 /// Resolve the destination's `{date}`, `{export}` and `{table}` the way rivet documents them (the run's UTC date, the export name); `{run_id}` and `{partition}` stay.

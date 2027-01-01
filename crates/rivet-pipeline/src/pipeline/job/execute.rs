@@ -21,7 +21,7 @@ use crate::pipeline::job::metrics::{
     RunMeter, record_metrics, settled_and_recorded, warn_unstored_journal,
 };
 use crate::pipeline::job::open_columns_check::capture_open_forensics;
-use crate::pipeline::job::over::close_a_delivered_run;
+use crate::pipeline::job::over::{close_a_delivered_run, in_its_own_folder};
 use crate::pipeline::job::plan_warnings::{journal_plan_warnings, plan_warnings};
 use crate::pipeline::job::progress::{
     RunOutcome, commit_baselines_of_a_clean_run, refuse_an_empty_read_of_a_refilled_source,
@@ -140,6 +140,10 @@ fn claim_export_run<'s>(
             close_a_delivered_run(state, plan, tail.family, &progress)?
         )
     );
+    let recovered = match recovered {
+        Some(recovered) => Some(recovered),
+        None => in_its_own_folder(state, plan, tail.family, &progress)?,
+    };
     Ok((progress, lease, recovered))
 }
 

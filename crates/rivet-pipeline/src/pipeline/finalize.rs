@@ -848,10 +848,20 @@ pub(super) fn destination_of_run(
     family: &str,
     run: &str,
 ) -> Result<crate::config::DestinationConfig> {
+    Ok(folder_of_run(state, plan, family, run)?.unwrap_or_else(|| plan.destination.clone()))
+}
+
+/// The folder `run` began in, where the destination as written names it on the day the run started; `None` for a run that wrote elsewhere.
+pub(super) fn folder_of_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    family: &str,
+    run: &str,
+) -> Result<Option<crate::config::DestinationConfig>> {
     let written = plan
         .destination
         .written_as(plan.destination_written.as_deref());
-    Ok(prefix_of_run(state, run, &written, family)?.unwrap_or_else(|| plan.destination.clone()))
+    prefix_of_run(state, run, &written, family)
 }
 
 /// Record that the interrupted `run` goes on where `plan` writes, once its parts are found there: a `{date}` destination names another folder on a later day.

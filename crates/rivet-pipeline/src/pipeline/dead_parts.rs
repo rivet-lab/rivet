@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::manifest::{
     MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
 };
-use crate::pipeline::validate_manifest;
+use crate::pipeline::{finalize, validate_manifest};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
 
@@ -403,15 +403,25 @@ const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
 ];
 
 /// The runs of the plan's export that died or failed and whose parts no run has looked for since: those still recorded as running, those that recorded a failure, and those a run that keeps parts or an operator closed.
-fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedRun>> {
+fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan, family: &str) -> Result<Vec<RecordedRun>> {
     let source = plan.source.state_key();
     let mut dead = state.runs().dead_runs(&plan.export_name, &source)?;
     if !seeded!("dead-run-closed-by-another-forgotten", true, false) {
-        dead.extend(state.runs().unfinished_runs_nobody_cleaned_after(
-            RunScope::new(&plan.export_name, &source),
-            &crate::manifest::destination_uri_for_manifest(&plan.destination),
-            &KEEP_A_DEAD_RUNS_PARTS,
-        )?);
+        let scope = RunScope::new(&plan.export_name, &source);
+        let here = crate::manifest::destination_uri_for_manifest(&plan.destination);
+        let closed = |prefix| {
+            let keeps = &KEEP_A_DEAD_RUNS_PARTS;
+            state
+                .runs()
+                .unfinished_runs_nobody_cleaned_after(scope, prefix, keeps)
+        };
+        dead.extend(closed(Some(&here))?);
+        for run in closed(None)? {
+            let known = dead.iter().any(|d| d.run_id == run.run_id);
+            if !known && finalize::folder_of_run(state, plan, family, &run.run_id)?.is_some() {
+                dead.push(run);
+            }
+        }
     }
     Ok(dead)
 }
@@ -420,21 +430,26 @@ fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedR
 pub(super) fn remove_dead_parts(
     state: &StateStore,
     plan: &ResolvedRunPlan,
+    family: &str,
     continued: Option<&str>,
 ) -> Result<()> {
-    plan_dead_parts_removal(state, plan, continued)?.apply(state, plan)
+    for (folder, debris) in plan_dead_parts_removal(state, plan, family, continued)? {
+        debris.apply(state, &folder)?;
+    }
+    Ok(())
 }
 
-/// The dead runs' parts to remove; removes nothing.
+/// The dead runs' parts to remove, with `plan` over the folder each run wrote to; removes nothing.
 fn plan_dead_parts_removal(
     state: &StateStore,
     plan: &ResolvedRunPlan,
+    family: &str,
     continued: Option<&str>,
-) -> Result<Debris> {
+) -> Result<Vec<(ResolvedRunPlan, Debris)>> {
     if !reads_a_dead_runs_rows_again(&plan.strategy) {
-        return Ok(Debris::default());
+        return Ok(Vec::new());
     }
-    let dead = dead_runs(state, plan).map_err(|e| {
+    let dead = dead_runs(state, plan, family).map_err(|e| {
             crate::error::coded_over(
                 crate::error::codes::STATE_BACKEND_FAILED,
                 format!(
@@ -444,11 +459,34 @@ fn plan_dead_parts_removal(
                 &e,
             )
         })?;
-    let dead: Vec<RecordedRun> = dead
+    let mut folders: Vec<(ResolvedRunPlan, Vec<RecordedRun>)> = Vec::new();
+    for run in dead {
+        if Some(run.run_id.as_str()) == continued {
+            continue;
+        }
+        let own = finalize::destination_of_run(state, plan, family, &run.run_id)?;
+        let uri = crate::manifest::destination_uri_for_manifest(&own);
+        let at = |(p, _): &&mut (ResolvedRunPlan, Vec<RecordedRun>)| {
+            crate::manifest::destination_uri_for_manifest(&p.destination) == uri
+        };
+        match folders.iter_mut().find(at) {
+            Some((_, runs)) => runs.push(run),
+            None => folders.push((
+                ResolvedRunPlan {
+                    destination: own,
+                    ..plan.clone()
+                },
+                vec![run],
+            )),
+        }
+    }
+    folders
         .into_iter()
-        .filter(|run| Some(run.run_id.as_str()) != continued)
-        .collect();
-    Debris::of_runs(plan, &dead, Recorded::Unfinished)
+        .map(|(folder, runs)| {
+            let debris = Debris::of_runs(&folder, &runs, Recorded::Unfinished)?;
+            Ok((folder, debris))
+        })
+        .collect()
 }
 
 /// The parts a run that lost its lease wrote and never published, to remove; a checkpointed run's stay, because the run that took over goes on with them.
@@ -615,7 +653,7 @@ mod tests {
     }
 
     fn remove(state: &StateStore, plan: &ResolvedRunPlan) -> Result<()> {
-        remove_dead_parts(state, plan, None)
+        remove_dead_parts(state, plan, "orders", None)
     }
 
     fn manifest(run_id: &str, status: ManifestStatus, parts: &[&str]) -> Vec<u8> {
@@ -781,14 +819,14 @@ mod tests {
                 std::fs::write(dir.path().join(name), b"x").unwrap();
             }
 
-            remove_dead_parts(&state, &plan, Some(dead)).unwrap();
+            remove_dead_parts(&state, &plan, "orders", Some(dead)).unwrap();
             assert_eq!(
                 names(dir.path()).len(),
                 6,
                 "a continued run keeps its parts"
             );
 
-            remove_dead_parts(&state, &plan, None).unwrap();
+            remove_dead_parts(&state, &plan, "orders", None).unwrap();
             let mut left = other.to_vec();
             left.sort();
             assert_eq!(names(dir.path()), left, "{:?}", plan.strategy);
@@ -900,7 +938,7 @@ mod tests {
         start(&state, &plan, "orders_dead").unwrap();
         state.runs().finish_run_checked("orders_dead", "t").unwrap();
         let ids = |state: &StateStore| -> Vec<String> {
-            let runs = dead_runs(state, &plan).unwrap();
+            let runs = dead_runs(state, &plan, "orders").unwrap();
             runs.into_iter().map(|r| r.run_id).collect()
         };
         assert_eq!(ids(&state), ["orders_dead"]);
@@ -921,10 +959,43 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         start(&state, &plan, "orders_dead").unwrap();
         whole_run(&state, &moved, "orders_moved", "success");
-        assert!(dead_runs(&state, &moved).unwrap().is_empty());
-        let runs = dead_runs(&state, &plan).unwrap();
+        assert!(dead_runs(&state, &moved, "orders").unwrap().is_empty());
+        let runs = dead_runs(&state, &plan, "orders").unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].run_id, "orders_dead");
+    }
+
+    #[test]
+    fn a_dead_run_of_the_day_before_is_cleaned_in_its_own_folder() {
+        for closed_as in [None, Some("failed"), Some("interrupted")] {
+            let root = tempfile::tempdir().unwrap();
+            let day = |ago: i64| {
+                let day = chrono::DateTime::parse_from_rfc3339("2026-01-02T00:00:00Z").unwrap()
+                    - chrono::Duration::days(ago);
+                let dir = root.path().join(day.format("%Y-%m-%d").to_string());
+                std::fs::create_dir_all(&dir).unwrap();
+                dir
+            };
+            let written = format!("file://{}/{{date}}", root.path().display());
+            let on = |ago: i64| ResolvedRunPlan {
+                destination_written: Some(written.clone()),
+                ..plan_into(&day(ago))
+            };
+            let state = StateStore::open_in_memory().unwrap();
+            let dead = "orders_20260101T000000.123_4242";
+            let uri = crate::manifest::destination_uri_for_manifest(&on(1).destination);
+            let (source, at) = (on(1).source.state_key(), "2026-01-01T00:00:00Z");
+            let runs = state.runs();
+            runs.begin_run_under_lease(dead, &on(1).export_name, &source, &uri, at)
+                .unwrap();
+            let part = part_of(dead, &on(1), "1a2b3c4d5e6f7a8b");
+            std::fs::write(day(1).join(&part), b"x").unwrap();
+            if let Some(status) = closed_as {
+                runs.finish_run(dead, status, at).unwrap();
+            }
+            remove(&state, &on(0)).unwrap();
+            assert!(names(&day(1)).is_empty(), "{closed_as:?}");
+        }
     }
 
     #[test]

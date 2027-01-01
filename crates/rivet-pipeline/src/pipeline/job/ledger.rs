@@ -67,7 +67,7 @@ pub(crate) fn begin_batch_run(
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
-        dead_parts::remove_dead_parts(state, plan, continued)?
+        dead_parts::remove_dead_parts(state, plan, export_family, continued)?
     );
     let started_at = ledger_begin_run(
         state,
@@ -78,7 +78,7 @@ pub(crate) fn begin_batch_run(
     )?;
     seeded!(
         "dead-parts-read-after-their-row-closes",
-        dead_parts::remove_dead_parts(state, plan, continued)?,
+        dead_parts::remove_dead_parts(state, plan, export_family, continued)?,
         ()
     );
     finalize::write_running_manifest(plan, export_family, run_id, &started_at);

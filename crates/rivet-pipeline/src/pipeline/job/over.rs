@@ -1,6 +1,7 @@
 //! An interrupted `keyset_incremental` run that had delivered: it is over, so the next run starts after it and adds nothing to it.
 
 use crate::error::Result;
+use crate::manifest::destination_uri_for_manifest;
 use crate::pipeline::finalize::{
     destination_of_run, may_replace_the_manifest, published_manifest, seal_an_unmarked_run,
 };
@@ -137,6 +138,35 @@ pub(super) fn close_a_delivered_run(
     state.runs().finish_run(&run, "success", &now)?;
     state.keyset_ranges().clear_keyset_ranges(export, &source)?;
     state.cursors().clear_resume_run_id(export, &source)
+}
+
+/// `plan` over the folder of the interrupted keyset run it goes on with, where that is not the one `plan` resolves now: the pages that run delivered are there, and a run has one manifest.
+pub(super) fn in_its_own_folder(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    family: &str,
+    progress: &ProgressClaim<'_>,
+) -> Result<Option<ResolvedRunPlan>> {
+    if continued_keyset(plan).is_none() {
+        return Ok(None);
+    }
+    let Some(run) = progress.resume_run_id()? else {
+        return Ok(None);
+    };
+    let destination = destination_of_run(state, plan, family, &run)?;
+    let uri = destination_uri_for_manifest(&destination);
+    if uri == destination_uri_for_manifest(&plan.destination) {
+        return Ok(None);
+    }
+    log::warn!(
+        "export '{}': interrupted run {run} is finished where it began, at `{uri}`; the next run \
+         writes to the folder of its own day",
+        plan.export_name
+    );
+    Ok(Some(ResolvedRunPlan {
+        destination,
+        ..plan.clone()
+    }))
 }
 
 #[cfg(test)]

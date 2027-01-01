@@ -536,11 +536,11 @@ impl Runs<'_> {
         )
     }
 
-    /// The runs of `scope` at the destination `prefix` that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
+    /// The runs of `scope` at the destination `prefix`, or anywhere with `None`, that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
     pub fn unfinished_runs_nobody_cleaned_after(
         &self,
         scope: RunScope<'_>,
-        prefix: &str,
+        prefix: Option<&str>,
         keeps_parts: &[&str],
     ) -> Result<Vec<RecordedRun>> {
         let ended = seeded!(
@@ -551,10 +551,14 @@ impl Runs<'_> {
         let closed = self.store.db.query(
             &format!(
                 "SELECT run_id, stops_on_lost_lease, started_at FROM run_status \
-                 WHERE {} AND prefix = ?3 AND status IN ({ended})",
+                 WHERE {} AND (?3 = '' OR prefix = ?3) AND status IN ({ended})",
                 own_runs()
             ),
-            &[scope.export.into(), scope.source.into(), prefix.into()],
+            &[
+                scope.export.into(),
+                scope.source.into(),
+                prefix.unwrap_or_default().into(),
+            ],
             |r| {
                 let run = RecordedRun {
                     run_id: r.text(0),
@@ -574,13 +578,14 @@ impl Runs<'_> {
             .collect())
     }
 
-    /// When the newest successful run of `scope` at `prefix` whose recorded mode is not among `modes` started.
+    /// When the newest successful run of `scope` at `prefix`, or anywhere with `None`, whose recorded mode is not among `modes` started.
     fn newest_delivery_outside(
         &self,
         scope: RunScope<'_>,
-        prefix: &str,
+        prefix: Option<&str>,
         modes: &[&str],
     ) -> Result<Option<String>> {
+        let prefix = prefix.unwrap_or_default();
         let mut params = vec![scope.export.into(), scope.source.into(), prefix.into()];
         params.extend(modes.iter().map(|mode| (*mode).into()));
         let listed: String = (4..).zip(modes).map(|(n, _)| format!(", ?{n}")).collect();
@@ -592,7 +597,7 @@ impl Runs<'_> {
         self.store.db.query_opt(
             &format!(
                 "SELECT s.started_at FROM export_metrics m \
-                 JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3{delivered}) s \
+                 JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND (?3 = '' OR prefix = ?3){delivered}) s \
                  ON s.run_id = m.run_id \
                  WHERE m.export_name = ?1 AND m.mode NOT IN (''{listed}) ORDER BY m.id DESC LIMIT 1",
                 own_runs()
@@ -1988,7 +1993,7 @@ mod tests {
             let scope = RunScope::new(t, "pg://a/db");
             let runs = s
                 .runs()
-                .unfinished_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
+                .unfinished_runs_nobody_cleaned_after(scope, Some(prefix), &["timewindow", "cdc"])
                 .unwrap();
             let mut ids: Vec<String> = runs.into_iter().map(|r| r.run_id).collect();
             ids.sort();

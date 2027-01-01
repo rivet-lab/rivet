@@ -8017,35 +8017,34 @@ fn resume_delivers_a_gone_part_of_an_earlier_day(rig: Rig, grow: impl FnOnce()) 
         day(0).join("manifest.json").is_file(),
         "the new rows are today's"
     );
-    for entry in std::fs::read_dir(day(1))
-        .expect("the earlier day")
-        .flatten()
-    {
-        let name = entry.file_name();
-        if name.to_string_lossy().ends_with(".parquet") {
-            std::fs::rename(entry.path(), day(0).join(name)).expect("gather both days");
-        }
-    }
 }
 
-/// A run that began the day before and died before its first page is finished today under `{date}`: its parts are today's, so `--resume` misses none and reads nothing again.
-fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
+/// A run that began the day before and died at `point` is finished today under `{date}`: every row is delivered once over both folders, and `--resume` misses none of them.
+fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
     let root = tempfile::tempdir().expect("a destination root");
     let day = |ago: u64| {
         let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
         root.path().join(day.format("%Y-%m-%d").to_string())
     };
+    let held = || -> usize {
+        let days = [day(0), day(1)];
+        let there = days.iter().filter(|d| d.exists());
+        there.map(|d| total_parquet_rows(d)).sum()
+    };
     let mut rig = rig.dest_path(day(1));
-    let point = "keyset_after_open_before_first_page";
     let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
     assert!(
         !killed.status.success(),
-        "fixture: the run dies before its first page: {}",
+        "fixture: the run dies at {point}: {}",
         text(&killed)
     );
     rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
     rig.run_ok();
-    let held = total_parquet_rows(&day(0));
+    assert_eq!(
+        held(),
+        ROWS as usize,
+        "{point}: every row is delivered once"
+    );
     let out = rig.run_args(&["--resume"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(
@@ -8053,18 +8052,11 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
         "no file is missing: {}",
         text(&out)
     );
-    let twice = std::fs::read_dir(day(1))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|f| f.path().extension().is_some_and(|e| e == "parquet"))
-        .count();
-    assert_eq!(
-        (twice, total_parquet_rows(&day(0))),
-        (0, held),
-        "the rows are read once"
-    );
+    assert_eq!(held(), ROWS as usize, "{point}: the rows are read once");
 }
+
+/// Where a keyset run dies the day before: with no page delivered, and with its first one.
+const KEYSET_DEATHS: [&str; 2] = ["keyset_after_open_before_first_page", "after_keyset_page:0"];
 
 /// A later run killed once its cursor is stored hides no run before it: the gone part of the first run is read again.
 fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: impl FnOnce()) {
@@ -8083,8 +8075,12 @@ fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: im
 
 fn resume_killed_sql(engine: SqlEngine) {
     let (table, _guard) = range_table(engine, "oc_vnextday", ROWS);
-    let [_, keyset] = cursor_rigs(engine, &table);
-    resume_leaves_a_run_finished_a_day_later(keyset);
+    let [incremental, _] = cursor_rigs(engine, &table);
+    resume_leaves_a_run_finished_a_day_later(incremental, "after_manifest_update");
+    for point in KEYSET_DEATHS {
+        let [_, keyset] = cursor_rigs(engine, &table);
+        resume_leaves_a_run_finished_a_day_later(keyset, point);
+    }
     let (table, _guard) = range_table(engine, "oc_vkilledend", ROWS);
     let rig = engine
         .rig(&table)
@@ -8124,11 +8120,12 @@ fn resume_killed_sql(engine: SqlEngine) {
 fn resume_killed_mongo() {
     let (url, m, _guard) = mongo_db("oc_vnextday", 1);
     m.seed_objectid("t", ROWS);
-    resume_leaves_a_run_finished_a_day_later(
-        Rig::mongo_batch("t")
+    for point in KEYSET_DEATHS {
+        let keyset = Rig::mongo_batch("t")
             .source_url(&url)
-            .mongo("page_size: 10, resume: true"),
-    );
+            .mongo("page_size: 10, resume: true");
+        resume_leaves_a_run_finished_a_day_later(keyset, point);
+    }
     let (url, m, _guard) = mongo_db("oc_vkilledend", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")
