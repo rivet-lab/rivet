@@ -114,8 +114,10 @@ fn a_column_retyped_after_a_crash_stops_the_resumed_run(kind: SourceType) {
     });
     let rig = s.export_rig();
     let died = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:0");
-    assert!(!died.status.success(), "the run must die: {died:?}");
-    change.iter().for_each(|sql| e.exec(sql));
+    assert_eq!(died.status.code(), Some(101), "the run must die: {died:?}");
+    for sql in &change {
+        e.exec(sql);
+    }
     assert_refused(&rig.run_args(&["--resume"]), RETYPED);
     rig.run_ok();
     s.w.load(s.export_rig());
@@ -147,7 +149,9 @@ fn a_column_retyped_after_a_run_stops_its_repair(kind: SourceType) {
     moved(15, 25);
     s.export_rig().run_ok();
     moved(25, 15);
-    change.iter().for_each(|sql| e.exec(sql));
+    for sql in &change {
+        e.exec(sql);
+    }
     let rig = s.export_rig();
     let repair = ["repair", "--export", rig.export_name(), "--execute"];
     for _again in ["the first", "the run still owes the chunk"] {
