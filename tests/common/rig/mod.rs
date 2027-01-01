@@ -1694,6 +1694,14 @@ impl CdcScenario {
         );
     }
 
+    /// [`Self::insert`] with the MongoDB `_id` as text of four digits, which a warehouse can order.
+    pub fn insert_text_id(&mut self, id: i64) {
+        self.churn(
+            |m, table| m.append_one(table, format!("{id:04}"), &id.to_string()),
+            |t| insert_into(t, "id, v", &format!("{id}, {id}")),
+        );
+    }
+
     /// Rows `ids`, each `(id, id)`, inserted in one transaction.
     pub fn insert_together(&mut self, ids: &[i64]) {
         let dual = if self.pk() == "ID" { " FROM DUAL" } else { "" };

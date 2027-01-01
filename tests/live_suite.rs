@@ -73,6 +73,8 @@ mod journal_manifest_gap;
 mod journeys;
 #[path = "live/live_apply_pool_stops.rs"]
 mod live_apply_pool_stops;
+#[path = "live/live_around.rs"]
+mod live_around;
 #[path = "live/live_audit_suspects.rs"]
 mod live_audit_suspects;
 #[path = "live/live_azure_multipart.rs"]
