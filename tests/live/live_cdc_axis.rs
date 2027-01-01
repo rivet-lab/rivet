@@ -729,7 +729,7 @@ fn a_steady_run_opens_no_extra_connection(kind: SourceType) {
     scn.rig = rig;
     let opened = scn.connections_of_two_runs(&forward);
     let least = if kind == SourceType::Postgres { 2 } else { 1 };
-    let most = if kind == SourceType::Mongo { 6 } else { 2 };
+    let most = if kind == SourceType::Mongo { 3 } else { 2 };
     let allowed = least..=most;
     let within = opened.iter().all(|n| allowed.contains(n));
     assert!(within, "{kind:?} opened {opened:?}");

@@ -19,6 +19,7 @@ use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
 use crate::source::mongo::stored::StoredEvent;
+use crate::source::mongo::stream_cursor::HeldStream;
 use crate::source::mongo::{DocumentText, MongoSession, id_to_string};
 use std::collections::HashMap;
 
@@ -33,7 +34,7 @@ static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
 
 pub(crate) struct MongoChangeStream {
     /// Before `session`: fields drop in order, and the session waits for its cursors.
-    stream: DriverStream<StoredEvent>,
+    stream: HeldStream<StoredEvent>,
     session: MongoSession,
     capture: Capture,
     /// The end of the oplog when the run opened.
@@ -328,7 +329,7 @@ pub(crate) fn refuse_a_removed_capture(
     } } };
     let saved = token_data(&from.0).as_deref().and_then(token_time);
     let token = decode_resume_token(&from.0)?;
-    let mut stream = session.block_on(async {
+    let mut stream = session.held(session.block_on(async {
         let database = session.client().database(&db);
         let watch = database
             .watch()
@@ -340,11 +341,11 @@ pub(crate) fn refuse_a_removed_capture(
         }
         .map(DriverStream::with_type::<StoredEvent>)
         .map_err(diagnose_stream_error)
-    })?;
+    })?);
     let since = std::time::Instant::now();
     loop {
         match session
-            .block_on(stream.next_if_any())
+            .block_on(stream.driver.next_if_any())
             .map_err(diagnose_stream_error)?
         {
             Some(cse) if past_time_bound(true, cse.cluster_time, now) => return Ok(()),
@@ -354,7 +355,7 @@ pub(crate) fn refuse_a_removed_capture(
             }
             Some(cse) => refuse_a_ddl_event(&cse, &db, configured)?,
             None => {
-                let token = stream.resume_token();
+                let token = stream.driver.resume_token();
                 let reached = token.and_then(|t| serde_json::to_value(&t).ok());
                 let reached = reached.as_ref().and_then(token_data);
                 if reached.is_none_or(|data| token_reached_bound(&data, now)) {
@@ -582,7 +583,7 @@ pub(crate) fn refuse_an_unreadable_log(url: &str, tls: Option<&TlsConfig>) -> Re
         Ok(()),
         session
             .block_on(async { session.client().database(session.db()).watch().await })
-            .map(drop)
+            .map(|stream| drop(session.held(stream)))
             .map_err(diagnose_stream_error)
     )
 }
@@ -773,8 +774,9 @@ impl MongoChangeStream {
                     .map(DriverStream::with_type)
             })
             .map_err(diagnose_stream_error)?;
+        let stream = session.held(stream);
         refuse_absent_collections(&session, (url, tls), configured_tables, loaded.as_ref())?;
-        let end = open_bound(&session, &db_name, read_to(&stream), until_current)?;
+        let end = open_bound(&session, &db_name, read_to(&stream.driver), until_current)?;
         let this = Self {
             session,
             stream,
@@ -829,6 +831,7 @@ impl MongoChangeStream {
     /// The stream's current resume token as a position stamped `at`.
     fn position_at(&self, at: (u64, u64)) -> Option<Position> {
         self.stream
+            .driver
             .resume_token()
             .and_then(|t| encode_resume_token(&t, at).ok())
     }
@@ -854,7 +857,7 @@ impl MongoChangeStream {
             };
             return None;
         }
-        let stream = &mut self.stream;
+        let stream = &mut self.stream.driver;
         let read = self.session.block_on(async { stream.next_if_any().await });
         let at_end = match &read {
             Ok(Some(cse)) => self.end.passed_by(cse.cluster_time),
@@ -871,7 +874,7 @@ impl MongoChangeStream {
         &mut self,
         waiting: &mut Option<std::time::Instant>,
     ) -> Option<Result<StoredEvent>> {
-        let (stream, bound) = (&mut self.stream, &self.end);
+        let (stream, bound) = (&mut self.stream.driver, &self.end);
         loop {
             match self.session.block_on(async { stream.next_if_any().await }) {
                 Ok(Some(cse)) if past_time_bound(true, cse.cluster_time, bound.at) => return None,
@@ -2361,7 +2364,7 @@ mod stream_answer_tests {
             None,
         )
         .expect("a stream opens on the fake server");
-        assert_eq!(read_to(&opened.stream).as_deref(), Some("00"));
+        assert_eq!(read_to(&opened.stream.driver).as_deref(), Some("00"));
     }
 
     /// A stream over a collection the server does not list is refused by the open and before it; a login that may not list is served.

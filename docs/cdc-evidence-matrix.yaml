@@ -1498,6 +1498,14 @@ defects:
     oracle: { na: "a view-and-pipeline protection is MongoDB's; the SQL engines' column grants have their own seeds" }
     mongo: { caught_by: ["a_cdc_run_under_column_grants_delivers_no_hidden_value_mongo"] }
 
+  - id: mongo-cdc-goes-on-before-its-cursor-closed
+    what: "a MongoDB CDC run goes on while the driver still closes the cursor of a dropped change stream, so the next command finds no free connection and every run opens one more than it needs"
+    postgres: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mysql: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mssql: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    oracle: { na: "MongoDB's driver closes a cursor in a task of its own; the SQL engines read their log over one connection" }
+    mongo: { caught_by: ["mongo_cdc_steady_state_run_opens_no_extra_source_connection", "lib:a_dropped_stream_is_over_at_the_server_before_the_session_goes_on"] }
+
   - id: mongo-cdc-whole-events-of-every-collection
     what: "a MongoDB change stream asks the server for whole events of every collection of the database: an update that sets a 9 MB field, or a 9 MB document replaced with pre-images on, makes an event over the 16 MB limit, also in a collection no export names, and every later run stops at that event"
     postgres: { na: "a change event that is one BSON document with both images and a size limit is MongoDB's; the SQL engines' logs hold rows" }
