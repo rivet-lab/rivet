@@ -3,6 +3,7 @@
 use super::kind::{OraKind, native_label};
 use super::{Ora, OracleSource};
 use crate::error::{Result, codes};
+use crate::source::first_at_fault;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 use oracledb::ToDbValue;
@@ -59,7 +60,7 @@ pub(super) fn named(
     }
 }
 
-/// The first text column the driver cannot read over the first `asked` rows of `sql`, each read on its own.
+/// The first text column of `sql` the driver cannot read, with its declared type, looked for in its first `asked` rows, then in all of them, since a scan promises no order.
 fn broken_column(
     source: &OracleSource,
     sql: &str,
@@ -67,17 +68,26 @@ fn broken_column(
     asked: usize,
 ) -> Result<Option<(String, String)>> {
     let described = source.describe(sql)?;
-    let texts = described
+    let texts: Vec<(String, String)> = described
         .iter()
-        .filter(|m| matches!(OraKind::of(m), OraKind::Text | OraKind::Clob));
-    for text in texts {
-        let column = quote_ident(SqlEngine::Oracle, text.name());
-        let alone = format!("SELECT {column} FROM ({sql}\n) WHERE ROWNUM <= {asked}");
-        if read_through(source, &alone, bind).is_err_and(|e| is_unreadable(&e)) {
-            return Ok(Some((text.name().to_string(), native_label(text))));
-        }
-    }
-    Ok(None)
+        .filter(|m| matches!(OraKind::of(m), OraKind::Text | OraKind::Clob))
+        .map(|m| (m.name().to_string(), native_label(m)))
+        .collect();
+    let broken_in = |rows: &String| {
+        first_at_fault(&texts, |some| {
+            let columns: Vec<String> = some
+                .iter()
+                .map(|(name, _)| quote_ident(SqlEngine::Oracle, name))
+                .collect();
+            let part = format!("SELECT {} FROM {rows}", columns.join(", "));
+            read_through(source, &part, bind).is_err_and(|e| is_unreadable(&e))
+        })
+    };
+    let all = format!("({sql}\n)");
+    let broken = [format!("{all} WHERE ROWNUM <= {asked}"), all]
+        .iter()
+        .find_map(broken_in);
+    Ok(broken.cloned())
 }
 
 /// Read every row of `sql`, keeping none.

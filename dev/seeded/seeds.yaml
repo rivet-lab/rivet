@@ -11959,7 +11959,7 @@ seeds:
         na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: oracle-broken-text-unnamed
     class: "an Oracle text that is not valid in its own encoding (an NVARCHAR2 with half of a surrogate pair, a VARCHAR2 with bytes that are not UTF-8) stops a batch export as a failed query that names no column, instead of a coded refusal of the value"
-    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `invalid encoded string`; the text columns are now read one by one after such a failure"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `invalid encoded string`; the column is now found by reading fewer and fewer text columns after such a failure"
     scope: source
     switch: oracle-broken-text-unnamed
     engines:

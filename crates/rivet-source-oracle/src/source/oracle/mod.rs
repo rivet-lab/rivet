@@ -643,6 +643,17 @@ impl OracleSource {
         Some(out)
     }
 
+    /// The statement `sql`, whose execution brings the first rows of a read that asks for `fetch` at a time.
+    fn first_rows_of(&self, sql: &str, fetch: u32) -> Result<oracledb::Statement> {
+        self.conn
+            .statement(sql)
+            .ora()?
+            .fetch_array_size(fetch.min(FIRST_ROWS))
+            .prefetch_rows(1)
+            .build()
+            .ora()
+    }
+
     /// Column metadata of `query` without fetching a row.
     fn describe(&self, query: &str) -> Result<Vec<Metadata>> {
         let mut stmt = self
@@ -865,14 +876,7 @@ impl OracleSource {
 
         let started = std::time::Instant::now();
         let fetch = u32::try_from(request.tuning.batch_size.max(1)).unwrap_or(u32::MAX);
-        let stmt = self
-            .conn
-            .statement(&built.sql)
-            .ora()?
-            .fetch_array_size(fetch.min(FIRST_ROWS))
-            .prefetch_rows(1)
-            .build()
-            .ora()?;
+        let stmt = self.first_rows_of(&built.sql, fetch)?;
         self.conn.set_call_timeout(stmt_timeout).ora()?;
         let timed_out = |e: anyhow::Error| match stmt_timeout {
             Some(budget) if budget_spent(started.elapsed(), budget) => {
