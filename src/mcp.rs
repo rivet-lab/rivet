@@ -622,7 +622,7 @@ mod error_code_tests {
     fn every_tool_refuses_an_argument_it_would_ignore() {
         use serde_json::json;
         for tool in crate::mcp::TOOLS {
-            for args in [json!({"shema": "x"}), json!({"schema": 7}), json!([1])] {
+            for args in [json!({"table": "x"}), json!({"schema": 7}), json!([1])] {
                 let err = crate::mcp::call_tool(tool.name, &args, NONE).unwrap_err();
                 crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
             }
