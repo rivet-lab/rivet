@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::config::load::LoadTarget;
 use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
+use crate::load::target::Warehouses;
 use crate::pipeline::summary::RunSummary;
 use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
@@ -33,7 +33,10 @@ impl Recorded {
 
 /// Refuses, before anything is written, a run that delivers nanoseconds for a column an earlier run recorded at microseconds.
 pub(crate) fn refuse_recorded_microseconds(
-    engines: crate::source::engine_interface::Engines,
+    crate::pipeline::Assembly {
+        engines,
+        warehouses,
+    }: crate::pipeline::Assembly,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -41,7 +44,8 @@ pub(crate) fn refuse_recorded_microseconds(
     params: Option<&BTreeMap<String, String>>,
     overrides: &ColumnOverrides,
 ) -> Result<()> {
-    if export.snapshot_parent.is_some() || !warehouse_keeps_column_type(config, export) {
+    if export.snapshot_parent.is_some() || !warehouse_keeps_column_type(warehouses, config, export)
+    {
         return Ok(());
     }
     let units: Vec<Option<String>> = match export.multiplex_tables() {
@@ -128,16 +132,15 @@ fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
 }
 
 /// Whether the export is of an engine that gained nanoseconds, loading into a warehouse table that keeps the column type an earlier load created.
-fn warehouse_keeps_column_type(config: &Config, export: &ExportConfig) -> bool {
+fn warehouse_keeps_column_type(
+    warehouses: Warehouses,
+    config: &Config,
+    export: &ExportConfig,
+) -> bool {
     config.source.source_type.gained_nanoseconds()
-        && match config.load.as_ref().map(|l| &l.target) {
-            Some(LoadTarget::Bigquery { .. }) => true,
-            Some(LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg) => {
-                crate::plan::load_settings::load_mode_of(config, export)
-                    != crate::plan::load_settings::LoadMode::Full
-            }
-            Some(LoadTarget::Snowflake { .. }) | None => false,
-        }
+        && warehouses.of_config(config).is_some_and(|warehouse| {
+            warehouse.keeps_column_types(crate::plan::load_settings::load_mode_of(config, export))
+        })
 }
 
 /// The recorded microsecond time and timestamp columns of the export that `overrides` does not declare.
@@ -208,8 +211,8 @@ fn recorded_microseconds(
 
 /// Passes `why` the config does not load unless a recorded unit of a table that keeps it is now delivered at nanoseconds.
 pub(crate) fn refuse_unchecked_microseconds(
-    source: &SourceConfig,
-    export_name: &str,
+    warehouses: Warehouses,
+    (source, export_name): (&SourceConfig, &str),
     state: &StateStore,
     overrides: &ColumnOverrides,
     config_path: &str,
@@ -222,7 +225,7 @@ pub(crate) fn refuse_unchecked_microseconds(
     let recorded = recorded_microseconds(source, export_name, vec![None], state, overrides)?;
     let written = std::fs::read_to_string(config_path).unwrap_or_default();
     let unset = crate::config::unset_vars(&written);
-    if recorded.is_empty() || feeds_no_kept_table(&written, &unset, export_name) {
+    if recorded.is_empty() || feeds_no_kept_table(warehouses, &written, &unset, export_name) {
         return Ok(());
     }
     let mappings = probe()?;
@@ -259,7 +262,12 @@ fn unloadable(head: String, unset: &[String], why: anyhow::Error) -> anyhow::Err
 }
 
 /// Whether the config text, its unset variables stubbed, parses and feeds no table that keeps the column type.
-fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bool {
+fn feeds_no_kept_table(
+    warehouses: Warehouses,
+    written: &str,
+    unset: &[String],
+    export_name: &str,
+) -> bool {
     let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
     crate::config::resolve_vars(written, Some(&stubs))
         .and_then(|text| Config::from_yaml(&text))
@@ -268,7 +276,7 @@ fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bo
             let export = crate::config::declared_exports(&config, Some(export_name))
                 .ok()?
                 .pop()?;
-            Some(!warehouse_keeps_column_type(&config, &export))
+            Some(!warehouse_keeps_column_type(warehouses, &config, &export))
         })
         .unwrap_or(false)
 }
@@ -588,7 +596,7 @@ pub(crate) mod tests {
         let (_, config, state) = kept_microseconds();
         for unit in crate::pipeline::split::synthesize(&config.exports[0], "id", &["5".into()]) {
             let err = refuse_recorded_microseconds(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 &unit,
                 &state,
@@ -708,7 +716,7 @@ pub(crate) mod tests {
         let overrides = declared_overrides(&config, &config.exports[0])?;
         let export = &config.exports[0];
         refuse_recorded_microseconds(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config,
             export,
             &state,
@@ -909,7 +917,15 @@ pub(crate) mod tests {
             };
             let probe = || Ok(vec![delivered("at", now), delivered("dt", us)]);
             let why = crate::error::coded(crate::error::codes::CONFIG_FILE_UNREADABLE, "why");
-            refuse_unchecked_microseconds(&source, "orders", &state, &overrides, path, probe, why)
+            refuse_unchecked_microseconds(
+                crate::pipeline::TEST_ASSEMBLY.warehouses,
+                (&source, "orders"),
+                &state,
+                &overrides,
+                path,
+                probe,
+                why,
+            )
         };
         let head = format!(
             "apply: export 'orders' now delivers at nanoseconds `at`, recorded for the warehouse at microseconds, and the plan's config {path} does not load, so its load cannot be checked"
