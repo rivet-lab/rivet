@@ -58,6 +58,10 @@ pub(crate) enum ColKind {
     TimestampTz,
     Text,
     Raw,
+    IntervalYm,
+    IntervalDs,
+    /// A ROWID, delivered as `ROWIDTOCHAR` prints it.
+    Rowid,
     /// A DATE or TIMESTAMP declared text: Oracle's own text of its fields.
     StampText,
     /// A TIMESTAMP WITH TIME ZONE declared text: Oracle's own text of its UTC fields.
@@ -89,6 +93,9 @@ impl ColKind {
             "DATE" => Self::Date,
             "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" => Self::Text,
             "RAW" => Self::Raw,
+            "ROWID" => Self::Rowid,
+            _ if t.starts_with("INTERVAL YEAR") => Self::IntervalYm,
+            _ if t.starts_with("INTERVAL DAY") => Self::IntervalDs,
             _ if t.starts_with("TIMESTAMP") && t.ends_with("WITH TIME ZONE") => Self::TimestampTz,
             _ if t.starts_with("TIMESTAMP") => Self::Timestamp,
             _ => return None,
@@ -105,6 +112,9 @@ impl ColKind {
             Self::Number
             | Self::Float
             | Self::Text
+            | Self::IntervalYm
+            | Self::IntervalDs
+            | Self::Rowid
             | Self::StampText
             | Self::StampTzText
             | Self::RawText
@@ -120,9 +130,13 @@ impl ColKind {
             Self::Single => vec![CommonKind::F32],
             Self::Date | Self::Timestamp => vec![CommonKind::Naive],
             Self::TimestampTz => vec![CommonKind::Utc],
-            Self::Text | Self::StampText | Self::StampTzText | Self::RawText | Self::SingleText => {
-                vec![CommonKind::Text]
-            }
+            Self::Text
+            | Self::Rowid
+            | Self::StampText
+            | Self::StampTzText
+            | Self::RawText
+            | Self::SingleText => vec![CommonKind::Text],
+            Self::IntervalYm | Self::IntervalDs => vec![CommonKind::Interval],
             Self::Raw => vec![CommonKind::Binary],
         }
     }
@@ -161,6 +175,14 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
         }
         ColKind::Text => RivetValue::Bytes(text.as_bytes().to_vec()),
         ColKind::Raw => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
+        ColKind::IntervalYm => {
+            RivetValue::Bytes(interval_ym_text(text).ok_or_else(bad)?.into_bytes())
+        }
+        ColKind::IntervalDs => {
+            let fields = interval_ds_fields(text).ok_or_else(bad)?;
+            RivetValue::Bytes(fields.text().ok_or_else(bad)?.into_bytes())
+        }
+        ColKind::Rowid => RivetValue::Bytes(rowid_text(text).ok_or_else(bad)?.into_bytes()),
         ColKind::StampText => stamp_fields(text).ok_or_else(bad)?.text(),
         ColKind::StampTzText => {
             let (wall, offset) = text.trim().rsplit_once(' ').ok_or_else(bad)?;
@@ -172,6 +194,103 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             decode_hex(text.trim()).ok_or_else(bad)?;
             RivetValue::Bytes(text.trim().to_ascii_uppercase().into_bytes())
         }
+    })
+}
+
+/// The sign of `[+-]rest` and the rest, or `None` without a sign.
+fn signed(text: &str) -> Option<(i32, &str)> {
+    let t = text.trim();
+    t.strip_prefix('-')
+        .map(|rest| (-1, rest))
+        .or_else(|| t.strip_prefix('+').map(|rest| (1, rest)))
+}
+
+/// `text` as a number when it is ASCII digits only.
+fn digits_of<T: std::str::FromStr>(text: &str) -> Option<T> {
+    let plain = text.bytes().all(|b| b.is_ascii_digit());
+    plain.then(|| text.parse().ok()).flatten()
+}
+
+/// The ISO 8601 text of a mined `{+|-}YY-MM`.
+fn interval_ym_text(text: &str) -> Option<String> {
+    let (sign, rest) = signed(text)?;
+    let (years, months) = rest.split_once('-')?;
+    let (years, months) = (digits_of::<i32>(years)?, digits_of::<i32>(months)?);
+    (months < 12).then(|| arrow_convert::interval_ym_iso(sign * years, sign * months))
+}
+
+/// The fields of a mined INTERVAL DAY TO SECOND, every one of the interval's sign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IntervalDsFields {
+    days: i32,
+    clock: [i8; 3],
+    nanos: i32,
+}
+
+/// The fields of a mined `{+|-}DD HH:MI:SS[.fraction]`, or `None` when the text has another shape.
+fn interval_ds_fields(text: &str) -> Option<IntervalDsFields> {
+    let (sign, rest) = signed(text)?;
+    let (days, time) = rest.split_once(' ')?;
+    let (clock, frac) = time.split_once('.').unwrap_or((time, "0"));
+    let clock: Vec<i8> = clock.split(':').map(digits_of).collect::<Option<_>>()?;
+    let [h, mi, s]: [i8; 3] = clock.try_into().ok()?;
+    if h > 23 || mi > 59 || s > 59 || frac.len() > 9 {
+        return None;
+    }
+    let one = i8::try_from(sign).ok()?;
+    Some(IntervalDsFields {
+        days: sign * digits_of::<i32>(days)?,
+        clock: [one * h, one * mi, one * s],
+        nanos: sign * digits_of::<i32>(&format!("{frac:0<9}"))?,
+    })
+}
+
+impl IntervalDsFields {
+    /// The ISO 8601 text a batch export delivers, or `None` for a fraction it refuses.
+    fn text(self) -> Option<String> {
+        let [h, mi, s] = self.clock;
+        arrow_convert::interval_ds_iso("", self.days, h, mi, s, self.nanos).ok()
+    }
+}
+
+/// Whether `text` is an INTERVAL DAY TO SECOND with a fraction finer than the microseconds rivet writes.
+fn is_sub_microsecond_interval(kind: ColKind, text: &str) -> bool {
+    kind == ColKind::IntervalDs && interval_ds_fields(text).is_some_and(|f| f.nanos % 1_000 != 0)
+}
+
+/// The value of `digits` of a rowid's base-64 alphabet, or `None` for another character.
+fn rowid_number(digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(0u32, |n, b| {
+        let digit = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        n.checked_mul(64)?.checked_add(digit.into())
+    })
+}
+
+/// A mined rowid as `ROWIDTOCHAR` prints it: one without an object number in the restricted form `block.row.file`.
+fn rowid_text(text: &str) -> Option<String> {
+    let (object, rest) = text.as_bytes().split_at_checked(6)?;
+    let (file, rest) = rest.split_at_checked(3)?;
+    let (block, row) = rest.split_at_checked(6)?;
+    if row.len() != 3 {
+        return None;
+    }
+    let [object, file, block, row] = [
+        rowid_number(object)?,
+        rowid_number(file)?,
+        rowid_number(block)?,
+        rowid_number(row)?,
+    ];
+    Some(if object == 0 {
+        format!("{block:08X}.{row:04X}.{file:04X}")
+    } else {
+        text.to_string()
     })
 }
 
@@ -334,6 +453,17 @@ pub(super) fn mined_cell(
                 crate::source::cdc::checkpoint_identity::RECOVER
             ),
         )),
+        Some(s) if is_sub_microsecond_interval(kind, s) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+            format!(
+                "oracle cdc: `{owner}.{table}`.{name} holds an INTERVAL DAY TO SECOND with a \
+                 sub-microsecond fraction (`{s}`): rivet writes microseconds and refuses rather \
+                 than dropping the last digits, as the batch export does. Round the column to \
+                 microseconds at the source; the redo that holds the value is read again on \
+                 resume, so re-baseline the stream past it. {}",
+                crate::source::cdc::checkpoint_identity::RECOVER
+            ),
+        )),
         Some(s) => decode(kind, s).map_err(|e| {
             crate::error::coded(
                 crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
@@ -458,7 +588,7 @@ mod tests {
     use crate::source::cdc::value::RivetValue;
     use crate::source::oracle::cdc::cell::{
         ColKind, SIGNED_YEAR_PIN, canonical_number, days_in_month, decode, is_number_infinity,
-        is_stamp_type, parse_datetime, read_any_text, read_as_text,
+        is_stamp_type, mined_cell, parse_datetime, read_any_text, read_as_text,
     };
     use crate::types::decimal_plain;
     use chrono::NaiveDateTime;
@@ -793,18 +923,88 @@ mod tests {
         assert_eq!(ColKind::of("TIMESTAMP(6)"), Some(ColKind::Timestamp));
         assert_eq!(ColKind::of("NVARCHAR2"), Some(ColKind::Text));
         assert_eq!(ColKind::of("BINARY_DOUBLE"), Some(ColKind::Float));
+        assert_eq!(ColKind::of("ROWID"), Some(ColKind::Rowid));
+        assert_eq!(
+            ColKind::of("INTERVAL DAY(2) TO SECOND(6)"),
+            Some(ColKind::IntervalDs)
+        );
+        assert_eq!(
+            ColKind::of("INTERVAL YEAR(9) TO MONTH"),
+            Some(ColKind::IntervalYm)
+        );
         for refused in [
-            "CLOB",
-            "BLOB",
-            "LONG",
-            "XMLTYPE",
-            "JSON",
-            "INTERVAL DAY(2) TO SECOND(6)",
-            "ROWID",
-            "BOOLEAN",
+            "CLOB", "BLOB", "LONG", "XMLTYPE", "JSON", "UROWID", "BOOLEAN",
         ] {
             assert_eq!(ColKind::of(refused), None, "{refused}");
         }
+    }
+
+    /// The texts LogMiner printed on Oracle 23ai, each beside the batch export's text of the same value.
+    #[test]
+    fn a_mined_interval_or_rowid_reads_as_the_batch_text() {
+        for (kind, mined, want) in [
+            (ColKind::IntervalYm, "-999999999-11", "P-999999999Y-11M"),
+            (ColKind::IntervalYm, "-000000000-01", "P-1M"),
+            (ColKind::IntervalYm, "+01-01", "P1Y1M"),
+            (ColKind::IntervalYm, "+00-00", "PT0S"),
+            (ColKind::IntervalDs, "-99 23:59:59", "P-99DT-23H-59M-59S"),
+            (
+                ColKind::IntervalDs,
+                "-0 23:59:59.999999",
+                "PT-23H-59M-59.999999S",
+            ),
+            (
+                ColKind::IntervalDs,
+                "+999999999 01:02:03.500000000",
+                "P999999999DT1H2M3.500000S",
+            ),
+            (ColKind::IntervalDs, "+00 00:00:00", "PT0S"),
+            (ColKind::Rowid, "AAAR3sAAEAAAACXA+/", "AAAR3sAAEAAAACXA+/"),
+            (ColKind::Rowid, "AAAAABAAAAAAAAAAAA", "AAAAABAAAAAAAAAAAA"),
+            (ColKind::Rowid, "AAAAAAAAAAAAAAAAAA", "00000000.0000.0000"),
+            (ColKind::Rowid, "AAAAAAAABAAAAAPAAD", "0000000F.0003.0001"),
+            (ColKind::Rowid, "AAAAAAABJAAK83vAEj", "002BCDEF.0123.0049"),
+        ] {
+            let text = RivetValue::Bytes(want.as_bytes().to_vec());
+            assert_eq!(decode(kind, mined), Ok(text.clone()), "{mined}");
+            assert_eq!(decode(kind.declared_text(), mined), Ok(text), "{mined}");
+        }
+        for (kind, mined) in [
+            (ColKind::IntervalYm, "01-01"),
+            (ColKind::IntervalYm, "+01-12"),
+            (ColKind::IntervalYm, "+-1-01"),
+            (ColKind::IntervalYm, "+2147483648-01"),
+            (ColKind::IntervalDs, "+1 24:00:00"),
+            (ColKind::IntervalDs, "+1 23:60:00"),
+            (ColKind::IntervalDs, "+1 23:00:60"),
+            (ColKind::IntervalDs, "+1 23:00"),
+            (ColKind::IntervalDs, "+1 01:02:03.1234567890"),
+            (ColKind::IntervalDs, "+1 01:02:03.000000001"),
+            (ColKind::Rowid, ""),
+            (ColKind::Rowid, "AAAR3sAAEAAAACXAA"),
+            (ColKind::Rowid, "AAAR3sAAEAAAACXAAAA"),
+            (ColKind::Rowid, "AAAR3sAAEAAAACXAA*"),
+        ] {
+            assert!(decode(kind, mined).is_err(), "{kind:?} {mined}");
+        }
+    }
+
+    /// A fraction the batch export refuses stops the stream by the same code; one it keeps does not.
+    #[test]
+    fn a_sub_microsecond_interval_is_refused_by_the_batch_code() {
+        let cell = |kind, mined: &str| mined_cell(Some(mined), kind, ("O", "T", "D"));
+        let refused = cell(ColKind::IntervalDs, "-1 02:03:04.000000005").unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE)
+        );
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("`O.T`.D") && said.contains("04.000000005"),
+            "{said}"
+        );
+        assert!(cell(ColKind::IntervalDs, "-1 02:03:04.000005000").is_ok());
+        assert!(cell(ColKind::Text, "-1 02:03:04.000000005").is_ok());
     }
 
     #[test]

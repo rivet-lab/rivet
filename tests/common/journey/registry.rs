@@ -179,6 +179,7 @@ impl Exit {
 pub enum SourceChange {
     AppendDelta,
     UpdateRows,
+    DropRow,
 }
 
 /// A change to the config between two commands.
@@ -187,6 +188,7 @@ pub enum SourceChange {
 pub enum ConfigEdit {
     QueryFilter,
     Warehouse,
+    Ranges,
 }
 
 /// How an unhappy path is reached: the command is refused with a code, or it is killed.
@@ -264,6 +266,8 @@ pub enum Start {
     Chunked,
     /// One `mode: full` export with a `load:` block.
     Warehouse,
+    /// [`Start::Init`] of a walk that loads into a warehouse.
+    InitWarehouse,
     /// None over a stream source: its first step has `rivet init --mode cdc` write one.
     InitStream,
     /// None at all over a stream source: every command names its source itself.
@@ -288,6 +292,7 @@ impl Journey {
             "j07_cdc_cycle" => Some(Start::InitStream),
             "j08_cdc_direct" => Some(Start::Stream),
             "j09_interrupted_run" => Some(Start::Chunked),
+            "j17_audit" => Some(Start::InitWarehouse),
             "j12_state_copy" => Some(Start::LocalState),
             "j16_tooling" => Some(Start::Nothing),
             _ => None,

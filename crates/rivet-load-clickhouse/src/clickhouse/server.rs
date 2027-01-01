@@ -1,6 +1,8 @@
 //! One ClickHouse server over HTTP: how it is reached, what is sent again, and what it answered.
 
+use crate::clickhouse::warehouse::ClickHouse;
 use crate::error::codes;
+use crate::load::target::Warehouse as _;
 use crate::scalar::to_u64;
 use anyhow::{Context as _, OrCode as _, Result};
 use std::hash::{BuildHasher, RandomState};
@@ -87,7 +89,7 @@ impl Server {
 
     /// The server's address as the load ledger names it.
     pub(super) fn key(&self) -> String {
-        crate::config::load::LoadTargetKind::Clickhouse.server_key(self.url.server())
+        ClickHouse.server_key(self.url.server())
     }
 
     fn client(&self) -> Result<&reqwest::blocking::Client> {

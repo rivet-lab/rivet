@@ -45,6 +45,35 @@ impl LoadSpecColumn {
         self
     }
 
+    /// Whether the column is text rivet spells for a source type that is not text, such as an interval.
+    fn is_spelled_by_rivet(&self) -> bool {
+        matches!(self.rivet_type, RivetType::String | RivetType::Text)
+            && self.fidelity == TypeFidelity::LogicalString
+    }
+
+    /// Whether the text of this column and of `now` is spelled by one rule.
+    fn is_spelled_as(&self, now: &LoadSpecColumn) -> bool {
+        self.source_type == now.source_type
+            || !(self.is_spelled_by_rivet() || now.is_spelled_by_rivet())
+    }
+
+    /// Whether every value a file holds of this column is the same value read as `now`.
+    pub fn reads_equal_as(&self, now: &LoadSpecColumn) -> bool {
+        self.rivet_type.reads_equal_as(&now.rivet_type) && self.is_spelled_as(now)
+    }
+
+    /// Whether both are timestamps of one source type, which are read by one clock however `columns:` declares them.
+    fn is_read_by_the_clock_of(&self, now: &LoadSpecColumn) -> bool {
+        let stamp = |c: &Self| matches!(c.rivet_type, RivetType::Timestamp { .. });
+        self.source_type == now.source_type && stamp(self) && stamp(now)
+    }
+
+    /// Whether a loaded value of this column stands beside one of `now` as the same kind of value.
+    pub fn is_kind_of(&self, now: &LoadSpecColumn) -> bool {
+        self.is_read_by_the_clock_of(now)
+            || (self.rivet_type.is_kind_of(&now.rivet_type) && self.is_spelled_as(now))
+    }
+
     /// The mapping this column stands for, its Arrow type re-derived from the Rivet type.
     pub fn to_mapping(&self) -> TypeMapping {
         TypeMapping {
@@ -298,6 +327,37 @@ impl LoadSpecs<'_> {
             spec.primary_key = self.init_key(export_name, unit, source)?;
         }
         Ok(Some(spec))
+    }
+
+    /// The columns the runs of this unit loaded into `target` recorded, each different set once, that of the newest load first.
+    pub fn loaded_columns(
+        &self,
+        export_name: &str,
+        unit: Option<&str>,
+        target: &TargetTable,
+    ) -> Result<Vec<Vec<LoadSpecColumn>>> {
+        let sets = self.store.db.query(
+            "SELECT v.columns_json FROM loaded_source_run l
+             JOIN export_load_spec_run r ON r.run_id = l.source_run_id
+             JOIN load_spec_version v ON v.spec_id = r.spec_id
+             WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
+               AND r.export_name = ?3 AND r.unit = ?4
+             GROUP BY v.spec_id, v.columns_json
+             ORDER BY MAX(l.loaded_at || ' ' || r.captured_at) DESC",
+            &[
+                target.table.as_str().into(),
+                target.server.as_str().into(),
+                export_name.into(),
+                unit.unwrap_or("").into(),
+            ],
+            |r| r.text(0),
+        )?;
+        let parsed = |json: String| {
+            serde_json::from_str(&json)
+                .or_code(&codes::STATE_RECORD_UNREADABLE)
+                .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
+        };
+        sets.into_iter().map(parsed).collect()
     }
 
     /// The key `rivet init` recorded for `export_name` reading `source`.
@@ -635,6 +695,138 @@ mod tests {
         spec("t", Some("public.t"), "u", Some("d"), "1");
         loaded("db.t", "one", "u", "1");
         assert_eq!(last(Some("public.t")).as_deref(), Some("d"));
+    }
+
+    /// The loaded columns are of this table, export, unit and server, those of the newest run of the newest load first, on both state databases.
+    #[test]
+    fn the_loaded_columns_come_newest_load_first() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            let id = std::process::id();
+            let (mine, other) = (format!("typed_{id}"), format!("typed_other_{id}"));
+            let spec = |export: &str, unit: Option<&str>, run: &str, of: RivetType, at: &str| {
+                let run = format!("{run}_{id}");
+                s.load_specs()
+                    .record_load_spec(export, unit, "", &[col("v", of)], None, &run)
+                    .unwrap();
+                s.db.execute(
+                    "UPDATE export_load_spec_run SET captured_at = ?1 WHERE run_id = ?2",
+                    &[at.into(), run.into()],
+                )
+                .unwrap();
+            };
+            let (here, there) = (format!("db.t_{id}"), format!("db.u_{id}"));
+            let loaded = |table: &str, server: &str, run: &str, at: &str| {
+                let run = format!("{run}_{id}");
+                s.db.execute(
+                    "INSERT INTO loaded_source_run (target_table, target_server, source_run_id, load_id, loaded_at)
+                     VALUES (?1, ?2, ?3, 'L', ?4)",
+                    &[table.into(), server.into(), run.into(), at.into()],
+                )
+                .unwrap();
+            };
+            let last = |unit| {
+                let target = crate::state::TargetTable {
+                    table: here.clone(),
+                    server: "one".into(),
+                };
+                let columns = s.load_specs().loaded_columns(&mine, unit, &target);
+                let of = |c: Vec<LoadSpecColumn>| c[0].rivet_type.clone();
+                columns.unwrap().into_iter().map(of).collect::<Vec<_>>()
+            };
+            spec(&mine, None, "waiting", RivetType::Uuid, "9");
+            assert_eq!(last(None), [], "nothing loaded");
+            spec(&mine, None, "old", RivetType::Date, "1");
+            loaded(&here, "", "old", "5");
+            assert_eq!(
+                last(None),
+                [RivetType::Date],
+                "before servers were told apart"
+            );
+            spec(&mine, None, "mid", RivetType::Int32, "3");
+            spec(&mine, None, "new", RivetType::Int64, "4");
+            loaded(&here, "one", "new", "6");
+            loaded(&here, "one", "mid", "6");
+            loaded(&here, "one", "unrecorded", "7");
+            spec(&other, None, "o", RivetType::Bool, "6");
+            loaded(&here, "one", "o", "8");
+            spec(&mine, None, "elsewhere", RivetType::Json, "7");
+            loaded(&here, "two", "elsewhere", "9");
+            loaded(&there, "one", "elsewhere", "9");
+            assert_eq!(
+                last(None),
+                [RivetType::Int64, RivetType::Int32, RivetType::Date],
+                "the newest run of the newest load first"
+            );
+            assert_eq!(last(Some("public.t")), [], "another unit");
+            spec(&mine, Some("public.t"), "u", RivetType::Text, "1");
+            loaded(&here, "one", "u", "1");
+            assert_eq!(last(Some("public.t")), [RivetType::Text]);
+            let again = format!("old_{id}");
+            s.db.execute(
+                "UPDATE loaded_source_run SET loaded_at = '9' WHERE source_run_id = ?1",
+                &[again.into()],
+            )
+            .unwrap();
+            let order = [RivetType::Date, RivetType::Int64, RivetType::Int32];
+            assert_eq!(last(None), order, "a set loaded again is the newest");
+        }
+    }
+
+    /// A column as a run records it: its source type, its type, and whether the text is rivet's spelling of it.
+    fn read_from(
+        source_type: &str,
+        rivet_type: RivetType,
+        fidelity: TypeFidelity,
+    ) -> LoadSpecColumn {
+        LoadSpecColumn {
+            source_type: source_type.into(),
+            fidelity,
+            ..col("v", rivet_type)
+        }
+    }
+
+    /// Text rivet spells for an interval is not the text a column of text holds, and is the same as what it spelled before.
+    #[test]
+    fn text_spelled_by_rivet_equals_only_text_of_its_own_source_type() {
+        use TypeFidelity::{Exact, LogicalString};
+        let interval = read_from("interval", RivetType::String, LogicalString);
+        let time = read_from("time", RivetType::Text, LogicalString);
+        let text = read_from("text", RivetType::Text, Exact);
+        let varchar = read_from("varchar", RivetType::String, Exact);
+        let number = read_from("int4", RivetType::Int32, LogicalString);
+        for (was, now, want) in [
+            (&interval, &interval, true),
+            (&interval, &text, false),
+            (&text, &interval, false),
+            (&interval, &time, false),
+            (&text, &varchar, true),
+            (&number, &text, true),
+        ] {
+            let told = format!("{} as {}", was.source_type, now.source_type);
+            assert_eq!(was.reads_equal_as(now), want, "{told}");
+        }
+        assert!(interval.is_kind_of(&interval) && text.is_kind_of(&varchar));
+        assert!(!interval.is_kind_of(&text) && !text.is_kind_of(&time));
+    }
+
+    /// A loaded timestamp stands beside one `columns:` declares zoned where the source type stayed, and not where the source column itself became zoned; files of the two are never read as one.
+    #[test]
+    fn timestamps_of_one_source_type_are_of_one_kind_once_loaded() {
+        use TypeFidelity::Exact;
+        let stamp = |zone: Option<&str>| RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: zone.map(Into::into),
+        };
+        let naive = read_from("timestamp", stamp(None), Exact);
+        let declared = read_from("timestamp", stamp(Some("UTC")), Exact);
+        let zoned = read_from("timestamptz", stamp(Some("UTC")), Exact);
+        let text = read_from("timestamp", RivetType::Text, Exact);
+        assert!(naive.is_kind_of(&declared) && declared.is_kind_of(&naive));
+        assert!(!naive.is_kind_of(&zoned) && !zoned.is_kind_of(&naive));
+        assert!(!naive.is_kind_of(&text) && !text.is_kind_of(&naive));
+        assert!(!naive.reads_equal_as(&declared) && declared.reads_equal_as(&zoned));
     }
 
     /// Two runs of one export name — in practice two CONFIGS sharing a state DB, each with an export called `users` over a different source.

@@ -31,7 +31,7 @@ fn mongo_cdc_run(
     let config_path = path.display().to_string();
     let config = crate::config::Config::load(&config_path).unwrap();
     let state = crate::state::StateStore::open_in_memory().unwrap();
-    let mut opts = RunOptions::apply(crate::engines::ENGINES, false, false);
+    let mut opts = RunOptions::apply(crate::targets::ASSEMBLY, false, false);
     opts.validate = validate;
     opts.reconcile = reconcile;
     run_export_job_inner(

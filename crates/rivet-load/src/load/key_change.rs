@@ -68,6 +68,15 @@ fn holds_rows(plan: &LoadPlan, loader: &dyn TargetLoader, replaced: bool) -> Res
     Ok(false)
 }
 
+/// Whether the warehouse holds rows of `plan` that loading `runs` leaves in place under their old key.
+pub(crate) fn keeps_older_rows(
+    plan: &LoadPlan,
+    loader: &dyn TargetLoader,
+    runs: &[(String, RunManifest)],
+) -> Result<bool> {
+    holds_rows(plan, loader, replaces_the_base(plan, runs))
+}
+
 /// What the warehouse was last loaded from: the key its rows are told apart by, its columns by their names now, and its key column of many types.
 struct Loaded {
     key: Vec<String>,
