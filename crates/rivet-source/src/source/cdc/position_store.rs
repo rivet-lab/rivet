@@ -12,29 +12,33 @@ pub trait PositionStore {
     /// The position the stream goes on from, `None` on a first run.
     fn load(&self) -> Result<Option<Position>>;
 
-    /// Keep `position` unless the one kept stands past it in the same log: a position never goes back.
-    fn save(&self, position: &Position) -> Result<()> {
-        let goes_back = |kept: Position| stands_before(position.json(), kept.json());
-        if seeded!(
-            "a-kept-cdc-position-goes-back",
-            false,
-            self.load()?.is_some_and(goes_back)
-        ) {
-            log::debug!(
-                "cdc: {} already stands past {}",
-                self.place(),
-                position.json()
-            );
-            return Ok(());
-        }
-        self.write(position)
-    }
-
-    /// Write `position` over the one kept, so that it is read back whatever stops this process or this machine next; [`PositionStore::save`] is its only caller outside a store.
-    fn write(&self, position: &Position) -> Result<()>;
+    /// Keep `position` by [`never_back`], so that it is read back whatever stops this process or this machine next.
+    fn save(&self, position: &Position) -> Result<()>;
 
     /// The place, as a message names it.
     fn place(&self) -> String;
+}
+
+/// Write `position` into `store` unless the one it keeps stands past it in the same log: the one rule every store saves by.
+pub fn never_back(
+    store: &dyn PositionStore,
+    position: &Position,
+    write: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let goes_back = |kept: Position| stands_before(position.json(), kept.json());
+    if seeded!(
+        "a-kept-cdc-position-goes-back",
+        false,
+        store.load()?.is_some_and(goes_back)
+    ) {
+        log::debug!(
+            "cdc: {} already stands past {}",
+            store.place(),
+            position.json()
+        );
+        return Ok(());
+    }
+    write()
 }
 
 /// A position kept in a file of its own, as `rivet cdc --checkpoint` keeps it and as releases before 0.36 kept every stream's.
@@ -46,8 +50,8 @@ impl PositionStore for CheckpointFile {
         Position::load(&self.0)
     }
 
-    fn write(&self, position: &Position) -> Result<()> {
-        position.save(&self.0)
+    fn save(&self, position: &Position) -> Result<()> {
+        never_back(self, position, || position.save(&self.0))
     }
 
     fn place(&self) -> String {
@@ -81,8 +85,8 @@ impl PositionStore for KeptPosition {
         self.store().load()
     }
 
-    fn write(&self, position: &Position) -> Result<()> {
-        self.store().write(position)
+    fn save(&self, position: &Position) -> Result<()> {
+        self.store().save(position)
     }
 
     fn place(&self) -> String {

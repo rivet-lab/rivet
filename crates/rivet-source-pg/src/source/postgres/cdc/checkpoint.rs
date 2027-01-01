@@ -231,7 +231,7 @@ fn slot_advanced_by_another(at: SlotRef<'_>, own: &str, confirmed: Option<&str>)
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::{Position, PositionStore};
+    use crate::source::cdc::{Position, PositionStore, never_back};
     use crate::source::postgres::cdc::checkpoint::{
         SlotRef, confirmed_at, is_malformed_lsn, refuse_a_slot_another_reader_advanced,
         settle_the_position, slot_advanced_by_another,
@@ -348,10 +348,12 @@ mod tests {
             Ok(self.0.borrow().clone())
         }
 
-        fn write(&self, position: &Position) -> crate::error::Result<()> {
-            *self.0.borrow_mut() = Some(position.clone());
-            self.1.set(self.1.get() + 1);
-            Ok(())
+        fn save(&self, position: &Position) -> crate::error::Result<()> {
+            never_back(self, position, || {
+                *self.0.borrow_mut() = Some(position.clone());
+                self.1.set(self.1.get() + 1);
+                Ok(())
+            })
         }
 
         fn place(&self) -> String {

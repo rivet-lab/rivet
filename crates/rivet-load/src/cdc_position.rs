@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::{
     CheckpointOwner, checkpoint_invalid, drop_owner, refuse_a_shared_checkpoint,
 };
-use crate::source::cdc::{CheckpointFile, Position, PositionStore, resolve_checkpoint};
+use crate::source::cdc::{CheckpointFile, Position, PositionStore, never_back, resolve_checkpoint};
 use crate::state::{CdcPositionRow, CdcStream, StateStore};
 
 /// What a checkpoint file is renamed to once the state keeps its position.
@@ -291,12 +291,14 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
         })
     }
 
-    fn write(&self, position: &Position) -> Result<()> {
+    fn save(&self, position: &Position) -> Result<()> {
         let state = self.keeper()?;
         let text = position.json().to_string();
-        state
-            .cdc_positions()
-            .record(&self.stream, self.me.config(), &text)
+        never_back(self, position, || {
+            state
+                .cdc_positions()
+                .record(&self.stream, self.me.config(), &text)
+        })
     }
 
     fn place(&self) -> String {

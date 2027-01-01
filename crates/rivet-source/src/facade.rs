@@ -40,7 +40,7 @@ pub mod source {
             Position, PositionStore, PriorRun, ReadableColumns, ResidentBytes, RowImage, TxnFramer,
             TxnSeq, Waiting, create_change_stream, enrich_schema_and_table,
             ensure_checkpoint_anchor, grants_moved_mid_resolve, log_unreadable, max_tx_bytes,
-            max_tx_rows, named_image_arity_mismatch, open_partial_image_refusal,
+            max_tx_rows, named_image_arity_mismatch, never_back, open_partial_image_refusal,
             partial_image_refusal, refuse_a_partial_image, refuse_by_override_table,
             refuse_reserved_columns, resolve_cdc_columns, resolve_checkpoint, resumes_from,
             retype_for_stream, run, schema_read_error, source_type_from_url,

@@ -7,7 +7,7 @@ use crate::error::codes;
 use crate::scalar::to_usize;
 use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
-pub use position_store::{CheckpointFile, KeptPosition, PositionStore};
+pub use position_store::{CheckpointFile, KeptPosition, PositionStore, never_back};
 pub(crate) mod identity;
 pub(crate) mod partition_guard;
 pub(crate) mod position_store;
