@@ -395,6 +395,44 @@ fn manifest_update_failure(e: anyhow::Error, chunks: usize) -> anyhow::Error {
     kept
 }
 
+/// Mark the parts of `manifest` at `superseded` as replaced, append `new` as committed under ids of their own, and count again.
+pub(super) fn replace_parts(
+    manifest: &mut RunManifest,
+    superseded: &[usize],
+    new: &[ManifestPart],
+) -> Result<()> {
+    for &i in superseded {
+        let held = manifest.parts.len();
+        let part = manifest.parts.get_mut(i);
+        part.ok_or_else(|| missing_part(i, held))?.status = PartStatus::Superseded;
+    }
+
+    let unusable = |why: crate::manifest::ManifestInconsistency| {
+        crate::error::coded(
+            crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
+            format!("destination manifest.json cannot take the repaired parts: {why}"),
+        )
+    };
+    let last_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0);
+    let next_id = crate::manifest::part_id_after(last_id).map_err(unusable)?;
+    for (part_id, p) in (next_id..).zip(new) {
+        manifest.parts.push(ManifestPart {
+            part_id,
+            path: p.path.clone(),
+            rows: p.rows,
+            size_bytes: p.size_bytes,
+            content_fingerprint: p.content_fingerprint.clone(),
+            content_md5: p.content_md5.clone(),
+            status: PartStatus::Committed,
+        });
+    }
+
+    manifest.row_count = manifest.committed_rows().map_err(unusable)?;
+    let part_count = to_u32(manifest.committed_part_count());
+    manifest.part_count = part_count;
+    Ok(())
+}
+
 /// Read the destination `manifest.json`, mark each repaired chunk's original parts `Superseded`, append the repair-written parts as committed, and rewrite it.
 fn record_repair_parts_in_manifest(
     destination: &crate::config::DestinationConfig,
@@ -426,35 +464,8 @@ fn record_repair_parts_in_manifest(
 
     let superseded = superseded_parts(&manifest, repaired, chunk_run_id);
     let removed = superseded_checksums(&*dest, &manifest, &superseded);
-    for &i in &superseded {
-        let held = manifest.parts.len();
-        let part = manifest.parts.get_mut(i);
-        part.ok_or_else(|| missing_part(i, held))?.status = PartStatus::Superseded;
-    }
-
-    let unusable = |why: crate::manifest::ManifestInconsistency| {
-        crate::error::coded(
-            crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
-            format!("destination manifest.json cannot take the repaired parts: {why}"),
-        )
-    };
-    let last_id = manifest.parts.iter().map(|p| p.part_id).max().unwrap_or(0);
-    let next_id = crate::manifest::part_id_after(last_id).map_err(unusable)?;
-    for (part_id, p) in (next_id..).zip(repaired.iter().flat_map(|(_, parts)| parts)) {
-        manifest.parts.push(ManifestPart {
-            part_id,
-            path: p.path.clone(),
-            rows: p.rows,
-            size_bytes: p.size_bytes,
-            content_fingerprint: p.content_fingerprint.clone(),
-            content_md5: p.content_md5.clone(),
-            status: PartStatus::Committed,
-        });
-    }
-
-    manifest.row_count = manifest.committed_rows().map_err(unusable)?;
-    let part_count = to_u32(manifest.committed_part_count());
-    manifest.part_count = part_count;
+    let new: Vec<ManifestPart> = repaired.iter().flat_map(|(_, p)| p).cloned().collect();
+    replace_parts(&mut manifest, &superseded, &new)?;
     manifest.finished_at = chrono::Utc::now().to_rfc3339();
     fold_repair_checksums(
         &mut manifest,

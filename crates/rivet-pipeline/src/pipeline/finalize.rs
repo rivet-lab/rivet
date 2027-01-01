@@ -14,6 +14,7 @@ use anyhow::OrCode as _;
 
 use crate::pipeline::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
 use crate::pipeline::quality_readback::{SplitQuality, measure_parts};
+use crate::pipeline::restore::Restore;
 use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
@@ -816,19 +817,19 @@ pub(super) fn published_manifest(
     Ok(None)
 }
 
-/// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
+/// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2), or hand back the removed parts it can read again.
 pub(super) fn check_success_gate_for_resume(
     config: &crate::config::Config,
     plan: &ResolvedRunPlan,
     export: &crate::config::ExportConfig,
     state: &StateStore,
     force: bool,
-) -> Result<()> {
+) -> Result<Option<Restore>> {
     use crate::pipeline::prefix_gate::{refusal_error, resume_verdict};
     use crate::pipeline::prefix_verdict::{Refusal, ResumeAction};
 
     if plan.is_split_unit {
-        return Ok(());
+        return Ok(None);
     }
     let v = resume_verdict(config, &plan.destination, export, state, force);
     if let Some(e) = v.state_error {
@@ -837,7 +838,11 @@ pub(super) fn check_success_gate_for_resume(
             export.name
         )));
     }
+    let gone = || refusal_error(export, &v.inspection.verdict, Refusal::PartsGone, None);
     match v.action {
+        ResumeAction::Restore => Restore::of(config, export, plan, state, &v.inspection)?
+            .map(Some)
+            .ok_or_else(gone),
         ResumeAction::Refuse(why) => Err(refusal_error(
             export,
             &v.inspection.verdict,
@@ -855,7 +860,7 @@ pub(super) fn check_success_gate_for_resume(
         | ResumeAction::RunQuarantineUntracked
         | ResumeAction::Continue
         | ResumeAction::Delta
-        | ResumeAction::Skip => Ok(()),
+        | ResumeAction::Skip => Ok(None),
     }
 }
 

@@ -265,9 +265,13 @@ fn a_resume_of(kind: SourceType, verdict: VerdictKind, class: Class) {
     let mut export = Export::new(kind);
     export.become_class(class);
     let first = export.leave(verdict, class);
-    export.insert(if class == Class::Cdc { 12 } else { 11 }..=13);
-    let stream = class == Class::Cdc;
     let want = resumed(kind, verdict, class);
+    let last = match (want, class) {
+        (Resumed::Again, Class::CheckpointedPaging) => 10,
+        _ => 13,
+    };
+    export.insert(if class == Class::Cdc { 12 } else { 11 }..=last);
+    let stream = class == Class::Cdc;
     if let Resumed::Refused(code, exit) = want {
         return export.refuses_twice(&["run", "--resume"], Refused::by_code(code, exit));
     }
@@ -280,6 +284,10 @@ fn a_resume_of(kind: SourceType, verdict: VerdictKind, class: Class) {
         "{class:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    if want == Resumed::Again {
+        let held = ids_of(&read_all_parts(export.dest.path()), export.scn.pk());
+        return assert_eq!(held, Vec::from_iter(1..=last), "{class:?}");
+    }
     let got = if verdict == VerdictKind::NotInspectable {
         let copy = Stages::fresh();
         std::fs::write(copy.path().join("stdout.parquet"), &out.stdout).expect("keep stdout");

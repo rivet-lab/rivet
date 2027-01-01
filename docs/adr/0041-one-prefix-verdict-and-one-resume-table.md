@@ -72,7 +72,7 @@ What a part's range can be named from differs by mode, and is partly not recorde
 | keyset, parallel | not written (no per-page `cursor_high`) | n/a |
 | `incremental` | only the run's `cursor_low` / `cursor_high` in the manifest | n/a |
 
-So `CompleteGone` names a part's range for range `chunked` and sequential keyset (a read change, no schema change), and for parallel keyset and `incremental` names the run's range and says the part's range is not recorded. Recording it for those two would be a state write change and belongs to #1364 with owner review, not to this seam. Re-extraction of a range stays #1364's own scope.
+So `CompleteGone` names a part's range for range `chunked` and sequential keyset (a read change, no schema change), and for parallel keyset and `incremental` names the run's range and says the part's range is not recorded. Recording it for those two would be a state write change and belongs to #1364 with owner review, not to this seam. Re-extraction of a range was left to #1364 and is on main since 0.36 (*Amendment 2027-01-01*).
 
 Placement: a new decision-layer module `crates/rivet-pipeline/src/pipeline/prefix_verdict.rs` (Planning layer, ADR-0003: the listing is read by the caller and passed in, so the classification is pure and unit-testable). No new dependency, no SQL parsing.
 
@@ -97,7 +97,7 @@ Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is
 | `Untracked` | Run + warning (today's rerun warning) | Run, quarantine untracked | Refuse (R1) | Run + warning | Run + warning | Run + warning |
 | `Partial` | Run (nothing to continue from) | Continue | Refuse (R1) | Continue the interrupted run | Continue from the checkpoint | Continue |
 | `Complete` | Skip | Refuse `DEST_ALREADY_COMPLETE` unless `--force` | Refuse (R1) | Delta | Delta | Skip |
-| `CompleteGone` | Refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Refuse `DEST_COMMITTED_PART_GONE` for a part the current `manifest.json` names; parts of earlier runs are not checked (owner decision 2) | Delta: CDC parts are consumer-owned, as earlier runs' parts in owner decision 2, so a gone part does not stop the stream | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
+| `CompleteGone` | Restore (*Amendment 2027-01-01*), else refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Restore, then Delta, for a part the current `manifest.json` names, else refuse `DEST_COMMITTED_PART_GONE`; parts of earlier runs are not checked (owner decision 2) | Delta: CDC parts are consumer-owned, as earlier runs' parts in owner decision 2, so a gone part does not stop the stream | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
 | `Lost` | Refuse `DEST_COMMITTED_PART_GONE` (the delivery is gone; `validate` reports it as `RIVET_VERIFY_DELIVERY_ABSENT`) | same | Refuse (R1) | same | same | same |
 | `Foreign` | Refuse: `DEST_PREFIX_MODE_MISMATCH` for a manifest of the other mode, `DEST_PREFIX_FOREIGN_EXPORT` for one of another export or window (owner decision 6) | same | same | same | same | same |
 | `Unreadable` | Refuse `DEST_PREFIX_UNLISTABLE` | same | same | same | same | same |
@@ -126,6 +126,12 @@ The table is data (`verdict x class -> action`) read by the code and by the test
 3. Live cells per engine, then a re-run of the behaviour matrix (1 to 2 days).
 
 Each step is one PR, with the defect RED on `main` first.
+
+---
+
+## Amendment 2027-01-01: a gone part is read again (#1364)
+
+`CompleteGone` of classes S, P and C asks for **Restore**: the unit the part belongs to (the chunk, the keyset page, or the whole run where only the run's bounds are recorded) is read again as the source holds it now, its parts replace the old ones in that run's manifest, and a class C export then delivers its delta. The code is `restore.rs`. Where no record names the rows, the refusal of the table stands. Order of the writes: new parts, the old parts of the unit to `_quarantine/`, the manifest under the run lease, then the state; a stop between any two leaves a part the next `--resume` finds gone and reads again under the same names. `finished_at` of the run does not change, so the order of runs does not either. Owner decision 2 stands: earlier runs' parts are not checked.
 
 ---
 

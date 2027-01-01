@@ -8,6 +8,7 @@ use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
 use crate::pipeline::commit;
 use crate::pipeline::finalize;
+use crate::pipeline::restore;
 use crate::pipeline::validate_manifest;
 use crate::state::{RunScope, RunsAt, StateStore};
 
@@ -164,6 +165,7 @@ fn logged_delivery(
     Ok(Some(RunManifest {
         run_id: run.to_string(),
         status: crate::manifest::ManifestStatus::Success,
+        schema_fingerprint: crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE.to_string(),
         parts,
         ..canonical.clone()
     }))
@@ -180,7 +182,9 @@ fn read_copy(dest: &dyn crate::destination::Destination, run: &str) -> Result<Op
 }
 
 /// The prefix's `manifest.json`, `None` when there is none; one that does not parse is a failed read.
-fn read_manifest(dest: &dyn crate::destination::Destination) -> Result<Option<RunManifest>> {
+pub(super) fn read_manifest(
+    dest: &dyn crate::destination::Destination,
+) -> Result<Option<RunManifest>> {
     read_manifest_at(dest, MANIFEST_FILENAME)
 }
 
@@ -283,29 +287,20 @@ pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
     Ok(listing.is_empty())
 }
 
-/// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
+/// The key range of each part of a keyset page the manifest's run logged.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
-    let pages = state
+    let logged = state
         .parts()
         .page_cursor_highs(&m.run_id)
         .unwrap_or_default();
-    if pages.iter().all(|(_, hi)| hi.is_none()) {
-        return BTreeMap::new();
-    }
-    let mut lo = m
-        .source
-        .extraction
-        .as_ref()
-        .and_then(|x| x.cursor_low.clone());
-    pages
+    restore::pages_of(m, logged)
         .into_iter()
-        .map(|(file, hi)| {
+        .flat_map(|page| {
             let range = PartRange::Part {
-                lo: lo.clone(),
-                hi: hi.clone(),
+                lo: page.lo.flatten(),
+                hi: Some(page.hi),
             };
-            lo = hi;
-            (file, range)
+            page.files.into_iter().map(move |f| (f, range.clone()))
         })
         .collect()
 }
@@ -343,7 +338,7 @@ pub(crate) fn refusal_error(
     let name = &export.name;
     let declared = export.declared_name();
     let text = match (why, verdict) {
-        (Refusal::PartsGone, PrefixVerdict::CompleteGone { parts }) => format!(
+        (Refusal::PartsGone, PrefixVerdict::CompleteGone { parts, .. }) => format!(
             "export '{name}': --resume refused: {} part(s) the last successful run delivered to \
              this prefix are gone or changed: {}. Run `rivet state reset -c <config> --export \
              {declared}`, then `rivet run -c <config> --export {declared}` without --resume; that \

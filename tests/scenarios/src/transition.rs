@@ -170,6 +170,8 @@ pub enum Resumed {
     Every,
     /// It delivers the rows the runs before did not.
     Rest,
+    /// It reads the rows of the part that is gone again, and a cursor then the rows added since.
+    Again,
     /// It stops with this code and exit class and writes nothing.
     Refused(&'static str, i32),
 }
@@ -190,6 +192,7 @@ pub const fn resumed(kind: SourceType, verdict: VerdictKind, class: ModeClass) -
         (V::Unreadable, _) => Resumed::Refused(codes::DEST_PREFIX_UNLISTABLE.id, 1),
         (V::NotInspectable, _) if paged => Resumed::Refused(codes::PLAN_REJECTED.id, 1),
         (_, M::UncheckpointedPaging) => Resumed::Refused(codes::CLI_OPTION_UNSUPPORTED.id, 1),
+        (V::CompleteGone, M::CheckpointedPaging | M::Cursor) => Resumed::Again,
         (V::CompleteGone | V::Lost, _) => Resumed::Refused(codes::DEST_COMMITTED_PART_GONE.id, 5),
         (V::Complete, M::Cursor) => Resumed::Rest,
         (V::Complete, _) => Resumed::Refused(codes::DEST_ALREADY_COMPLETE.id, 5),
@@ -219,7 +222,7 @@ pub const fn verdict_row(verdict: VerdictKind) -> (&'static str, &'static str) {
         ),
         VerdictKind::CompleteGone => (
             "resume_over_complete_gone",
-            "`run --resume` over a finished export one part of which is gone is refused; a change stream goes on, its parts belong to the consumer",
+            "`run --resume` over a finished export one part of which is gone: paging with a checkpoint and a cursor read its rows again, a snapshot is refused; a change stream goes on, its parts belong to the consumer",
         ),
         VerdictKind::Lost => (
             "resume_over_lost",

@@ -296,11 +296,17 @@ pub fn run_export_job_inner(
     };
     let (plan, diags) = (planned.plan, planned.diags);
 
-    if opts.resume
-        && let Err(e) = check_success_gate_for_resume(config, &plan, export, state, opts.force)
-    {
-        let summary = synthetic_failed_summary(&export.name, &e);
-        return (Err(e), summary);
+    let gate = match opts.resume {
+        true => check_success_gate_for_resume(config, &plan, export, state, opts.force),
+        false => Ok(None),
+    };
+    let mut run = RunTail::of(export, config, &diags, opts);
+    match gate {
+        Ok(restore) => run.restore = restore,
+        Err(e) => {
+            let summary = synthetic_failed_summary(&export.name, &e);
+            return (Err(e), summary);
+        }
     }
 
     if rerun_warning_applies(opts.resume, opts.force, reads_past_a_cursor(state, &plan)) {
@@ -325,7 +331,7 @@ pub fn run_export_job_inner(
             chunk_source: chunked::ChunkSource::Detect,
             apply_context: None,
             record_load_spec: true,
-            run: RunTail::of(export, config, &diags, opts),
+            run,
         },
         meta,
     )

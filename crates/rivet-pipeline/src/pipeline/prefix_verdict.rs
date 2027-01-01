@@ -68,16 +68,25 @@ pub enum ReadStep {
 }
 
 /// What the destination prefix holds for one export (ADR-0041 D1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PrefixVerdict {
     Absent,
     Untracked,
-    Partial { run_id: Option<String> },
+    Partial {
+        run_id: Option<String>,
+    },
     Lost,
     Complete,
-    CompleteGone { parts: Vec<GonePart> },
+    CompleteGone {
+        parts: Vec<GonePart>,
+        run: Box<RunManifest>,
+        unfinished: bool,
+    },
     Foreign(Foreign),
-    Unreadable { step: ReadStep, cause: String },
+    Unreadable {
+        step: ReadStep,
+        cause: String,
+    },
     NotInspectable,
 }
 
@@ -89,7 +98,7 @@ pub enum Foreign {
 }
 
 /// A verdict and the objects under the prefix no manifest names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PrefixInspection {
     pub verdict: PrefixVerdict,
     pub untracked: Vec<String>,
@@ -142,6 +151,7 @@ pub enum ResumeAction {
     Continue,
     Delta,
     Skip,
+    Restore,
     Refuse(Refusal),
 }
 
@@ -272,7 +282,11 @@ fn inspect_with_manifest(
         Some(d) => {
             let parts = gone_parts(ev, d, listing);
             if !parts.is_empty() {
-                PrefixVerdict::CompleteGone { parts }
+                PrefixVerdict::CompleteGone {
+                    parts,
+                    run: Box::new(d.clone()),
+                    unfinished,
+                }
             } else if unfinished {
                 partial()
             } else {
@@ -392,9 +406,8 @@ pub fn resume_action(kind: VerdictKind, class: ModeClass, force: bool) -> Resume
         (V::Complete, M::CheckpointedPaging) => A::Refuse(Refusal::AlreadyComplete),
         (V::Complete, M::Cursor | M::Cdc) => A::Delta,
         (V::CompleteGone, M::Cdc) => A::Delta,
-        (V::CompleteGone, M::Snapshot | M::CheckpointedPaging | M::Cursor | M::SplitUnit) => {
-            A::Refuse(Refusal::PartsGone)
-        }
+        (V::CompleteGone, M::Snapshot | M::CheckpointedPaging | M::Cursor) => A::Restore,
+        (V::CompleteGone, M::SplitUnit) => A::Refuse(Refusal::PartsGone),
         (V::Lost, M::Snapshot | M::CheckpointedPaging | M::Cursor | M::Cdc | M::SplitUnit) => {
             A::Refuse(Refusal::DeliveryLost)
         }
@@ -517,7 +530,7 @@ mod tests {
             obj("manifest.json", 1),
             obj("_SUCCESS", 1),
         ]);
-        let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {
+        let PrefixVerdict::CompleteGone { parts, .. } = inspect(&ev).verdict else {
             panic!("a removed part must not read as complete");
         };
         assert_eq!(parts.len(), 1);
@@ -560,7 +573,7 @@ mod tests {
                 hi: Some("150".into()),
             },
         );
-        let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {
+        let PrefixVerdict::CompleteGone { parts, .. } = inspect(&ev).verdict else {
             panic!("both parts are gone");
         };
         assert_eq!(
@@ -615,7 +628,7 @@ mod tests {
                 from_first_key: None,
             });
             ev.manifest = Read::Done(Some(m));
-            let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {
+            let PrefixVerdict::CompleteGone { parts, .. } = inspect(&ev).verdict else {
                 panic!("the part is gone");
             };
             assert_eq!(parts[0].range, want, "lo={lo:?} hi={hi:?}");
@@ -923,7 +936,7 @@ mod tests {
             ),
             (
                 VerdictKind::CompleteGone,
-                [gone, gone, r1, gone, A::Delta, gone],
+                [A::Restore, A::Restore, r1, A::Restore, A::Delta, gone],
             ),
             (VerdictKind::Lost, [lost, lost, r1, lost, lost, lost]),
             (VerdictKind::ForeignMode, [foreign; 6]),

@@ -1,5 +1,7 @@
 //! The one script every batch run goes through after its plan is resolved.
 
+use std::ops::ControlFlow;
+
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -31,12 +33,14 @@ use crate::pipeline::job::status::{
     settle_summary_status,
 };
 use crate::pipeline::open_columns::{TypesFrom, judge_open_columns, read_tells_types};
+use crate::pipeline::restore::Restore;
 use crate::pipeline::single::{refuse_a_cursor_past_the_manifest, run_with_reconnect};
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunOptions, chunked, finalize, frame, incarnation, run};
 use crate::plan::ResolvedRunPlan;
+use crate::source::engine_interface::Engines;
 use crate::state::{ProgressClaim, StateStore};
 
 /// What a caller of [`execute_resolved_plan`] decides about the run around the read (ADR-0028).
@@ -74,6 +78,8 @@ pub(super) struct RunTail<'a> {
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
+    /// The gone parts of a finished run `--resume` reads again first.
+    pub(super) restore: Option<Restore>,
     /// The quality measurements the units of a split export share.
     split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
 }
@@ -97,21 +103,25 @@ impl<'a> RunTail<'a> {
                 false,
                 export.snapshot_parent.is_some()
             ),
+            restore: None,
             split_quality: opts.split_quality,
         }
     }
 }
+
+/// What a run holds before it reads: its progress, its lease, and the plan of a recovered checkpoint run.
+type Claim<'s> = (
+    AdmittedProgress<'s>,
+    crate::state::LoadLease<'s>,
+    Option<ResolvedRunPlan>,
+);
 
 /// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one; the run copy and `_SUCCESS` earlier runs left missing are written first, because this run replaces the `manifest.json` that names them.
 fn claim_export_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
     tail: &TailPolicy<'_>,
-) -> Result<(
-    AdmittedProgress<'s>,
-    crate::state::LoadLease<'s>,
-    Option<ResolvedRunPlan>,
-)> {
+) -> Result<Claim<'s>> {
     let lease =
         chunked::claim_run(state, plan).map_err(|e| match crate::error::named_code(&e) {
             Some(_) => e,
@@ -137,6 +147,27 @@ fn claim_export_run<'s>(
         refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
     );
     Ok((progress, lease, recovered))
+}
+
+/// [`claim_export_run`], then the gone parts of a finished run read again under that claim; the told summary where the run ends with them.
+fn claim_and_restore<'s>(
+    state: &'s StateStore,
+    plan: &ResolvedRunPlan,
+    tail: &TailPolicy<'_>,
+    engines: Engines,
+) -> Result<ControlFlow<Box<RunSummary>, Claim<'s>>> {
+    let claim = claim_export_run(state, plan, tail)?;
+    let restored = match &tail.run.restore {
+        Some(restore) => restore.before_run(engines, state, plan, &claim.1)?,
+        None => None,
+    };
+    let Some(mut summary) = restored else {
+        return Ok(ControlFlow::Continue(claim));
+    };
+    finalize_run_report(tail.config_path, &summary, tail.kind);
+    crate::notify::maybe_send(tail.run.notifications, &summary);
+    summary.told = true;
+    Ok(ControlFlow::Break(Box::new(summary)))
 }
 
 /// Run `plan` on the batch runner its strategy dispatches to.
@@ -375,8 +406,10 @@ pub(super) fn execute_resolved_plan(
         Err(e) => return refused_to_start(plan, e),
     };
     let plan = bound.plan.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
-        Ok(claim) => claim,
+    let claimed = claim_and_restore(state, plan, &tail, meta.engines());
+    let (progress, run_lease, recovered) = match claimed {
+        Ok(ControlFlow::Continue(claim)) => claim,
+        Ok(ControlFlow::Break(ended)) => return (Ok(()), *ended),
         Err(e) => return refused_to_start(plan, e),
     };
     let plan = recovered.as_ref().unwrap_or(plan);
