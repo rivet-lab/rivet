@@ -375,6 +375,18 @@ def table_pairs(spec: dict) -> dict:
         return {"pairs": [[int(a), int(b)] for a, b in con.execute(sql, [spec["dir"]]).fetchall()]}
 
 
+def table_texts(spec: dict) -> dict:
+    """`(key, text)` of every row of the Iceberg table at `dir`, sorted by key; a NULL stays one."""
+    import duckdb
+
+    sql = f"SELECT CAST({_qi(spec['key'])} AS BIGINT), {_qi(spec['value'])} FROM iceberg_scan(?) ORDER BY 1"
+    with duckdb.connect() as con:
+        con.execute("INSTALL iceberg; LOAD iceberg")
+        rows = con.execute(sql, [spec["dir"]]).fetchall()
+    assert all(text is None or isinstance(text, str) for _, text in rows), f"not text: {rows[:3]}"
+    return {"texts": [[int(key), text] for key, text in rows]}
+
+
 def table_types(spec: dict) -> dict:
     """The column types of the Iceberg table at `dir`, and how many rows it and the Parquet files at `dir` do not share."""
     import duckdb
@@ -1765,13 +1777,18 @@ def grade(spec: dict) -> dict:
         try:
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+            held = without(ora, src, spec.get("retyped") or [])
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT {held} FROM {src}{window_clause(spec)}")
         except Exception as e:  # noqa: BLE001 — a CDC pin run can precede the table it captures
             if not (cdc and not changes and not snaps and absent(e)):
                 raise
             raise Unreachable(f"CDC: an empty stream over a table the source cannot read yet ({str(e)[:120]})") from e
         src = "source_rows"
         key = spec.get("key") or key
+        if spec.get("retyped"):
+            extra += one_typed(spec["retyped"], declared_parts(out_dir, graded) + snaps + [
+                p for d in others for p in declared_parts(d["dir"], d["manifests"])])
+            partial.append(f"column(s) {spec['retyped']} changed type between runs of this export: every other column is graded")
         dst: str | None = None
         if cdc:
             if not key:
@@ -1904,6 +1921,50 @@ def grade(spec: dict) -> dict:
     if partial:
         out["partial"] = "; ".join(partial)
     return out
+
+
+def without(ora, rel: str, columns: list[str]) -> str:
+    """The select list of `rel` with `columns` left out, in any case."""
+    lost = {c.lower() for c in columns}
+    gone = [_qi(c) for c, _ in _columns(ora, rel) if c.lower() in lost] if lost else []
+    return f"* EXCLUDE ({', '.join(gone)})" if gone else "*"
+
+
+def one_typed(columns: list[str], parts: list[str]) -> list[str]:
+    """A finding per column of `columns` that `parts` all hold under one type of file and source: a column declared retyped that never changed."""
+    import pyarrow.parquet as pq
+
+    held = {c.lower(): set() for c in columns}
+    for part in parts:
+        for field in pq.read_schema(part):
+            native = (field.metadata or {}).get(b"rivet.native_type", b"").decode()
+            held.get(field.name.lower(), set()).add(f"{field.type} {native}".strip())
+    return [f"RETYPED: `{c}` is declared retyped, the parts hold {sorted(types) or 'no such column'}" for c, types in held.items() if len(types) < 2]
+
+
+def _retyped_self_test() -> None:
+    """A retyped column is left out of the source in any case, and one the parts hold under one type is a finding."""
+    import tempfile
+
+    with _Mem() as ora, tempfile.TemporaryDirectory() as d:
+        parts = []
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        for i, value in enumerate(("'AB'::BLOB", "'AB'")):
+            parts.append(os.path.join(d, f"{i}.parquet"))
+            ora.db.sql(f"COPY (SELECT 1 AS id, {value} AS \"W\") TO '{parts[-1]}' (FORMAT parquet)")
+        both = _parts(ora, [parts[0]])
+        assert without(ora, both, ["w"]) == '* EXCLUDE ("W")' and without(ora, both, ["x"]) == without(ora, both, []) == "*"
+        assert one_typed(["w"], parts) == []
+        told = [os.path.join(d, f"told-{native}.parquet") for native in ("interval", "text")]
+        for path in told:
+            native = os.path.basename(path)[5:-8].encode()
+            pq.write_table(pa.table([["x"]], schema=pa.schema([pa.field("w", pa.string(), metadata={"rivet.native_type": native})])), path)
+        assert one_typed(["w"], told) == [] and len(one_typed(["w"], told[:1] * 2)) == 1
+        assert [f.split(",")[0] for f in one_typed(["w", "id", "gone"], parts)] == [
+            "RETYPED: `id` is declared retyped", "RETYPED: `gone` is declared retyped"]
+        assert len(one_typed(["w"], parts[:1])) == 1
 
 
 def settle_findings(ora, rel: str, cursor: str, column: str, delivered: str, this_run: str, spec: dict) -> list[str]:
@@ -2738,6 +2799,7 @@ def _self_test() -> None:
     _mysql_text_decimal_self_test()
     _mysql_source_text_decimal_self_test()
     _numeric_cursor_bound_self_test()
+    _retyped_self_test()
     print("rig_oracle self-test ok")
 
 
@@ -3580,12 +3642,12 @@ def verdict_of(run, spec: dict) -> dict:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["grade"], ["grade-load"], ["grade-stdout"], ["image"], ["pairs"], ["table_pairs"], ["table_types"]):
+    if sys.argv[1:] in (["grade"], ["grade-load"], ["grade-stdout"], ["image"], ["pairs"], ["table_pairs"], ["table_texts"], ["table_types"]):
         from . import duck
         from .stand_health import UNAVAILABLE_EXIT
 
         spec = json.load(sys.stdin)
-        run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs, "table_pairs": table_pairs, "table_types": table_types}[sys.argv[1]]
+        run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs, "table_pairs": table_pairs, "table_texts": table_texts, "table_types": table_types}[sys.argv[1]]
         try:
             sys.stdout.write(json.dumps(verdict_of(run, spec), default=str))
         except duck.OracleUnavailable as e:

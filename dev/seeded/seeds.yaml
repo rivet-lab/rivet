@@ -13358,6 +13358,44 @@ seeds:
       mongo:
         na: "the key is always `_id`, which no update can change; a_changed_source_key_stops_a_stream_load_mongo asserts it"
 
+  - name: load-over-a-changed-type
+    class: "`rivet load` reads the files of every waiting run as the newest run typed the column, so values an older run wrote under another type are changed on the way into the warehouse or stand beside the new ones in another form, exit 0"
+    history: "2027-01-01 - the type comparison after 0.35.0: a date column made a timestamp between two runs loaded as 1970-01-01, a bigint made an int loaded 9999999999 as 1410065407, and bytes made text stood raw beside `\\x4142` even with a load between the runs"
+    scope: source
+    switch: load-over-a-changed-type
+    engines:
+      postgres:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_postgres
+          - a_changed_column_type_stops_a_stream_load_postgres
+          - columns_turned_text_stop_a_load_into_clickhouse_postgres
+          - columns_turned_text_stop_a_load_into_iceberg_postgres
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_postgres
+          - "lib:a_changed_column_type_stops_a_load_on_every_cycle"
+      mysql:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_mysql
+          - a_changed_column_type_stops_a_stream_load_mysql
+          - columns_turned_text_stop_a_load_into_clickhouse_mysql
+          - columns_turned_text_stop_a_load_into_iceberg_mysql
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_mysql
+      mssql:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_mssql
+          - a_changed_column_type_stops_a_stream_load_mssql
+          - columns_turned_text_stop_a_load_into_clickhouse_mssql
+          - columns_turned_text_stop_a_load_into_iceberg_mssql
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_mssql
+      oracle:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_oracle
+          - a_changed_column_type_stops_a_stream_load_oracle
+          - columns_turned_text_stop_a_load_into_clickhouse_oracle
+          - columns_turned_text_stop_a_load_into_iceberg_oracle
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
+
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
     history: "2026-12-24 - MongoDB `source.mongo.resume` into BigQuery, seen by a hand run; `keyset_incremental` shares the path"

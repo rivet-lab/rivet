@@ -1414,6 +1414,11 @@ pub(crate) mod codes {
             "RIVET_LOAD_COLUMN_UNIT_CHANGED",
             "declare the columns the message names under the export's `columns:` with the type it prints for each; nothing was written",
         );
+        /// A column of one table is held under two types whose values do not read equal.
+        pub const LOAD_COLUMN_TYPE_CHANGED: Code = refusal(
+            "RIVET_LOAD_COLUMN_TYPE_CHANGED",
+            "drop the tables the message names where they exist and deliver the whole table again under a new `destination.prefix`, as the message describes; nothing was written",
+        );
         /// The warehouse object at the target name is not what this load writes.
         pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
             "RIVET_LOAD_TARGET_OBJECT_CONFLICT",

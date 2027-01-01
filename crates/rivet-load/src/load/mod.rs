@@ -27,6 +27,7 @@ pub(crate) mod result;
 pub(crate) mod staging;
 pub(crate) mod target;
 pub(crate) mod target_range;
+pub(crate) mod type_change;
 
 pub use crate::load_settings::LoadMode;
 

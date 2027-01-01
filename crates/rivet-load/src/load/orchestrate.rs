@@ -17,6 +17,7 @@ use crate::load::result::{TableDone, Work};
 use crate::load::staging::{
     StagedCleanup, bucket_writers, maybe_gc_orphans, writers_at_record, writers_before_fetch,
 };
+use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore, TargetTable};
 use anyhow::{Context as _, OrCode as _};
@@ -1328,6 +1329,7 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
         }
         Ok(inputs)
     })

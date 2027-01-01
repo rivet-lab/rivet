@@ -226,6 +226,8 @@ mod live_keyset_metrics;
 mod live_keyset_parallel;
 #[path = "live/live_list_declaration.rs"]
 mod live_list_declaration;
+#[path = "live/live_load_changed_type.rs"]
+mod live_load_changed_type;
 #[path = "live/live_load_ended_run.rs"]
 mod live_load_ended_run;
 #[path = "live/live_load_key_admission.rs"]
