@@ -1426,8 +1426,8 @@ mod tests {
     /// `gcloud` is not given a variable the config names as a credential, and still has the PATH it runs on.
     #[test]
     fn gcloud_is_not_given_a_credential_of_rivets() {
-        crate::host_env::note_credential("CARGO_MANIFEST_DIR");
-        let (_dir, program) = stand_in("echo \"${CARGO_MANIFEST_DIR-withheld} ${PATH:+path}\"");
+        crate::host_env::note_credential("CARGO_PKG_NAME");
+        let (_dir, program) = stand_in("echo \"${CARGO_PKG_NAME-withheld} ${PATH:+path}\"");
         let printed = mint_token_via(&program, Duration::from_secs(20)).unwrap();
         assert_eq!(printed.expose(), "withheld path");
     }
