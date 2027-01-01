@@ -587,3 +587,30 @@ pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
         account.on_admin(doc! { "updateRole": &account.role, "privileges": [whole] });
     });
 }
+
+/// `rivet doctor` tells a login without `serverStatus` what its runs lose, and says nothing to one that holds it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn doctor_notes_the_right_that_harm_metrics_need() {
+    let db = unique_name("harmnote");
+    let account = ViewAccount::new(&db, "people");
+    account.admin.insert_many("people", vec![doc! { "_id": 1 }]);
+    account.grant(vec![
+        account.privilege("people", &["find"]),
+        account.privilege("", &["listCollections"]),
+    ]);
+    for (url, noted) in [(account.url(), true), (ViewAccount::admin_url(&db), false)] {
+        let out = tempfile::tempdir().unwrap();
+        let rig = Rig::mongo_batch("people")
+            .source_url(&url)
+            .dest_path(out.path().to_path_buf());
+        let said = rig.cli(&["doctor"]);
+        let stdout = String::from_utf8_lossy(&said.stdout);
+        assert!(said.status.success(), "{stdout}");
+        assert_eq!(
+            stdout.contains("may not run serverStatus"),
+            noted,
+            "{stdout}"
+        );
+    }
+}

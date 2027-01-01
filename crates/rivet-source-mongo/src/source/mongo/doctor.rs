@@ -21,7 +21,17 @@ impl EngineDoctor for mongo::MongoEngine {
     }
 
     fn harm_permission_note(&self) -> Option<HarmNote> {
-        None
+        Some(HarmNote {
+            sample: |url, tls| {
+                mongo::MongoSession::connect(url, tls)
+                    .ok()?
+                    .may_read_server_status()
+            },
+            text: "[note] This MongoDB user may not run serverStatus, so source-harm metrics will be \
+                   absent and `rivet check` cannot see the server's free connections. Data \
+                   extraction is unaffected. Grant with: db.getSiblingDB(\"admin\")\
+                   .grantRolesToUser(\"your_user\", [\"clusterMonitor\"])",
+        })
     }
 
     fn cdc_health_checks(
@@ -145,8 +155,25 @@ fn mongo_checks(
 
 #[cfg(test)]
 mod tests {
+    use crate::source::mongo::MongoEngine;
     use crate::source::mongo::cdc::{Deployment, MongoCdcCapability};
     use crate::source::mongo::doctor::mongo_capability_verdicts;
+    use crate::source::mongo::fake_server::FakeMongo;
+    use crate::source::preflight::EngineDoctor;
+    use mongodb::bson::doc;
+
+    /// The advisory is for a login the server refuses `serverStatus`; any other failure is not read as a missing right.
+    #[test]
+    fn the_harm_note_is_for_a_login_refused_server_status() {
+        let sample = MongoEngine.harm_permission_note().expect("a note").sample;
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        assert_eq!(sample(&fake.url("app"), None), Some(true));
+        let refused = |code: i32, name: &str| doc! { "ok": 0.0, "errmsg": "no", "code": code, "codeName": name };
+        fake.shelf.lock().unwrap().status_refused = Some(refused(13, "Unauthorized"));
+        assert_eq!(sample(&fake.url("app"), None), Some(false));
+        fake.shelf.lock().unwrap().status_refused = Some(refused(59, "CommandNotFound"));
+        assert_eq!(sample(&fake.url("app"), None), None);
+    }
 
     /// A standalone fails with the replica-set remedy; the tier hints an upgrade only below 6.0.
     #[test]

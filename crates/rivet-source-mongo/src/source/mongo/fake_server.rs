@@ -19,6 +19,8 @@ pub(super) struct Shelf {
     pub docs: Vec<Document>,
     pub listing_denied: bool,
     pub listing_fails: bool,
+    /// The refusal `serverStatus` answers with.
+    pub status_refused: Option<Document>,
     pub listed: usize,
     pub view: bool,
     pub finds: usize,
@@ -89,6 +91,9 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
             "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000,
             "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": 17, "ok": 1.0,
         },
+        "serverstatus" if shelf.status_refused.is_some() => {
+            shelf.status_refused.clone().unwrap_or_default()
+        }
         "listcollections" if shelf.listing_denied => doc! {
             "ok": 0.0, "errmsg": "not authorized on db to execute command listCollections",
             "code": 13, "codeName": "Unauthorized",
