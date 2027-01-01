@@ -4,6 +4,7 @@ use mongodb::bson::raw::ErrorKind::Utf8EncodingError;
 use mongodb::bson::{Document, RawBsonRef, RawDocument};
 
 use crate::error::{Code, Result, codes};
+use crate::source::mongo::document_text::bson_of;
 use crate::source::mongo::errors::Mongo as _;
 use crate::source::mongo::id_to_string;
 use crate::source::mongo::stored::document_of;
@@ -26,6 +27,14 @@ fn under(path: &str, name: &str) -> String {
     }
 }
 
+/// The first text inside `value`, which is at `path` and reads as a value, that is not UTF-8.
+fn first_inside(value: RawBsonRef<'_>, path: &str) -> Option<Broken> {
+    let scope = value.as_javascript_with_scope().map(|code| code.scope);
+    let inner = value.as_document().or(scope);
+    let in_document = inner.and_then(|doc| first_broken(doc, path));
+    in_document.or_else(|| value.as_array().and_then(|list| first_listed(list, path)))
+}
+
 /// The first text of `doc`, which is at `path`, that is not UTF-8.
 fn first_broken(doc: &RawDocument, path: &str) -> Option<Broken> {
     let broken = |e: &mongodb::bson::raw::Error| matches!(e.kind, Utf8EncodingError(_));
@@ -42,10 +51,7 @@ fn first_broken(doc: &RawDocument, path: &str) -> Option<Broken> {
         };
         let at = under(path, element.key());
         let inner = match element.value() {
-            Ok(RawBsonRef::Document(inner)) => first_broken(inner, &at),
-            Ok(RawBsonRef::Array(items)) => first_listed(items, &at),
-            Ok(RawBsonRef::JavaScriptCodeWithScope(code)) => first_broken(code.scope, &at),
-            Ok(_) => None,
+            Ok(value) => first_inside(value, &at),
             Err(e) => broken(&e).then_some(Broken::Value(at)),
         };
         if inner.is_some() {
@@ -59,9 +65,7 @@ fn first_broken(doc: &RawDocument, path: &str) -> Option<Broken> {
 fn first_listed(items: &mongodb::bson::RawArray, path: &str) -> Option<Broken> {
     for item in items {
         let inner = match item {
-            Ok(RawBsonRef::Document(inner)) => first_broken(inner, path),
-            Ok(RawBsonRef::Array(inner)) => first_listed(inner, path),
-            Ok(_) => None,
+            Ok(value) => first_inside(value, path),
             Err(e) => {
                 return matches!(e.kind, Utf8EncodingError(_))
                     .then(|| Broken::Value(path.to_string()));
@@ -121,11 +125,10 @@ pub(super) fn readable<T>(raw: &RawDocument, reading: Reader<'_>, read: Result<T
             }
             Broken::Name(path) => format!("the name of a field of `{path}` is not valid UTF-8"),
         };
-        let id = raw.get("_id").ok().flatten();
-        let id = id.and_then(|id| super::document_text::bson_of(id).ok());
-        let of = id.map_or_else(String::new, |id| {
-            format!("document _id={}: ", id_to_string(Some(&id)))
-        });
+        let of = match raw.get("_id").map(|id| id.map(bson_of)) {
+            Ok(Some(Ok(id))) => format!("document _id={}: ", id_to_string(Some(&id))),
+            Ok(Some(Err(_)) | None) | Err(_) => String::new(),
+        };
         crate::error::coded(
             reading.code(),
             format!(
