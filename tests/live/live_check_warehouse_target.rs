@@ -364,6 +364,7 @@ fn check_refuses_a_snowflake_place_the_login_cannot_see_and_passes_the_stand() {
     let Some(sf) = SfLive::from_env("sf_check_place") else {
         return;
     };
+    let _cleanup = sf.cleanup(&[]);
     let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let rig_for = |line: &str| {
