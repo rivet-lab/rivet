@@ -30,11 +30,13 @@ fn refuse_the_streams(
     };
     let assembly = crate::targets::ASSEMBLY;
     let sessions = RunSessions::of_questions(assembly);
-    let stream = Stream::alone(assembly, config, any, config_path);
-    let stream = stream.over(&sessions).at(source_url);
-    first_opens(stream)?
+    let stream = |export| {
+        let alone = Stream::alone(assembly, config, export, config_path);
+        alone.over(&sessions).at(source_url)
+    };
+    first_opens(stream(any))?
         .iter()
-        .try_for_each(|export| refuse_a_first_open(Stream { export, ..stream }))
+        .try_for_each(|export| refuse_a_first_open(stream(export)))
 }
 
 #[cfg(test)]
@@ -60,7 +62,8 @@ mod tests {
                 )
             };
             let head = format!("source: {{ type: {engine}, url_env: U }}\nexports:\n");
-            let text = head + &stream("a") + &export("b", "mode: full") + &stream("c");
+            let text =
+                head + &stream("a") + &export("b", "mode: full") + &stream("c") + &stream("d");
             let config = Config::from_yaml(&text).expect("a config");
             let first = &config.exports[0];
             let of = Stream::alone(crate::targets::ASSEMBLY, &config, first, "rivet.yaml").at(url);
@@ -74,7 +77,7 @@ mod tests {
             asked.into_iter().filter_map(tables).collect()
         };
         let none = |_: &str| String::new();
-        let together = [["dbo.a", "dbo.c"]];
+        let together = [["dbo.a", "dbo.c", "dbo.d"]];
         assert_eq!(
             asked(
                 "mongo",
@@ -84,7 +87,7 @@ mod tests {
             together
         );
         let instance = |t: &str| format!(", capture_instance: dbo_{t}");
-        let apart = [["dbo.a"], ["dbo.c"]];
+        let apart = [["dbo.a"], ["dbo.c"], ["dbo.d"]];
         assert_eq!(
             asked("mssql", "sqlserver://u:p@127.0.0.1:1/d", instance),
             apart

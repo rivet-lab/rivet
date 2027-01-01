@@ -57,6 +57,23 @@ pub(crate) fn bare_name_database(own_db: &str, matches: &[CatalogMatch]) -> Opti
 /// How many names one catalog statement asks about, and how many tables one prepared probe joins; the server joins at most 61.
 const NAMES_A_STATEMENT: usize = 50;
 
+/// The relation the catalog lists as `kind`; only a base table carries a change event.
+fn catalog_match(schema: String, table: String, kind: String) -> CatalogMatch {
+    CatalogMatch {
+        schema,
+        table,
+        capturable: kind == "BASE TABLE",
+        kind,
+    }
+}
+
+/// What the catalog calls the relation `of` among those it listed.
+fn kind_of(of: &CapturedTable, listed: &[CatalogMatch]) -> Option<String> {
+    (listed.iter())
+        .find(|m| (&m.schema, &m.table) == (&of.schema, &of.table))
+        .map(|m| m.kind.clone())
+}
+
 /// What the catalog lists under each of `names`, views included: a relation of its database, or of any but the system databases for a bare name.
 pub(crate) fn catalog_matches_of(
     conn: &mut mysql::Conn,
@@ -89,12 +106,7 @@ pub(crate) fn catalog_matches_of(
             .map_err(unanswered)?;
         for (at, schema, table, kind) in rows {
             if let Some(found) = found.get_mut(at) {
-                found.push(CatalogMatch {
-                    schema,
-                    table,
-                    capturable: kind == "BASE TABLE",
-                    kind,
-                });
+                found.push(catalog_match(schema, table, kind));
             }
         }
     }
@@ -217,9 +229,7 @@ pub(crate) fn check_configured_tables_are_routable(
             Some(r)
         };
         let row: Option<String> = match (&resolved, schema) {
-            (Some(r), _) => (matches.iter())
-                .find(|m| (&m.schema, &m.table) == (&r.schema, &r.table))
-                .map(|m| m.kind.clone()),
+            (Some(r), _) => kind_of(r, &matches),
             (None, Some(_)) => None,
             (None, None) => conn
                 .exec_first(
@@ -243,4 +253,30 @@ pub(crate) fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
         .map_err(unanswered)?
         .flatten()
         .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::mysql::cdc_names::{catalog_match, check_configured_tables_are_routable, kind_of};
+    use crate::source::cdc::identity::resolve_captured_table;
+
+    /// Of the relations listed under a name only the base table is captured, and it is told by its own kind.
+    #[test]
+    fn a_listed_relation_keeps_its_own_kind() {
+        let listed = [("app", "VIEW"), ("shop", "BASE TABLE")]
+            .map(|(db, kind)| catalog_match(db.into(), "orders".into(), kind.into()));
+        assert_eq!(listed.each_ref().map(|m| m.capturable), [false, true]);
+        let orders = resolve_captured_table("orders", &listed).expect("one base table");
+        assert_eq!(orders.schema, "shop");
+        assert_eq!(kind_of(&orders, &listed).as_deref(), Some("BASE TABLE"));
+        assert_eq!(kind_of(&orders, &listed[..1]), None);
+    }
+
+    /// A server that does not say what a configured table is stops the open.
+    #[test]
+    fn a_table_the_server_does_not_look_up_is_not_routable() {
+        let url = crate::mysql::fake_server::answering("nothing", None);
+        let mut conn = crate::mysql::dial_conn(&url, None).expect("a connection");
+        assert!(check_configured_tables_are_routable(&mut conn, &["db.t".into()]).is_err());
+    }
 }

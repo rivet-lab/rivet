@@ -388,6 +388,26 @@ impl<'a> AdmittedStream<'a> {
     }
 }
 
+/// The anchor of each of `exports` over its `tables`, on the source of `at`.
+fn anchors<'a>(
+    exports: &[&'a ExportConfig],
+    tables: &'a [Vec<String>],
+    at: &CdcAnchor<'a>,
+) -> Vec<CdcAnchor<'a>> {
+    (exports.iter().zip(tables))
+        .map(|(export, tables)| {
+            let cdc = export.cdc.as_ref();
+            CdcAnchor {
+                slot: crate::config::cdc_slot(export),
+                publication: cdc.and_then(|c| c.publication.as_deref()),
+                tables,
+                capture_instance: cdc.and_then(|c| c.capture_instance.as_deref()),
+                ..*at
+            }
+        })
+        .collect()
+}
+
 /// The CDC exports of `of`'s config as few streams: the ones its engine asks about alone last, before them one over the tables of all the others.
 pub fn first_opens(of: Stream<'_>) -> Result<Vec<ExportConfig>> {
     let Stream { config, .. } = of;
@@ -399,18 +419,7 @@ pub fn first_opens(of: Stream<'_>) -> Result<Vec<ExportConfig>> {
         .collect::<Result<_>>()?;
     let mut alone = Vec::new();
     at_the_anchor(of, PriorRun::default(), None, |engine, at| {
-        let streams: Vec<CdcAnchor<'_>> = (exports.iter().zip(&tables))
-            .map(|(export, tables)| {
-                let cdc = export.cdc.as_ref();
-                CdcAnchor {
-                    slot: crate::config::cdc_slot(export),
-                    publication: cdc.and_then(|c| c.publication.as_deref()),
-                    tables,
-                    capture_instance: cdc.and_then(|c| c.capture_instance.as_deref()),
-                    ..*at
-                }
-            })
-            .collect();
+        let streams = anchors(&exports, &tables, at);
         if streams.len() > 1 {
             alone = seeded!(
                 "init-asks-about-each-stream-alone",
@@ -634,7 +643,9 @@ fn mark_an_unmarked_baseline(
 mod tests {
     use crate::config::Config;
     use crate::pipeline::TEST_ENGINES as ENGINES;
-    use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Baselines, Stream};
+    use crate::pipeline::cdc_admission::{
+        AdmittedStream, Asker, Baselines, Stream, anchors, at_the_anchor,
+    };
     use crate::pipeline::cdc_position::StatePosition;
     use crate::pipeline::connecting_engine::Connecting;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -683,6 +694,47 @@ mod tests {
             "{anew}"
         );
         anew
+    }
+
+    /// An engine told of several streams gets the slot, publication, tables and capture instance of each, not those of the first.
+    #[test]
+    fn every_stream_is_told_by_its_own_names() {
+        let export = |t: &str| {
+            format!(
+                "  - {{ name: {t}, table: public.{t}, mode: cdc, format: parquet, cdc: {{ slot: s_{t}, \
+                 publication: p_{t} }}, destination: {{ type: local, path: ./{t} }} }}\n"
+            )
+        };
+        let head = "source: { type: postgres, url: \"postgres://u:p@localhost/app\" }\nexports:\n";
+        let mut config =
+            Config::from_yaml(&[head, &export("a"), &export("b")].concat()).expect("a config");
+        for export in &mut config.exports {
+            let cdc = export.cdc.as_mut().expect("a stream");
+            cdc.capture_instance = Some(format!("i_{}", export.name));
+        }
+        let exports: Vec<_> = config.exports.iter().collect();
+        let tables = ["a", "b"].map(|t| vec![format!("public.{t}")]);
+        let first = Stream::alone(
+            crate::pipeline::TEST_ASSEMBLY,
+            &config,
+            exports[0],
+            "rivet.yaml",
+        );
+        at_the_anchor(first, PriorRun::default(), None, |_, at| {
+            let told: Vec<_> = (anchors(&exports, &tables, at).iter())
+                .map(|s| (s.slot, s.publication, s.tables, s.capture_instance))
+                .collect();
+            let of = |slot, publication, tables, instance| {
+                (slot, Some(publication), tables, Some(instance))
+            };
+            let want = [
+                of("s_a", "p_a", &tables[0][..], "i_a"),
+                of("s_b", "p_b", &tables[1][..], "i_b"),
+            ];
+            assert_eq!(told, want);
+            Ok(())
+        })
+        .expect("an anchor");
     }
 
     /// A stream starts over only when it takes every baseline and nothing of an earlier run is left: no checkpoint, no baseline, no file.
