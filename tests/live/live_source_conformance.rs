@@ -19,7 +19,9 @@ use rivet::source::cursor_plan::IncrementalCursorPlan;
 use rivet::source::{BatchSink, Described, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
-use rivet_core::facade::answer::{Evidence, Fact, Proven, Question};
+#[cfg(feature = "oracle")]
+use rivet_core::facade::answer::Fact;
+use rivet_core::facade::answer::{Evidence, Proven, Question};
 use rivet_core::facade::error::{Result, error_code};
 use rivet_core::facade::sql::{FoundRelation, NamePart, TableName};
 use rivet_scenarios::source_method::SourceMethod;
