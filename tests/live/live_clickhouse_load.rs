@@ -5792,6 +5792,13 @@ fn a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document() {
     rig.run_ok();
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+    assert_eq!(
+        clickhouse_rows_tsv(&format!(
+            "SELECT _id_type FROM {}.t ORDER BY _id_type FORMAT TSV",
+            db.0
+        )),
+        "maxKey\nminKey\nnumber\nstring"
+    );
     m.delete_bson_id("t", Bson::Int32(7));
     rig.run_ok();
     load(&rig);
@@ -5836,6 +5843,13 @@ fn a_mongo_id_written_another_way_leaves_no_second_row() {
         same("updated");
         m.delete_bson_id("t", Bson::Int32(1));
         same("deleted");
+        assert_eq!(
+            clickhouse_rows_tsv(&format!(
+                "SELECT count() FROM {}.t WHERE NOT __is_deleted",
+                db.0
+            )),
+            m.count("t").to_string()
+        );
     }
 }
 
@@ -5869,6 +5883,13 @@ fn a_mixed_mongo_collection_that_narrows_keeps_its_id_label_and_loads() {
     same("empty");
     m.append_one("t", 1i32, "int-1-again");
     same("filled again");
+    assert_eq!(
+        clickhouse_rows_tsv(&format!(
+            "SELECT count() FROM {}.t WHERE NOT __is_deleted",
+            db.0
+        )),
+        m.count("t").to_string()
+    );
 }
 
 /// Runs made under `pk: none` delivered an int and a string `_id` untold, the string gone since: a load keyed on `_id` over them is refused, and so is the next run, until the stream is re-baselined.

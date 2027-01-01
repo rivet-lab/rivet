@@ -724,6 +724,22 @@ pub fn decode_resume_token(
     ))
 }
 
+/// The resume token a run opens its stream from: the checkpoint's, or the one of this moment on a first run.
+fn opens_from(
+    session: &MongoSession,
+    db: &str,
+    loaded: Option<&Position>,
+) -> Result<Option<mongodb::change_stream::event::ResumeToken>> {
+    match loaded {
+        Some(pos) => decode_resume_token(&pos.0).map(Some),
+        None => seeded!(
+            "mongo-cdc-first-run-without-an-anchor",
+            Ok(None),
+            token_now(session, db).map(Some)
+        ),
+    }
+}
+
 /// The resume token of this moment: a stream that matches no event opens on an empty batch, the only one the driver gives a token for.
 fn token_now(
     session: &MongoSession,
@@ -775,14 +791,7 @@ impl MongoChangeStream {
             None => None,
         };
         let is_fresh = loaded.is_none();
-        let from = match &loaded {
-            Some(pos) => Some(decode_resume_token(&pos.0)?),
-            None => seeded!(
-                "mongo-cdc-first-run-without-an-anchor",
-                None,
-                Some(token_now(&session, &db_name)?)
-            ),
-        };
+        let from = opens_from(&session, &db_name, loaded.as_ref())?;
         let clock = loaded
             .as_ref()
             .map(|pos| {
@@ -2237,7 +2246,7 @@ mod vanished_document_tests {
                 before.push(RivetValue::Null);
                 assert_eq!(ev.before, Some(before), "{op}");
                 let after = ev.after.unwrap();
-                assert_eq!(after[..key.len()], bytes(key), "{op}");
+                assert!(after.starts_with(&bytes(key)), "{op}: {after:?}");
             }
             for id in [Bson::Int32(7), Bson::Int64(7)] {
                 let ev = to("replace", Some(doc! { "_id": id, "v": "x" }));
@@ -2565,7 +2574,48 @@ mod stream_answer_tests {
             .map(drop)
             .expect("a stream opens on the fake server");
         }
-        assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 20);
+        let killed = fake.shelf.lock().unwrap().cursors_killed;
+        assert_eq!(
+            killed, 40,
+            "the stream that is read and the one that named its start"
+        );
+    }
+
+    /// A first run saves the position it starts from though the server's first batch holds an event; a server that names none is refused.
+    #[test]
+    fn a_first_run_has_a_position_on_a_busy_server() {
+        for (busy, tokenless) in [(false, false), (true, false), (true, true)] {
+            let fake = FakeMongo::serving(&[1; 16], Vec::new());
+            {
+                let mut shelf = fake.shelf.lock().unwrap();
+                shelf.stream_cursor = 7;
+                (shelf.busy, shelf.tokenless) = (busy, tokenless);
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let ckpt = dir.path().join("cdc.ckpt");
+            let opened = MongoChangeStream::open(
+                &fake.url("shop"),
+                None,
+                Some(&ckpt),
+                DocumentText::default(),
+                DrainMode::Continuous,
+                &[],
+                &[],
+                None,
+            );
+            let saved = crate::source::cdc::Position::load(&ckpt)
+                .unwrap()
+                .map(|p| p.0["_data"].clone());
+            if tokenless {
+                let refused = opened.map(drop).unwrap_err();
+                let code = crate::error::registered_code(&refused);
+                assert_eq!(code, Some(crate::error::codes::SOURCE_CDC_PREREQUISITE));
+                assert_eq!(saved, None);
+            } else {
+                opened.map(drop).expect("a stream opens");
+                assert_eq!(saved, Some(serde_json::json!("00")), "busy: {busy}");
+            }
+        }
     }
 
     /// How far a stream was read is the token of its last batch, an empty one included.

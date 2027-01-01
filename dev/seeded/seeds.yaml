@@ -13307,7 +13307,8 @@ seeds:
         na: "the server names the current SCN on request, whatever is written beside it"
       mongo:
         cells:
-          - a_mongo_baseline_taken_under_writes_starts_from_a_position
+          - roast_checkpoint_advances_on_uncaptured_only_traffic
+          - "lib:a_first_run_has_a_position_on_a_busy_server"
 
   - name: mongo-respelled-id-leaves-its-row
     class: "a MongoDB document replaced with its `_id` written another way (int 1 as double 1.0) is delivered under the new text only, so the row of the old text stays for good, exit 0"

@@ -36,12 +36,13 @@ pub struct IdTypes {
 
 /// The place of one `_id` value in the order of BSON types.
 fn place_of(id: &Bson) -> u8 {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match id {
-        Bson::MinKey => MIN_KEY,
-        Bson::MaxKey => seeded!("mongo-id-ends-read-as-one-type", MIN_KEY, MAX_KEY),
-        other => id_bracket(other).unwrap_or(UNPLACED),
+    if *id == Bson::MinKey {
+        return MIN_KEY;
     }
+    if *id == Bson::MaxKey {
+        return seeded!("mongo-id-ends-read-as-one-type", MIN_KEY, MAX_KEY);
+    }
+    id_bracket(id).unwrap_or(UNPLACED)
 }
 
 /// The bracket of one `_id` value.

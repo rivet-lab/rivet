@@ -1490,30 +1490,6 @@ defects:
     oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
     mongo: { caught_by: ["a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "lib:a_key_takes_the_column_that_types_it"] }
 
-  - id: mongo-cdc-first-run-without-an-anchor
-    what: "the first run of a MongoDB stream opens while other collections are written, the driver names no resume token for a batch that is not empty, and the baseline is read with no position: every change made while it is read is lost, exit 0"
-    postgres: { na: "the server names its position on request, whatever is written beside it" }
-    mysql: { na: "the server names its position on request, whatever is written beside it" }
-    mssql: { na: "the server names its position on request, whatever is written beside it" }
-    oracle: { na: "the server names its position on request, whatever is written beside it" }
-    mongo: { caught_by: ["a_mongo_baseline_taken_under_writes_starts_from_a_position"] }
-
-  - id: mongo-id-ends-read-as-one-type
-    what: "a MongoDB collection whose least and greatest `_id` are MinKey and MaxKey is taken for a collection of one `_id` type, so int 7 and string `7` between them collapse to one row, exit 0"
-    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mongo: { caught_by: ["a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document", "lib:a_collection_between_the_end_keys_holds_more_than_one_type"] }
-
-  - id: mongo-respelled-id-leaves-its-row
-    what: "a MongoDB document replaced with its `_id` written another way (int 1 as double 1.0) is delivered under the new text only, so the row of the old text stays for good, exit 0"
-    postgres: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
-    mysql: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
-    mssql: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
-    oracle: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
-    mongo: { caught_by: ["a_mongo_id_written_another_way_leaves_no_second_row", "lib:a_respelled_id_retracts_the_row_it_was_written_under"] }
-
   - id: mongo-flat-id-label-fixed-objectid
     what: "the flat `_id` column of a MongoDB export is labelled `rivet.native_type = objectid` with `rivet.fidelity = exact` whatever BSON type the collection's `_id` values hold, so an int, string or mixed `_id` is declared an exact ObjectId in the Parquet field metadata of every batch part and CDC part"
     postgres: { na: "a SQL column has one declared type that the catalog names; only the flat MongoDB `_id` column holds a value of any BSON type per document under one fixed label" }
@@ -1810,6 +1786,30 @@ defects:
     mssql: { caught_by: ["mssql_cdc_update_and_delete_carry_the_row", "mssql_cdc_delivers_a_column_added_to_the_source", "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"] }
     oracle: { na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it" }
     mongo: { na: "a MongoDB delete event carries the document key only and the document column is the fixed pair, so no typed column is nulled on a delete" }
+
+  - id: mongo-id-ends-read-as-one-type
+    what: "a MongoDB collection whose lowest `_id` is `minKey` and whose highest is `maxKey` is taken for a collection of one `_id` type, so a keyed load merges int 7 and string `7` between them, exit 0"
+    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mongo: { caught_by: ["a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document", "lib:a_collection_between_the_end_keys_holds_more_than_one_type"] }
+
+  - id: mongo-cdc-first-run-without-an-anchor
+    what: "the first MongoDB CDC run opens its stream while other collections are written, the driver names no resume token for a batch that is not empty, and the baseline is read with no position: every change made while it is read is lost, exit 0"
+    postgres: { na: "the slot names its position when it is created, whatever is written beside it" }
+    mysql: { na: "the server names the binlog position on request, whatever is written beside it" }
+    mssql: { na: "the server names the max LSN on request, whatever is written beside it" }
+    oracle: { na: "the server names the current SCN on request, whatever is written beside it" }
+    mongo: { caught_by: ["roast_checkpoint_advances_on_uncaptured_only_traffic", "lib:a_first_run_has_a_position_on_a_busy_server"] }
+
+  - id: mongo-respelled-id-leaves-its-row
+    what: "a MongoDB document replaced with its `_id` written another way (int 1 as double 1.0) is delivered under the new text only, so the row of the old text stays for good, exit 0"
+    postgres: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    mysql: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    mssql: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    oracle: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    mongo: { caught_by: ["a_mongo_id_written_another_way_leaves_no_second_row", "lib:a_respelled_id_retracts_the_row_it_was_written_under"] }
 
   - id: pg-peek-held-in-memory
     what: "the whole answer of a PostgreSQL slot peek is kept in memory before its first change is decoded, so rivet's peak memory grows with the largest transaction"
