@@ -30,7 +30,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 
 | Id | Rule | Held by |
 |---|---|---|
-| D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; `make lint-ast` `no-engine-term-in-shared-name` for a shared name that holds one engine's log position or type; a branch on an engine's name as text, and any branch in `tests/` or `dev/`, is yours to hold |
+| D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; `make lint-ast` `no-engine-term-in-shared-name` for a shared name that holds one engine's log position or type; `dev/pytools/engine_branches.py` for a Python branch or table on a source or warehouse name, zero in the folders its `HELD` names; a branch on an engine's name as text in Rust, any branch in `tests/`, and one in the Python folders not held yet, is yours to hold |
 | D3 R4 P24 | No error without a code | type `rivet_error::Error` (`anyhow` in every crate), `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
 | D3 R4 P24 | Classify by type, not by text | `tests/offline/invariant_ratchets.rs` in `redact.rs`, `error.rs` and `error/retry.rs` only; elsewhere it is yours to hold |
 | D6 | Layers point one way; engines do not import each other; a shared crate holds no database driver, in its tests either | the crate graph, cargo-deny bans generated from `workspace.metadata.layers` and `workspace.metadata.drivers`, `tests/offline/module_layer_guard.rs` |
@@ -51,8 +51,8 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 | | A test that did not run is a skip | `skip_is_not_a_pass_guard.rs`, `live_skip_policy_guard.rs`, `test_checks_guard.rs` |
 | | Live tests use the Rig and the stand registry | `rig_adoption_guard.rs`, `stand_registry_guard.rs`, `stand_census_ratchet.rs` |
 | | English only; no closing keyword before `#N` | CI job `PR rules`; the commit-msg hook only where hooks are installed |
-| | A raised pin and a lint-config edit are declared | pr-ready rows `ratchets raised`, `pins carry a marker`, `lint config declared` |
-| | A `src/` change has a changelog entry or declares `No user-visible change` | pr-ready row `CHANGELOG`; whether the declaration is true is yours to hold |
+| | A raised pin and a lint-config edit are declared | pr-ready rows `ratchets raised` (the declared step equals the measured one), `pins carry a marker`, `lint config declared`; whether the reason is true and the owner approved is yours to hold |
+| | A `src/` change has a changelog entry or declares `No user-visible change` | pr-ready row `CHANGELOG`; row `no user-visible change` refuses the declaration when the diff changes a generated reference page, a message, an error code or a constant; changed control flow, a changed statement and a word moved into a placeholder are yours to hold |
 | | Every new branch has a test | CI `mutants-in-diff` |
 
 Before a PR: the tests your change affects; CI runs the full suite. Seams: find your concern in the Seam map table of docs/dev/design-rules.md. Machines: docs/dev/devbox.md.

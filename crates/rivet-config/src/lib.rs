@@ -38,6 +38,7 @@ mod journal;
 mod quality;
 mod tuning;
 
+pub(crate) use rivet_core::facade::egress;
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::gcp_auth;
