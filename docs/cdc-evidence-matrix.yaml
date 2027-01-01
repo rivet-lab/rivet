@@ -555,6 +555,22 @@ defects:
     oracle: { caught_by: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"] }
     mongo: { caught_by: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"] }
 
+  - id: cdc-position-taken-from-another-stream
+    what: "a new CDC stream goes on from the position of another one that nothing reads any more, whatever tables and slot that one read, so a healthy stream is refused over a log it never needed or delivers rows from before its start"
+    postgres: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
+    mysql: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
+    mssql: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
+    oracle: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
+    mongo: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
+
+  - id: cdc-edit-taken-back-goes-on-from-the-old-row
+    what: "an export name or a destination edited and edited back: the stream goes on from the row it left at the first edit, so what was delivered between is delivered again, or refused on PostgreSQL as read by another"
+    postgres: { caught_by: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"] }
+    mysql: { caught_by: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"] }
+    mssql: { caught_by: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"] }
+    oracle: { caught_by: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"] }
+    mongo: { caught_by: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"] }
+
   - id: cdc-frontier-passes-an-undelivered-change
     what: "a drained CDC stream saves the end of the log as its position though a change it handed out was not taken to the end of its transaction, so the change is never delivered"
     postgres: { caught_by: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"] }

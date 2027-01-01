@@ -4103,6 +4103,48 @@ seeds:
         switch: a-kept-cdc-position-goes-back
         cells: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"]
 
+  - name: cdc-position-taken-from-another-stream
+    class: "a new CDC stream goes on from the position of another one that nothing reads any more, whatever tables and slot that one read, so a healthy stream is refused over a log it never needed or delivers rows from before its start"
+    history: "0.36 before its release: PR 2209 took the row by source and destination alone; 0.35.0 kept the position in a file per stream"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-position-taken-from-another-stream
+        cells: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"]
+      mysql:
+        switch: cdc-position-taken-from-another-stream
+        cells: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"]
+      mssql:
+        switch: cdc-position-taken-from-another-stream
+        cells: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"]
+      mongo:
+        switch: cdc-position-taken-from-another-stream
+        cells: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"]
+      oracle:
+        switch: cdc-position-taken-from-another-stream
+        cells: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"]
+
+  - name: cdc-edit-taken-back-goes-on-from-the-old-row
+    class: "an export name or a destination edited and edited back: the stream goes on from the row it left at the first edit, so what was delivered between is delivered again, or refused on PostgreSQL as read by another"
+    history: "0.36 before its release: PR 2209 left the earlier row in place and read it first; 0.35.0 kept one file per stream"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-edit-taken-back-goes-on-from-the-old-row
+        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+      mysql:
+        switch: cdc-edit-taken-back-goes-on-from-the-old-row
+        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+      mssql:
+        switch: cdc-edit-taken-back-goes-on-from-the-old-row
+        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+      mongo:
+        switch: cdc-edit-taken-back-goes-on-from-the-old-row
+        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+      oracle:
+        switch: cdc-edit-taken-back-goes-on-from-the-old-row
+        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+
   - name: cdc-frontier-passes-an-undelivered-change
     class: "a drained CDC stream saves the end of the log as its position though a change it handed out was not taken to the end of its transaction, so the change is never delivered"
     history: "review of the saved positions, 2027-01-01: the drain counted only commits not acknowledged"

@@ -304,6 +304,32 @@ mod tests {
         }
     }
 
+    /// A record of the captured tables that cannot be read is no first run: the stream stops until it is told to start over; a batch run's row under the name is none.
+    #[test]
+    fn a_damaged_record_of_the_captured_tables_is_refused() {
+        for engine in UNPINNED {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (path, config, export) = stream(dir.path(), engine, "out");
+            let stream = Stream::alone(ENGINES, &config, &export, &path);
+            stream.position(Some(&state)).save(&at(1)).unwrap();
+            record_the_anchor(stream, &state, &Ok(()));
+            state.exec_for_test("DELETE FROM cdc_position; UPDATE export_state SET stream = '{'");
+            let refused = refuse_a_lost_position(stream, Some(&state)).unwrap_err();
+            crate::error::assert_coded(&refused, "RIVET_STATE_RECORD_UNREADABLE", 1);
+            assert!(
+                refused.to_string().contains("rivet state reset"),
+                "{engine}"
+            );
+            state.exec_for_test("UPDATE export_state SET last_run_at = '2027-01-01'");
+            refuse_a_lost_position(stream, Some(&state)).unwrap();
+            state.exec_for_test("UPDATE export_state SET last_run_at = NULL");
+            let source = config.source.state_key();
+            state.cursors().reset(&export.name, &source).unwrap();
+            refuse_a_lost_position(stream, Some(&state)).unwrap();
+        }
+    }
+
     /// Nothing is lost for a stream with a baseline, a server that holds the log, a run the state knows or a run that was no stream.
     #[test]
     fn what_is_no_lost_position_is_not_refused() {

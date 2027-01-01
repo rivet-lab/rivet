@@ -113,7 +113,7 @@ fn a_stop_while_the_position_is_moved_costs_nothing(kind: SourceType) {
     });
 }
 
-/// A stream whose export name, destination or server address is edited in its config goes on from the position it had.
+/// A stream whose export name, destination or server address is edited in its config goes on from the position it had, and from where it stands now when the edits are taken back.
 fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -125,7 +125,8 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
         });
         scn.rig.run_ok();
         deliver(&mut scn, 1);
-        let first = scn.rig.out_dir();
+        let (first, named) = (scn.rig.out_dir(), scn.rig.export_name().to_string());
+        let address = scn.rig.cdc_source_url().to_string();
         scn.insert(2);
         scn.rig.rebuilt(|rig| rig.export_named("renamed"));
         deliver(&mut scn, 3);
@@ -142,11 +143,23 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
         deliver(&mut scn, 5);
         assert_eq!(delivered(kind, &second), [4, 5], "another destination");
         scn.insert(6);
-        let url = scn.rig.cdc_source_url().replace("127.0.0.1", "localhost");
+        let url = address.replace("127.0.0.1", "localhost");
         scn.rig.rebuilt(|rig| rig.source_url(&url));
         deliver(&mut scn, 7);
         assert_eq!(delivered(kind, &second), [4, 5, 6, 7], "another address");
         assert_eq!(delivered(kind, &first), [1, 2, 3]);
+        scn.insert(8);
+        scn.rig.rebuilt(|rig| rig.dest_path(first.clone()));
+        deliver(&mut scn, 9);
+        scn.insert(10);
+        scn.rig.rebuilt(|rig| rig.source_url(&address));
+        deliver(&mut scn, 11);
+        scn.insert(12);
+        scn.rig.rebuilt(|rig| rig.export_named(&named));
+        deliver(&mut scn, 13);
+        let back = [1, 2, 3, 8, 9, 10, 11, 12, 13];
+        assert_eq!(delivered(kind, &first), back, "every edit taken back");
+        assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
     });
 }
 
@@ -181,6 +194,35 @@ fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing(kind: SourceTyp
         ids.dedup();
         assert_eq!(ids, [1, 2, 3]);
     });
+}
+
+/// A new stream beside one whose config is gone, on its server and its state and into the same destination as written, starts at its own beginning.
+fn a_new_stream_beside_a_dead_one_starts_on_its_own(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    let scratch = ScratchStateDb::new("cdcbeside");
+    for on_file in [true, false] {
+        let shared = tempfile::tempdir().expect("a place both streams share");
+        let url = match on_file {
+            true => format!("sqlite:{}", shared.path().join("state.db").display()),
+            false => scratch.url(),
+        };
+        let into = shared.path().join("{export}");
+        let beside_it = |label: &str| {
+            let mut scn = naming_a_file(kind, label, Some(url.clone()));
+            scn.rig.rebuilt(|rig| rig.dest_path(into.clone()));
+            scn
+        };
+        let mut dead = beside_it("pos_dead");
+        dead.rig.run_ok();
+        deliver(&mut dead, 1);
+        std::fs::remove_file(dead.rig.config_path()).expect("the config of a stream nobody reads");
+        let mut new = beside_it("pos_new");
+        new.rig.run_ok();
+        deliver(&mut new, 2);
+        deliver(&mut new, 3);
+        let out = shared.path().join(new.rig.export_name());
+        assert_eq!(delivered(kind, &out), [2, 3], "{kind:?}, {url}");
+    }
 }
 
 /// With the whole state gone, its files or its database, the manifests say the stream was read: a changes-only stream stops until it is told to start over, and PostgreSQL goes on from its slot.
@@ -348,6 +390,42 @@ fn an_edited_stream_goes_on_from_its_position_oracle() {
 fn an_edited_stream_goes_on_from_its_position_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     an_edited_stream_goes_on_from_its_position(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_new_stream_beside_a_dead_one_starts_on_its_own_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_new_stream_beside_a_dead_one_starts_on_its_own(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_new_stream_beside_a_dead_one_starts_on_its_own_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_new_stream_beside_a_dead_one_starts_on_its_own(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_new_stream_beside_a_dead_one_starts_on_its_own_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_new_stream_beside_a_dead_one_starts_on_its_own(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_new_stream_beside_a_dead_one_starts_on_its_own_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_new_stream_beside_a_dead_one_starts_on_its_own(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_new_stream_beside_a_dead_one_starts_on_its_own_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_new_stream_beside_a_dead_one_starts_on_its_own(SourceType::Mongo)
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use crate::config::destination::continues_at;
 use crate::error::Result;
 use crate::state::StateStore;
+use crate::state::row::StateParam;
 
 /// The change stream a position belongs to: two configs of one state and one export name differ by where they deliver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,18 +11,64 @@ pub struct CdcStream {
     pub destination: String,
 }
 
+/// `streams` as `came_from` names them.
+fn names_of(streams: &[CdcStream]) -> String {
+    let parts = |of: &CdcStream| [of.export.clone(), of.source.clone(), of.destination.clone()];
+    serde_json::json!(streams.iter().map(parts).collect::<Vec<_>>()).to_string()
+}
+
+/// The streams a `came_from` names.
+fn named_in(names: &str) -> Vec<CdcStream> {
+    let named: Vec<[String; 3]> = serde_json::from_str(names).unwrap_or_default();
+    let stream = |[export, source, destination]: [String; 3]| CdcStream {
+        export,
+        source,
+        destination,
+    };
+    named.into_iter().map(stream).collect()
+}
+
+/// Who reads a stream, and what of the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdcReader {
+    /// The path of the config.
+    pub config: String,
+    /// What tells one text of that config from another.
+    pub mark: String,
+    /// The tables it captures, as written.
+    pub tables: Vec<String>,
+    /// The PostgreSQL slot it reads through, by its default where none is named.
+    pub slot: String,
+}
+
+impl CdcReader {
+    /// The reader of `tables` through `slot` that the config at `config`, which says `text`, describes.
+    pub fn of(config: &str, text: &[u8], tables: Vec<String>, slot: &str) -> Self {
+        Self {
+            config: config.into(),
+            mark: format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(text)),
+            tables,
+            slot: slot.into(),
+        }
+    }
+}
+
 /// A position as the state keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CdcPositionRow {
     pub stream: CdcStream,
-    /// The config that wrote it; `None` for a row 0.35 left, which named none.
-    pub config: Option<String>,
+    /// Who wrote it; `None` for a row 0.35 left, which named nobody.
+    pub reader: Option<CdcReader>,
     /// The engine's position as JSON text; `None` once the stream was told to start over.
     pub position: Option<String>,
+    /// The streams this one was before an edit of its config.
+    pub came_from: Vec<CdcStream>,
+    /// When it was written, later in the order of the text.
+    pub updated_at: String,
 }
 
 /// The columns [`row_of`] reads, in its order.
-const COLUMNS: &str = "export_name, source, destination, config, position";
+const COLUMNS: &str = "export_name, source, destination, config, config_mark, tables, slot, position, came_from, updated_at";
 
 /// One row of `cdc_position`.
 fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
@@ -31,8 +78,18 @@ fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
             source: r.text(1),
             destination: r.text(2),
         },
-        config: r.opt_text(3),
-        position: r.opt_text(4),
+        reader: r.opt_text(3).map(|config| CdcReader {
+            config,
+            mark: r.opt_text(4).unwrap_or_default(),
+            tables: r
+                .opt_text(5)
+                .and_then(|names| serde_json::from_str(&names).ok())
+                .unwrap_or_default(),
+            slot: r.opt_text(6).unwrap_or_default(),
+        }),
+        position: r.opt_text(7),
+        came_from: r.opt_text(8).as_deref().map(named_in).unwrap_or_default(),
+        updated_at: r.text(9),
     }
 }
 
@@ -75,14 +132,13 @@ impl CdcPositions<'_> {
         Ok(rows)
     }
 
-    /// The positions `stream` may have kept before its destination, its source or its name was changed, the last written first.
+    /// The rows `stream` may have had before its destination, its source or its name was changed, the last written first.
     pub fn before_a_change_of(&self, stream: &CdcStream) -> Result<Vec<CdcPositionRow>> {
         let rows = self.store.db.query(
             &format!(
                 "SELECT {COLUMNS} FROM cdc_position
-                 WHERE position IS NOT NULL
-                   AND ((export_name = ?1 AND (source = ?2 OR destination = ?3))
-                        OR (source = ?2 AND destination = ?3))
+                 WHERE (export_name = ?1 AND (source = ?2 OR destination = ?3))
+                    OR (source = ?2 AND destination = ?3)
                  ORDER BY updated_at DESC, export_name, source, destination"
             ),
             &[
@@ -95,54 +151,72 @@ impl CdcPositions<'_> {
         Ok(rows.into_iter().filter(|r| &r.stream != stream).collect())
     }
 
-    /// Record `position` as where `stream`, read by the config at `config`, goes on from.
-    pub fn record(&self, stream: &CdcStream, config: &str, position: &str) -> Result<()> {
-        self.write(stream, config, Some(position))
+    /// Every row the config at `config` wrote.
+    pub fn of_config(&self, config: &str) -> Result<Vec<CdcPositionRow>> {
+        self.store.db.query(
+            &format!("SELECT {COLUMNS} FROM cdc_position WHERE config = ?1"),
+            &[config.into()],
+            row_of,
+        )
     }
 
-    /// Record that `stream` starts over: it has no position, and none of an earlier place or name is looked for.
-    pub fn start_over(&self, stream: &CdcStream, config: &str) -> Result<()> {
-        self.write(stream, config, None)
-    }
-
-    /// Write the row of `stream` and drop the ones 0.35 left of it, which it replaces.
-    fn write(&self, stream: &CdcStream, config: &str, position: Option<&str>) -> Result<()> {
-        self.store.db.execute(
-            "INSERT INTO cdc_position
-                (export_name, source, destination, config, position, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (export_name, source, destination) DO UPDATE SET
-                config     = excluded.config,
-                position   = excluded.position,
-                updated_at = excluded.updated_at",
-            &[
-                stream.export.as_str().into(),
-                stream.source.as_str().into(),
-                stream.destination.as_str().into(),
-                config.into(),
-                position.into(),
-                chrono::Utc::now().to_rfc3339().into(),
-            ],
-        )?;
-        for CdcPositionRow { stream: old, .. } in self.of_0_35(stream)? {
+    /// Record `position` as where `stream` goes on from, `None` when it starts over, and `came_from` as the streams an edit of its config made it from.
+    pub fn record(
+        &self,
+        stream: &CdcStream,
+        reader: &CdcReader,
+        position: Option<&str>,
+        came_from: &[CdcStream],
+    ) -> Result<()> {
+        let key = |of: &CdcStream| -> [StateParam; 3] {
+            [&of.export, &of.source, &of.destination].map(|part| part.as_str().into())
+        };
+        let [export, source, destination] = key(stream);
+        let tables = serde_json::json!(reader.tables).to_string();
+        self.store.db.transaction(|| {
             self.store.db.execute(
-                "DELETE FROM cdc_position
-                 WHERE export_name = ?1 AND source = ?2 AND destination = ?3 AND config IS NULL",
+                "INSERT INTO cdc_position
+                    (export_name, source, destination, config, config_mark, tables, slot,
+                     position, updated_at, came_from)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (export_name, source, destination) DO UPDATE SET
+                    config      = excluded.config,
+                    config_mark = excluded.config_mark,
+                    tables      = excluded.tables,
+                    slot        = excluded.slot,
+                    position    = excluded.position,
+                    came_from   = excluded.came_from,
+                    updated_at  = excluded.updated_at",
                 &[
-                    old.export.as_str().into(),
-                    old.source.as_str().into(),
-                    old.destination.as_str().into(),
+                    export,
+                    source,
+                    destination,
+                    reader.config.as_str().into(),
+                    reader.mark.as_str().into(),
+                    tables.as_str().into(),
+                    reader.slot.as_str().into(),
+                    position.into(),
+                    chrono::Utc::now().to_rfc3339().into(),
+                    (!came_from.is_empty()).then(|| names_of(came_from)).into(),
                 ],
             )?;
-        }
-        Ok(())
+            for CdcPositionRow { stream: old, .. } in self.of_0_35(stream)? {
+                self.store.db.execute(
+                    "DELETE FROM cdc_position
+                     WHERE export_name = ?1 AND source = ?2 AND destination = ?3
+                       AND config IS NULL",
+                    &key(&old),
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::state::StateStore;
-    use crate::state::cdc_position_store::{CdcPositionRow, CdcStream};
+    use crate::state::cdc_position_store::{CdcPositionRow, CdcReader, CdcStream};
 
     /// The stream `export` of the source `host`, delivered to `destination`.
     fn stream(export: &str, host: &str, destination: &str) -> CdcStream {
@@ -151,6 +225,11 @@ mod tests {
             source: format!("mysql://{host}:3306/db"),
             destination: destination.into(),
         }
+    }
+
+    /// The reader of `t` through the slot `s` that `config` describes.
+    fn by(config: &str) -> CdcReader {
+        CdcReader::of(config, b"exports: []", vec!["t".into()], "s")
     }
 
     /// Both state backends this process reaches, and a name no other run uses.
@@ -167,13 +246,17 @@ mod tests {
         for s in &stores {
             let (a, b) = (stream(&e, "h", "out/a"), stream(&e, "h", "out/b"));
             let p = s.cdc_positions();
-            let at = |of: &CdcStream| p.of(of).unwrap().map(|r| (r.config, r.position));
+            let at = |of: &CdcStream| {
+                p.of(of)
+                    .unwrap()
+                    .map(|r| (r.reader.map(|by| by.config), r.position))
+            };
             assert_eq!(at(&a), None);
-            p.record(&a, "/a.yaml", "1").unwrap();
-            p.record(&b, "/b.yaml", "2").unwrap();
-            p.record(&a, "/c.yaml", "3").unwrap();
+            p.record(&a, &by("/a.yaml"), Some("1"), &[]).unwrap();
+            p.record(&b, &by("/b.yaml"), Some("2"), &[]).unwrap();
+            p.record(&a, &by("/c.yaml"), Some("3"), &[]).unwrap();
             assert_eq!(at(&a), Some((Some("/c.yaml".into()), Some("3".into()))));
-            p.start_over(&a, "/c.yaml").unwrap();
+            p.record(&a, &by("/c.yaml"), None, &[]).unwrap();
             assert_eq!(at(&a), Some((Some("/c.yaml".into()), None)));
             assert_eq!(at(&b), Some((Some("/b.yaml".into()), Some("2".into()))));
         }
@@ -193,19 +276,33 @@ mod tests {
             let renamed = stream(&y, "h", "b");
             let started_over = stream(&x, "h", "c");
             for (i, of) in [&moved, &respelled, &renamed].into_iter().enumerate() {
-                p.record(of, "c", &i.to_string()).unwrap();
+                p.record(of, &by("c"), Some(&i.to_string()), &[]).unwrap();
             }
-            p.record(&stream(&y, "h", "z"), "c", "9").unwrap();
-            p.record(&stream(&y, "h3", "b"), "c", "9").unwrap();
-            p.start_over(&started_over, "c").unwrap();
+            p.record(&stream(&y, "h", "z"), &by("c"), Some("9"), &[])
+                .unwrap();
+            p.record(&stream(&y, "h3", "b"), &by("c"), Some("9"), &[])
+                .unwrap();
+            p.record(&started_over, &by("c"), None, &[]).unwrap();
             let now = stream(&x, "h", "b");
             let found = || -> Vec<CdcStream> {
                 let rows: Vec<CdcPositionRow> = p.before_a_change_of(&now).unwrap();
                 rows.into_iter().map(|r| r.stream).collect()
             };
-            assert_eq!(found(), [renamed.clone(), respelled.clone(), moved.clone()]);
-            p.record(&now, "c", "7").unwrap();
-            assert_eq!(found(), [renamed, respelled, moved], "its own row is none");
+            assert_eq!(
+                found(),
+                [
+                    started_over.clone(),
+                    renamed.clone(),
+                    respelled.clone(),
+                    moved.clone()
+                ]
+            );
+            p.record(&now, &by("c"), Some("7"), &[]).unwrap();
+            assert_eq!(
+                found(),
+                [started_over, renamed, respelled, moved],
+                "its own row is none"
+            );
         }
     }
 
@@ -218,13 +315,43 @@ mod tests {
             let (gone, kept) = (stream(&e, "h", "out"), stream(&f, "h", "out"));
             let elsewhere = stream(&e, "other", "out");
             for of in [&gone, &kept, &elsewhere] {
-                s.cdc_positions().record(of, "c", "1").unwrap();
+                s.cdc_positions()
+                    .record(of, &by("c"), Some("1"), &[])
+                    .unwrap();
             }
             s.cursors().reset(&e, &gone.source).unwrap();
             let at = |of: &CdcStream| s.cdc_positions().of(of).unwrap().unwrap().position;
             assert_eq!(at(&gone), None);
             assert_eq!(at(&kept).as_deref(), Some("1"));
             assert_eq!(at(&elsewhere).as_deref(), Some("1"));
+        }
+    }
+
+    /// A row names the streams it was before an edit, and a reset is the last word on its export.
+    #[test]
+    fn a_row_names_the_streams_an_edit_made_it_from() {
+        let (stores, e) = stores();
+        for s in &stores {
+            let config = format!("/{e}.yaml");
+            let [a, b, c] = ["a", "b", "c"].map(|to| stream(&format!("{e}_l"), "h", to));
+            let p = s.cdc_positions();
+            let from = || p.of(&c).unwrap().unwrap().came_from;
+            p.record(&a, &by(&config), Some("1"), &[]).unwrap();
+            p.record(&c, &by(&config), Some("2"), &[]).unwrap();
+            assert_eq!(from(), []);
+            let both = [a.clone(), b];
+            p.record(&c, &by(&config), Some("3"), &both).unwrap();
+            assert_eq!(from(), both);
+            p.record(&a, &by(&config), Some("5"), &[]).unwrap();
+            let last = || {
+                let rows = p.of_config(&config).unwrap();
+                assert_eq!(rows.len(), 2);
+                rows.into_iter()
+                    .max_by(|x, y| x.updated_at.cmp(&y.updated_at))
+            };
+            assert_eq!(last().unwrap().stream, a);
+            s.cursors().reset(&a.export, &a.source).unwrap();
+            assert!(last().unwrap().position.is_none());
         }
     }
 }

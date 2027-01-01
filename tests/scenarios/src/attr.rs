@@ -9570,9 +9570,16 @@ define_scenarios! {
     SabotageCdcPositionStreamEdited => {
         matrix: Sabotage,
         id: "cdc_position_of_an_edited_stream",
-        what: "the export name, the destination and then the server address of a CDC export edited in its config, a change written before each edited run: the stream goes on from the position it had, each change delivered once",
+        what: "the export name, the destination and then the server address of a CDC export edited in its config, a change written before each edited run, then the edits taken back: the stream goes on from where it stands, each change delivered once",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "an_edited_stream_goes_on_from_its_position", stem: "an_edited_stream_goes_on_from_its_position" }),
+    };
+    SabotageCdcPositionDeadNeighbour => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_dead_neighbour",
+        what: "a new CDC stream on the server, the state and the written destination of a stream whose config was deleted: it starts at its own beginning, is refused over nothing and delivers each of its changes once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_new_stream_beside_a_dead_one_starts_on_its_own", stem: "a_new_stream_beside_a_dead_one_starts_on_its_own" }),
     };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,

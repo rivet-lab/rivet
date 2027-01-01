@@ -4,8 +4,11 @@
   of one stream could disagree. **Now** the position is one row of the state database (SQLite or
   PostgreSQL) on all five sources, and no file is written. `cdc.checkpoint` is optional, also for
   `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. A changed export
-  name, destination or source address finds the position the stream had before, and a run after a changed
-  destination warns that the changes delivered before stay in the old place. `rivet state reset`
+  name, destination or source address finds the position the stream had before, also when the change is
+  taken back, and a run after a changed destination warns that the changes delivered before stay in the
+  old place. Two streams joined into one export go on from the earlier of their positions, where 0.35
+  started at the current one and lost the changes between (docs/reference/state.md, "Whose position it
+  is"). `rivet state reset`
   clears it. A position that stands before the one kept is never written over it, on any source. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
@@ -25,3 +28,8 @@
   with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5), as it was for a stream with a checkpoint file. **What to do:**
   put the slot back, re-baseline as the message says, or accept the gap with
   `rivet state reset -c <config> -e <export>`.
+- **A CDC stream stops when the record of the tables it captured is damaged.** Such a record was read as
+  "never ran before", so a stream that had also lost its position started at the current one, exit 0, and
+  the changes between were never delivered. **Now** the run is refused with
+  `RIVET_STATE_RECORD_UNREADABLE` (exit 1). **What to do:** restore the state database, or accept the gap
+  with `rivet state reset -c <config> -e <export>`.

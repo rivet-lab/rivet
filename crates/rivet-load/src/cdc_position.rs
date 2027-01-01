@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::destination::continues_at;
-use crate::config::{Config, DestinationType, ExportConfig};
+use crate::config::{Config, DestinationType, ExportConfig, cdc_slot};
 use crate::error::Result;
 use crate::source::cdc::checkpoint_identity::{
     CheckpointOwner, checkpoint_invalid, drop_owner, refuse_a_shared_checkpoint,
 };
 use crate::source::cdc::{CheckpointFile, Position, PositionStore, never_back, resolve_checkpoint};
-use crate::state::{CdcPositionRow, CdcStream, StateStore};
+use crate::state::{CdcPositionRow, CdcReader, CdcStream, StateStore};
 use rivet_core::facade::change_order::stands_before;
 
 /// What a checkpoint file is renamed to once the state keeps its position.
@@ -33,10 +33,23 @@ pub fn stream_of(config: &Config, export: &ExportConfig) -> CdcStream {
 
 /// The tables the stream `row` captures under the config that wrote it; `None` when that config no longer reads it.
 fn still_read(row: &CdcPositionRow) -> Option<Vec<String>> {
-    let config = Config::load(row.config.as_deref()?).ok()?;
+    let config = Config::load(&row.reader.as_ref()?.config).ok()?;
     let of_row = |e: &&ExportConfig| e.cdc.is_some() && stream_of(&config, e) == row.stream;
     let export = config.exports.iter().find(of_row)?;
     Some(crate::config::cdc_captured_tables(export))
+}
+
+/// Whether two names as configs write them may be one table: a name without its schema is that of any.
+fn may_be_one_table(a: &str, b: &str) -> bool {
+    let bare = |name: &str| name.rsplit('.').next().unwrap_or_default().to_lowercase();
+    a.eq_ignore_ascii_case(b) || (bare(a) == bare(b) && !(a.contains('.') && b.contains('.')))
+}
+
+/// Whether the stream `row` read `table`; one whose tables cannot be told may have.
+fn reads(row: &CdcPositionRow, table: &str) -> bool {
+    row.reader.as_ref().is_some_and(|by| {
+        by.tables.is_empty() || by.tables.iter().any(|was| may_be_one_table(was, table))
+    })
 }
 
 /// Where a position was found.
@@ -58,8 +71,8 @@ pub struct StreamPosition<S> {
     state: Option<S>,
     stream: CdcStream,
     me: CheckpointOwner,
+    reader: CdcReader,
     file: Option<PathBuf>,
-    tables: Vec<String>,
     /// Whether the server holds the log for this reader, so a stream without a row goes on from there.
     pinned: bool,
     /// Whether the run takes every baseline again, so neither what its server-held log stood at nor an earlier place of the stream matters.
@@ -72,12 +85,15 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         let path = Path::new(config_path);
         let dir = path.parent().unwrap_or(Path::new("."));
         let named = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref());
+        let me = CheckpointOwner::export(path, &export.name);
+        let text = std::fs::read(path).unwrap_or_default();
+        let tables = crate::config::cdc_captured_tables(export);
         Self {
             state,
             stream: stream_of(config, export),
-            me: CheckpointOwner::export(path, &export.name),
+            reader: CdcReader::of(me.config(), &text, tables, cdc_slot(export)),
+            me,
             file: named.map(|raw| resolve_checkpoint(raw, dir)),
-            tables: crate::config::cdc_captured_tables(export),
             pinned: config.source.source_type.pins_log_for_reader(),
             anew: false,
         }
@@ -122,40 +138,154 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(last)
     }
 
-    /// Where the position of the stream is: its row, else the file an earlier release wrote, else the row it had before its config was changed; writes nothing.
-    fn found(&self) -> Result<Found> {
+    /// The rows the stream goes on from, the one that stands first in the log at the front: for each of its tables the last one written that read it, of its `own` and those an edit of its config ties it to.
+    fn goes_on_from(&self, own: Option<CdcPositionRow>) -> Result<Vec<CdcPositionRow>> {
+        let Some(state) = self.state.as_ref().map(|s| s.borrow().cdc_positions()) else {
+            return Ok(Vec::new());
+        };
+        let mut rows = match own {
+            None => {
+                let mut before = state.before_a_change_of(&self.stream)?;
+                before.retain(|row| self.was_read_here(row) && still_read(row).is_none());
+                before
+            }
+            Some(own) => {
+                let mut later = Self::made_from(&own, state.of_config(self.me.config())?);
+                later.retain(|row| self.edited(row) && still_read(row).is_none());
+                later.push(own);
+                later
+            }
+        };
+        rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let last_of = |table: &String| rows.iter().position(|row| reads(row, table));
+        let mut of_tables: Vec<usize> = self.reader.tables.iter().filter_map(last_of).collect();
+        of_tables.sort_unstable();
+        of_tables.dedup();
+        let mut from: Vec<CdcPositionRow> = Vec::new();
+        for row in of_tables.into_iter().filter_map(|i| rows.get(i)) {
+            let first = match from.first() {
+                Some(first) => self.stands_first(row, first)?,
+                None => true,
+            };
+            let at = if first { 0 } else { from.len() };
+            from.insert(at, row.clone());
+        }
+        Ok(from)
+    }
+
+    /// The rows of `rows` an edit made from `own`, or from one an edit made from it.
+    fn made_from(own: &CdcPositionRow, rows: Vec<CdcPositionRow>) -> Vec<CdcPositionRow> {
+        let (mut made, mut left) = (Vec::new(), rows);
+        left.retain(|row| row.stream != own.stream);
+        loop {
+            let of_these = |row: &CdcPositionRow, made: &[CdcPositionRow]| {
+                let from = |was: &CdcStream| {
+                    *was == own.stream || made.iter().any(|m: &CdcPositionRow| m.stream == *was)
+                };
+                row.came_from.iter().any(from)
+            };
+            let (more, rest): (Vec<_>, Vec<_>) =
+                left.into_iter().partition(|row| of_these(row, &made));
+            if more.is_empty()
+                || seeded!("cdc-edit-taken-back-goes-on-from-the-old-row", true, false)
+            {
+                return made;
+            }
+            made.extend(more);
+            left = rest;
+        }
+    }
+
+    /// Whether the stream goes on from `row` rather than from `first`, the later written of the two: it stands before it in the log, or in another log, and was not told to start over.
+    fn stands_first(&self, row: &CdcPositionRow, first: &CdcPositionRow) -> Result<bool> {
+        let (Some(row), Some(first)) = (&row.position, &first.position) else {
+            return Ok(row.position.is_some());
+        };
+        let (row, first) = (self.read(row)?, self.read(first)?);
+        Ok(row != first && !stands_before(first.json(), row.json()))
+    }
+
+    /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config.
+    fn was_read_here(&self, row: &CdcPositionRow) -> bool {
+        let same_log =
+            |was: &CdcReader| was.slot == self.reader.slot || was.config == self.reader.config;
+        seeded!(
+            "cdc-position-taken-from-another-stream",
+            row.reader.is_some(),
+            row.reader.as_ref().is_some_and(same_log)
+                && self.reader.tables.iter().any(|table| reads(row, table))
+        )
+    }
+
+    /// Whether this config said something else when it wrote `row`; the same text with another value of a variable is no edit, and both streams may be read.
+    fn edited(&self, row: &CdcPositionRow) -> bool {
+        let by = row.reader.as_ref();
+        by.is_some_and(|by| by.config == self.reader.config && by.mark != self.reader.mark)
+    }
+
+    /// The stream's own row, `None` for one release 0.35 wrote.
+    fn own_row(&self) -> Result<Option<CdcPositionRow>> {
         let state = self.state.as_ref().map(|s| s.borrow().cdc_positions());
-        let row = state.as_ref().map(|s| s.of(&self.stream)).transpose()?;
-        if let Some(row) = row.flatten().filter(|row| row.config.is_some()) {
-            return Ok(match row.position {
-                Some(text) => Found::Kept(self.read(&text)?),
-                None => Found::StartsOver,
-            });
+        let row = state.map(|s| s.of(&self.stream)).transpose()?.flatten();
+        Ok(row.filter(|row| row.reader.is_some()))
+    }
+
+    /// Where the position of the stream is: its row or the one an edit taken back left it for, else the file an earlier release wrote, else the row it had before its config was changed; writes nothing.
+    fn found(&self) -> Result<Found> {
+        if let Some(own) = self.own_row()? {
+            let first = match self.anew {
+                true => None,
+                false => self.goes_on_from(Some(own.clone()))?.into_iter().next(),
+            };
+            return self.at_row(first.unwrap_or(own));
         }
         if let Some(position) = self.in_file()? {
             return Ok(Found::InFile(position));
         }
-        let of_0_35 = state
-            .as_ref()
-            .map(|s| s.of_0_35(&self.stream))
-            .transpose()?;
+        let state = self.state.as_ref().map(|s| s.borrow().cdc_positions());
+        let of_0_35 = state.map(|s| s.of_0_35(&self.stream)).transpose()?;
         if let Some(position) = self.furthest(of_0_35.unwrap_or_default())? {
             return Ok(Found::Kept(position));
         }
-        let Some(state) = state.filter(|_| !self.anew) else {
+        if self.anew {
             return Ok(Found::Nothing);
+        }
+        match self.goes_on_from(None)?.into_iter().next() {
+            Some(row) => self.at_row(row),
+            None => Ok(Found::Nothing),
+        }
+    }
+
+    /// The position `row` holds, as this stream finds it.
+    fn at_row(&self, row: CdcPositionRow) -> Result<Found> {
+        let Some(text) = row.position else {
+            return Ok(Found::StartsOver);
         };
-        let before = state.before_a_change_of(&self.stream)?;
-        let gone = |row: &CdcPositionRow| row.config.is_some() && still_read(row).is_none();
-        let free = before.into_iter().find(gone);
-        Ok(match free {
-            Some(CdcPositionRow {
-                stream,
-                position: Some(text),
-                ..
-            }) => Found::Before(stream, self.read(&text)?),
-            _ => Found::Nothing,
+        let at = self.read(&text)?;
+        Ok(match row.stream == self.stream {
+            true => Found::Kept(at),
+            false => Found::Before(row.stream, at),
         })
+    }
+
+    /// Keep `position` on the stream's row, `None` to start over, and with it the streams an edit of this config made this one from.
+    fn keep(&self, position: Option<&str>) -> Result<()> {
+        let own = self.own_row()?;
+        let mut from = own
+            .as_ref()
+            .map(|own| own.came_from.clone())
+            .unwrap_or_default();
+        for CdcPositionRow { stream: was, .. } in self
+            .goes_on_from(own)?
+            .into_iter()
+            .filter(|row| self.edited(row))
+        {
+            if was != self.stream && !from.contains(&was) {
+                from.push(was);
+            }
+        }
+        let rows = self.keeper()?.cdc_positions();
+        rows.record(&self.stream, &self.reader, position, &from)
     }
 
     /// Refuse a stream another config reads too, over other tables: each would skip the changes the other read; writes nothing.
@@ -167,10 +297,12 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         {
             refuse_a_shared_checkpoint(file, &self.me)?;
         }
-        let Some(row) = row.filter(|r| r.config.as_deref() != Some(self.me.config())) else {
+        let Some(row) = row
+            .filter(|r| r.reader.as_ref().map(|by| by.config.as_str()) != Some(self.me.config()))
+        else {
             return Ok(());
         };
-        let Some(theirs) = still_read(&row).filter(|theirs| *theirs != self.tables) else {
+        let Some(theirs) = still_read(&row).filter(|theirs| *theirs != self.reader.tables) else {
             return Ok(());
         };
         crate::rivet_bail!(
@@ -181,9 +313,9 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
              Give this export a name or a destination of its own. If this config replaces that one \
              (an edited copy of it), delete or rename that config and run this one again",
             self.stream.export,
-            row.config.unwrap_or_default(),
+            row.reader.map(|by| by.config).unwrap_or_default(),
             theirs.join(", "),
-            self.tables.join(", ")
+            self.reader.tables.join(", ")
         );
     }
 
@@ -256,10 +388,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
 
     /// Record that the stream starts over.
     pub fn start_over(&self) -> Result<()> {
-        let state = self.keeper()?;
-        state
-            .cdc_positions()
-            .start_over(&self.stream, self.me.config())?;
+        self.keep(None)?;
         self.retire_the_file();
         Ok(())
     }
@@ -308,13 +437,8 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
     }
 
     fn save(&self, position: &Position) -> Result<()> {
-        let state = self.keeper()?;
         let text = position.json().to_string();
-        never_back(self, position, || {
-            state
-                .cdc_positions()
-                .record(&self.stream, self.me.config(), &text)
-        })
+        never_back(self, position, || self.keep(Some(&text)))
     }
 
     fn place(&self) -> String {
@@ -327,7 +451,7 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
 
 #[cfg(test)]
 mod tests {
-    use crate::cdc_position::{StreamPosition, stream_of};
+    use crate::cdc_position::{StreamPosition, may_be_one_table, stream_of};
     use crate::config::{Config, ExportConfig};
     use crate::source::cdc::{Position, PositionStore as _};
     use crate::state::StateStore;
@@ -340,6 +464,7 @@ mod tests {
     /// What sets one config of these tests apart.
     #[derive(Clone, Copy)]
     struct Of<'a> {
+        slot: &'a str,
         file: &'a str,
         engine: &'a str,
         host: &'a str,
@@ -349,6 +474,7 @@ mod tests {
     }
 
     const O: Of<'_> = Of {
+        slot: "s",
         file: "rivet.yaml",
         engine: "mysql",
         host: "h",
@@ -372,13 +498,17 @@ mod tests {
         };
         let yaml = format!(
             "source:\n  type: {}\n  url: \"{scheme}://u:p@{}/app\"\nexports:\n  - name: {}\n    \
-             table: {}\n    mode: cdc\n    format: parquet\n    \
-             cdc: {{ slot: s, capture_instance: dbo_t, checkpoint: ./o.ckpt }}\n    \
+             {}\n    mode: cdc\n    format: parquet\n    \
+             cdc: {{ slot: {}, capture_instance: dbo_t, checkpoint: ./o.ckpt }}\n    \
              destination: {{ type: local, path: \"{}\" }}\n",
             of.engine,
             host(dir, of.host),
             of.export,
-            of.table,
+            match of.table.contains(',') {
+                true => format!("tables: [{}]", of.table),
+                false => format!("table: {}", of.table),
+            },
+            of.slot,
             dir.join(of.out).display()
         );
         let path = dir.join(of.file);
@@ -419,7 +549,13 @@ mod tests {
     fn a_position_is_kept_in_the_state_and_in_no_file() {
         each_backend(|state, dir| {
             for engine in UNPINNED.into_iter().chain([PINNED]) {
-                let p = position(dir, Of { engine, ..O }, state);
+                let own = Of {
+                    engine,
+                    export: engine,
+                    out: engine,
+                    ..O
+                };
+                let p = position(dir, own, state);
                 assert_eq!(p.load().unwrap(), None);
                 assert!(p.is_unknown().unwrap());
                 p.settle().unwrap();
@@ -427,7 +563,7 @@ mod tests {
                 p.save(&at(2)).unwrap();
                 p.save(&at(1)).unwrap();
                 assert_eq!(p.load().unwrap(), Some(at(2)), "{engine}");
-                assert_eq!(p.place(), "export o in the state DB");
+                assert_eq!(p.place(), format!("export {engine} in the state DB"));
                 p.forget_the_anchor().unwrap();
                 assert_eq!(p.load().unwrap(), None);
                 assert!(!p.is_unknown().unwrap(), "it was told to start over");
@@ -591,6 +727,166 @@ mod tests {
                     }
                 }
             }
+        });
+    }
+
+    /// An edit taken back goes on from where the stream stands now, however many edits lie between, and a stream told to start over in between starts over.
+    #[test]
+    fn an_edit_taken_back_goes_on_from_where_the_stream_stands() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED.into_iter().chain([PINNED]) {
+                let of = |edit: Of<'static>| position(dir, Of { engine, ..edit }, state);
+                let (out, export) = (Of { out: "new", ..O }, Of { export: "o2", ..O });
+                let both = Of {
+                    out: "new",
+                    ..export
+                };
+                let ways = [
+                    &[out][..],
+                    &[export],
+                    &[out, both],
+                    &[out, both, export, O, export],
+                ];
+                for (i, way) in ways.into_iter().enumerate() {
+                    let case = format!("{engine}, way {i}");
+                    let n = i64::try_from(i).unwrap() * 20;
+                    let first = of(O);
+                    first.start_over().unwrap();
+                    first.save(&at(n + 11)).unwrap();
+                    for (step, edit) in way.iter().enumerate() {
+                        let now = of(*edit);
+                        now.settle().unwrap();
+                        now.save(&at(n + 12 + i64::try_from(step).unwrap()))
+                            .unwrap();
+                    }
+                    let back = of(O);
+                    let stands = at(n + 11 + i64::try_from(way.len()).unwrap());
+                    assert_eq!(back.load().unwrap(), Some(stands), "{case}");
+                    back.save(&at(n + 11)).unwrap();
+                    back.save(&at(n + 19)).unwrap();
+                    assert_eq!(back.load().unwrap(), Some(at(n + 19)), "{case}");
+                    let again = of(way[0]);
+                    assert_eq!(again.load().unwrap(), Some(at(n + 19)), "{case}");
+                    again.start_over().unwrap();
+                    assert_eq!(of(O).load().unwrap(), None, "{case}");
+                }
+            }
+        });
+    }
+
+    /// One stream split into two and the two joined again: each goes on from the last row that read its tables, and the joined one from the first of them in the log, so no table loses a change.
+    #[test]
+    fn a_split_and_a_joined_stream_go_on_from_the_rows_of_their_tables() {
+        each_backend(|state, dir| {
+            for engine in ["mysql", "oracle", "mongo", PINNED] {
+                let place = Of {
+                    engine,
+                    out: "{export}",
+                    ..O
+                };
+                let of = |export: &'static str, table: &'static str| {
+                    position(
+                        dir,
+                        Of {
+                            export,
+                            table,
+                            ..place
+                        },
+                        state,
+                    )
+                };
+                let whole = || of("whole", "t1, t2");
+                let (one, two) = (|| of("one", "t1"), || of("two", "t2"));
+                whole().save(&at(3)).unwrap();
+                one().save(&at(4)).unwrap();
+                assert_eq!(two().load().unwrap(), Some(at(3)), "{engine}: split");
+                two().save(&at(6)).unwrap();
+                one().save(&at(5)).unwrap();
+                two().save(&at(7)).unwrap();
+                assert_eq!(whole().load().unwrap(), Some(at(5)), "{engine}: taken back");
+                let joined = of("joined", "t1, t2");
+                assert_eq!(joined.load().unwrap(), Some(at(5)), "{engine}: joined");
+                joined.save(&at(8)).unwrap();
+                assert_eq!(whole().load().unwrap(), Some(at(8)), "{engine}: renamed");
+            }
+        });
+    }
+
+    /// One text of a config run with two values of a variable is two streams: what one reads does not move the other.
+    #[test]
+    fn one_config_run_into_two_places_by_a_variable_is_two_streams() {
+        each_backend(|state, dir| {
+            let (path, config, export) = written(dir, Of { out: "other", ..O });
+            let into = |out: &str| {
+                let mut export = export.clone();
+                export.destination.path = Some(dir.join(out).display().to_string());
+                StreamPosition::of(&config, &export, &path, Some(state))
+            };
+            into("a").save(&at(1)).unwrap();
+            assert_eq!(into("b").load().unwrap(), Some(at(1)), "a new place");
+            into("b").save(&at(5)).unwrap();
+            assert_eq!(into("a").load().unwrap(), Some(at(1)));
+            into("a").save(&at(2)).unwrap();
+            assert_eq!(into("b").load().unwrap(), Some(at(5)));
+        });
+    }
+
+    /// A new stream takes no position of one that read other tables, or the same through another slot of another config, though nothing reads that one any more.
+    #[test]
+    fn a_new_stream_takes_nothing_from_a_dead_one_beside_it() {
+        each_backend(|state, dir| {
+            let place = Of {
+                engine: PINNED,
+                out: "{export}",
+                ..O
+            };
+            let new = Of {
+                file: "new.yaml",
+                export: "n",
+                ..place
+            };
+            let cases = [
+                (new, Some(at(7))),
+                (
+                    Of {
+                        table: "app.Orders",
+                        ..new
+                    },
+                    Some(at(7)),
+                ),
+                (
+                    Of {
+                        table: "items",
+                        ..new
+                    },
+                    None,
+                ),
+                (Of { slot: "s2", ..new }, None),
+                (
+                    Of {
+                        slot: "s2",
+                        file: O.file,
+                        ..new
+                    },
+                    Some(at(7)),
+                ),
+            ];
+            for (i, (now, want)) in cases.into_iter().enumerate() {
+                let host = format!("dead{i}");
+                let was = position(
+                    dir,
+                    Of {
+                        host: &host,
+                        ..place
+                    },
+                    state,
+                );
+                was.save(&at(7)).unwrap();
+                std::fs::remove_file(dir.join(O.file)).unwrap();
+                let got = position(dir, Of { host: &host, ..now }, state).load();
+                assert_eq!(got.unwrap(), want, "case {i}");
+            }
+            assert!(!may_be_one_table("a.orders", "b.orders"));
         });
     }
 

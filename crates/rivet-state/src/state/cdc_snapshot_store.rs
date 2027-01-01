@@ -96,23 +96,37 @@ impl BaselineLog<'_> {
             .flatten())
     }
 
-    /// The tables the CDC stream of `key` captured into `destination` on its last run.
+    /// The tables the CDC stream of `key` captured into `destination` on its last run, refused when the record cannot be read; a batch run's row records none.
     pub fn captured_tables(
         &self,
         key: &ProgressKey,
         destination: &str,
     ) -> Result<Option<Vec<String>>> {
         let row = self.store.db.query_opt(
-            "SELECT stream, destination FROM export_state WHERE export_name = ?1 AND prefix = ?2",
-            &[key.export_name.as_str().into(), key.source.as_str().into()],
-            |r| (r.opt_text(0), r.opt_text(1)),
+            "SELECT stream, last_run_at FROM export_state
+             WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                destination.into(),
+            ],
+            |r| (r.opt_text(0), r.opt_text(1).is_some()),
         )?;
-        Ok(match row {
-            Some((Some(stream), Some(dest))) if dest == destination => {
-                serde_json::from_str(&stream).ok()
-            }
-            _ => None,
-        })
+        let Some((Some(stream), of_a_batch)) = row else {
+            return Ok(None);
+        };
+        match serde_json::from_str(&stream) {
+            Ok(tables) => Ok(Some(tables)),
+            Err(_) if of_a_batch => Ok(None),
+            Err(e) => crate::rivet_bail!(
+                crate::error::codes::STATE_RECORD_UNREADABLE,
+                "the state record of the tables the change stream of export '{}' captured cannot \
+                 be read ({e}), so rivet cannot tell where the stream stands; nothing was read or \
+                 written. Restore the state, or accept a gap or a new baseline with `rivet state \
+                 reset` for the export",
+                key.export_name
+            ),
+        }
     }
 
     /// The catalog's number of each table the CDC stream of `key` read into `destination`; empty when none is recorded.

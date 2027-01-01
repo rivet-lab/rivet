@@ -555,7 +555,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
             config TEXT,
+            config_mark TEXT,
+            tables TEXT,
+            slot TEXT,
             position TEXT,
+            came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (export_name, source, destination)
         );
@@ -1048,7 +1052,11 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
             config TEXT,
+            config_mark TEXT,
+            tables TEXT,
+            slot TEXT,
             position TEXT,
+            came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (export_name, source, destination)
         );

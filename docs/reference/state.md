@@ -138,16 +138,28 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   writes its position into the state and renames the file to `<file>.moved-to-state`. Nothing is to be
   done. The `checkpoint:` line can stay in the config or go; when it goes before that first run, the
   position in the file is not found. `check`, `doctor` and `plan` read the file and move nothing.
-- **A changed name, source or destination.** The stream goes on from the position it had before the
-  change, when no other config still reads that one. After a changed destination the run warns that the
-  changes delivered before stay in the old place: move those files too, or take a new baseline. On PostgreSQL that is what a missing slot is
-  refused by, so a failover to a server without the slot stops instead of losing the changes between.
+- **Whose position it is.** A stream is an export name, a source (engine, host, port and database) and a
+  destination as written. The row also names the config that read it, its tables and the PostgreSQL slot.
+  A stream without a row takes over an earlier position only when all of this holds: two of the three
+  parts are the same, the earlier stream read one of its tables, no config reads that stream any more,
+  and it read through the same slot or from this config file. So an edited name, destination or address
+  goes on, an edit taken back goes on from where the stream stands by then, and of two streams joined
+  into one the position that stands first in the log counts: a change may be delivered twice, none is
+  skipped. Everything else is a new stream and starts as a first run does. One config file run into two
+  places by a variable is two streams. After a changed destination the run warns that the changes
+  delivered before stay in the old place: move those files too, or take a new baseline.
+- **Another server at the address.** The position names its server's log (on MongoDB, a place only that
+  log holds), so a stream whose address now leads to another server is refused. On PostgreSQL that is
+  what a missing slot is refused by, so a failover to a server without the slot stops instead of losing
+  the changes between.
 - **Never back.** A position that stands before the one kept, in the same log, is not written: the later
   one stays. This holds for the file of `rivet cdc` too. After `rivet state reset` any place is new.
 - **A position that is gone.** When the state shows that the stream ran before and the position is not
   there, the run is refused, `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), and reads nothing. Put the
   state back, [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream, or accept the
   gap with `rivet state reset -c <config> -e <export>`: the next run starts at the current position.
+  A damaged record of the captured tables stops the run too, `RIVET_STATE_RECORD_UNREADABLE` (exit 1),
+  with the same ways out.
   On PostgreSQL the slot still holds the position, so the stream goes on.
 - **Two configs on one stream.** Two configs that give one export name, source and destination to other
   tables are refused, `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5).

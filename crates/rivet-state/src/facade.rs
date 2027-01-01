@@ -2,9 +2,9 @@
 
 pub mod state {
     pub use crate::state::{
-        Accepted, BaselineLog, Boundary, CatalogMark, CdcPositionRow, CdcPositions, CdcStream,
-        ChunkRuns, ChunkTaskInfo, ChunkTasks, Cursors, DeliveredRun, DurablePart, ExportMetric,
-        ExportProgression, FilePart, FileRecord, FinishOutcome, FoundTable, Journals,
+        Accepted, BaselineLog, Boundary, CatalogMark, CdcPositionRow, CdcPositions, CdcReader,
+        CdcStream, ChunkRuns, ChunkTaskInfo, ChunkTasks, Cursors, DeliveredRun, DurablePart,
+        ExportMetric, ExportProgression, FilePart, FileRecord, FinishOutcome, FoundTable, Journals,
         KeysetRangePart, KeysetRangeRow, KeysetRanges, Landing, Leases, LoadLease, LoadRecord,
         LoadSpec, LoadSpecColumn, LoadSpecs, LoadStatus, Loads, MetricRow, Metrics, NOTHING_DONE,
         OnLeaseLoss, PartLog, PendingBaselines, Progress, ProgressClaim, ProgressKey, Progression,
