@@ -16,18 +16,21 @@ pub enum Standing {
     ReadAgain,
     /// Elsewhere: a later read from the first key, a newer split or a later baseline holds them.
     Replaced,
+    /// Partly elsewhere: a later time window read again the rows still inside it, and no run those that had left it.
+    BeforeWindow,
     /// Nobody tells: the chain of cursors breaks after this run or a later one, and no read from the first key came after.
     NotTold(Break),
 }
 
-/// Where the chain of cursors breaks: a run started at another key than the run before it ended at.
+/// Where the chain of cursors breaks: a run started at another key than the run before it ended at, or does not tell where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Break {
     pub before: String,
     /// The key the run before ended at, when its record tells one.
     pub ended: Option<String>,
     pub after: String,
-    pub started: String,
+    /// The key the run after started at, when its record tells one.
+    pub started: Option<String>,
 }
 
 impl Break {
@@ -38,11 +41,16 @@ impl Break {
             Some(key) => format!("ended at `{key}`"),
             None => "does not tell where it ended".to_string(),
         };
+        let started = match &self.started {
+            Some(key) => {
+                format!("started at `{key}`, as after `rivet state accept` moved the cursor")
+            }
+            None => "does not tell where it started".to_string(),
+        };
         format!(
             "export '{export}': files of {} run(s) that no load took are gone ({}{}), and rivet \
              cannot tell whether a later run delivered their rows: run {} {ended}, and the next one, \
-             {}, started at `{}`, as after `rivet state accept` moved the cursor. They are not read \
-             again. If the destination has to hold them: empty it, `rivet state reset -c <config> \
+             {}, {started}. They are not read again. If the destination has to hold them: empty it, `rivet state reset -c <config> \
              --export {export}`, then `rivet run`",
             gone.len(),
             named.join(", "),
@@ -53,7 +61,6 @@ impl Break {
             },
             self.before,
             self.after,
-            self.started,
         )
     }
 }
@@ -118,7 +125,7 @@ impl Promise {
             match run.standing.clone() {
                 Standing::Own => stands.push(run),
                 Standing::NotTold(gap) => not_told.push((run, gap)),
-                Standing::ReadAgain | Standing::Replaced => {}
+                Standing::ReadAgain | Standing::Replaced | Standing::BeforeWindow => {}
             }
         }
         let stands = seeded!(
@@ -148,13 +155,15 @@ struct Recorded {
 #[derive(Debug, PartialEq, Eq)]
 enum Start {
     FirstKey,
+    /// Where its time window began: rows before that are in no later run.
+    Window,
     /// Past the key the run before it ended at.
     Past(String),
     /// In its own middle: a killed run that was resumed records where the resume went on.
     OwnPage,
     /// Where the stream stood: the change runs before it are due beside it.
     Stream,
-    /// At a key its record does not tell: the run before it ended there.
+    /// At a key its record does not tell: where the run before it ended, if both read past a cursor.
     Unknown,
 }
 
@@ -200,21 +209,25 @@ const FIRST_PAGE: &str = "_keyset_start";
 impl Recorded {
     /// Where the run started to read.
     fn start(&self) -> Start {
-        let paged = matches!(self.run.strategy.as_deref(), Some("incremental" | "keyset"));
-        if self.run.strategy.as_deref() == Some("cdc") {
-            return Start::Stream;
-        }
         let first = |f: &FileRecord| f.file_name.contains(FIRST_PAGE);
-        match &self.run.cursor_low {
-            Some(low) if paged && !self.run.files.iter().any(first) => {
-                match self.page_highs.contains(low) {
-                    true => Start::OwnPage,
-                    false => Start::Past(low.clone()),
-                }
-            }
-            None if paged && !self.ranged && !self.run.files.iter().any(first) => Start::Unknown,
-            Some(_) | None => Start::FirstKey,
+        match self.run.strategy.as_deref() {
+            Some("cdc") => Start::Stream,
+            Some("timewindow") => Start::Window,
+            Some("full" | "chunked") => Start::FirstKey,
+            _ if self.run.files.iter().any(first) => Start::FirstKey,
+            Some("incremental" | "keyset") => match &self.run.cursor_low {
+                Some(low) if self.page_highs.contains(low) => Start::OwnPage,
+                Some(low) => Start::Past(low.clone()),
+                None if self.ranged => Start::FirstKey,
+                None => Start::Unknown,
+            },
+            Some(_) | None => Start::Unknown,
         }
+    }
+
+    /// Whether the run read past a cursor, so that the next run goes on where it ended.
+    fn hands_on(&self) -> bool {
+        matches!(self.run.strategy.as_deref(), Some("incremental" | "keyset"))
     }
 
     /// Whether the run was closed at the key it started after: what it delivered failed its checks and the next run read those rows again.
@@ -255,11 +268,21 @@ impl Recorded {
     }
 }
 
-/// Mark as replaced the runs of `newest_first` before the one that read from the first key, as not told those before a break in the chain, and give each run the key it read past.
+/// The break between `before` and the run `after` it, which started at `started`.
+fn break_between(before: &Recorded, after: &Recorded, started: Option<String>) -> Standing {
+    Standing::NotTold(Break {
+        before: before.run.run_id.clone(),
+        ended: before.run.cursor_high.clone(),
+        after: after.run.run_id.clone(),
+        started,
+    })
+}
+
+/// Mark as replaced the runs of `newest_first` before the one that read from the first key, as not told those before a break in the chain, apart those before a time window, and give each run the key it read past.
 fn mark_chain(newest_first: &mut [Recorded]) {
     let mut later: Option<&mut Recorded> = None;
     let mut next = None;
-    let mut gap: Option<Break> = None;
+    let mut hidden: Option<Standing> = None;
     for recorded in newest_first {
         match (&next, later.take()) {
             (Some(Start::FirstKey), at) => {
@@ -267,24 +290,23 @@ fn mark_chain(newest_first: &mut [Recorded]) {
                 later = at;
                 continue;
             }
+            (Some(Start::Window), _) => hidden = Some(Standing::BeforeWindow),
             (Some(Start::Past(low)), Some(at)) if !recorded.ends_at(low) => {
-                gap = Some(Break {
-                    before: recorded.run.run_id.clone(),
-                    ended: recorded.run.cursor_high.clone(),
-                    after: at.run.run_id.clone(),
-                    started: low.clone(),
-                });
+                hidden = Some(break_between(recorded, at, Some(low.clone())));
+            }
+            (Some(Start::Unknown), Some(at)) if !at.hands_on() && !recorded.hands_on() => {
+                hidden = Some(break_between(recorded, at, None));
             }
             (Some(Start::OwnPage | Start::Unknown), Some(at)) => {
                 at.reads_past(recorded.run.cursor_high.clone());
             }
             (Some(Start::Past(_) | Start::OwnPage | Start::Unknown | Start::Stream) | None, _) => {}
         }
-        if let Some(gap) = &gap {
-            recorded.run.standing = Standing::NotTold(gap.clone());
+        if let Some(standing) = &hidden {
+            recorded.run.standing = standing.clone();
         }
         let start = recorded.start();
-        if start == Start::FirstKey {
+        if matches!(start, Start::FirstKey | Start::Window) {
             recorded.run.cursor_low = None;
         }
         next = Some(start);
@@ -705,6 +727,52 @@ mod tests {
             .stands;
         let told: Vec<_> = runs.iter().map(|r| r.strategy.as_deref()).collect();
         assert_eq!(told, [Some("incremental"), Some("incremental"), None]);
+    }
+
+    /// Each run of the history `s` by what the record tells of it.
+    fn standings(s: &StateStore) -> Vec<&'static str> {
+        let promise = s.history(RunScope::new("orders", SOURCE)).promise();
+        let told = |run: PromisedRun| match run.standing {
+            Standing::Own => "own",
+            Standing::ReadAgain => "read again",
+            Standing::Replaced => "replaced",
+            Standing::BeforeWindow => "before a window",
+            Standing::NotTold(_) => "not told",
+        };
+        promise.unwrap().runs.into_iter().map(told).collect()
+    }
+
+    /// Only a read from the first key replaces the runs before it: a time window does not, and a run whose mode is not on record goes on where a cursor run ended or hides them.
+    #[test]
+    fn only_a_read_from_the_first_key_replaces_the_runs_before_it() {
+        let of = |mode| Ran {
+            mode,
+            range: [None, None],
+            ..inc(1, None, "5")
+        };
+        for (before, mode, want) in [
+            ("full", "full", ["replaced", "own"]),
+            ("full", "chunked", ["replaced", "own"]),
+            ("timewindow", "timewindow", ["before a window", "own"]),
+            ("incremental", "timewindow", ["before a window", "own"]),
+            ("timewindow", "full", ["replaced", "own"]),
+            ("full", "", ["not told", "own"]),
+            ("timewindow", "", ["not told", "own"]),
+        ] {
+            let s = StateStore::open_in_memory().unwrap();
+            record(&s, &of(before));
+            record(&s, &Ran { n: 2, ..of(mode) });
+            assert_eq!(standings(&s), want, "{before}, then {mode:?}");
+        }
+        let s = StateStore::open_in_memory().unwrap();
+        record(&s, &inc(1, None, "5"));
+        record(&s, &Ran { n: 2, ..of("") });
+        record(&s, &inc(3, Some("9"), "12"));
+        assert_eq!(standings(&s), ["own"; 3], "the neighbours tell its keys");
+        let history = s.history(RunScope::new("orders", SOURCE));
+        let middle = history.promise().unwrap().runs.swap_remove(1);
+        let keys = [middle.cursor_low, middle.cursor_high];
+        assert_eq!(keys.map(Option::unwrap), ["5", "9"]);
     }
 
     /// A break in the cursor chain and a full read each end the walk; only the break leaves the runs before it not told.

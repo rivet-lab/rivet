@@ -12,7 +12,10 @@
   the runs before it are not looked at.
 - **A run killed after its file was written, before the export was renamed and the move accepted,
   was delivered twice**: the next run looked for the dead run's file under the new name only. **Now**
-  it finds it under the name that run began with. **What to do:** nothing.
+  it finds it under the name that run began with. For `mode: incremental` and `keyset_incremental`
+  exports that finished a run before the killed one. Where the killed run was the export's first, and
+  for other modes, `state accept` has no progress to move and the dead run's file stays. **What to
+  do:** after such a rename, remove that run's files by hand or start in an empty destination.
 - **A cursor moved by hand or by `rivet state accept` is no longer passed over in silence.** Nobody
   can tell whether the runs before the move still have to be there, so `rivet validate`, `run
   --resume` and `rivet load` did not look at them. **Now** they print a WARN naming such a run when

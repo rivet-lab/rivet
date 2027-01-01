@@ -1107,7 +1107,7 @@ mod tests {
             key: "p/part.parquet".into(),
             size_bytes: 5,
             content_md5: Some("bWQ1".into()),
-            changed_at: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_792_108_800)),
+            changed_at: Some(std::time::UNIX_EPOCH + std::time::Duration::from_hours(497_808)),
         };
         assert_eq!(listed, [part]);
         for (store, trusted) in [
