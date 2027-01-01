@@ -601,10 +601,18 @@ fn state_changes(
         };
         for row in a.difference(b) {
             let status = field(row, "status");
+            let closes_a_dead_load = field(row, "load_id").is_some_and(|id| {
+                b.iter().any(|w| {
+                    field(w, "load_id").as_deref() == Some(&id)
+                        && field(w, "status").as_deref() == Some("writing")
+                })
+            });
             let kind = match (journal, status.as_deref()) {
                 (false, _) => table_kind(row),
                 (true, Some("success")) => Leftover::SuccessRecord,
-                (true, Some("failed")) if t == "load_run" => Leftover::LoadAttempt,
+                (true, Some("failed")) if t == "load_run" && !closes_a_dead_load => {
+                    Leftover::LoadAttempt
+                }
                 (true, Some(s)) if NOT_SUCCESS.contains(&s) => Leftover::FailureRecord,
                 (true, Some("running")) => Leftover::UnfinishedRecord,
                 (true, _) => Leftover::UnknownStatus,
@@ -1560,6 +1568,25 @@ mod tests {
         .map(finding);
         let all = [migrated.to_vec(), moved.to_vec()].concat();
         assert_eq!(super::without_migrated_rows(all), moved);
+    }
+
+    #[test]
+    fn a_dead_loads_row_closed_as_failed_is_a_record_and_a_new_failed_row_an_attempt() {
+        let rows = |row: &str| {
+            BTreeMap::from([("load_run".to_string(), BTreeSet::from([row.to_string()]))])
+        };
+        let kind = |was: &str| {
+            let now = rows(r#"{"export_name":"e","load_id":"l1","status":"failed"}"#);
+            state_changes(&rows(was), &now)[0].kind
+        };
+        assert_eq!(
+            kind(r#"{"export_name":"e","load_id":"l1","status":"writing"}"#),
+            Leftover::FailureRecord
+        );
+        assert_eq!(
+            kind(r#"{"export_name":"e","load_id":"l0","status":"writing"}"#),
+            Leftover::LoadAttempt
+        );
     }
 
     #[test]

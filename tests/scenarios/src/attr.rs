@@ -4308,7 +4308,7 @@ define_scenarios! {
     CdcMysqlAPartitionRemovedFromACapturedTableStopsTheStream => {
         matrix: Cdc,
         id: "cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream",
-        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table, and a tablespace imported into one, are refused with RIVET_SOURCE_CDC_TRUNCATED.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
@@ -9287,7 +9287,7 @@ define_scenarios! {
     SabotageSourceKeyChangedCdc => {
         matrix: Sabotage,
         id: "source_key_changed__cdc",
-        what: "the PRIMARY KEY of a captured table changes after an UPDATE, between runs that wait for one load and again after a load into ClickHouse: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; SQL Server refuses the change of a captured table's key, and MongoDB's `_id` cannot change",
+        what: "the PRIMARY KEY of a captured table changes after an UPDATE, between runs that wait for one load and again after a load into ClickHouse: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; before that `load.pk` takes a column in by hand while runs wait: refused the same way until the old key is put back; SQL Server refuses the change of a captured table's key, and MongoDB's `_id` cannot change",
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_changed_source_key_stops_a_stream_load", stem: "a_changed_source_key_stops_a_stream_load" }),

@@ -618,7 +618,7 @@ pub(crate) fn seed_types(table: &str) {
          NULL, NULL, NULL, NULL, NULL",
         "4, -0.000000000000000000000000000000000000001, 0.5, 0, 0, -0.1, 0.1, NULL, NULL, \
          NULL, NULL, NULL, NULL, NULL, NULL, NULL, INTERVAL '-0-1' YEAR TO MONTH, \
-         INTERVAL '1 00:00:00.000001' DAY TO SECOND, CHARTOROWID('12ABCDEF.0123.03FF')",
+         INTERVAL '-1 02:03:04.000000005' DAY TO SECOND(9), CHARTOROWID('12ABCDEF.0123.03FF')",
     ];
     add_each(table, &rows);
 }
@@ -1292,33 +1292,31 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
-/// A NUMBER infinity or an interval finer than a microsecond in the stream stops the run by the batch export's code and names its column, on a retry too.
+/// A NUMBER infinity in the stream stops the run by the batch export's code and names its column, on a retry too.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_number_infinity_is_refused_by_code() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let fine = "INTERVAL '-1 02:03:04.000000005' DAY TO SECOND(9)";
-    for (column, value) in [("f", "UTL_RAW.CAST_TO_NUMBER('FF65')"), ("d", fine)] {
-        let mut s = graded(
-            &format!("ora_inf_{column}"),
-            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT, d INTERVAL DAY TO SECOND(9)",
+    let mut s = graded(
+        "ora_inf",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), f FLOAT",
+    );
+    s.rig.run_ok();
+    s.insert(1);
+    s.rig.run_ok();
+    let t = s.table.clone();
+    s.sql(&format!(
+        "UPDATE {t} SET f = UTL_RAW.CAST_TO_NUMBER('FF65') WHERE id = 1"
+    ));
+    for _ in 0..2 {
+        let err = s.rig.run_expect_fail();
+        assert!(
+            err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains("`.F holds"),
+            "{err}"
         );
-        s.rig.run_ok();
-        s.insert(1);
-        s.rig.run_ok();
-        let t = s.table.clone();
-        s.sql(&format!("UPDATE {t} SET {column} = {value} WHERE id = 1"));
-        let named = format!("`.{} holds", column.to_uppercase());
-        for _ in 0..2 {
-            let err = s.rig.run_expect_fail();
-            assert!(
-                err.contains("RIVET_SOURCE_VALUE_UNREPRESENTABLE") && err.contains(&named),
-                "{err}"
-            );
-        }
-        s.rig
-            .assert_complete("ID", 1, "only the row both modes can write is delivered");
     }
+    s.rig
+        .assert_complete("ID", 1, "only the row both modes can write is delivered");
 }
 
 #[test]
