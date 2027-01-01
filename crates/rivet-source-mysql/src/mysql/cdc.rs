@@ -546,7 +546,7 @@ impl MysqlChangeStream {
             self.scope.fold_names,
             &text,
             event_mode(qe),
-            &self.scope.tables,
+            &self.scope.named,
             &self.scope.databases,
         );
         refusal.map_or(Ok(()), |r| Err(r.into_error()))
@@ -601,7 +601,7 @@ impl MysqlChangeStream {
             None => r,
         };
         let first = self.tx.captured.take();
-        self.tx.captured = first_captured(first, &schema, &table, &self.scope.tables);
+        self.tx.captured = first_captured(first, &schema, &table, &self.scope.named);
         let position = self.place.position_at(log_pos);
         let at = format_args!("{}:{log_pos}", self.place.file);
         for row in re.rows(&tme) {
@@ -665,7 +665,7 @@ impl MysqlChangeStream {
             self.grants.pending.is_some(),
             &data,
             &self.maps.by_id,
-            &self.scope.tables,
+            &self.scope.named,
         ) {
             self.refuse_changed_grants()?;
         }
@@ -681,7 +681,7 @@ impl MysqlChangeStream {
                     self.maps.pass_the_open();
                 }
                 self.maps
-                    .keep(tme.into_owned(), &self.scope.tables, &self.dial)?;
+                    .keep(tme.into_owned(), &self.scope.named, &self.dial)?;
             }
             Some(EventData::RowsEvent(re)) => self.buffer_rows(&re, log_pos)?,
             Some(EventData::XidEvent(x)) => {

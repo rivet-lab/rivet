@@ -2012,15 +2012,15 @@ fn an_interval_reaches_the_earlier_rows_and_widens(mut scn: CdcScenario, db: &Db
     delivered(1, "");
     let (y, s) = (
         "INTERVAL '-12-3' YEAR TO MONTH",
-        "INTERVAL '-5 04:03:02.5' DAY TO SECOND",
+        "INTERVAL '-5 04:03:02.500000005' DAY TO SECOND(9)",
     );
     delivered(
         2,
         &format!(
-            "ADD (y INTERVAL YEAR TO MONTH DEFAULT {y}, s INTERVAL DAY TO SECOND DEFAULT {s})"
+            "ADD (y INTERVAL YEAR TO MONTH DEFAULT {y}, s INTERVAL DAY TO SECOND(9) DEFAULT {s})"
         ),
     );
-    let filled = "P-12Y-3M P-5DT-4H-3M-2.500000S";
+    let filled = "P-12Y-3M P-5DT-4H-3M-2.500000005S";
     let [one, two, three] = [1, 2, 3].map(|id| format!("{id} {filled}"));
     held(&[&one, &two]);
     delivered(
