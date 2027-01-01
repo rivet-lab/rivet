@@ -8020,6 +8020,40 @@ seeds:
       iceberg:
         na: "the seeded code runs only for a BigQuery load; an Iceberg load writes files through crates/rivet-load-iceberg and sends no SQL"
 
+  - name: plain-list-null-element-unchecked
+    class: "a staged part holding a NULL element is sent to a BigQuery ARRAY<T>, which cannot hold one: the warehouse fails the load in its own words, after the source was read, with no way on"
+    history: "written with the `list` declaration (2027-01-01); the BigQuery data type page states the limit"
+    scope: target
+    switch: plain-list-null-element-unchecked
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_null_list_part_is_refused_before_the_warehouse_write"
+          - "lib:a_list_is_checked_under_the_name_its_part_holds"
+      clickhouse:
+        na: "a ClickHouse Array(Nullable(T)) holds a NULL element, so its warehouse names no such column"
+      snowflake:
+        na: "a Snowflake ARRAY holds a NULL element, so its warehouse names no such column"
+      iceberg:
+        na: "an Iceberg list holds a NULL element, so its warehouse names no such column"
+
+  - name: list-parts-of-two-forms-mix
+    class: "parts written before and after a `list` declaration was added or taken out are sent to one BigQuery column, which takes one form of an array"
+    history: "written with the `list` declaration (2027-01-01): runs staged before the change stay under the prefix of an incremental or change stream export and load with the later ones"
+    scope: target
+    switch: list-parts-of-two-forms-mix
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_null_list_part_is_refused_before_the_warehouse_write"
+          - "lib:a_list_is_checked_under_the_name_its_part_holds"
+      clickhouse:
+        na: "ClickHouse reads a list by position, whatever its element is named, so both forms are one column"
+      snowflake:
+        na: "Snowflake has one ARRAY type and names no form of a list for the check (`checked_list`)"
+      iceberg:
+        na: "an Iceberg load writes the parts again under its own element name and field id, so both forms are one column"
+
   - name: cleanup-deletes-what-the-ledger-lost
     class: "`cleanup_source` deletes the staged files of a load whose ledger row was not written: the ledger counts its runs as not loaded, and nothing is left to load them from, exit 0"
     history: "found 2026-12-26 on main 5ad186a9: a first load whose ledger write failed left 0 staged files, and the printed remedy (drop the table, load again) served 20 of 40 rows into ClickHouse, exit 0"
@@ -8869,6 +8903,27 @@ seeds:
         na: "the seed edits the PostgreSQL list builder; an Oracle collection column is refused by type, not built as a list"
       mongo:
         na: "the seed edits the PostgreSQL list builder; a MongoDB array is a value inside the one document column, never a list column"
+
+  - name: plain-list-declaration-ignored
+    class: "a `columns:` declaration of `list` over an array loses the element type of the source column, so the column is no list at all"
+    history: "written with the declaration (2027-01-01): the declaration names no element type, and the type it parses to must take the one of the column in the batch export and in the stream alike"
+    scope: source
+    engines:
+      postgres:
+        switch: plain-list-declaration-ignored
+        cells:
+          - an_array_declared_list_is_written_with_equal_values_under_the_standard_element_name
+          - an_array_declared_list_after_a_load_joins_its_table_with_equal_values
+          - "lib:a_list_declaration_takes_a_read_list_alone"
+          - "lib:an_array_declared_list_keeps_its_element_type_on_the_stream"
+      mysql:
+        na: "MySQL has no array column type, so a `list` declaration is refused over every column"
+      mssql:
+        na: "SQL Server has no array column type, so a `list` declaration is refused over every column"
+      oracle:
+        na: "an Oracle collection column is refused by type, so a `list` declaration is refused over every column"
+      mongo:
+        na: "a MongoDB array is a value inside the one document column, never a list column"
 
   - name: pg-array-element-wire-type-refused
     class: "a PostgreSQL json[], jsonb[], interval[], oid[] or enum[] column is refused by the batch export with the multi-dimensional message instead of being delivered as a list of its elements"

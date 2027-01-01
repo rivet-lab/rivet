@@ -34,7 +34,8 @@ pub use delivery::{
 pub use fidelity::TypeFidelity;
 pub use fill::FillValue;
 pub use mapping::{
-    META_TEXT_FORM, TypeMapping, build_arrow_field, derive_fidelity, rivet_type_to_arrow,
+    LIST_ELEMENT, META_TEXT_FORM, PLAIN_LIST_ELEMENT, TypeMapping, build_arrow_field,
+    derive_fidelity, rivet_type_to_arrow,
 };
 pub use outcome::TargetOutcome;
 pub use override_table::resolve_column;

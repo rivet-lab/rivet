@@ -1283,15 +1283,15 @@ pub fn up_to_date_label(mode: load::plan::LoadMode) -> &'static str {
     }
 }
 
-/// The checks a plan's staged parts must pass for its warehouse before any write: the partition budget, then the value ranges and NULL lists.
+/// The checks a plan's staged parts must pass for its warehouse before any write: the partition budget, then the value ranges and the lists.
 fn parts_fit_target(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     budgeted: &[String],
-    uris: &[String],
+    inputs: &LoadInputs,
 ) -> Result<()> {
     partition_budget_ok(store, plan, budgeted)?;
-    load::target_range::refuse_unholdable_parts(store, plan, uris)
+    load::target_range::refuse_unholdable_parts(store, plan, &inputs.renames, &inputs.uris)
 }
 
 /// Prepare a load's inputs, refusing runs whose target table has gone missing or is keyed otherwise.
@@ -1340,12 +1340,7 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
             load::held_types::refuse_held_clash(loader, job.plan, &inputs.specs, &inputs.renames)
         })
         .and_then(|()| {
-            load::before_write(parts_fit_target(
-                &job.store,
-                job.plan,
-                &budgeted,
-                &inputs.uris,
-            ))
+            load::before_write(parts_fit_target(&job.store, job.plan, &budgeted, inputs))
         })
 }
 

@@ -237,6 +237,8 @@ pub enum BqType {
     Json,
     /// `ARRAY<STRUCT<item T>>`, the shape list inference loads a Parquet list as.
     Array(Box<BqType>),
+    /// `ARRAY<T>`, the shape list inference loads a Parquet list with the standard element name as; it holds no NULL element.
+    PlainArray(Box<BqType>),
 }
 
 /// A Snowflake column type.
@@ -346,7 +348,7 @@ impl BqType {
     pub fn is_temporal(&self) -> bool {
         match self {
             BqType::Date | BqType::Timestamp | BqType::DateTime => true,
-            BqType::Array(inner) => inner.is_temporal(),
+            BqType::Array(inner) | BqType::PlainArray(inner) => inner.is_temporal(),
             BqType::Bool
             | BqType::Int64
             | BqType::Float64
@@ -367,6 +369,10 @@ pub enum TypeClash {
     TextIntoJson,
     /// The warehouse's own JSON type on its way into a text column.
     JsonIntoText,
+    /// A plain array on its way into a column of repeated records.
+    PlainIntoNested,
+    /// Repeated records on their way into a plain array.
+    NestedIntoPlain,
 }
 
 impl TargetType {
@@ -374,7 +380,7 @@ impl TargetType {
     pub fn is_array(&self) -> bool {
         matches!(
             self,
-            Self::BigQuery(BqType::Array(_))
+            Self::BigQuery(BqType::Array(_) | BqType::PlainArray(_))
                 | Self::Snowflake(SfType::Array)
                 | Self::ClickHouse(ChType::Array(_))
                 | Self::DuckDb(DuckType::List(_))
@@ -385,8 +391,15 @@ impl TargetType {
     /// Why a table whose column is of type `held` cannot take rows of this type, or `None` when rivet knows no reason.
     pub fn clash(&self, held: &TargetType) -> Option<TypeClash> {
         match (self, held) {
-            (Self::BigQuery(BqType::Array(new)), Self::BigQuery(BqType::Array(old))) => {
+            (Self::BigQuery(BqType::Array(new)), Self::BigQuery(BqType::Array(old)))
+            | (Self::BigQuery(BqType::PlainArray(new)), Self::BigQuery(BqType::PlainArray(old))) => {
                 Self::BigQuery((**new).clone()).clash(&Self::BigQuery((**old).clone()))
+            }
+            (Self::BigQuery(BqType::PlainArray(_)), Self::BigQuery(BqType::Array(_))) => {
+                Some(TypeClash::PlainIntoNested)
+            }
+            (Self::BigQuery(BqType::Array(_)), Self::BigQuery(BqType::PlainArray(_))) => {
+                Some(TypeClash::NestedIntoPlain)
             }
             (new, old) if new.is_text() && old.is_own_json() => Some(TypeClash::TextIntoJson),
             (new, old) if new.is_own_json() && old.is_text() => Some(TypeClash::JsonIntoText),
@@ -471,6 +484,7 @@ impl std::fmt::Display for BqType {
             Self::Bytes => "BYTES",
             Self::Json => "JSON",
             Self::Array(inner) => return write!(f, "ARRAY<STRUCT<item {inner}>>"),
+            Self::PlainArray(inner) => return write!(f, "ARRAY<{inner}>"),
         };
         f.write_str(name)
     }
@@ -674,7 +688,8 @@ fn unsupported_reason(t: &RivetType) -> String {
         | RivetType::Uuid
         | RivetType::Enum
         | RivetType::Interval
-        | RivetType::List { .. } => "no target mapping".into(),
+        | RivetType::List { .. }
+        | RivetType::PlainList { .. } => "no target mapping".into(),
     }
 }
 
@@ -834,6 +849,7 @@ mod bigquery {
             ),
             RivetType::Interval => Resolved::ok(BqType::String),
             RivetType::List { inner } => list(inner),
+            RivetType::PlainList { inner } => plain_list(inner),
             RivetType::Unsupported { .. } => Resolved::fail(unsupported_reason(t)),
         }
     }
@@ -868,7 +884,21 @@ mod bigquery {
         Resolved::warn(
             BqType::Array(Box::new(inner)),
             "arrays load as ARRAY<STRUCT<item T>> (nested, element named `item`); \
-             flatten to a scalar array with ARRAY(SELECT el.item FROM UNNEST(col) AS el)",
+             flatten to a scalar array with ARRAY(SELECT el.item FROM UNNEST(col) AS el), or declare \
+             the column `list` under `columns:` to load ARRAY<T>, which cannot hold a NULL element",
+        )
+    }
+
+    /// A list declared `list`: `ARRAY<T>`, which refuses a NULL element.
+    fn plain_list(inner: &RivetType) -> Resolved<BqType> {
+        let Some(inner) = native(inner).target_type else {
+            return Resolved::fail("ARRAY of unsupported element: -");
+        };
+        Resolved::warn(
+            BqType::PlainArray(Box::new(inner)),
+            "declared `list`, so it loads as ARRAY<T>, which cannot hold a NULL element: \
+             `rivet load` refuses a part with one. Remove the declaration to keep NULL elements \
+             (ARRAY<STRUCT<item T>>)",
         )
     }
 }
@@ -933,10 +963,12 @@ mod duckdb {
             RivetType::Json => Resolved::ok(DuckType::Json),
             RivetType::Uuid => Resolved::ok(DuckType::Uuid),
             RivetType::Interval => Resolved::ok(DuckType::Interval),
-            RivetType::List { inner } => match native(inner).target_type {
-                Some(inner) => Resolved::ok(DuckType::List(Box::new(inner))),
-                None => Resolved::fail("LIST of unsupported element: -"),
-            },
+            RivetType::List { inner } | RivetType::PlainList { inner } => {
+                match native(inner).target_type {
+                    Some(inner) => Resolved::ok(DuckType::List(Box::new(inner))),
+                    None => Resolved::fail("LIST of unsupported element: -"),
+                }
+            }
             RivetType::Unsupported { .. } => Resolved::fail(unsupported_reason(t)),
         }
     }
@@ -1000,13 +1032,15 @@ mod iceberg {
             | RivetType::Interval => Resolved::ok(IceType::String),
             RivetType::Binary => Resolved::ok(IceType::Binary),
             RivetType::Uuid => Resolved::ok(IceType::Uuid),
-            RivetType::List { inner } => match native(inner).target_type {
-                Some(IceType::List(_)) => {
-                    Resolved::fail("a list of lists: declare the column `text` under `columns:`")
+            RivetType::List { inner } | RivetType::PlainList { inner } => {
+                match native(inner).target_type {
+                    Some(IceType::List(_)) => Resolved::fail(
+                        "a list of lists: declare the column `text` under `columns:`",
+                    ),
+                    Some(inner) => Resolved::ok(IceType::List(Box::new(inner))),
+                    None => Resolved::fail("list of unsupported element: -"),
                 }
-                Some(inner) => Resolved::ok(IceType::List(Box::new(inner))),
-                None => Resolved::fail("list of unsupported element: -"),
-            },
+            }
             RivetType::Unsupported { .. } => Resolved::fail(unsupported_reason(t)),
         }
     }
@@ -1144,7 +1178,7 @@ mod snowflake {
                 ),
             ),
             RivetType::Interval => Resolved::ok(SfType::Text),
-            RivetType::List { inner } => {
+            RivetType::List { inner } | RivetType::PlainList { inner } => {
                 if native(inner).target_type.is_none() {
                     Resolved::fail("ARRAY of unsupported element: -")
                 } else {
@@ -1400,7 +1434,7 @@ mod clickhouse {
                 ),
             ),
             RivetType::Interval => Resolved::ok(ChType::String),
-            RivetType::List { inner } => {
+            RivetType::List { inner } | RivetType::PlainList { inner } => {
                 let inner_r = native(inner);
                 if let (Some(inner), Some(inner_autoload)) =
                     (inner_r.target_type, inner_r.autoload_type)
@@ -1934,6 +1968,75 @@ mod tests {
             "must not emit invalid REPEATED DDL"
         );
         assert_eq!(s.status, TargetStatus::Warn);
+    }
+
+    /// A list declared plain is `ARRAY<T>` in BigQuery, with a warning that it takes no NULL element, and the type of any list everywhere else.
+    #[test]
+    fn a_plain_list_is_an_array_of_scalars_in_bigquery_and_any_list_elsewhere() {
+        let of = |inner: RivetType| {
+            let inner = Box::new(inner);
+            let nested = RivetType::List {
+                inner: inner.clone(),
+            };
+            (RivetType::PlainList { inner }, nested)
+        };
+        for (inner, want) in [
+            (RivetType::String, "ARRAY<STRING>"),
+            (RivetType::Int64, "ARRAY<INT64>"),
+            (RivetType::Date, "ARRAY<DATE>"),
+        ] {
+            let (plain, nested) = of(inner);
+            let s = bq(&plain);
+            assert_eq!(
+                [s.target_type, s.autoload_type].map(|t| t.to_string()),
+                [want; 2]
+            );
+            assert_eq!((s.status, s.cast_sql), (TargetStatus::Warn, None));
+            let note = s.note.unwrap();
+            assert!(note.contains("cannot hold a NULL element"), "{note}");
+            for resolve in [duck, sf, ch] {
+                assert_eq!(resolve(&plain).target_type, resolve(&nested).target_type);
+            }
+        }
+        let (bad, _) = of(RivetType::Unsupported {
+            native_type: "geometry".into(),
+            reason: "no Arrow mapping".into(),
+        });
+        for spec in [bq(&bad), duck(&bad), sf(&bad), ch(&bad)] {
+            assert_eq!(spec.status, TargetStatus::Fail);
+        }
+    }
+
+    /// The nested and the plain form of an array clash in both directions; two arrays of one form clash as their elements do.
+    #[test]
+    fn the_two_forms_of_a_bigquery_array_clash() {
+        use crate::types::target::TypeClash::{NestedIntoPlain, PlainIntoNested, TextIntoJson};
+        let nested = |t: BqType| BqType::Array(Box::new(t));
+        let plain = |t: BqType| BqType::PlainArray(Box::new(t));
+        let clash = |new: BqType, old: BqType| TargetType::from(new).clash(&old.into());
+        for (new, old, want) in [
+            (
+                plain(BqType::Int64),
+                nested(BqType::Int64),
+                Some(PlainIntoNested),
+            ),
+            (
+                nested(BqType::Int64),
+                plain(BqType::Int64),
+                Some(NestedIntoPlain),
+            ),
+            (plain(BqType::Int64), plain(BqType::Int64), None),
+            (
+                plain(BqType::String),
+                plain(BqType::Json),
+                Some(TextIntoJson),
+            ),
+            (plain(BqType::Int64), BqType::Int64, None),
+        ] {
+            assert_eq!(clash(new.clone(), old.clone()), want, "{new} into {old}");
+        }
+        assert!(TargetType::from(plain(BqType::Int64)).is_array());
+        assert!(plain(BqType::Date).is_temporal() && !plain(BqType::Int64).is_temporal());
     }
 
     #[test]

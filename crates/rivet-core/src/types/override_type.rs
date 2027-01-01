@@ -38,6 +38,12 @@ pub fn parse_type_str(s: &str) -> Result<RivetType> {
             unit: TimeUnit::Nanosecond,
         }),
         "json" | "jsonb" => Ok(RivetType::Json),
+        "list" => Ok(RivetType::PlainList {
+            inner: Box::new(RivetType::Unsupported {
+                native_type: "element".into(),
+                reason: "a `list` declaration takes the element type of the source column".into(),
+            }),
+        }),
         "uuid" => Ok(RivetType::Uuid),
         "timestamp" | "timestamp without time zone" => Ok(RivetType::Timestamp {
             unit: TimeUnit::Microsecond,
@@ -62,7 +68,7 @@ pub fn parse_type_str(s: &str) -> Result<RivetType> {
             "column override: unrecognised type '{}'. \
              Supported: bool, int2/int4/int8, float4/float8, decimal(p,s), \
              date, time, time_ns, timestamp, timestamp_ns, timestamp_tz, timestamp_tz_ns, \
-             text, binary, json, uuid",
+             text, binary, json, uuid, list",
             s
         ),
     }
@@ -385,6 +391,19 @@ mod tests {
         assert_eq!(parse_type_str("bigint").unwrap(), RivetType::Int64);
         assert_eq!(parse_type_str("json").unwrap(), RivetType::Json);
         assert_eq!(parse_type_str("uuid").unwrap(), RivetType::Uuid);
+    }
+
+    /// `list` parses to a plain list of no element type of its own: the source column gives it.
+    #[test]
+    fn a_list_declaration_leaves_the_element_to_the_source() {
+        for spelled in ["list", "LIST", " list "] {
+            match parse_type_str(spelled).unwrap() {
+                RivetType::PlainList { inner } => {
+                    assert!(matches!(*inner, RivetType::Unsupported { .. }), "{inner:?}")
+                }
+                other => panic!("{spelled}: {other:?}"),
+            }
+        }
     }
 
     #[test]

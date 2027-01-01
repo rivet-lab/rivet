@@ -284,8 +284,18 @@ pub(super) fn parse_held_types(
     fields.into_iter().flatten().filter_map(column).collect()
 }
 
-/// The type of one schema field, under the legacy name `tables.get` answers with or the SQL one.
+/// The type of one schema field: a repeated record holds its items in its first field, a repeated field of any other type is a plain array.
 fn field_type(field: &serde_json::Value) -> Option<BqType> {
+    let one = item_type(field)?;
+    let repeated = field.get("mode").and_then(serde_json::Value::as_str) == Some("REPEATED");
+    Some(match repeated && !matches!(one, BqType::Array(_)) {
+        true => BqType::PlainArray(Box::new(one)),
+        false => one,
+    })
+}
+
+/// The type one schema field names, under the legacy name `tables.get` answers with or the SQL one.
+fn item_type(field: &serde_json::Value) -> Option<BqType> {
     Some(match field.get("type")?.as_str()? {
         "BOOLEAN" | "BOOL" => BqType::Bool,
         "INTEGER" | "INT64" => BqType::Int64,

@@ -44,7 +44,7 @@ fn first_clash<'a>(
 }
 
 /// The `columns:` key of `column`, under its table where the export captures several.
-fn declared_key(plan: &LoadPlan, column: &str) -> String {
+pub(crate) fn declared_key(plan: &LoadPlan, column: &str) -> String {
     match plan.unit.as_deref().and_then(|u| u.rsplit('.').next()) {
         Some(table) => format!("{table}.{column}"),
         None => column.to_string(),
@@ -66,6 +66,14 @@ fn keep_as_it_is(plan: &LoadPlan, found: &Clashing<'_>) -> String {
         TypeClash::JsonIntoText => format!(
             "To keep the table as it is, every digit included, take `{key}: json` out of \
              `columns:` of export `{export}` and load again. "
+        ),
+        TypeClash::PlainIntoNested => format!(
+            "To keep the table as it is, which can hold a NULL element, take `{key}: list` out \
+             of `columns:` of export `{export}` and deliver the whole table again as below. "
+        ),
+        TypeClash::NestedIntoPlain => format!(
+            "To keep the table as it is, declare `{key}: list` under `columns:` of export \
+             `{export}` and deliver the whole table again as below. "
         ),
     }
 }

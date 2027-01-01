@@ -1100,7 +1100,7 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
         match ty {
-            TargetType::BigQuery(BqType::Json | BqType::Array(_)) => None,
+            TargetType::BigQuery(BqType::Json | BqType::Array(_) | BqType::PlainArray(_)) => None,
             TargetType::BigQuery(t) => Some(format!("SAFE_CAST({text} AS {t})")),
             TargetType::Snowflake(_)
             | TargetType::ClickHouse(_)
@@ -1166,8 +1166,37 @@ impl crate::load::target::Warehouse for BigQuery {
         &crate::types::target::BIGQUERY_TEMPORAL_RANGES
     }
 
-    fn refuses_null_lists(&self) -> bool {
-        true
+    fn checked_list(&self, t: &TargetType) -> Option<crate::load::target::ListShape> {
+        use crate::load::target::ListShape;
+        match t {
+            TargetType::BigQuery(BqType::Array(_)) => Some(ListShape {
+                element: rivet_core::facade::types::LIST_ELEMENT,
+                holds_null: true,
+            }),
+            TargetType::BigQuery(BqType::PlainArray(_)) => Some(ListShape {
+                element: rivet_core::facade::types::PLAIN_LIST_ELEMENT,
+                holds_null: false,
+            }),
+            TargetType::BigQuery(
+                BqType::Bool
+                | BqType::Int64
+                | BqType::Float64
+                | BqType::Numeric
+                | BqType::BigNumeric
+                | BqType::Date
+                | BqType::Time
+                | BqType::DateTime
+                | BqType::Timestamp
+                | BqType::String
+                | BqType::Bytes
+                | BqType::Json,
+            )
+            | TargetType::Snowflake(_)
+            | TargetType::ClickHouse(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
+            | TargetType::Unmapped => None,
+        }
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {

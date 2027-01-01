@@ -92,8 +92,8 @@ impl Warehouse for Iceberg {
         &[]
     }
 
-    fn refuses_null_lists(&self) -> bool {
-        false
+    fn checked_list(&self, _: &TargetType) -> Option<crate::load::target::ListShape> {
+        None
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {

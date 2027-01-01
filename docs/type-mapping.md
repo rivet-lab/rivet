@@ -152,7 +152,9 @@ exports:
 
 Supported override types: `bool`, `int2/int4/int8`, `float4/float8`,
 `decimal(p,s)`, `date`, `time`, `time_ns`, `timestamp`, `timestamp_ns`, `timestamp_tz`,
-`timestamp_tz_ns`, `text`, `binary`, `json`, `uuid`. The `_ns` timestamp
+`timestamp_tz_ns`, `text`, `binary`, `json`, `uuid`, `list`. `list` is for an array
+column and keeps its element type; it changes only how the array lands in BigQuery
+([arrays in BigQuery](#arrays-in-bigquery)). The `_ns` timestamp
 variants preserve sub-microsecond precision (range 1677–2262; see gap 4) — the
 plain `timestamp` is microsecond with full date range. `time` is a microsecond
 time of day: over a SQL Server `time(7)` it drops the 100 ns digit on batch and
@@ -662,7 +664,7 @@ two independent engines and pins the autoload type. The full matrix:
 | `bool`                        | `BOOLEAN`          | `Nullable(Bool)`                   |
 | `list<inner>`                 | `inner[]`          | `Array(Nullable(inner))`           |
 
-A BigQuery `REPEATED` field and a ClickHouse `Array` cannot hold a NULL list, so a NULL list would load as `[]`, the same value as an empty list. `rivet load` refuses a part holding one with `RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE` before it writes anything (for ClickHouse, before creating a table); in a batch export read the column as `COALESCE(col, '{}')` to load `[]` on purpose, or as text to keep the NULL; a `mode: cdc` export has no `query:`, so give every source row a list and re-baseline the stream. An empty list and a list holding a NULL element load as before, and a table written before the refusal keeps the `[]` it holds.
+A BigQuery `REPEATED` field and a ClickHouse `Array` cannot hold a NULL list, so a NULL list would load as `[]`, the same value as an empty list. `rivet load` refuses a part holding one with `RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE` before it writes anything (for ClickHouse, before creating a table); in a batch export read the column as `COALESCE(col, '{}')` to load `[]` on purpose, or as text to keep the NULL; a `mode: cdc` export has no `query:`, so give every source row a list and re-baseline the stream. An empty list and a list holding a NULL element load as before (a BigQuery column declared [`list`](#arrays-in-bigquery) refuses a NULL element), and a table written before the refusal keeps the `[]` it holds.
 
 Round-trip values that the suite pins per row: `sum(decimal * 10^scale)`
 matches the in-process Arrow check; `json_valid` / `isValidJSON` returns true
@@ -685,14 +687,33 @@ so native types are recovered with a **post-load transform, not a load schema**.
 | `json`    | `BYTES`           | `JSON` | `PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(col))` |
 | `uuid`    | `BYTES` (16 raw)  | `BYTES` (BigQuery has no UUID type; `rivet load` keeps the bytes) | none — render text in a view: `TO_HEX(col)` |
 | `timestamp` (naive) | `TIMESTAMP` (instant) | `DATETIME` | `DATETIME(col)` |
-| `list<inner>` | `RECORD{item}` | `REPEATED inner` | load staging with `--parquet_enable_list_inference`, then `ARRAY(SELECT el.item FROM UNNEST(col) AS el)` |
+| `list<inner>` | `RECORD{item}` | `REPEATED inner` | load staging with `--parquet_enable_list_inference`, then `ARRAY(SELECT el.item FROM UNNEST(col) AS el)`; or declare the column [`list`](#arrays-in-bigquery) |
 | `u_int64` | `INT64` (overflows > 2^63−1) | `NUMERIC` | none post-load — fix at source: `columns: { c: decimal(20,0) }` |
 | `timestamp_tz`, `decimal`, `string`, `binary`, `bool`, ints | native | same | — |
 
-Rivet writes the Parquet list element as `item` (arrow-rs default, not the
-spec's `element`), so even `--parquet_enable_list_inference` yields
-`REPEATED RECORD{item}` rather than a clean `REPEATED <scalar>` — the `UNNEST`
-flatten above is required.
+#### Arrays in BigQuery
+
+An array lands in one of two forms, chosen per column. ClickHouse, DuckDB and Iceberg
+take both forms into one column alike; Snowflake was not measured with `list`.
+
+| `columns:` | BigQuery type | NULL element | Query |
+|---|---|---|---|
+| nothing (default) | `ARRAY<STRUCT<item T>>` | kept | `SELECT el.item FROM t, UNNEST(tags) AS el` |
+| `columns: { tags: list }` | `ARRAY<T>` | the load stops | `SELECT el FROM t, UNNEST(tags) AS el` |
+
+The form is in the file: rivet names the Parquet list element `item`, and `element`, the name of
+the Parquet specification, under `list`. BigQuery drops the wrapper only for `element`
+(`enable_list_inference`, which `rivet load` sets).
+
+- A BigQuery `ARRAY<T>` cannot hold a NULL element. `rivet load` refuses a part with one before it
+  writes anything (`RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE`, exit 5), a deleted row of a change
+  stream included.
+- One column cannot take both forms. After `list` is added to an export that was loaded before, or
+  taken out of it, the next `incremental` or `cdc` load stops with
+  `RIVET_LOAD_TARGET_OBJECT_CONFLICT` (exit 5) and writes nothing: drop `<table>__changes` and
+  `<table>`, then deliver the whole table again as the message says. A `mode: full` load replaces
+  the table and needs nothing.
+- `list` over a column that is not an array is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`.
 
 `rivet check --type-report --target bigquery` prints the per-column autoload
 type, the native type, and a ready-to-run recovery `CREATE TABLE … AS SELECT`

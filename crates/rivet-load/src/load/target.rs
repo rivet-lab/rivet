@@ -6,6 +6,15 @@ use crate::config::load::PartitionSpec;
 use crate::load::plan::{LoadMode, PartitionKey};
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
+/// What a column of repeated values takes from a staged part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListShape {
+    /// The name the list's element must have in the file.
+    pub element: &'static str,
+    /// Whether the column can hold a NULL element.
+    pub holds_null: bool,
+}
+
 /// A warehouse target: its SQL dialect, its type and partition rules and what its load checks, as the shared driver asks them.
 pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// The warehouse's name in operator-facing notes.
@@ -64,8 +73,8 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// The date and timestamp ranges the shared driver checks staged footers against before a load.
     fn orchestrated_ranges(&self) -> &'static [(TemporalKind, ValueRange)];
 
-    /// Whether a NULL list in a staged part is refused before a load.
-    fn refuses_null_lists(&self) -> bool;
+    /// How a staged part must hold the lists of a column of type `t`, a NULL list refused, checked before a load; `None` when the driver checks no list of it.
+    fn checked_list(&self, t: &TargetType) -> Option<ListShape>;
 
     /// Whether `rivet check` asks this warehouse with the credential of the export's destination rather than the ambient one.
     fn asks_with_the_destination_credential(&self) -> bool;

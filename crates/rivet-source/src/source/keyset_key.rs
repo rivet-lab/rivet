@@ -102,7 +102,9 @@ pub fn keyset_key_refusal(
         }
         RivetType::Json => Some("is JSON, which does not sort as text"),
         RivetType::Interval => Some("is an interval, which does not sort as text"),
-        RivetType::List { .. } => Some("is an array, which the cursor cannot render"),
+        RivetType::List { .. } | RivetType::PlainList { .. } => {
+            Some("is an array, which the cursor cannot render")
+        }
         RivetType::Unsupported { .. } => Some("has a type rivet does not read"),
     }
 }

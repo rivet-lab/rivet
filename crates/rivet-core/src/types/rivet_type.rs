@@ -86,6 +86,8 @@ crate::enum_with_variant_names! {
 
         /// One-dimensional array of a scalar Rivet type, stored as Arrow `List`.
         List { inner: Box<RivetType> },
+        /// The same array under a `columns:` declaration of `list`: its Parquet element has the standard name, which BigQuery loads as `ARRAY<T>`.
+        PlainList { inner: Box<RivetType> },
 
         /// A type the driver knows and Rivet has no safe mapping for; carries what the refusal message needs.
         Unsupported { native_type: String, reason: String },
@@ -122,6 +124,7 @@ impl RivetType {
             RivetType::Enum => "enum".into(),
             RivetType::Interval => "interval".into(),
             RivetType::List { inner } => format!("list<{}>", inner.label()),
+            RivetType::PlainList { inner } => format!("plain_list<{}>", inner.label()),
             RivetType::Unsupported { native_type, .. } => format!("unsupported({native_type})"),
         }
     }

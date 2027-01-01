@@ -79,6 +79,7 @@ impl CommonKind {
             RivetType::UInt64
             | RivetType::Enum
             | RivetType::List { .. }
+            | RivetType::PlainList { .. }
             | RivetType::Unsupported { .. } => return None,
         })
     }

@@ -73,7 +73,7 @@ pub fn kind_of(t: &RivetType) -> Kind {
             timezone: Some(_),
         } => UtcNs,
         RivetType::Enum => Enum,
-        RivetType::List { .. } => List,
+        RivetType::List { .. } | RivetType::PlainList { .. } => List,
         RivetType::Unsupported { .. } => Unsupported,
         RivetType::Bool
         | RivetType::Int16
@@ -135,6 +135,7 @@ fn narrows(src: &RivetType, t: Kind) -> bool {
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => false,
     }
 }
@@ -222,6 +223,9 @@ pub fn override_is_read(
     tgt: &RivetType,
 ) -> bool {
     let (s, t) = (kind_of(src), kind_of(tgt));
+    if t == List {
+        return s == List && crate::types::rivet_type_to_arrow(src).is_some();
+    }
     if t == Json
         && (is_never_json_native(src)
             || types.is_xml_document(native) && seeded!("json-override-over-xml-read", false, true))
@@ -265,6 +269,19 @@ pub fn override_is_read(
     types.reads(native, s, t)
 }
 
+/// The type a column read as `detected` has under its declaration `target`: a `list` keeps the element type of the source column.
+pub fn declared_type(detected: &RivetType, target: &RivetType) -> RivetType {
+    match (detected, target) {
+        (
+            RivetType::List { inner } | RivetType::PlainList { inner },
+            RivetType::PlainList { .. },
+        ) if seeded!("plain-list-declaration-ignored", false, true) => RivetType::PlainList {
+            inner: inner.clone(),
+        },
+        (_, _) => target.clone(),
+    }
+}
+
 /// The type of `column`: its override when the table reads that pair, a coded refusal when it does not, else the autodetected type.
 pub fn resolve_column(
     types: &dyn EngineTypes,
@@ -276,7 +293,9 @@ pub fn resolve_column(
     let detected = autodetect();
     match overrides.get(column) {
         None => Ok(detected),
-        Some(target) if override_is_read(types, native, &detected, target) => Ok(target.clone()),
+        Some(target) if override_is_read(types, native, &detected, target) => {
+            Ok(declared_type(&detected, target))
+        }
         Some(target) => Err(crate::error::coded(
             codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
             refusal_message(types, column, native, &detected, target),
@@ -361,9 +380,17 @@ pub(crate) fn refusal_message(
         "column `{column}` is {native} (read as {}) and `columns:` declares it {} — {:?} does \
          not convert that pair, {consequence}. {remedy}",
         detected.label(),
-        target.label(),
+        declared_label(target),
         types.engine_name(),
     )
+}
+
+/// The type a declaration names, in the word `columns:` has for it where the label would show an element type.
+fn declared_label(target: &RivetType) -> String {
+    match matches!(target, RivetType::PlainList { .. }) {
+        true => "list".to_string(),
+        false => target.label(),
+    }
 }
 
 /// The consequence and the remedy of a refused pair for which the engine states none of its own.
@@ -390,6 +417,9 @@ fn shared_refusal(
             "Instead: its precision is above 38; declare the column's own `decimal(p,s)` with p <= 38 (see \
              the source column definition), or remove the override."
                 .to_string()
+        }
+        RivetType::PlainList { .. } => {
+            "`list` is for an array column rivet reads as a list: remove the override.".to_string()
         }
         RivetType::Json
             if is_never_json_column(types, native, detected)
@@ -440,7 +470,7 @@ mod tests {
     use crate::types::override_table::{
         JSON_TEXT_NATIVE, Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, columns_declared_text,
         first_declared_text, is_never_json_mapping, is_never_json_type, override_is_read,
-        refusal_message, refuse_unread_stream_text, shared_refusal, text_remedy,
+        refusal_message, refuse_unread_stream_text, resolve_column, shared_refusal, text_remedy,
     };
     use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 
@@ -454,6 +484,37 @@ mod tests {
         ]);
         assert!(columns_declared_text(&all).iter().eq(["b", "c"]));
         assert!(columns_declared_text(&ColumnOverrides::new()).is_empty());
+    }
+
+    /// A `list` declaration keeps the element type of a source list and is refused by its own word over any other column, a list of an unread element included.
+    #[test]
+    fn a_list_declaration_takes_a_read_list_alone() {
+        let types = UnreadTypes(SourceType::Postgres);
+        let all = one("c", crate::types::parse_type_str("list").unwrap());
+        let of = |t: RivetType| resolve_column(&types, &all, "c", "native", || t);
+        let boxed = |t: RivetType| Box::new(t);
+        for inner in [RivetType::Int32, RivetType::Uuid] {
+            let plain = RivetType::PlainList {
+                inner: boxed(inner.clone()),
+            };
+            let list = RivetType::List {
+                inner: boxed(inner),
+            };
+            assert_eq!(of(list).unwrap(), plain);
+        }
+        let unread = RivetType::List {
+            inner: boxed(unmapped("numeric")),
+        };
+        for other in [RivetType::Int32, RivetType::Text, unmapped("point"), unread] {
+            let err = of(other.clone()).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
+            let said = format!("{err:#}");
+            assert!(
+                said.contains("`columns:` declares it list")
+                    && said.contains("is for an array column rivet reads as a list"),
+                "{other:?}: {said}"
+            );
+        }
     }
 
     fn one(column: &str, t: RivetType) -> ColumnOverrides {
