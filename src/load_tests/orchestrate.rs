@@ -588,7 +588,7 @@ mod load_ledger_tests {
                     fill: None,
                     read_from: None,
                 }];
-                let m = live_only_decisions::success_manifest("r-d", "part-0.parquet");
+                let m = one_part("r-d", part(days).len());
                 live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-d.json",
@@ -699,7 +699,7 @@ mod load_ledger_tests {
                 } else {
                     vec![]
                 };
-                let m = live_only_decisions::success_manifest("r-l", "part-0.parquet");
+                let m = one_part("r-l", bytes.len());
                 live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-l.json",
@@ -744,7 +744,7 @@ mod load_ledger_tests {
         let dir = tempfile::tempdir().expect("a temp prefix");
         let state = StateStore::open_in_memory().unwrap();
         let plan = cdc_plan(&dir, "orders_busy");
-        let m = live_only_decisions::success_manifest("r-busy", "part-0.parquet");
+        let m = one_part("r-busy", b"PAR1".len());
         live_only_decisions::write_at(
             &dir,
             "p/manifest-r-busy.json",
@@ -774,7 +774,7 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = cdc_plan(&dir, "orders_retry");
         plan.mode = load::plan::LoadMode::Full;
-        let m = live_only_decisions::success_manifest("r-1", "part-0.parquet");
+        let m = one_part("r-1", b"PAR1".len());
         live_only_decisions::write_at(
             &dir,
             "p/manifest-r-1.json",
@@ -822,6 +822,13 @@ mod load_ledger_tests {
             format!("{err:#}").contains("consumed no run"),
             "the refusal says a never-completed first load can be dropped safely: {err:#}"
         );
+    }
+
+    /// The manifest of `run` whose one part, `part-0.parquet`, holds `bytes` bytes.
+    fn one_part(run: &str, bytes: usize) -> crate::manifest::RunManifest {
+        let mut m = live_only_decisions::success_manifest(run, "part-0.parquet");
+        m.parts[0].size_bytes = u64::try_from(bytes).unwrap();
+        m
     }
 
     /// Stage one successful run with one part under the plan's `p/` prefix.
@@ -3838,7 +3845,7 @@ mod load_ledger_tests {
     /// Make `run` the prefix's committed run the way an extract's commit leaves it: its part, its run copy, `manifest.json` and `_SUCCESS`.
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
         std::fs::create_dir_all(prefix).unwrap();
-        std::fs::write(prefix.join(part), b"rows").unwrap();
+        std::fs::write(prefix.join(part), b"r").unwrap();
         let manifest = live_only_decisions::success_manifest(run, part);
         let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         std::fs::write(prefix.join(crate::manifest::MANIFEST_FILENAME), &bytes).unwrap();
