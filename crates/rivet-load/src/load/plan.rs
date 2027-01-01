@@ -299,8 +299,6 @@ impl LoadPlan {
             crate::rivet_bail!(crate::error::codes::LOAD_LOOKALIKE_COLUMN, "{why}");
         }
         crate::load::admit_table_name(&self.table)?;
-        crate::load::admit_column_names(&self.table, &self.specs)?;
-        self.refuse_case_twins()?;
         if seeded!(
             "reserved-column-checked-on-the-unpinned-plan-only",
             false,
@@ -308,6 +306,8 @@ impl LoadPlan {
         ) {
             self.reserved_column_refusal()?;
         }
+        crate::load::admit_column_names(&self.table, &self.specs)?;
+        self.refuse_case_twins()?;
         crate::key_admission::admit_load_keys(
             &self.export_name,
             self.mode,

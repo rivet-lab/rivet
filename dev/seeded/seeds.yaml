@@ -6732,7 +6732,7 @@ seeds:
         cells:
           - "lib:two_columns_that_differ_by_case_are_refused_where_the_warehouse_sees_one"
       clickhouse:
-        na: "column names keep their case"
+        na: "ClickHouse tells column names apart by letter case and holds both columns"
       iceberg:
         na: "the table holds both columns; `check` warns of the readers that mix them up"
 
