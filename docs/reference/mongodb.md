@@ -1,7 +1,8 @@
 # MongoDB Reference
 
 Rivet reads a MongoDB collection as a **JSON-blob** table: every document becomes
-exactly two columns —
+two columns (a third, `_id_type`, only for a keyed CDC stream over [mixed `_id`
+types](#heterogeneous-id)) —
 
 | column | type | contents |
 | ------ | ---- | -------- |
@@ -514,21 +515,35 @@ confirmed on a live BigQuery merge. Rivet exports both rows correctly (the expor
 never loses data) and **warns** when a full scan or an unkeyed CDC run sees a
 heterogeneous `_id`; the fix is in the merge key, downstream.
 
-**Under a keyed `load:` rivet stops instead.** A `mode: cdc` export whose `load:`
-keys the view, by key columns (`pk: [_id]`) or by leaving `pk` at its default `auto`
-(which resolves to `_id`), merges on the flat `_id`, so it is refused with
-`RIVET_SOURCE_ID_TYPES_MIXED` (exit 5) when its collection holds more than one BSON
-`_id` type, or when a change of a second type arrives. The message lists the types
-seen. The snapshot is refused before it writes; a stream keeps what it delivered
-before the change that would add the second type. To go on, load the collection with
-`mode: full` (a whole-table pass runs no merge), or make the `_id` values one type,
-drop the change-log table, delete the CDC checkpoint and run again for a fresh
-snapshot. Loading mixed-type `_id` under a keyed load is tracked in #926.
+**Under a keyed `load:` rivet keeps them apart itself.** A `mode: cdc` export whose
+`load:` keys the view, by key columns (`pk: [_id]`) or by leaving `pk` at its default
+`auto` (which resolves to `_id`), looks at the types of the `_id` values when it takes
+the baseline of a collection (a stream without a baseline: on its first run). If there
+is more than one, every row of that collection, from the baseline and from the stream,
+carries a third column:
+
+| column | type | contents |
+| ------ | ---- | -------- |
+| `_id_type` | `Utf8` | the BSON type of this row's `_id`, as MongoDB's `$type` names it: `objectId`, `string`, `object`, `binData`, `bool`, `date`, `timestamp`, `null`; every number is `number`, since `1` and `1.0` are one `_id`; `other` for a type MongoDB rarely keys by (`minKey`, `maxKey`, code) |
+
+and the load keys its table or view on `(_id, _id_type)`, also when the config says
+`pk: [_id]`. Int `1` and string `"1"` are two rows, and a delete of one leaves the
+other. The text in `_id` does not change. A type the collection gets later needs
+nothing. A collection with one `_id` type keeps its two columns and its key.
+
+**A stream that began with one type stops at the second.** Its tables hold no
+`_id_type`, so a run is refused with `RIVET_SOURCE_ID_TYPES_MIXED` (exit 5) when the
+collection holds a second type, or when a change of one arrives; a stream keeps what
+it delivered before that change. To go on, drop `<table>` and `<table>__changes` in the
+warehouse and re-baseline the stream as the message says: the new baseline carries the
+types. Or load the collection with `mode: full` under a
+`destination.prefix` of its own (a whole-table pass runs no merge).
 
 The checkpoint records the `_id` types delivered per collection (key `idt`); a
-checkpoint without it reads as none and gains it with its next save, and
-`rivet load` reads the same record and refuses before it appends. An export with
-no `load:` block, or with `pk: none`, is unchanged.
+checkpoint without it reads as none and gains it with its next save. A checkpoint that
+records more than one type belongs to a stream that delivers `_id_type`, which an
+older rivet refuses to run. An export with no `load:` block, or with `pk: none`,
+is unchanged.
 
 The typed value is always in `document._id`. On BigQuery, `JSON_QUERY` preserves
 the type (`1001` and `"1001"` render as *different* JSON text — `1001` vs

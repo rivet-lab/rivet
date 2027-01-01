@@ -42,6 +42,51 @@ pub(super) fn flat_id_label(lo: &Bson, hi: &Bson) -> (&'static str, TypeFidelity
     }
 }
 
+/// The column that carries the BSON type of each `_id` of a collection that holds more than one.
+pub(super) const ID_TYPE: &str = "_id_type";
+
+/// What the `SELECT` of a collection read with [`ID_TYPE`] starts with.
+const TYPED_SELECT: &str = "SELECT _id, _id_type, document FROM ";
+
+/// The collection a read names, and whether its rows carry the type of each `_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CollectionRead<'a> {
+    pub(super) collection: &'a str,
+    pub(super) typed: bool,
+}
+
+impl<'a> CollectionRead<'a> {
+    /// The read `query` asks for, or `None` when it is not a whole collection.
+    pub(super) fn of(query: &'a str) -> Option<Self> {
+        let plain = crate::sql::strip_select_star_from(query).map(|collection| Self {
+            collection,
+            typed: false,
+        });
+        plain.or_else(|| {
+            crate::sql::strip_simple_projection_from(query)
+                .filter(|_| query.starts_with(TYPED_SELECT))
+                .map(|collection| Self {
+                    collection,
+                    typed: true,
+                })
+        })
+    }
+}
+
+/// The `SELECT` that reads `collection` with the type of each `_id`.
+fn typed_select(collection: &str) -> String {
+    format!("{TYPED_SELECT}{collection}")
+}
+
+/// The value of [`ID_TYPE`] for `id`: the `$type` alias of its BSON type, numbers under one.
+pub(super) fn type_alias(id: Option<&Bson>) -> &'static str {
+    match id.and_then(id_bracket).unwrap_or(UNPLACED) {
+        0 => "number",
+        3 => "object",
+        other => bracket_name(other),
+    }
+}
+
 /// The name of a bracket as the operator knows the BSON type.
 fn bracket_name(bracket: u8) -> &'static str {
     match bracket {
@@ -101,33 +146,32 @@ impl IdTypes {
         v
     }
 
-    /// Add `id`'s bracket to `collection` unless that makes the collection mixed, which refuses.
+    /// Whether the rows of `collection` carry the type of each `_id`: a stream records more than one type only for such a collection.
+    pub fn is_typed(&self, collection: &str) -> bool {
+        self.0.get(collection).is_some_and(|set| set.len() > 1)
+    }
+
+    /// The `SELECT` that reads a typed `table` as `select` does and with the type of each `_id`; `None` for one that is not typed.
+    pub(super) fn typed_read(&self, table: &str, select: &str) -> Option<String> {
+        CollectionRead::of(select)
+            .filter(|_| self.is_typed(table))
+            .map(|read| typed_select(read.collection))
+    }
+
+    /// Add `id`'s bracket to `collection` unless that mixes a collection whose rows carry no type, which refuses.
     pub fn admit(&mut self, collection: &str, id: &Bson) -> Result<()> {
+        self.take(collection, &[id], false)
+    }
+
+    /// Add the brackets of `ids` to `collection`; a second one is refused unless the collection is typed or read `anew`.
+    fn take(&mut self, collection: &str, ids: &[&Bson], anew: bool) -> Result<()> {
         let mut set = self.0.get(collection).cloned().unwrap_or_default();
-        set.insert(bracket_of(id));
-        if set.len() > 1 {
+        set.extend(ids.iter().map(|id| bracket_of(id)));
+        if set.len() > 1 && !anew && !self.is_typed(collection) {
             return Err(mixed_refusal(collection, &set));
         }
         self.0.insert(collection.to_string(), set);
         Ok(())
-    }
-
-    /// Add the brackets of `ids` to `collection`, refusing if the collection is then mixed.
-    fn absorb(&mut self, collection: &str, ids: &[&Bson]) -> Result<()> {
-        let set = self.0.entry(collection.to_string()).or_default();
-        set.extend(ids.iter().map(|id| bracket_of(id)));
-        match set.len() > 1 {
-            true => Err(mixed_refusal(collection, set)),
-            false => Ok(()),
-        }
-    }
-
-    /// Refuse when the set already holds more than one bracket for `collection`.
-    pub fn refuse_if_mixed(&self, collection: &str) -> Result<()> {
-        match self.0.get(collection) {
-            Some(set) if set.len() > 1 => Err(mixed_refusal(collection, set)),
-            _ => Ok(()),
-        }
     }
 
     /// The brackets seen for `collection`, for tests.
@@ -140,26 +184,37 @@ impl IdTypes {
     }
 }
 
-/// The refusal of a keyed collection that holds `_id` values of more than one BSON type.
+/// The refusal of a second `_id` type in a keyed collection whose rows carry no type.
 fn mixed_refusal(collection: &str, brackets: &BTreeSet<u8>) -> anyhow::Error {
     let types = brackets
         .iter()
         .map(|b| bracket_name(*b))
         .collect::<Vec<_>>()
         .join(", ");
-    anyhow::Error::new(crate::error::CodedError::new(
+    crate::error::coded(
         crate::error::codes::SOURCE_ID_TYPES_MIXED,
         format!(
             "mongodb collection `{collection}` holds `_id` values of more than one BSON type \
-             ({types}), and its `load:` block keys the current-state view on the flat `_id` \
-             column, which renders different types to the same text (int 1 and string \"1\" \
-             both become \"1\"): the view would merge distinct documents and a delete of one \
-             would remove the other. This run wrote no change of a second type. Load the \
-             collection with `mode: full`, or make its `_id` values one BSON type, drop the \
-             change-log table, delete the CDC checkpoint and re-run for a fresh snapshot \
-             (loading mixed-type `_id` under a keyed load is tracked in #926)"
+             ({types}), and this stream delivers only the flat `_id` its `load:` block keys the \
+             current-state view on, which renders different types to the same text (int 1 and \
+             string \"1\" both become \"1\"): the view would merge distinct documents and a \
+             delete of one would remove the other. This run wrote no change of a second type. \
+             A baseline taken now delivers the type of each `_id` in the column `{ID_TYPE}` and \
+             the load keys on both: drop the tables `{collection}` and `{collection}__changes` \
+             in the warehouse, then re-baseline. {} Or \
+             load the collection with `mode: full` under a `destination.prefix` of its own.",
+            crate::source::cdc::checkpoint_identity::RECOVER
         ),
-    ))
+    )
+}
+
+/// `checkpoint` as it stands before any `_id` type is recorded in it.
+pub(crate) fn without_types(checkpoint: &serde_json::Value) -> serde_json::Value {
+    let mut bare = checkpoint.clone();
+    if let Some(fields) = bare.as_object_mut() {
+        fields.remove(CHECKPOINT_KEY);
+    }
+    bare
 }
 
 /// Whether a `load:` block's `pk` keys a Mongo table's view.
@@ -235,15 +290,25 @@ pub(crate) fn admit_change(
     }
 }
 
-/// Refuse when a keyed collection already holds more than one `_id` type, read through `span_of` and from `known`.
+/// The `_id`s at both ends of a collection, by BSON order.
+fn ends(span: Option<&(Document, Document)>) -> Vec<&Bson> {
+    span.into_iter()
+        .flat_map(|(lo, hi)| [lo.get("_id"), hi.get("_id")])
+        .flatten()
+        .collect()
+}
+
+/// `known` with the types each of the `keyed` collections holds, read through `span_of`; a second type is refused unless the collection is typed or the stream starts `anew`.
 pub(crate) fn guard_keyed(
     mut known: IdTypes,
     keyed: &[String],
+    anew: bool,
     mut span_of: impl FnMut(&str) -> Result<Option<(Document, Document)>>,
 ) -> Result<IdTypes> {
     for collection in keyed {
         let span = match span_of(collection) {
             Ok(span) => span,
+            Err(e) if anew => return Err(e),
             Err(e) => {
                 log::warn!(target: "rivet::source::mongo::id_types",
                     "mongodb cdc: could not read the `_id` range of `{collection}` to check it \
@@ -252,22 +317,33 @@ pub(crate) fn guard_keyed(
                 None
             }
         };
-        let ends: Vec<&Bson> = span
-            .iter()
-            .flat_map(|(lo, hi)| [lo.get("_id"), hi.get("_id")])
-            .flatten()
-            .collect();
-        known.absorb(collection, &ends)?;
+        known.take(collection, &ends(span.as_ref()), anew)?;
     }
     Ok(known)
+}
+
+/// Record in the `checkpoint` file the types each of the `owed` collections, whose baseline is taken next, holds now.
+pub(super) fn record_owed(
+    url: &str,
+    tls: Option<&crate::config::TlsConfig>,
+    checkpoint: &std::path::Path,
+    owed: &[String],
+) -> Result<()> {
+    let Some(position) = Position::load(checkpoint)?.filter(|_| !owed.is_empty()) else {
+        return Ok(());
+    };
+    let known = IdTypes::from_checkpoint(position.json());
+    let session = MongoSession::connect(url, tls)?;
+    let now = guard_keyed(known, owed, true, |c| id_span_on(&session, c))?;
+    Position::new(now.stamp_checkpoint(position.json().clone())).save(checkpoint)
 }
 
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
     use crate::source::mongo::id_types::{
-        CHECKPOINT_KEY, IdTypes, admit_change, bracket_name, bracket_of, flat_id_label,
-        guard_keyed, keyed_tables,
+        CHECKPOINT_KEY, CollectionRead, IdTypes, admit_change, bracket_name, bracket_of,
+        flat_id_label, guard_keyed, keyed_tables, type_alias, without_types,
     };
     use crate::types::TypeFidelity;
     use mongodb::bson::oid::ObjectId;
@@ -287,7 +363,9 @@ mod tests {
         t.admit("orders", &Bson::Int32(1)).unwrap();
         t.admit("orders", &Bson::Int64(2)).unwrap();
         t.admit("logs", &Bson::ObjectId(ObjectId::new())).unwrap();
-        let ckpt = t.stamp_checkpoint(json!({"_data": "82", "rt": "0e", "ct": 7, "ord": 3}));
+        let bare = json!({"_data": "82", "rt": "0e", "ct": 7, "ord": 3});
+        let ckpt = t.stamp_checkpoint(bare.clone());
+        assert_eq!(without_types(&ckpt), bare);
         assert_eq!(ckpt["_data"], "82");
         assert_eq!(ckpt["ct"], 7);
         assert_eq!(ckpt[CHECKPOINT_KEY]["orders"], json!([0]));
@@ -321,17 +399,16 @@ mod tests {
             crate::error::code_of(&err).map(|c| c.id),
             Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id)
         );
-        assert_eq!(
-            err.to_string(),
-            "mongodb collection `c` holds `_id` values of more than one BSON type (number (int, \
-             long, double or decimal), string), and its `load:` block keys the current-state \
-             view on the flat `_id` column, which renders different types to the same text \
-             (int 1 and string \"1\" both become \"1\"): the view would merge distinct \
-             documents and a delete of one would remove the other. This run wrote no change of \
-             a second type. Load the collection with `mode: full`, or make its `_id` values one \
-             BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a \
-             fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926)"
-        );
+        let said = err.to_string();
+        for want in [
+            "collection `c` holds `_id` values of more than one BSON type (number (int, long, \
+             double or decimal), string)",
+            "drop the tables `c` and `c__changes` in the warehouse, then re-baseline. ",
+            crate::source::cdc::checkpoint_identity::RECOVER,
+            "Or load the collection with `mode: full` under a `destination.prefix` of its own.",
+        ] {
+            assert!(said.contains(want), "{want}: {said}");
+        }
     }
 
     fn span(lo: Bson, hi: Bson) -> Result<Option<(Document, Document)>> {
@@ -341,7 +418,7 @@ mod tests {
     #[test]
     fn a_keyed_collection_whose_ends_differ_in_type_is_refused() {
         let keyed = vec!["c".to_string()];
-        let err = guard_keyed(IdTypes::default(), &keyed, |_| {
+        let err = guard_keyed(IdTypes::default(), &keyed, false, |_| {
             span(Bson::Int32(1), Bson::String("1".into()))
         })
         .unwrap_err();
@@ -351,15 +428,17 @@ mod tests {
     #[test]
     fn a_uniform_empty_or_unreadable_collection_is_admitted_and_recorded() {
         let keyed = vec!["c".to_string()];
-        let uniform = guard_keyed(IdTypes::default(), &keyed, |_| {
+        let uniform = guard_keyed(IdTypes::default(), &keyed, false, |_| {
             span(Bson::Int32(1), Bson::Int64(9))
         })
         .unwrap();
         assert_eq!(uniform.brackets("c"), vec![0]);
-        let empty = guard_keyed(IdTypes::default(), &keyed, |_| Ok(None)).unwrap();
+        let empty = guard_keyed(IdTypes::default(), &keyed, false, |_| Ok(None)).unwrap();
         assert!(empty.brackets("c").is_empty());
-        let unreadable =
-            guard_keyed(IdTypes::default(), &keyed, |_| Err(test_anyhow!("down"))).unwrap();
+        let unreadable = guard_keyed(IdTypes::default(), &keyed, false, |_| {
+            Err(test_anyhow!("down"))
+        })
+        .unwrap();
         assert!(unreadable.brackets("c").is_empty());
     }
 
@@ -368,8 +447,72 @@ mod tests {
         let mut known = IdTypes::default();
         known.admit("c", &Bson::String("a".into())).unwrap();
         let keyed = vec!["c".to_string()];
-        let err = guard_keyed(known, &keyed, |_| span(Bson::Int32(1), Bson::Int32(2))).unwrap_err();
+        let err = guard_keyed(known, &keyed, false, |_| {
+            span(Bson::Int32(1), Bson::Int32(2))
+        })
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
+    }
+
+    /// A stream that starts over records both types of a collection, whose rows then carry them and take a third; one it cannot read fails it.
+    #[test]
+    fn a_collection_mixed_when_its_stream_starts_over_is_typed() {
+        let keyed = vec!["c".to_string()];
+        let typed = guard_keyed(IdTypes::default(), &keyed, true, |_| {
+            span(Bson::Int32(1), Bson::String("1".into()))
+        })
+        .unwrap();
+        assert!(typed.is_typed("c") && !typed.is_typed("other"));
+        let back = IdTypes::from_checkpoint(&typed.stamp_checkpoint(json!({"_data": "82"})));
+        let mut later = guard_keyed(back, &keyed, false, |_| {
+            span(Bson::Int32(1), Bson::String("1".into()))
+        })
+        .unwrap();
+        later.admit("c", &Bson::Boolean(true)).unwrap();
+        assert_eq!(later.brackets("c"), vec![0, 2, 7]);
+        let down = guard_keyed(IdTypes::default(), &keyed, true, |_| {
+            Err(test_anyhow!("down"))
+        });
+        assert_eq!(down.unwrap_err().to_string(), "down");
+    }
+
+    /// A typed collection is read with the type of each `_id` from where its own read goes, and any other as it is.
+    #[test]
+    fn a_read_names_its_collection_and_whether_it_carries_the_type() {
+        let keyed = vec!["c".to_string()];
+        let types = guard_keyed(IdTypes::default(), &keyed, true, |_| {
+            span(Bson::Int32(1), Bson::String("1".into()))
+        })
+        .unwrap();
+        let typed = types.typed_read("c", "SELECT * FROM c_view").unwrap();
+        let read = |collection, typed| Some(CollectionRead { collection, typed });
+        assert_eq!(CollectionRead::of(&typed), read("c_view", true));
+        assert_eq!(CollectionRead::of("SELECT * FROM c"), read("c", false));
+        for other in [
+            "SELECT _id, document FROM c",
+            "SELECT _id, _id_type, document FROM c WHERE 1",
+            "SELECT a FROM c",
+        ] {
+            assert_eq!(CollectionRead::of(other), None, "{other}");
+        }
+        assert_eq!(types.typed_read("other", "SELECT * FROM other"), None);
+    }
+
+    /// The type a row carries is the alias MongoDB's `$type` takes, one for every number.
+    #[test]
+    fn a_row_names_the_type_of_its_id_as_the_server_does() {
+        for (id, alias) in [
+            (Some(Bson::Int32(1)), "number"),
+            (Some(Bson::Double(1.5)), "number"),
+            (Some(Bson::String("1".into())), "string"),
+            (Some(Bson::Document(doc! {"k": 1})), "object"),
+            (Some(Bson::ObjectId(ObjectId::new())), "objectId"),
+            (Some(Bson::Null), "null"),
+            (Some(Bson::MinKey), "other"),
+            (None, "other"),
+        ] {
+            assert_eq!(type_alias(id.as_ref()), alias, "{id:?}");
+        }
     }
 
     #[test]

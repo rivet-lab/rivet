@@ -113,15 +113,6 @@ impl EngineInterface for Spilling {
         NOTHING.open_change_stream(source, cfg, peek)
     }
 
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        checkpoint: Option<&str>,
-        config_dir: &Path,
-        collection: &str,
-    ) -> crate::error::Result<()> {
-        NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
-    }
-
     fn cdc_baseline_reads(
         &self,
         source: SourceLink<'_>,

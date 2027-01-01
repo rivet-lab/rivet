@@ -5699,14 +5699,6 @@ fn clickhouse_live_values(db: &Db) -> Vec<String> {
     .collect()
 }
 
-/// The rows every table of `db` holds, as the server counts them.
-fn clickhouse_rows_held(db: &Db) -> String {
-    ch(&format!(
-        "SELECT toString(coalesce(sum(total_rows), 0)) FROM system.tables WHERE database = '{}'",
-        db.0
-    ))
-}
-
 /// `rivet load` of the rig, raw, with the ClickHouse password in its environment.
 fn load_raw(rig: &Rig) -> std::process::Output {
     rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())])
@@ -5722,54 +5714,70 @@ fn edit_checkpoint(rig: &Rig, edit: impl FnOnce(&mut serde_json::Value)) {
     std::fs::write(&path, serde_json::to_vec(&v).expect("encode")).expect("write checkpoint");
 }
 
-/// A keyed export of ids that differ only by BSON type is refused before the snapshot writes, and the warehouse holds nothing.
+/// Ids that differ only by BSON type stay apart from the baseline through updates, deletes and new types: the view holds every live document.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write() {
-    mixed_id_snapshot_is_refused_before_any_write(PK_EXPLICIT);
+fn a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document() {
+    mixed_id_stream_delivers_every_document(PK_EXPLICIT);
 }
 
-/// A load that leaves `pk` at its default keys the view on `_id` too: a snapshot of ids that differ only by BSON type is refused before it writes.
+/// A load that leaves `pk` at its default tells ids of several BSON types apart, as an explicit `pk: [_id]` does.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write() {
-    mixed_id_snapshot_is_refused_before_any_write(PK_DEFAULT);
+fn a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document() {
+    mixed_id_stream_delivers_every_document(PK_DEFAULT);
 }
 
 /// The body of the cell above for a `load:` block spelling its `pk` as `pk_clause`.
-fn mixed_id_snapshot_is_refused_before_any_write(pk_clause: &str) {
-    use mongodb::bson::{doc, oid::ObjectId};
+fn mixed_id_stream_delivers_every_document(pk_clause: &str) {
+    use mongodb::bson::{Bson, doc, oid::ObjectId};
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idtype");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
     m.create_empty_collection("t");
+    let oid = ObjectId::parse_str(OID_HEX).expect("object id");
     m.insert_many(
         "t",
         vec![
             doc! { "_id": 1i32, "v": "snap-int-1" },
             doc! { "_id": "1", "v": "snap-str-1" },
-            doc! { "_id": ObjectId::parse_str(OID_HEX).expect("object id"), "v": "snap-oid" },
+            doc! { "_id": oid, "v": "snap-oid" },
             doc! { "_id": OID_HEX, "v": "snap-hex" },
         ],
     );
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, pk_clause).cdc("initial: snapshot");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
 
-    let out = rig.run();
-    assert_refused(&out, MIXED_IDS);
-    let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    for want in ["number", "objectId", "mode: full", "#926"] {
-        assert!(said.contains(want), "the refusal names `{want}`:\n{said}");
-    }
-    let _ = load_raw(&rig);
-    assert_eq!(clickhouse_rows_held(&db), "0", "nothing reached the view");
+    m.delete_bson_id("t", Bson::Int32(1));
+    m.delete_bson_id("t", Bson::String(OID_HEX.to_string()));
+    m.append_one("t", true, "new-bool");
+    m.append_one("t", "true", "new-str-true");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(
+        clickhouse_live_values(&db),
+        ["new-bool", "new-str-true", "snap-oid", "snap-str-1"]
+    );
+    assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+    assert_eq!(
+        clickhouse_rows_tsv(&format!(
+            "SELECT _id, _id_type, __is_deleted FROM {}.t ORDER BY _id, _id_type FORMAT TSV",
+            db.0
+        )),
+        format!(
+            "1\tnumber\t1\n1\tstring\t0\n{OID_HEX}\tobjectId\t0\n{OID_HEX}\tstring\t1\n\
+             true\tbool\t0\ntrue\tstring\t0"
+        )
+    );
 }
 
-/// A keyed stream over a collection of two `_id` types is refused, also from a fresh checkpoint; `mode: full` delivers it, and with one type and a fresh snapshot the view serves the source.
+/// A stream whose baseline held one `_id` type is refused once the collection holds two, also with its tables dropped; `mode: full` delivers it, and a fresh baseline over both types makes the view serve the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_of_two_id_types_is_refused_and_walked_out() {
-    use mongodb::bson::Bson;
     require_mongo_cdc_into_clickhouse();
     for full in [false, true] {
         let mdb = unique_name("chmcdc_idwalk");
@@ -5777,39 +5785,51 @@ fn a_stream_of_two_id_types_is_refused_and_walked_out() {
         m.drop_collection("t");
         m.append_one("t", 1i32, "int-1");
         m.append_one("t", 2i32, "int-2");
-        m.append_one("t", "1", "str-1");
         let db = Db::new("rivet_chtest");
         let mut rig =
             mongo_cdc_into_clickhouse_keyed(&mdb, &db, PK_DEFAULT).cdc("initial: snapshot");
+        rig.run_ok();
+        load(&rig);
+        m.append_one("t", "1", "str-1");
         rig.refuses_twice_and_walks_out(
             &["run"],
             &[],
             MIXED_IDS,
             vec![
-                Remedy::wrong("deletes the checkpoint alone", Then::Refuses(MIXED_IDS), |r| {
-                    let _ = std::fs::remove_file(r.checkpoint());
-                }),
+                Remedy::wrong(
+                    "drops the tables without a new baseline",
+                    Then::Refuses(MIXED_IDS),
+                    |_| {
+                        clickhouse_drop(&format!("{}.t", db.0));
+                        clickhouse_drop(&format!("{}.t__changes", db.0));
+                    },
+                ),
                 Remedy::new(
                     match full {
-                        true => "Load the collection with `mode: full`",
-                        false => "make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot",
+                        true => "Or load the collection with `mode: full` under a `destination.prefix` of its own",
+                        false => "drop the tables `t` and `t__changes` in the warehouse, then re-baseline",
                     },
                     Then::DeliversTheSource,
                     |r| {
-                        assert_eq!(clickhouse_rows_held(&db), "0", "nothing reached the view");
+                        let emptied = unique_name("chmcdc");
                         if full {
-                            return r.rebuilt(Rig::into_full_batch);
+                            return r.rebuilt(|rig| {
+                                rig.into_full_batch()
+                                    .dest_gcs(BUCKET, &emptied, FAKE_GCS_ENDPOINT)
+                            });
                         }
-                        m.delete_bson_id("t", Bson::String("1".to_string()));
-                        m.append_one("t", 3i32, "str-1");
-                        clickhouse_drop(&format!("{}.t__changes", db.0));
                         let _ = std::fs::remove_file(r.checkpoint());
+                        r.rebuilt(|rig| rig.dest_gcs(BUCKET, &emptied, FAKE_GCS_ENDPOINT));
                     },
                 )
                 .in_place(),
             ],
         );
         if !full {
+            load(&rig);
+            assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+            m.append_one("t", "2", "str-2");
+            rig.run_ok();
             load(&rig);
             assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
         }
@@ -5857,14 +5877,14 @@ fn mixed_id_stream_refuses_a_second_type(pk_clause: &str) {
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
 }
 
-/// The checkpoint records the `_id` types it delivered; one without the record resumes and gains it, and a record of two types stops run and load.
+/// The checkpoint records the `_id` types it delivered; one without the record resumes, gains it, and still refuses a second type.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes() {
     mixed_id_checkpoint_records_types(PK_EXPLICIT);
 }
 
-/// A load that leaves `pk` at its default records the `_id` types in the checkpoint too, and a record of two types stops run and load.
+/// A load that leaves `pk` at its default records the `_id` types in the checkpoint too, and without the record still refuses a second type.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes() {
@@ -5894,13 +5914,11 @@ fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
     edit_checkpoint(&rig, |v| {
         assert_eq!(v["idt"], serde_json::json!({ "t": [0] }), "{v}");
-        v["idt"] = serde_json::json!({ "t": [0, 2] });
+        v.as_object_mut().expect("object").remove("idt");
     });
 
+    m.append_one("t", "3", "str-3");
     assert_refused(&rig.run(), MIXED_IDS);
-    let before = clickhouse_rows_held(&db);
-    assert_refused(&load_raw(&rig), MIXED_IDS);
-    assert_eq!(clickhouse_rows_held(&db), before, "no row was appended");
 }
 
 /// An export of one `_id` type keeps its delivered rows and its `__pos` shape with the new record in the checkpoint.

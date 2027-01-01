@@ -5,17 +5,34 @@ use std::collections::BTreeSet;
 use crate::error::Result;
 use crate::load::missing_tables::remedy;
 use crate::load::orchestrate::is_baseline_leg;
-use crate::load::plan::{KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag};
+use crate::load::plan::{KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag, key_with_types};
 use crate::load::renamed::{Renames, oldest_first};
 use crate::load::{ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{StateStore, TargetTable};
+use crate::state::{LoadSpec, StateStore, TargetTable};
 
-/// Whether `plan` keeps one row per key the runs of a change stream recorded from the source.
+/// Whether what the runs of a change stream recorded decides the key `plan` keeps one row per.
 fn follows_the_source_key(plan: &LoadPlan) -> bool {
     plan.mode == LoadMode::Cdc
-        && plan.load.pk == KeyColumns::Auto
+        && plan.load.pk != KeyColumns::None
         && !seeded!("load-over-a-changed-key", true, false)
+}
+
+/// The key `plan` merges the rows of the run that recorded `spec` by: the recorded one under the names `name_now` gives, or the written one with the column that types it.
+fn key_of(
+    plan: &LoadPlan,
+    spec: LoadSpec,
+    name_now: impl Fn(&str) -> String,
+) -> Option<Vec<String>> {
+    let columns = (spec.columns.iter()).map(|c| (c.name.as_str(), c.source_type.as_str()));
+    match key_with_types(&plan.load.pk, columns) {
+        KeyColumns::Columns(written) => Some(written),
+        KeyColumns::Auto => {
+            let recorded = spec.primary_key?;
+            Some(recorded.iter().map(|c| name_now(c)).collect())
+        }
+        KeyColumns::None => None,
+    }
 }
 
 /// Whether both name the same columns, in any order.
@@ -85,19 +102,12 @@ pub(crate) fn refuse_changed_key(
             plan.unit.as_deref(),
             &run.run_id,
         ))?;
-        if let Some(key) = spec.and_then(|s| s.primary_key) {
-            keys.push(key.iter().map(|c| renames.name_now(manifest, c)).collect());
-        }
+        let name_now = |c: &str| renames.name_now(manifest, c);
+        keys.extend(spec.and_then(|spec| key_of(plan, spec, name_now)));
     }
     let mut change = first_change(&keys);
-    let loaded =
-        before_write(specs.last_loaded_key(&plan.export_name, plan.unit.as_deref(), target))?.map(
-            |key| {
-                key.iter()
-                    .map(|c| renames.name_of_loaded(c))
-                    .collect::<Vec<_>>()
-            },
-        );
+    let loaded = before_write(specs.last_loaded(&plan.export_name, plan.unit.as_deref(), target))?
+        .and_then(|spec| key_of(plan, spec, |c| renames.name_of_loaded(c)));
     if change.is_none()
         && let (Some(was), Some(now)) = (&loaded, keys.first())
         && !same_key(was, now)
@@ -123,11 +133,12 @@ pub fn refuse_merge_by_another_key(
     let Some(state) = state.filter(|_| follows_the_source_key(plan)) else {
         return Ok(());
     };
-    let loaded = before_write(state.load_specs().last_loaded_key(
+    let loaded = before_write(state.load_specs().last_loaded(
         &plan.export_name,
         plan.unit.as_deref(),
         target,
-    ))?;
+    ))?
+    .and_then(|spec| key_of(plan, spec, str::to_string));
     match loaded {
         Some(was) if !same_key(&was, &plan.pk) => Err(refused(
             crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,

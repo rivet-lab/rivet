@@ -91,6 +91,7 @@ impl<'a> EngineSlots<'a> {
             checkpoint: None,
             position: None,
             prior: Default::default(),
+            keys_owed: &[],
             anew: false,
             export_args: None,
         })

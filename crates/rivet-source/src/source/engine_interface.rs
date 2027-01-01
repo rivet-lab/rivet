@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, ReadableColumns,
 };
 use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
@@ -187,14 +187,6 @@ pub trait EngineInterface: Sync {
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>>;
 
-    /// Refuse a keyed CDC load of `collection` whose checkpoint (`cdc.checkpoint:` as written, read beside `config_dir`) records keys this engine cannot dedup as one.
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        checkpoint: Option<&str>,
-        config_dir: &Path,
-        collection: &str,
-    ) -> Result<()>;
-
     /// The relation each captured table's baseline snapshot reads, by table; a table the map leaves out reads its own name.
     fn cdc_baseline_reads(
         &self,
@@ -210,7 +202,7 @@ pub trait EngineInterface: Sync {
     /// The captured tables of `export` whose change keys this engine guards against mixed key types.
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
 
-    /// The key types the `checkpoint` file records for the `keyed` tables, refused when one already mixes types.
+    /// The key types the `checkpoint` file records for the `keyed` tables.
     fn recorded_cdc_key_types(
         &self,
         checkpoint: Option<&Path>,
@@ -259,8 +251,23 @@ pub struct UnresolvedCapture {
 
 /// The key types a checkpoint records for the keyed tables of a CDC run, before the source is read.
 pub trait RecordedKeyTypes {
-    /// Refuse when the source at the resolved `url` already holds a second key type in a keyed table.
+    /// Refuse when the source at the resolved `url` already holds a second key type in a keyed table whose rows do not carry the type.
     fn refuse_mixed_on_source(self: Box<Self>, url: &str, tls: Option<&TlsConfig>) -> Result<()>;
+
+    /// The key types a stream that starts over at the resolved `url` records: these with those the source holds now.
+    fn as_recorded_anew(
+        self: Box<Self>,
+        url: &str,
+        tls: Option<&TlsConfig>,
+    ) -> Result<Box<dyn RecordedKeyTypes>>;
+
+    /// What reads `table` as `select` does and with the type of each key; `None` for a table whose rows do not carry it.
+    fn typed_read(&self, table: &str, select: &str) -> Option<String>;
+
+    /// The position the baseline rows of a stream anchored at `checkpoint` carry, without the key types recorded beside it.
+    fn row_position(&self, checkpoint: &Position) -> String {
+        checkpoint.json().to_string()
+    }
 }
 
 /// The recorded key types of an engine that guards none: nothing to refuse.
@@ -269,6 +276,18 @@ pub struct NoKeyTypes;
 impl RecordedKeyTypes for NoKeyTypes {
     fn refuse_mixed_on_source(self: Box<Self>, _url: &str, _tls: Option<&TlsConfig>) -> Result<()> {
         Ok(())
+    }
+
+    fn as_recorded_anew(
+        self: Box<Self>,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Ok(self)
+    }
+
+    fn typed_read(&self, _table: &str, _select: &str) -> Option<String> {
+        None
     }
 }
 
@@ -316,6 +335,8 @@ pub struct CdcAnchor<'a> {
     /// What rivet confirmed on the slot before; `None` when no state is kept.
     pub position: Option<&'a dyn SlotPosition>,
     pub prior: PriorRun,
+    /// The tables whose change keys are guarded and whose baseline is owed: the key types each holds now are recorded with the anchor.
+    pub keys_owed: &'a [String],
     /// The stream starts over and reads every table whole after this anchor, so what a kept slot still holds is older than those rows.
     pub anew: bool,
     /// See [`crate::source::cdc::CdcOpts::export_args`].
@@ -466,8 +487,8 @@ impl EngineInterface for ReadsNothing {
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         Err(anyhow::Error::uncoded(std::io::Error::other(format!(
-            "the test engine reads nothing, anew: {}",
-            anchor.anew
+            "the test engine reads nothing, keys owed: {:?}, anew: {}",
+            anchor.keys_owed, anchor.anew
         ))))
     }
 
@@ -506,15 +527,6 @@ impl EngineInterface for ReadsNothing {
         )))
     }
 
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        _checkpoint: Option<&str>,
-        _config_dir: &Path,
-        _collection: &str,
-    ) -> Result<()> {
-        Err(test_anyhow!("the test engine reads nothing"))
-    }
-
     fn cdc_baseline_reads(
         &self,
         _source: SourceLink<'_>,
@@ -531,16 +543,27 @@ impl EngineInterface for ReadsNothing {
         self.0.0.pins_log_for_reader().then_some(slots)
     }
 
-    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
-        Vec::new()
+    /// The captured tables of an engine whose collections are told apart by their incarnation; no other guards its keys.
+    fn cdc_keyed_tables(&self, _config: &Config, export: &ExportConfig) -> Vec<String> {
+        use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
+        match self.0.0.progress_identity() {
+            ProgressIdentity::Incarnation => crate::config::cdc_captured_tables(export),
+            ProgressIdentity::Name | ProgressIdentity::Schema => Vec::new(),
+        }
     }
 
+    /// The `keyed` tables the `checkpoint` file names in quotes are typed.
     fn recorded_cdc_key_types(
         &self,
-        _checkpoint: Option<&Path>,
-        _keyed: &[String],
+        checkpoint: Option<&Path>,
+        keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
-        Err(test_anyhow!("the test engine reads nothing"))
+        let held = checkpoint.and_then(|p| std::fs::read_to_string(p).ok());
+        let held = held.unwrap_or_default();
+        Ok(Box::new(NamedKeyTypes {
+            held,
+            keyed: keyed.to_vec(),
+        }))
     }
 
     fn collection_incarnation(
@@ -584,6 +607,35 @@ impl EngineInterface for ReadsNothing {
         _capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
+    }
+}
+
+/// The key types of the test engine: a table whose name stands in quotes in `held` is typed.
+#[cfg(any(test, feature = "testkit"))]
+struct NamedKeyTypes {
+    held: String,
+    keyed: Vec<String>,
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl RecordedKeyTypes for NamedKeyTypes {
+    fn refuse_mixed_on_source(self: Box<Self>, _url: &str, _tls: Option<&TlsConfig>) -> Result<()> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    /// Every `keyed` table is typed from now on.
+    fn as_recorded_anew(
+        self: Box<Self>,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        let held = format!("{} {:?}", self.held, self.keyed);
+        Ok(Box::new(Self { held, ..*self }))
+    }
+
+    fn typed_read(&self, table: &str, select: &str) -> Option<String> {
+        let typed = self.held.contains(&format!("{table:?}"));
+        typed.then(|| format!("{select} WITH THE TYPE OF ITS KEY"))
     }
 }
 

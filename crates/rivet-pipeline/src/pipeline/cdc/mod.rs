@@ -232,6 +232,12 @@ fn resolved_outputs<'a>(
                 )?,
             },
         };
+        let key = crate::types::with_key_types(
+            key,
+            columns
+                .iter()
+                .map(crate::types::TypeMapping::name_and_native),
+        );
         if let Some(w) =
             sink::unbudgetable_partition_warning(&o.table, o.partition.as_ref(), &columns)
         {

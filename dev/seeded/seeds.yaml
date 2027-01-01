@@ -10197,7 +10197,7 @@ seeds:
         na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
       mongo:
         cells:
-          - a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write
+          - a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
           - a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type
           - "lib:a_second_type_is_refused_and_not_recorded"
 
@@ -10236,13 +10236,32 @@ seeds:
         na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
       mongo:
         cells:
-          - a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write
+          - a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
           - a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type
           - a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes
-          - a_load_keyed_by_the_default_pk_is_refused_by_code_and_none_is_not
           - "lib:a_load_keys_a_table_by_default_by_columns_and_not_under_none"
           - "lib:a_per_table_pk_decides_for_its_table_only"
           - "lib:a_mongo_cdc_load_is_keyed_exactly_where_the_id_type_guards_see_a_key"
+
+  - name: key-type-left-out-of-the-key
+    class: "the rows of a MongoDB collection that holds `_id` values of more than one BSON type carry the type in `_id_type`, but the load keys its current-state view on the `_id` text alone, so int 1 and string `1` collapse to one row"
+    history: "issue #926 (2027-01-01): RED from this switch; 0.35.0 refused the collection with RIVET_SOURCE_ID_TYPES_MIXED instead"
+    scope: source
+    switch: key-type-left-out-of-the-key
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
+          - a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
+          - "lib:a_key_takes_the_column_that_types_it"
 
   - name: mongo-flat-id-label-fixed-objectid
     class: "the flat `_id` column of a MongoDB export is labelled `rivet.native_type = objectid` with `rivet.fidelity = exact` whatever BSON type the collection's `_id` values hold, so an int, string or mixed `_id` is declared an exact ObjectId in the Parquet field metadata of every batch part and CDC part"

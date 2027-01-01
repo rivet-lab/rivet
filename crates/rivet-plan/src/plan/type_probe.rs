@@ -353,7 +353,35 @@ pub fn resolved_units(
             }
         }
     }
+    read_with_key_types(reach, config, export, config_dir, &mut units)?;
     Ok(units)
+}
+
+/// Have each of `units` a stream delivers with the type of its keys read so: as its checkpoint records, or as its first run would record.
+fn read_with_key_types(
+    reach: SourceReach<'_>,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &std::path::Path,
+    units: &mut [ReportUnit],
+) -> Result<()> {
+    let Some(raw) = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) else {
+        return Ok(());
+    };
+    let SourceReach { engines, link } = reach;
+    let engine = engines(config.source.source_type);
+    let checkpoint = crate::source::cdc::resolve_checkpoint(raw, config_dir);
+    let keyed = engine.cdc_keyed_tables(config, export);
+    let mut key_types = engine.recorded_cdc_key_types(Some(&checkpoint), &keyed)?;
+    if !checkpoint.exists() {
+        key_types = key_types.as_recorded_anew(link.url, link.tls)?;
+    }
+    for unit in units {
+        let typed = (unit.relation.as_deref())
+            .and_then(|relation| key_types.typed_read(relation, &unit.query));
+        unit.query = typed.unwrap_or_else(|| std::mem::take(&mut unit.query));
+    }
+    Ok(())
 }
 
 /// What the scan-free probe `ask` reads over a connection kept to the source, or a new one, which is kept for the next question.
@@ -438,7 +466,13 @@ fn captured_unit(
             src.catalog(),
             &export.name,
             crate::sql::TableName::written(relation),
-        ),
+        )
+        .map(|key| {
+            let columns = mappings
+                .iter()
+                .map(crate::types::TypeMapping::name_and_native);
+            crate::types::with_key_types(key, columns)
+        }),
         None => None,
     };
     let finer_than_microsecond =
@@ -488,6 +522,61 @@ mod tests {
         });
         assert!(refused.is_err());
         assert!(kept.take().is_none());
+    }
+
+    /// The units of a CDC export are read with the type of their keys where its checkpoint records it, or where a first run would record it; a key takes the column that types it, and another mode is not asked.
+    #[test]
+    fn a_unit_is_read_with_the_type_of_its_keys_as_its_stream_delivers_it() {
+        use crate::config::SourceType;
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        use crate::source::engine_interface::{ReadsNothing, SourceLink};
+        use crate::types::{RivetType, SourceColumn, TypeMapping, key_type_native};
+        const TYPED: &str = "SELECT * FROM t WITH THE TYPE OF ITS KEY";
+        let dir = tempfile::tempdir().unwrap();
+        let config = |mode: &str| {
+            crate::config::Config::from_yaml(&format!(
+                "source: {{ type: mongo, url: \"mongodb://u@127.0.0.1:1/d?serverSelectionTimeoutMS=300\" }}\nexports:\n  - {{ name: e, table: t, {mode}, format: parquet, destination: {{ type: local, path: ./out }} }}\n",
+            ))
+            .unwrap()
+        };
+        let reach = type_probe::SourceReach {
+            engines: |_| &ReadsNothing(crate::types::UnreadTypes(SourceType::Mongo)),
+            link: SourceLink::alone(
+                "mongodb://u@127.0.0.1:1/d?serverSelectionTimeoutMS=300",
+                None,
+            ),
+        };
+        let units = |mode: &str| {
+            let config = config(mode);
+            let export = &config.exports[0];
+            let fail = type_probe::OnUnresolvedCapture::Fail;
+            type_probe::resolved_units(reach, &config, export, dir.path(), None, fail).unwrap()
+        };
+        let cdc = "mode: cdc, cdc: { checkpoint: ./cp.json }";
+        assert_eq!(units(cdc)[0].query, TYPED, "before the first run");
+        assert_eq!(units("mode: full")[0].query, "SELECT * FROM t");
+        std::fs::write(dir.path().join("cp.json"), "{}").unwrap();
+        assert_eq!(units(cdc)[0].query, "SELECT * FROM t");
+        std::fs::write(dir.path().join("cp.json"), "{\"t\": 2}").unwrap();
+        let unit = units(cdc).remove(0);
+        assert_eq!(unit.query, TYPED);
+
+        let column = |name: &str, native: &str| {
+            let column = SourceColumn::simple(name, native, false);
+            TypeMapping::from_source(&column, RivetType::String)
+        };
+        let columns = vec![
+            column("k", "mixed"),
+            column("k_type", &key_type_native("k")),
+        ];
+        let catalog = ScriptedCatalog::default()
+            .mapping(columns)
+            .key_with(|_| Ok(Some(vec!["k".to_string()])));
+        let mut src = ScriptedSource::over(catalog);
+        let config = config(cdc);
+        let none = crate::types::ColumnOverrides::default();
+        let told = type_probe::captured_unit(&mut src, &config.exports[0], &none, unit).unwrap();
+        assert_eq!(told.primary_key.unwrap(), ["k", "k_type"]);
     }
 
     /// A window over the query, by `partition_by` or `--split`, makes a full read a derived one, for the export and for its plan, and the plan types the query under it.

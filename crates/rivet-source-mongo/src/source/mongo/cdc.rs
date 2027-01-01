@@ -31,6 +31,13 @@ static IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
         std::sync::Arc::from(vec!["_id".to_string(), "document".to_string()])
     });
 
+/// The image columns of a collection whose rows carry the type of each `_id`.
+static TYPED_IMAGE_NAMES: std::sync::LazyLock<std::sync::Arc<[String]>> =
+    std::sync::LazyLock::new(|| {
+        let names = ["_id", id_types::ID_TYPE, "document"];
+        std::sync::Arc::from(names.map(str::to_string).to_vec())
+    });
+
 pub(crate) struct MongoChangeStream {
     /// Before `session`: fields drop in order, and the session waits for its cursors.
     stream: DriverStream<StoredEvent>,
@@ -83,8 +90,8 @@ struct Capture {
 }
 
 impl Capture {
-    /// The change `cse` carries under `stamp`: a marker without a row when it touches only fields the policy hides.
-    fn deliver(&self, cse: StoredEvent, stamp: (u64, u64)) -> Result<ChangeEvent> {
+    /// The change `cse` carries under `stamp`, with the type of its `_id` when `typed`: a marker without a row when it touches only fields the policy hides.
+    fn deliver(&self, cse: StoredEvent, stamp: (u64, u64), typed: bool) -> Result<ChangeEvent> {
         let hidden_only = seeded!(
             "mongo-cdc-hidden-only-update-delivered",
             false,
@@ -98,7 +105,7 @@ impl Capture {
         if hidden_only {
             boundary_marker(&cse, stamp)
         } else {
-            to_change_event(cse, self.text, &self.db_name, stamp)
+            to_change_event(cse, self.text, &self.db_name, stamp, typed)
         }
     }
 }
@@ -153,7 +160,7 @@ impl OpenBound {
 
 /// The `_id` types a stream delivers, and what it refuses and warns of them.
 struct IdWatch {
-    /// The collections a keyed `load:` merges by `_id`; a second `_id` type in one is refused.
+    /// The collections a keyed `load:` merges by `_id`; a second `_id` type in one is refused unless its rows carry the type.
     keyed_tables: Vec<String>,
     /// The `_id` types delivered per collection, persisted in the checkpoint.
     delivered: id_types::IdTypes,
@@ -163,14 +170,18 @@ struct IdWatch {
 }
 
 impl IdWatch {
-    /// Record the `_id` of `cse`, refused when a keyed collection already delivered another type; the first mix is warned of.
-    fn admit(&mut self, cse: &StoredEvent) -> Result<()> {
+    /// Record the `_id` of `cse`, refused as a second type of a keyed collection whose rows carry none, and say whether its rows do; the first mix they do not tell apart is warned of.
+    fn admit(&mut self, cse: &StoredEvent) -> Result<bool> {
+        let collection = cse.ns.as_ref().and_then(|n| n.coll.as_deref());
         id_types::admit_change(
             &mut self.delivered,
             &self.keyed_tables,
-            cse.ns.as_ref().and_then(|n| n.coll.as_deref()),
+            collection,
             cse.document_key.as_ref(),
         )?;
+        if collection.is_some_and(|c| self.delivered.is_typed(c)) {
+            return Ok(true);
+        }
         let bracket = cse
             .document_key
             .as_ref()
@@ -184,7 +195,7 @@ impl IdWatch {
             );
             self.warned = true;
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -747,8 +758,10 @@ impl MongoChangeStream {
             .as_ref()
             .map(|pos| id_types::IdTypes::from_checkpoint(&pos.0))
             .unwrap_or_default();
-        let id_types =
-            id_types::guard_keyed(known, keyed_tables, |c| id_types::id_span_on(&session, c))?;
+        let anew = checkpoint.is_some() && loaded.is_none();
+        let id_types = id_types::guard_keyed(known, keyed_tables, anew, |c| {
+            id_types::id_span_on(&session, c)
+        })?;
         let resume = loaded
             .as_ref()
             .map(|pos| decode_resume_token(&pos.0))
@@ -1108,12 +1121,13 @@ pub(crate) fn probe_capability(url: &str, tls: Option<&TlsConfig>) -> Result<Mon
     Ok(probe_capability_on(&session))
 }
 
-/// Map one driver change event to the canonical [`ChangeEvent`] (JSON-blob image).
+/// Map one driver change event to the canonical [`ChangeEvent`] (JSON-blob image, with the type of the `_id` when `typed`).
 fn to_change_event(
     cse: StoredEvent,
     text: DocumentText,
     db_name: &str,
     stamp: (u64, u64),
+    typed: bool,
 ) -> Result<ChangeEvent> {
     #[expect(clippy::wildcard_enum_match_arm)]
     let op = match cse.operation_type {
@@ -1132,12 +1146,11 @@ fn to_change_event(
         .and_then(|n| n.coll.clone())
         .unwrap_or_default();
 
-    let id_str = cse
-        .document_key
-        .as_ref()
-        .map(|dk| id_to_string(dk.get("_id")))
-        .unwrap_or_default();
-    let id_val = RivetValue::Bytes(id_str.into_bytes());
+    let id = cse.document_key.as_ref().and_then(|dk| dk.get("_id"));
+    let mut image = vec![RivetValue::Bytes(id_to_string(id).into_bytes())];
+    if typed {
+        image.push(RivetValue::Bytes(id_types::type_alias(id).into()));
+    }
 
     let doc_source = if op.values_live_in_before()
         && seeded!("mongo-cdc-delete-without-its-pre-image", false, true)
@@ -1146,12 +1159,15 @@ fn to_change_event(
     } else {
         cse.full_document.as_ref()
     };
-    let doc_val = match doc_source {
+    image.push(match doc_source {
         Some(d) => RivetValue::Bytes(text.render(d)?.into_bytes()),
         None => RivetValue::Null,
+    });
+    let names = if typed {
+        &TYPED_IMAGE_NAMES
+    } else {
+        &IMAGE_NAMES
     };
-
-    let image = vec![id_val, doc_val];
     let (before, after) = if op.values_live_in_before() {
         (Some(image), None)
     } else {
@@ -1166,7 +1182,7 @@ fn to_change_event(
         after,
         position: encode_resume_token(&cse.id, stamp)?,
         committed: false,
-        image_names: Some(std::sync::Arc::clone(&IMAGE_NAMES)),
+        image_names: Some(std::sync::Arc::clone(names)),
         seq: 0,
         poison: None,
         row_id: None,
@@ -1331,11 +1347,12 @@ impl ChangeStream for MongoChangeStream {
             };
             match classify_op(&cse.operation_type) {
                 OpClass::Row => {
-                    let stamp = self
-                        .ids
-                        .admit(&cse)
-                        .and_then(|()| stamp_event(&mut self.clock, cse.cluster_time));
-                    return Some(stamp.and_then(|stamp| self.capture.deliver(cse, stamp)));
+                    let admitted = self.ids.admit(&cse).and_then(|typed| {
+                        stamp_event(&mut self.clock, cse.cluster_time).map(|stamp| (stamp, typed))
+                    });
+                    return Some(
+                        admitted.and_then(|(stamp, typed)| self.capture.deliver(cse, stamp, typed)),
+                    );
                 }
                 OpClass::Skip => {
                     let Capture {
@@ -1374,8 +1391,15 @@ impl ChangeStream for MongoChangeStream {
         None
     }
 
-    fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-        None
+    /// The three columns of a collection whose rows carry the type of each `_id`; any other is read whole.
+    fn readable_columns(&self, configured: &str) -> Option<ReadableColumns> {
+        let whole = crate::sql::TableName::written(configured).select_all();
+        let select = self.ids.delivered.typed_read(configured, &whole)?;
+        Some(ReadableColumns {
+            columns: TYPED_IMAGE_NAMES.to_vec(),
+            select,
+            unreadable: Vec::new(),
+        })
     }
 
     fn drained_frontier(&self) -> Option<Position> {
@@ -2111,7 +2135,8 @@ mod vanished_document_tests {
     #[test]
     fn the_document_cell_of_an_event_is_the_post_image_or_null() {
         use mongodb::bson::doc;
-        let to = |cse| to_change_event(cse, DocumentText::default(), "shop", (1, 0)).unwrap();
+        let to =
+            |cse| to_change_event(cse, DocumentText::default(), "shop", (1, 0), false).unwrap();
         let gone = to(change("update", None));
         assert_eq!(gone.op, ChangeOp::Update);
         assert_eq!(document_cell(&gone), RivetValue::Null);
@@ -2126,6 +2151,28 @@ mod vanished_document_tests {
                 panic!("{op} with a post-image carries it");
             };
             assert!(String::from_utf8(b).unwrap().contains("\"v\""), "{op}");
+        }
+    }
+
+    /// An event of a typed collection names the type of its `_id` between the `_id` and the document.
+    #[test]
+    fn an_event_of_a_typed_collection_carries_the_type_of_its_id() {
+        for (typed, names, cells) in [
+            (false, &["_id", "document"][..], &["7"][..]),
+            (
+                true,
+                &["_id", "_id_type", "document"][..],
+                &["7", "number"][..],
+            ),
+        ] {
+            let cse = change("delete", None);
+            let ev = to_change_event(cse, DocumentText::default(), "shop", (1, 0), typed).unwrap();
+            assert_eq!(ev.image_names.as_deref().unwrap(), names);
+            let mut want: Vec<RivetValue> = (cells.iter())
+                .map(|cell| RivetValue::Bytes(cell.as_bytes().to_vec()))
+                .collect();
+            want.push(RivetValue::Null);
+            assert_eq!(ev.before, Some(want));
         }
     }
 
@@ -2297,6 +2344,85 @@ mod stream_answer_tests {
         MongoChangeStream, OpenBound, Reading, read_to, refuse_absent_captures,
     };
     use crate::source::mongo::fake_server::FakeMongo;
+
+    /// A server whose lowest `_id` is an integer and whose highest is a text.
+    fn mixed_ids() -> FakeMongo {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        fake.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, find| {
+            let lowest = find.get_document("sort").and_then(|s| s.get_i32("_id")) == Ok(1);
+            shelf.docs = vec![match lowest {
+                true => mongodb::bson::doc! { "_id": 1 },
+                false => mongodb::bson::doc! { "_id": "1" },
+            }];
+        }));
+        fake
+    }
+
+    /// The stream of the keyed collection `t` of `fake`, resuming from `checkpoint`.
+    fn keyed_stream(
+        fake: &FakeMongo,
+        checkpoint: Option<&std::path::Path>,
+    ) -> crate::error::Result<MongoChangeStream> {
+        MongoChangeStream::open(
+            &fake.url("shop"),
+            None,
+            checkpoint,
+            DocumentText::default(),
+            DrainMode::Continuous,
+            &["t".to_string()],
+            &["t".to_string()],
+            None,
+        )
+    }
+
+    /// A stream whose first run finds two `_id` types records them and delivers the type of each, on that run and the next; one that resumes without such a record, or keeps none, is refused.
+    #[test]
+    fn a_stream_that_starts_over_mixed_ids_delivers_their_type() {
+        let fake = mixed_ids();
+        let dir = tempfile::tempdir().unwrap();
+        let ckpt = dir.path().join("o.ckpt");
+        for run in ["first", "next"] {
+            let stream = keyed_stream(&fake, Some(&ckpt)).expect(run);
+            let typed = stream.readable_columns("t").expect(run);
+            assert_eq!(typed.columns, ["_id", "_id_type", "document"]);
+            assert_eq!(typed.select, "SELECT _id, _id_type, document FROM t");
+            assert_eq!(stream.readable_columns("other"), None);
+        }
+        crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}))
+            .save(&ckpt)
+            .unwrap();
+        for checkpoint in [Some(ckpt.as_path()), None] {
+            let err = keyed_stream(&fake, checkpoint).err().expect("a refusal");
+            crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
+        }
+    }
+
+    /// The types an owed collection holds join the checkpoint the run anchored at; without an owed one it stays as it is.
+    #[test]
+    fn the_types_of_an_owed_baseline_join_the_checkpoint() {
+        let fake = mixed_ids();
+        let dir = tempfile::tempdir().unwrap();
+        let ckpt = dir.path().join("o.ckpt");
+        let held = |ckpt: &std::path::Path| {
+            let position = crate::source::cdc::Position::load(ckpt).unwrap();
+            position.map(|p| p.json().clone())
+        };
+        let record = |owed: &[&str]| {
+            let owed: Vec<String> = owed.iter().map(ToString::to_string).collect();
+            crate::source::mongo::id_types::record_owed(&fake.url("shop"), None, &ckpt, &owed)
+        };
+        record(&["t"]).unwrap();
+        assert_eq!(held(&ckpt), None, "no checkpoint to record in");
+        let anchor = serde_json::json!({"_data": "82"});
+        crate::source::cdc::Position::new(anchor.clone())
+            .save(&ckpt)
+            .unwrap();
+        record(&[]).unwrap();
+        assert_eq!(held(&ckpt), Some(anchor));
+        record(&["t"]).unwrap();
+        let recorded = serde_json::json!({"_data": "82", "idt": {"t": [0, 2]}});
+        assert_eq!(held(&ckpt), Some(recorded));
+    }
 
     /// A Mongo stream reads whole rows, answers no retention warning, resolved identity or readable columns, and hands out a frontier only once it drained.
     #[test]

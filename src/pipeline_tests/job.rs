@@ -6,12 +6,7 @@ use crate::pipeline::RunOptions;
 use crate::pipeline::job::{harm_snapshot, run_export_job_inner};
 use crate::plan::test_support::test_plan;
 
-/// A `mode: cdc` Mongo config in `dir`, keyed on `_id`, with the given `cdc:` block and a checkpoint of two `_id` types.
-fn mixed_mongo_run(dir: &std::path::Path, cdc_block: &str) -> Result<()> {
-    mongo_cdc_run(dir, "app", "", cdc_block, false, false)
-}
-
-/// One run of that config with extra export lines, under the given validation flags.
+/// One run of a `mode: cdc` Mongo config in `dir`, keyed on `_id`, with the given `cdc:` block, a checkpoint of two `_id` types and extra export lines, under the given validation flags.
 fn mongo_cdc_run(
     dir: &std::path::Path,
     database: &str,
@@ -66,23 +61,6 @@ fn either_validation_flag_refuses_an_unmeetable_pending_baseline() {
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE", 1);
     }
-}
-
-/// A pending baseline snapshot over a mixed `_id` checkpoint is refused by code before any write.
-#[test]
-fn a_pending_snapshot_over_mixed_id_types_is_refused_and_a_changes_only_run_is_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let result = mixed_mongo_run(dir.path(), "      initial: snapshot\n");
-    crate::error::assert_coded(&result.unwrap_err(), "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-    assert!(!dir.path().join("out").exists());
-    let dir = tempfile::tempdir().unwrap();
-    let result = mixed_mongo_run(dir.path(), "");
-    let err = result.unwrap_err();
-    assert_ne!(
-        crate::error::code_of(&err).map(|c| c.id),
-        Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id),
-        "{err}"
-    );
 }
 
 /// The run-level snapshot is the engine's counters under their own names.
