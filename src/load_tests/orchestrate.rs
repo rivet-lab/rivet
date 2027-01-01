@@ -1784,7 +1784,7 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
-    /// Record `key` as the source key run `run` of `plan` read under, of a table with the columns `id`, `code` and `tag`.
+    /// Record `key` as the source key run `run` of `plan` read under.
     fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
         let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
         let columns = ["id", "code", "tag"].map(|name| recorded(name, "text"));
