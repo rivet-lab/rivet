@@ -52,29 +52,37 @@ impl Again {
     }
 }
 
-/// The columns under test, as the warehouse names them: two of bytes and one integer.
-const BYTES: [&str; 2] = ["w0", "w1"];
+/// The columns of bytes under test, as the warehouse names them: the last one is dropped and added again, which only a batch export is asked.
+const BYTES: [&str; 3] = ["w0", "w1", "w2"];
 
-/// `db` serves every row of the source once, each column of bytes with one value and the integer `number` as the key.
-fn serves_the_source(s: &mut Served, db: &str, number: &str, when: &str) {
+/// The columns of bytes a change stream is asked.
+const DECLARED: &[&str] = BYTES.split_at(2).0;
+
+/// `db` serves every row of the source once, each of the `bytes` columns with one value and the integer `number` as the key.
+fn serves_the_source(s: &mut Served, db: &str, (bytes, number): (&[&str], &str), when: &str) {
     assert_eq!(s.served_by(db), s.source_keys(), "{when}");
     let key = s.key_column();
-    let [a, b, number] = [BYTES[0], BYTES[1], number].map(|c| match key {
+    let spelled = |c: &str| match key {
         "ID" => c.to_uppercase(),
         _ => c.to_string(),
-    });
+    };
+    let values: Vec<String> = bytes
+        .iter()
+        .map(|c| format!("uniqExact({})", spelled(c)))
+        .collect();
+    let (values, number) = (values.join(", "), spelled(number));
     let said = clickhouse_run_sql_json(&format!(
-        "SELECT toString(uniqExact({a}, {b})) AS texts, toString(countIf(toString({number}) != toString({key}))) AS off FROM {db}.{}",
+        "SELECT toString(arrayMax([{values}])) AS texts, toString(countIf(toString({number}) != toString({key}))) AS off FROM {db}.{}",
         s.landed()
     ));
     let (texts, off) = (said[0]["texts"].as_str(), said[0]["off"].as_str());
     assert_eq!((texts, off), (Some("1"), Some("0")), "{when}");
 }
 
-/// A column of bytes becomes text, first between runs that wait for one load, then after a load: refused with the warehouse as it was, also after one more run and after the cursor is reset or the declared type taken back under the old prefix, until the tables are dropped and the whole table is delivered under a new prefix. An integer that becomes a wider one or text between two runs is the same value and loads. `retype` changes the first columns of `[w0, w1, number]` up to the one it is given, and `round` adds rows.
+/// A column of bytes becomes text, first between runs that wait for one load, then after a load: refused with the warehouse as it was, also after one more run and after the cursor is reset or the declared type taken back under the old prefix, until the tables are dropped and the whole table is delivered under a new prefix. An integer that becomes a wider one or text between two runs is the same value and loads, and so does a column put back under its type. `retype` changes the first columns of `bytes` and `number` up to the one it is given (`w2` is dropped, loaded without and added again), and `round` adds rows.
 fn a_retyped_column_stops_the_load(
     mut s: Served,
-    number: &str,
+    (bytes, number): (&[&str], &str),
     retype: impl Fn(&mut Served, usize),
     round: impl Fn(&mut Served),
 ) {
@@ -91,7 +99,7 @@ fn a_retyped_column_stops_the_load(
     s.keep_staged_files();
     round(&mut s);
     again.run(s.export_rig());
-    for (step, column) in BYTES.iter().enumerate() {
+    for (step, column) in bytes.iter().enumerate() {
         retype(&mut s, step);
         round(&mut s);
         s.export_rig_mut().rebuilt(|r| r.retyped(&[*column]));
@@ -127,19 +135,24 @@ fn a_retyped_column_stops_the_load(
         );
         let rig = s.export_rig_mut();
         rig.refuses_twice_and_walks_out(&["load"], &envs, CHANGED, remedies);
-        serves_the_source(&mut s, &db, number, "the whole table again");
+        serves_the_source(&mut s, &db, (bytes, number), "the whole table again");
         round(&mut s);
         again.run(s.export_rig());
         s.w.load(s.export_rig());
-        serves_the_source(&mut s, &db, number, "the round after it");
+        serves_the_source(&mut s, &db, (bytes, number), "the round after it");
     }
     again.deliver(s.export_rig_mut());
-    retype(&mut s, BYTES.len());
+    retype(&mut s, bytes.len());
     round(&mut s);
     s.export_rig_mut().rebuilt(|r| r.retyped(&[number]));
     again.run(s.export_rig());
     s.w.load(s.export_rig());
-    serves_the_source(&mut s, &db, number, "an integer under both its types");
+    serves_the_source(
+        &mut s,
+        &db,
+        (bytes, number),
+        "an integer under both its types",
+    );
 }
 
 /// An incremental export whose source column changes its type between its runs.
@@ -151,27 +164,54 @@ fn a_changed_column_type_stops_an_incremental_load(kind: SourceType) {
         panic!("a batch export");
     };
     let (table, (bytes, ab)) = (s.table.clone(), e.bytes());
-    for (column, of) in [(BYTES[0], bytes), (BYTES[1], bytes), ("n", e.int32())] {
-        e.exec(&format!("ALTER TABLE {table} ADD {column} {of}"));
-    }
-    let texts = Cell::new(0);
-    let fill = || {
+    let add = |column: &str, of: &str| e.exec(&format!("ALTER TABLE {table} ADD {column} {of}"));
+    BYTES.iter().for_each(|column| add(column, bytes));
+    add("n", e.int32());
+    let (texts, without) = (Cell::new(0), Cell::new((0, 0)));
+    let fill = |columns: &[&str]| {
         let value = |i| if i < texts.get() { "'AB'" } else { ab };
-        let (a, b) = (value(0), value(1));
-        e.exec(&format!("UPDATE {table} SET w0 = {a}, w1 = {b}, n = id"));
+        let sets = columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{c} = {}, ", value(i)));
+        let sets: String = sets.collect();
+        let (from, to) = without.get();
+        let but = format!("WHERE id NOT BETWEEN {from} AND {to}");
+        e.exec(&format!("UPDATE {table} SET {sets}n = id {but}"));
     };
-    let retype = |_: &mut Served, step: usize| {
+    let put_back = |s: &mut Served, column: &str, of: &str| {
+        e.exec(&format!("ALTER TABLE {table} DROP COLUMN {column}"));
+        s.add_a_round();
+        fill(DECLARED);
+        run_beside(&s.files, s.export_rig(), false);
+        s.w.load(s.export_rig());
+        add(column, of);
+    };
+    let retype = |s: &mut Served, step: usize| {
         let Some(column) = BYTES.get(step) else {
             return e.widen_to_int64(&table, "n");
         };
+        if step == DECLARED.len() {
+            let from = s.source_keys().len() + 1;
+            put_back(s, column, bytes);
+            without.set((from, s.source_keys().len()));
+            s.add_a_round();
+            fill(&BYTES);
+            run_beside(&s.files, s.export_rig(), false);
+            s.w.load(s.export_rig());
+            put_back(s, column, "VARCHAR(9)");
+            without.set((0, 0));
+            texts.set(step + 1);
+            return fill(&BYTES);
+        }
         e.exec(&format!("UPDATE {table} SET {column} = NULL"));
         e.retype(&table, column, "VARCHAR(9)");
         texts.set(step + 1);
-        fill();
+        fill(&BYTES);
     };
-    a_retyped_column_stops_the_load(s, "n", retype, |s| {
+    a_retyped_column_stops_the_load(s, (&BYTES, "n"), retype, |s| {
         s.add_a_round();
-        fill();
+        fill(&BYTES);
     });
 }
 
@@ -181,8 +221,9 @@ fn a_changed_column_type_stops_a_stream_load(kind: SourceType) {
         panic!("{kind:?} has no column to retype");
     };
     let (bytes, ab) = e.bytes();
-    let more = BYTES.map(|c| format!(", {c} {bytes} DEFAULT {ab}"));
-    let Some(s) = Served::stream_export_beside::<()>(kind, &more.concat()) else {
+    let more = |c: &&str| format!(", {c} {bytes} DEFAULT {ab}");
+    let more: String = DECLARED.iter().map(more).collect();
+    let Some(s) = Served::stream_export_beside::<()>(kind, &more) else {
         return;
     };
     let declared = ["w0", "w1", "v"].map(|c| match e.folds_upper() {
@@ -193,7 +234,7 @@ fn a_changed_column_type_stops_a_stream_load(kind: SourceType) {
         let type_of = &declared[step];
         s.export_rig_mut().rebuilt(|r| r.declare_columns(type_of));
     };
-    a_retyped_column_stops_the_load(s, "v", retype, Served::add_a_round);
+    a_retyped_column_stops_the_load(s, (DECLARED, "v"), retype, Served::add_a_round);
 }
 
 /// The columns of [`SqlEngine::told_as_text`], as the warehouse names them.
