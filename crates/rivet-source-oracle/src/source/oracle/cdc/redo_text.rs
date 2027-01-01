@@ -370,6 +370,7 @@ mod tests {
             r"UNISTR('\DE00x')",
             r"UNISTR('\D83D') || 'x' || UNISTR('\DE00')",
             r"'x' || UNISTR('\D83D')",
+            r"UNISTR('\D83D') || 'x'",
         ] {
             let sql = format!(r#"insert into "O"."T"("ID","V") values ('1',{literal});"#);
             let read = read(&sql, &["ID", "V"]).unwrap_or_else(|| panic!("{sql}"));

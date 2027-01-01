@@ -124,6 +124,7 @@ mod tests {
         };
         let event: StoredEvent =
             mongodb::bson::from_slice(raw(&event).as_bytes()).expect("an event");
+        assert_eq!(event.collection(), "orders");
         assert_eq!(event.key().expect("it reads"), Some(doc! { "_id": 7_i32 }));
         assert_eq!(event.full_document, Some(raw(&stored)));
         assert_eq!(event.full_document_before_change, Some(raw(&stored)));

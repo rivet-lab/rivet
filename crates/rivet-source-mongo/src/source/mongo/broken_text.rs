@@ -274,6 +274,17 @@ mod tests {
         }
     }
 
+    /// A document damaged in another way is not told as a text that is not UTF-8.
+    #[test]
+    fn a_document_of_an_unknown_type_is_no_broken_text() {
+        let mut bytes = mongodb::bson::to_vec(&doc! { "_id": 7_i32, "a": "x" }).expect("its bytes");
+        let at = bytes.windows(3).position(|w| w == b"\x02a\0");
+        bytes[at.expect("the field")] = 0x50;
+        let raw = RawDocument::from_bytes(&bytes).expect("a document");
+        let failed = document(raw, Reader::Collection("orders")).expect_err("no such type");
+        crate::error::assert_coded(&failed, "RIVET_SOURCE_QUERY_FAILED", 2);
+    }
+
     /// A document that reads is read.
     #[test]
     fn a_good_document_is_read() {

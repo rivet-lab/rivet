@@ -2125,6 +2125,36 @@ mod vanished_document_tests {
     use crate::source::mongo::cdc::{Deployment, MongoCdcCapability, to_change_event};
     use crate::source::mongo::stored::StoredEvent;
 
+    /// The stream refuses a second `_id` type of a keyed collection, and an `_id` that is not UTF-8.
+    #[test]
+    fn a_stream_admits_only_the_ids_it_can_deliver() {
+        use mongodb::bson::{RawDocumentBuf, doc};
+        let mut ids = crate::source::mongo::cdc::IdWatch {
+            keyed_tables: vec!["orders".to_string()],
+            delivered: Default::default(),
+            first: None,
+            warned: false,
+        };
+        let mut admit = |key: Vec<u8>| {
+            let mut event = change("insert", None);
+            event.document_key = Some(RawDocumentBuf::from_bytes(key).expect("a key"));
+            ids.admit(&event)
+        };
+        let key = |doc| mongodb::bson::to_vec(&doc).expect("its bytes");
+        admit(key(doc! { "_id": 7_i32 })).expect("the first type");
+        let mixed = admit(key(doc! { "_id": "x" })).expect_err("a second type");
+        let code = crate::error::code_of(&mixed).map(|c| c.id);
+        assert_eq!(code, Some("RIVET_SOURCE_ID_TYPES_MIXED"));
+        let mut broken = key(doc! { "_id": "ZZ" });
+        let at = broken
+            .windows(2)
+            .position(|w| w == b"ZZ")
+            .expect("the text");
+        broken[at] = 0xc3;
+        let refused = admit(broken).expect_err("not UTF-8");
+        crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    }
+
     /// One driver change event of `op` on `shop.orders` with `_id` 7 and the given post-image.
     fn change(op: &str, full_document: Option<mongodb::bson::Document>) -> StoredEvent {
         use mongodb::bson::{Bson, doc};
