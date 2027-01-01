@@ -8732,6 +8732,22 @@ define_scenarios! {
         codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql" }),
     };
+    SabotageRefusalSourceValueUnrepresentableForATextWithNoUtf8Form => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable_for_a_text_with_no_utf8_form",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is a text that is not valid in its own encoding (half of a surrogate pair, a code page's unused bytes) in each wire type that can hold one: refused twice by the name of its column, and the cast to varbinary the text names delivers the server's bytes; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column" }),
+    };
+    SabotageRefusalSourceCdcCellUnsupportedForATextWithNoUtf8Form => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_cell_unsupported_for_a_text_with_no_utf8_form",
+        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The SQL Server cell is a captured nvarchar with half of a surrogate pair: refused twice by the name of its column, still refused once the value is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
+        body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined" }),
+    };
     SabotageRefusalSourceValueUnrepresentablePastTheNanosecondRangeOfOneColumn => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

@@ -9090,7 +9090,7 @@ seeds:
 
   - name: ca-file-second-trust-anchor
     class: "`tls.ca_file` is trusted beside the system store instead of alone, so a server certificate any system-trusted CA signed is accepted under `verify-ca` or `verify-full` although the config names one CA"
-    history: "issue #789; RED on main 2026-11-06 on Linux (a certificate from a CA installed through SSL_CERT_FILE was accepted with ca_file naming another CA, PostgreSQL, MySQL and SQL Server); the cell reads the system store through SSL_CERT_FILE, so it runs on Linux stands only; the mysql and mssql seeds restore the registry driver in place of the rivet-lab fork"
+    history: "issue #789; RED on main 2026-11-06 on Linux (a certificate from a CA installed through SSL_CERT_FILE was accepted with ca_file naming another CA, PostgreSQL, MySQL and SQL Server); the cell reads the system store through SSL_CERT_FILE, so it runs on Linux stands only; the mysql and mssql seeds restore the registry driver in place of the rivet-lab fork, and the mssql one drops the fork's `InvalidText` from the reader"
     scope: source
     platform: linux
     engines:
@@ -11525,6 +11525,26 @@ seeds:
         na: "Oracle has no MONEY type, so no Oracle column reaches the SQL Server money decode"
       mongo:
         na: "BSON has no MONEY type, so no MongoDB value reaches the SQL Server money decode"
+  - name: mssql-broken-text-unnamed
+    class: "a SQL Server text that is not valid in its own encoding (an nvarchar with half of a surrogate pair) stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `nvarchar: invalid UTF-16 sequence`; the driver now carries the column as a typed error"
+    scope: source
+    switch: mssql-broken-text-unnamed
+    engines:
+      mssql:
+        cells:
+          - "lib:a_text_no_encoding_reads_is_a_refused_value"
+          - "lib:a_captured_text_no_encoding_reads_is_refused_with_the_rebaseline"
+          - a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column
+          - a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "a PostgreSQL server refuses a text that is not valid in the database encoding at the write"
+      mysql:
+        na: "a MySQL server refuses a text that is not valid in its column's character set at the write"
+      oracle:
+        na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
+      mongo:
+        na: "the switch is in the SQL Server reader; 2027-01-01: a BSON string that is not valid UTF-8 is still a failed query without its field, a follow-up"
   - name: ch-date-footer-guard-skips-dates
     class: "the ClickHouse load reads the footer statistics of a timestamp column only, so a Date32 column is never checked: 2300-01-01 is stored as 2299-12-31 silently, and a date before 1900-01-01 or after 2300-01-01 is refused by ClickHouse as RIVET_LOAD_WAREHOUSE_REJECTED instead of by rivet's coded range refusal"
     history: "owner-approved 2026-11-20 (DEFECT_CH_DATE_CLAMP); RED on main 2026-11-20 by the type matrix (PostgreSQL, MySQL, SQL Server DATE 2300-01-01 read back 2299-12-31) and by the offline footer cell"

@@ -14,7 +14,7 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
-use crate::mssql::errors::{MSSQL, Ms as _};
+use crate::mssql::errors::{MSSQL, Ms as _, rows_failed};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
 mod proxy;
@@ -743,14 +743,7 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
         })?
         .into_row()
         .await
-        .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: reading scalar row failed",
-                e,
-            )
-        })?;
+        .map_err(|e| rows_failed("mssql: reading scalar row failed", e))?;
     Ok(row.and_then(|r| scalar_to_string(&r)))
 }
 
@@ -1448,14 +1441,11 @@ fn rows_into(
     }
     let left = limit.map(|limit| limit.checked_sub(started.elapsed()).unwrap_or_default());
     RowsEnd::Answered(rt.block_on(within(left, async {
-        while let Some(item) = stream.try_next().await.map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: streaming rows failed",
-                e,
-            )
-        })? {
+        while let Some(item) = stream
+            .try_next()
+            .await
+            .map_err(|e| rows_failed("mssql: streaming rows failed", e))?
+        {
             if let tiberius::QueryItem::Row(row) = item {
                 read.push(row)?;
             }

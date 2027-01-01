@@ -1,7 +1,7 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
 
 use crate::error::codes;
-use crate::mssql::errors::{MSSQL, Ms as _};
+use crate::mssql::errors::{MSSQL, Ms as _, text_refused};
 use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
@@ -373,16 +373,26 @@ fn types_in(sets: &[Vec<Row>]) -> Types {
     Types::of(&rows)
 }
 
-/// A failed poll: a position below retention by its own code, anything else with the setup hint.
+/// How a stream leaves a captured text behind: the change table keeps the old value, so correcting the row is not enough.
+fn captured_text_remedy(column: &str) -> String {
+    format!(
+        "Correct the value at the source, or leave `{column}` out of the capture \
+         (@captured_column_list). The change table still holds the old value: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// A failed poll: a position below retention or a text no encoding reads by its own code, anything else with the setup hint.
 fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
     if is_retention_gap(e.code()) {
-        crate::error::CodedError::new(crate::error::codes::SOURCE_CDC_LOG_GAP, e.to_string()).into()
-    } else {
+        return crate::error::CodedError::new(codes::SOURCE_CDC_LOG_GAP, e.to_string()).into();
+    }
+    text_refused(codes::SOURCE_CDC_CELL_UNSUPPORTED, captured_text_remedy, e).unwrap_or_else(|e| {
         with_setup_hint(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e),
             MSSQL_CDC_HINT,
         )
-    }
+    })
 }
 
 /// Whether `failure` is of the formulas of `computed`: it does not pass by itself, and the same read succeeds without them.
@@ -2323,6 +2333,27 @@ mod tests {
             "{dialled:#}"
         );
         assert_eq!(after("0a1B"), "sys.fn_cdc_increment_lsn(0x0a1B)");
+    }
+
+    /// A captured text no encoding reads is refused by its column with the re-baseline, and another failed poll keeps the setup hint.
+    #[test]
+    fn a_captured_text_no_encoding_reads_is_refused_with_the_rebaseline() {
+        use tiberius::error::Error as E;
+        let refused = crate::mssql::cdc::poll_failure(E::InvalidText {
+            column: Some("note".to_string()),
+        });
+        crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        let said = format!("{refused:#}");
+        for part in [
+            "column `note` holds a text",
+            "leave `note` out of the capture",
+            crate::source::cdc::checkpoint_identity::RECOVER,
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
+        let failed = crate::mssql::cdc::poll_failure(E::Protocol("nvarchar".into()));
+        crate::error::assert_coded(&failed, "RIVET_SOURCE_QUERY_FAILED", 1);
+        assert!(format!("{failed:#}").contains(crate::mssql::cdc::MSSQL_CDC_HINT));
     }
 
     #[test]
