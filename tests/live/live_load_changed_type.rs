@@ -106,33 +106,32 @@ fn a_retyped_column_stops_the_load(
         again.run(s.export_rig());
         let held = objects_of(&db);
         assert_eq!(held.is_empty(), step == 0, "{held:?}");
-        let mut remedies = vec![Remedy::wrong(
-            "runs the export again",
-            Then::Refuses(CHANGED),
-            |r| again.run(r),
-        )];
-        remedies.push(match again.resets {
-            true => Remedy::wrong(
-                "resets the cursor and keeps the prefix",
-                Then::Refuses(CHANGED),
-                |r| again.reset_and_run(r),
-            ),
-            false => Remedy::wrong(
-                "takes the declared type back and runs again",
-                Then::Refuses(CHANGED),
-                |r| {
-                    r.rebuilt(|r| r.declare_columns(""));
-                    again.run(r);
-                },
-            ),
+        let under_the_old_prefix = match again.resets {
+            true => "resets the cursor and keeps the prefix",
+            false => "takes the declared type back and runs again",
+        };
+        let wrong = Remedy::wrong(under_the_old_prefix, Then::Refuses(CHANGED), |r| {
+            if !again.resets {
+                r.rebuilt(|r| r.declare_columns(""));
+            }
+            again.reset_and_run(r);
         });
-        remedies.push(
+        let rig = s.export_rig_mut();
+        rig.refuses_twice_then(&["load"], &envs, CHANGED, vec![wrong]);
+        if !again.resets {
+            retype(&mut s, step);
+            again.run(s.export_rig());
+        }
+        let remedies = vec![
+            Remedy::wrong("runs the export again", Then::Refuses(CHANGED), |r| {
+                again.run(r)
+            }),
             Remedy::new(sentence, Then::DeliversTheSource, |r| {
                 assert_eq!(objects_of(&db), held, "no refused load writes");
                 again.deliver(r);
             })
             .in_place(),
-        );
+        ];
         let rig = s.export_rig_mut();
         rig.refuses_twice_and_walks_out(&["load"], &envs, CHANGED, remedies);
         serves_the_source(&mut s, &db, (bytes, number), "the whole table again");
