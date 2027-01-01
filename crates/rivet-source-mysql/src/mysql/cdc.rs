@@ -678,7 +678,7 @@ impl MysqlChangeStream {
             }
             Some(EventData::TableMapEvent(tme)) => {
                 if self.place.past_the_open(log_pos) {
-                    self.maps.forget_the_open();
+                    self.maps.pass_the_open();
                 }
                 self.maps
                     .keep(tme.into_owned(), &self.scope.tables, &self.dial)?;

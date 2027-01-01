@@ -99,6 +99,42 @@ fn mysql_cdc_table(c: &mut mysql::Conn, column: &str) -> MysqlCdcTable {
     table
 }
 
+/// One change of a table of [`mysql_cdc_table`].
+fn mysql_cdc_change(c: &mut mysql::Conn, table: &str) {
+    let change = format!("INSERT INTO {table} (v) VALUES (10)");
+    mysql::prelude::Queryable::query_drop(c, change).unwrap();
+}
+
+/// The connections of a continuous run that meets the first change of a BLOB table after its open.
+fn opened_by_a_continuous_mysql_run(
+    c: &mut mysql::Conn,
+    connections: impl Fn(&mut mysql::Conn) -> i64,
+) -> i64 {
+    use mysql::prelude::Queryable;
+    let table = mysql_cdc_table(c, "BLOB");
+    let rig = Rig::mysql_cdc(&table.0).no_oracle(COUNTED);
+    rig.run_ok();
+    let rig = rig.cdc("max_events: 1").continuous();
+    let opened = fewest(|| {
+        let before = connections(c);
+        let dumps = format!(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST \
+             WHERE COMMAND LIKE 'Binlog Dump%' AND ID > {before}"
+        );
+        let watch = std::cell::RefCell::new(&mut *c);
+        let mut live = rig.spawn_mid_run(&[], |_| {
+            watch.borrow_mut().query_first(&dumps).unwrap() == Some(1)
+        });
+        mysql_cdc_change(c, &table.0);
+        assert!(live.wait().unwrap().success(), "{}", live.stderr_so_far());
+        connections(c) - before
+    });
+    let read = read_all_parts(&rig.out_dir());
+    let rows: usize = read.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(rows, 3, "fixture: every run captured its change");
+    opened
+}
+
 #[test]
 #[ignore = "live+exclusive: requires mysql-cdc; counts server-wide connections"]
 fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
@@ -125,8 +161,7 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
         rig.run_ok();
         let opened = fewest(|| {
             for tbl in &names {
-                c.query_drop(format!("INSERT INTO {tbl} (v) VALUES (10)"))
-                    .unwrap();
+                mysql_cdc_change(&mut c, tbl);
             }
             let before = connections(&mut c);
             rig.run_ok();
@@ -148,6 +183,11 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
             "a bounded CDC run over {tables} tables of {column} opened {opened} MySQL connections; it needs {needed}: metadata and binlog"
         );
     }
+    let opened = opened_by_a_continuous_mysql_run(&mut c, connections);
+    assert!(
+        opened <= 2,
+        "a continuous CDC run opened {opened} MySQL connections; it needs 2: metadata and binlog"
+    );
 }
 
 /// Three SQL Server streams that run in turn, their first run with baselines and the run after it, open two connections: the metadata one and the one that asks and reads.

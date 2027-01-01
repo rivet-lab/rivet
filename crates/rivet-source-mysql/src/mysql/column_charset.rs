@@ -128,6 +128,15 @@ pub(super) fn foreign_in(held: &HeldByTable) -> std::collections::BTreeSet<u16> 
         .collect()
 }
 
+/// Whether a column written under `written` is now what it was then.
+pub(super) fn held_since(written: u16, now: Option<HeldNow>) -> bool {
+    match now {
+        Some(HeldNow::Bytes) => written == BINARY_COLLATION,
+        Some(HeldNow::Text(id)) => written == id,
+        None => false,
+    }
+}
+
 /// The collation the bytes of a column written under `written` read by, `None` where they are delivered as they are.
 pub(super) fn read_by(written: u16, now: Option<HeldNow>) -> Option<u16> {
     if seeded!("mysql-cdc-text-turned-binary-converted", true, false) {
@@ -287,8 +296,8 @@ pub(super) fn into_utf8(
 #[cfg(test)]
 mod tests {
     use crate::mysql::column_charset::{
-        BINARY_COLLATION, Charset, HeldNow, characters_query, code_patterns, held_now, into_utf8,
-        read_by,
+        BINARY_COLLATION, Charset, HeldNow, characters_query, code_patterns, held_now, held_since,
+        into_utf8, read_by,
     };
     use crate::source::cdc::value::RivetValue;
     use std::collections::HashMap;
@@ -309,6 +318,21 @@ mod tests {
         let url = crate::mysql::fake_server::scripted(&[("c.COLUMN_NAME", Err(1142))]);
         let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
         assert!(held_now(&mut conn, "db", "t").is_err());
+    }
+
+    /// A column is what it was when its bytes, or its text in the same collation, are still written so.
+    #[test]
+    fn a_column_of_another_collation_or_kind_is_another_one() {
+        for (written, now, same) in [
+            (BINARY_COLLATION, Some(HeldNow::Bytes), true),
+            (8, Some(HeldNow::Text(8)), true),
+            (BINARY_COLLATION, Some(HeldNow::Text(8)), false),
+            (8, Some(HeldNow::Bytes), false),
+            (8, Some(HeldNow::Text(28)), false),
+            (8, None, false),
+        ] {
+            assert_eq!(held_since(written, now), same, "{written} {now:?}");
+        }
     }
 
     /// Bytes read by the character set they were written in, by the one the column has now when they were written as binary, and as they are when the column is binary now.

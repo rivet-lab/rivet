@@ -5,7 +5,7 @@ use crate::mysql::cdc::routing::undecodable_event_is_ours;
 use crate::mysql::cdc::session::Dial;
 use crate::mysql::column_charset::{
     Charset, ColumnCharsets, HeldByTable, HeldNow, foreign_collations, foreign_in, held_by_table,
-    held_now, into_utf8, read_by,
+    held_now, held_since, into_utf8, read_by,
 };
 use crate::mysql::table_map_labels;
 use crate::source::cdc::ChangeOp;
@@ -13,7 +13,6 @@ use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::column_grants as grants;
 use mysql::binlog::events::{RowsEventData, TableMapEvent};
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 /// One table map and what its optional metadata says of the columns, parsed once.
 pub(super) type CachedTableMap = (
@@ -65,8 +64,10 @@ pub(super) struct TableMaps {
     pub(super) foreign_text: HashMap<u64, ColumnCharsets>,
     /// What the text and binary columns of a captured table are now, by the id of the table map.
     held_now: HashMap<u64, HashMap<String, HeldNow>>,
-    /// The same, read as the stream was opened: it answers for what was written before.
+    /// The same, read as the stream was opened: it answers for what was written before, and after for a table whose columns are still written that way.
     at_open: HeldByTable,
+    /// The log is read past the place it ended at when the stream was opened.
+    past_the_open: bool,
     /// The server's time zone is UTC.
     utc: bool,
     /// The connection the questions about the table maps are asked on, kept for the run.
@@ -82,6 +83,7 @@ impl TableMaps {
             foreign_text: HashMap::new(),
             held_now: HashMap::new(),
             at_open: HeldByTable::new(),
+            past_the_open: false,
             utc,
             asked_on: None,
         }
@@ -103,9 +105,23 @@ impl TableMaps {
         Ok(maps)
     }
 
-    /// Forgets what was read at the open: a table may have been altered since.
-    pub(super) fn forget_the_open(&mut self) {
-        self.at_open.clear();
+    /// What is read from here on was written after the open: a table may have been altered since.
+    pub(super) fn pass_the_open(&mut self) {
+        self.past_the_open = true;
+    }
+
+    /// What the open read of `named` says of the columns of a table map, `foreign` by position and written as `names`; `None` when one of them was altered since.
+    fn known_at_open(
+        &self,
+        named: &(String, String),
+        foreign: &[(usize, u16)],
+        names: &[String],
+    ) -> Option<&HashMap<String, HeldNow>> {
+        let held = self.at_open.get(named)?;
+        let as_written = |(at, written): &(usize, u16)| {
+            held_since(*written, names.get(*at).and_then(|n| held.get(n)).copied())
+        };
+        (!self.past_the_open || foreign.iter().all(as_written)).then_some(held)
     }
 
     /// Keeps `tme` for the rows that follow under its id, with the character sets they read by.
@@ -154,12 +170,13 @@ impl TableMaps {
         if seeded!("mysql-cdc-column-charset-unread", true, false) {
             return Ok(());
         }
-        if let Entry::Vacant(unread) = self.held_now.entry(id) {
-            let known = self.at_open.get(&(schema.to_string(), table.to_string()));
-            unread.insert(match known {
+        if !self.held_now.contains_key(&id) {
+            let named = (schema.to_string(), table.to_string());
+            let now = match self.known_at_open(&named, &foreign, &names) {
                 Some(held) => held.clone(),
                 None => held_now(dial.question(&mut self.asked_on)?, &schema, &table)?,
-            });
+            };
+            self.held_now.insert(id, now);
         }
         let mut columns = vec![None; last + 1];
         for (at, written) in foreign {
@@ -580,29 +597,30 @@ mod tests {
         );
     }
 
-    /// What the open read answers for the table maps written before it without another connection, and for none written after.
+    /// What the open read answers without another connection for a table map written before it, and for one written after as long as its columns are written as they were.
     #[test]
-    fn a_table_map_written_before_the_open_asks_nothing_more() {
+    fn a_table_map_the_open_knows_asks_nothing_more() {
         use crate::mysql::table_map_labels::tests::{table_map, tlv};
         let url = crate::mysql::fake_server::scripted(&[(
             "c.COLUMN_NAME",
             Ok(&["db", "t", "c", "blob", "63"]),
         )]);
-        let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
         let nowhere = cdc::Dial::of("mysql://root@127.0.0.1:1/db", None);
         let of = [("db".to_string(), "t".to_string())];
-        for (altered_since, noted) in [(false, true), (true, false)] {
+        for (past, name, noted) in [
+            (false, b'c', true),
+            (true, b'c', true),
+            (false, b'd', true),
+            (true, b'd', false),
+        ] {
+            let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
             let mut maps = cdc::TableMaps::asked_at_open(&mut conn, &of, true).unwrap();
-            if altered_since {
-                maps.forget_the_open();
+            if past {
+                maps.pass_the_open();
             }
-            let blob = table_map("v", [tlv(2, vec![63]), tlv(4, vec![1, b'c'])].concat());
+            let blob = table_map("v", [tlv(2, vec![63]), tlv(4, vec![1, name])].concat());
             let told = maps.note_foreign_text(&blob, &["db.t".to_string()], &nowhere);
-            assert_eq!(
-                told.is_ok(),
-                noted,
-                "altered since the open: {altered_since}"
-            );
+            assert_eq!(told.is_ok(), noted, "past the open {past}, column {name}");
         }
     }
 
