@@ -14344,15 +14344,15 @@ seeds:
     switch: init-loopback-scaffold-says-no-tls
     engines:
       postgres:
-        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs]
+        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_postgres]
       mysql:
-        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs]
+        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_mysql]
       mssql:
-        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs]
+        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_mssql]
       oracle:
-        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs]
+        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_oracle]
       mongo:
-        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs]
+        cells: [a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_mongo]
 
   - name: init-writes-paths-of-its-cwd
     class: "`rivet init -o conf/rivet.yaml` with a relative `--source-file` writes the path of its own working directory, which the run looks for beside the config and does not find"
@@ -14361,15 +14361,15 @@ seeds:
     switch: init-writes-paths-of-its-cwd
     engines:
       postgres:
-        cells: [a_scaffold_in_another_directory_finds_the_file_init_read]
+        cells: [a_scaffold_in_another_directory_finds_the_file_init_read_postgres]
       mysql:
-        cells: [a_scaffold_in_another_directory_finds_the_file_init_read]
+        cells: [a_scaffold_in_another_directory_finds_the_file_init_read_mysql]
       mssql:
-        cells: [a_scaffold_in_another_directory_finds_the_file_init_read]
+        cells: [a_scaffold_in_another_directory_finds_the_file_init_read_mssql]
       oracle:
-        cells: [a_scaffold_in_another_directory_finds_the_file_init_read]
+        cells: [a_scaffold_in_another_directory_finds_the_file_init_read_oracle]
       mongo:
-        cells: [a_scaffold_in_another_directory_finds_the_file_init_read]
+        cells: [a_scaffold_in_another_directory_finds_the_file_init_read_mongo]
 
   - name: init-silent-on-an-unready-source
     class: "`rivet init --mode cdc` over a source that is not ready for change capture writes the config and says nothing, and every run of it is refused"
@@ -14378,12 +14378,12 @@ seeds:
     switch: init-silent-on-an-unready-source
     engines:
       postgres:
-        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted, a_schema_wide_cdc_init_asks_about_each_stream_by_its_own_slot]
+        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_postgres, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_postgres, a_schema_wide_cdc_init_asks_about_each_stream_by_its_own_slot]
       mysql:
-        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted]
+        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mysql, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mysql]
       mssql:
-        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted]
+        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mssql, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mssql]
       oracle:
-        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted]
+        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_oracle, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_oracle]
       mongo:
-        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted]
+        cells: [a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mongo, a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mongo]
