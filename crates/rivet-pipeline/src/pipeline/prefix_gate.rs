@@ -3,17 +3,22 @@
 use std::collections::BTreeMap;
 
 use crate::config::{Config, DestinationConfig, ExportConfig, ExportMode};
+use crate::destination::ObjectMeta;
 use crate::error::Result;
 use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
 use crate::pipeline::commit;
 use crate::pipeline::finalize;
+use crate::pipeline::manifest_reconcile::{PartPresence, presence_of};
+use crate::pipeline::restore;
 use crate::pipeline::validate_manifest;
-use crate::state::{RunScope, RunsAt, StateStore};
+use crate::plan::ResolvedRunPlan;
+use crate::state::{DueRun, RunScope, RunsAt, StateStore};
 
 use crate::pipeline::prefix_verdict::{
-    Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
-    ReadStep, Refusal, ResumeAction, StateView, inspect, inspect_without_manifest, resume_action,
+    Delivered, Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection,
+    PrefixVerdict, Read, ReadStep, Refusal, ResumeAction, StateView, inspect,
+    inspect_without_manifest, resume_action,
 };
 
 /// The verdict of one export's prefix and what `--resume` does about it.
@@ -43,14 +48,20 @@ pub(crate) fn resume_verdict(
     config: &Config,
     dest: &DestinationConfig,
     export: &ExportConfig,
+    plan: Option<&ResolvedRunPlan>,
     state: &StateStore,
     force: bool,
 ) -> ResumeVerdict {
     let class = mode_class(config, export);
     let source = config.source.state_key();
     let scope = RunScope::new(&export.name, &source);
-    let (evidence, read_cause, state_error) =
-        read_evidence(dest, export, state, scope, class == ModeClass::Cursor);
+    let (evidence, read_cause, state_error) = read_evidence(
+        dest,
+        (export, plan),
+        state,
+        scope,
+        class == ModeClass::Cursor,
+    );
     let inspection = inspect(&evidence);
     let action = resume_action(inspection.verdict.kind(), class, force);
     ResumeVerdict {
@@ -64,7 +75,7 @@ pub(crate) fn resume_verdict(
 /// Read the prefix and the state for `export` once (ADR-0041 R2), with the typed verdict of the first prefix read that failed and the first state read that failed.
 fn read_evidence(
     dest_config: &DestinationConfig,
-    export: &ExportConfig,
+    (export, plan): (&ExportConfig, Option<&ResolvedRunPlan>),
     state: &StateStore,
     scope: RunScope<'_>,
     cursor: bool,
@@ -82,6 +93,8 @@ fn read_evidence(
         manifest: Read::Done(None),
         listing: Read::Done(Vec::new()),
         last_delivery: Read::Done(None),
+        incomplete: Read::Done(None),
+        canonical_is_loaded: false,
         state: StateView::default(),
         part_ranges: BTreeMap::new(),
     };
@@ -105,19 +118,26 @@ fn read_evidence(
     if let Read::Done(Some(m)) = &ev.manifest {
         ev.part_ranges = page_ranges(state, m);
     }
-    let target = if cursor {
-        state
-            .runs()
-            .newest_delivering_run(scope, &uri)
-            .unwrap_or_else(|e| {
-                state_error.get_or_insert(e);
-                None
-            })
-            .or(last_success)
-    } else {
-        last_success
+    let newest = match cursor {
+        true => state.runs().newest_delivering_run(scope, &uri),
+        false => Ok(None),
     };
-    if let Some(run) = target.filter(|run| !canonical_is(&ev.manifest, run)) {
+    let asked = newest.and_then(|newest| {
+        let due = match plan.filter(|_| cursor) {
+            Some(plan) => due_here(state, scope, &uri, newest.as_deref())?.map(|d| (plan, d)),
+            None => None,
+        };
+        if let (Some(_), Read::Done(Some(m))) = (&due, &ev.manifest) {
+            ev.canonical_is_loaded = state.loads().is_loaded(&m.run_id)?;
+        }
+        Ok((newest, due))
+    });
+    let (newest, due) = asked.unwrap_or_else(|e| {
+        state_error.get_or_insert(e);
+        (None, None)
+    });
+    let target = newest.or(last_success);
+    if let Some(run) = target.filter(|run| due.is_none() && !canonical_is(&ev.manifest, run)) {
         ev.last_delivery = read(read_copy(dest.as_ref(), &run), &mut cause);
         if let (Read::Done(None), Read::Done(Some(m))) = (&ev.last_delivery, &ev.manifest) {
             match logged_delivery(state, m, &run) {
@@ -133,7 +153,75 @@ fn read_evidence(
     }
     ev.part_ranges.extend(chunk_part_ranges(state, scope));
     ev.listing = read(dest.list_prefix(""), &mut cause);
+    if let (Some((plan, due)), Read::Done(listing)) = (due, &ev.listing) {
+        let told = |run: &DueRun| finalize::told_by_state(plan, &ev.export_family, state, run);
+        let found = incomplete_runs(dest.as_ref(), due, listing).map(|runs| {
+            let delivered = |(run, held): (DueRun, Option<RunManifest>)| Delivered {
+                named: held.is_some(),
+                run: held.map_or_else(|| told(&run), |held| read_past(held, &run)),
+            };
+            runs.into_iter().map(delivered).collect::<Vec<_>>()
+        });
+        if let Ok(runs) = &found {
+            let ranges = runs.iter().flat_map(|d| page_ranges(state, &d.run));
+            ev.part_ranges.extend(ranges);
+        }
+        ev.incomplete = read(found.map(Some), &mut cause);
+    }
     (ev, cause, state_error)
+}
+
+/// The due runs at `uri`; `None` when they do not account for `newest`, the last run that delivered there and was not loaded.
+fn due_here(
+    state: &StateStore,
+    scope: RunScope<'_>,
+    uri: &str,
+    newest: Option<&str>,
+) -> Result<Option<Vec<DueRun>>> {
+    let mut due = state.history(scope).due_runs()?;
+    due.retain(|run| run.is_at(uri));
+    let told = newest.is_none_or(|n| due.iter().any(|d| d.run_id == n));
+    Ok(told.then_some(due))
+}
+
+/// The `due` runs the `listing` does not hold whole, each with the success manifest that names it at the prefix; that manifest is read only for them.
+pub(crate) fn incomplete_runs(
+    dest: &dyn crate::destination::Destination,
+    due: Vec<DueRun>,
+    listing: &[ObjectMeta],
+) -> Result<Vec<(DueRun, Option<RunManifest>)>> {
+    let listed: BTreeMap<&str, &ObjectMeta> = listing.iter().map(|m| (m.key.as_str(), m)).collect();
+    let whole = |run: &DueRun| {
+        let name = crate::manifest::run_unique_manifest_name(&run.run_id);
+        listed.contains_key(name.as_str())
+            && run.files.iter().all(|f| {
+                let found = listed.get(f.file_name.as_str()).copied();
+                let part = commit::logged_part(0, f.clone());
+                matches!(presence_of(&part, found), PartPresence::Present { .. })
+            })
+    };
+    let mut incomplete = Vec::new();
+    for run in due.into_iter().filter(|run| !whole(run)) {
+        let names = |m: &RunManifest| {
+            m.run_id == run.run_id && m.status == crate::manifest::ManifestStatus::Success
+        };
+        let held = match read_copy(dest, &run.run_id)?.filter(names) {
+            Some(copy) => Some(copy),
+            None => read_manifest(dest)?.filter(names),
+        };
+        incomplete.push((run, held));
+    }
+    Ok(incomplete)
+}
+
+/// The manifest `m` of `run` with the key the run read past, where a resume left the key of its own page there.
+fn read_past(mut m: RunManifest, run: &DueRun) -> RunManifest {
+    if let Some(x) = m.source.extraction.as_mut()
+        && x.from_first_key == Some(false)
+    {
+        x.cursor_low.clone_from(&run.cursor_low);
+    }
+    m
 }
 
 /// One read as the verdict takes it; the first failure's typed verdict is kept in `cause`.
@@ -164,6 +252,7 @@ fn logged_delivery(
     Ok(Some(RunManifest {
         run_id: run.to_string(),
         status: crate::manifest::ManifestStatus::Success,
+        schema_fingerprint: crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE.to_string(),
         parts,
         ..canonical.clone()
     }))
@@ -180,7 +269,9 @@ fn read_copy(dest: &dyn crate::destination::Destination, run: &str) -> Result<Op
 }
 
 /// The prefix's `manifest.json`, `None` when there is none; one that does not parse is a failed read.
-fn read_manifest(dest: &dyn crate::destination::Destination) -> Result<Option<RunManifest>> {
+pub(super) fn read_manifest(
+    dest: &dyn crate::destination::Destination,
+) -> Result<Option<RunManifest>> {
     read_manifest_at(dest, MANIFEST_FILENAME)
 }
 
@@ -283,29 +374,20 @@ pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
     Ok(listing.is_empty())
 }
 
-/// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
+/// The key range of each part of a keyset page the manifest's run logged.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
-    let pages = state
+    let logged = state
         .parts()
         .page_cursor_highs(&m.run_id)
         .unwrap_or_default();
-    if pages.iter().all(|(_, hi)| hi.is_none()) {
-        return BTreeMap::new();
-    }
-    let mut lo = m
-        .source
-        .extraction
-        .as_ref()
-        .and_then(|x| x.cursor_low.clone());
-    pages
+    restore::pages_of(m, logged)
         .into_iter()
-        .map(|(file, hi)| {
+        .flat_map(|page| {
             let range = PartRange::Part {
-                lo: lo.clone(),
-                hi: hi.clone(),
+                lo: page.lo.flatten(),
+                hi: Some(page.hi),
             };
-            lo = hi;
-            (file, range)
+            page.files.into_iter().map(move |f| (f, range.clone()))
         })
         .collect()
 }
@@ -343,14 +425,18 @@ pub(crate) fn refusal_error(
     let name = &export.name;
     let declared = export.declared_name();
     let text = match (why, verdict) {
-        (Refusal::PartsGone, PrefixVerdict::CompleteGone { parts }) => format!(
-            "export '{name}': --resume refused: {} part(s) the last successful run delivered to \
+        (Refusal::PartsGone, PrefixVerdict::CompleteGone { runs, .. }) => format!(
+            "export '{name}': --resume refused: {} part(s) {} delivered to \
              this prefix are gone or changed: {}. Run `rivet state reset -c <config> --export \
              {declared}`, then `rivet run -c <config> --export {declared}` without --resume; that \
              run reads every row again beside the parts still at the prefix, so to keep one copy \
              of each row point the export at a different destination prefix first.",
-            parts.len(),
-            describe_gone(parts)
+            runs.iter().map(|g| g.parts.len()).sum::<usize>(),
+            match runs.as_slice() {
+                [_] => "the last successful run",
+                _ => "successful runs",
+            },
+            describe_gone(runs.iter().flat_map(|g| &g.parts))
         ),
         (Refusal::DeliveryLost, _) => format!(
             "export '{name}': --resume refused: the state records a successful run of this export \
@@ -406,9 +492,8 @@ fn already_complete(name: &str) -> String {
 }
 
 /// The gone parts, each with its recorded range.
-fn describe_gone(parts: &[GonePart]) -> String {
+fn describe_gone<'g>(parts: impl Iterator<Item = &'g GonePart>) -> String {
     parts
-        .iter()
         .map(|p| {
             let range = match &p.range {
                 PartRange::Part { lo, hi } => {
@@ -535,13 +620,99 @@ mod tests {
                     std::fs::write(out.join(SUCCESS_FILENAME), "").unwrap();
                 }
             }
-            resume_verdict(&config, &dest, export, &state, false)
+            resume_verdict(&config, &dest, export, None, &state, false)
                 .inspection
                 .verdict
                 .kind()
         };
         assert_eq!(verdict_of("incremental"), VerdictKind::CompleteGone);
         assert_eq!(verdict_of("full"), VerdictKind::Complete);
+    }
+
+    /// A due run is asked for its manifest only where a file or that manifest is missing, and the key it read past is the state's after a resume.
+    #[test]
+    fn only_a_run_that_is_not_whole_is_looked_into() {
+        use crate::pipeline::prefix_gate::{incomplete_runs, read_past};
+        let dir = tempfile::tempdir().unwrap();
+        let mut dest = crate::plan::test_support::test_plan().destination;
+        dest.path = Some(dir.path().display().to_string());
+        let state = StateStore::open_in_memory().unwrap();
+        let record = |run: &str, file: &str, bytes| {
+            let at = format!("2026-01-0{}T00:00:00Z", run.len());
+            state
+                .runs()
+                .begin_run(run, "orders", &dest.uri(), &at)
+                .unwrap();
+            state.runs().record_run_source(run, "s").unwrap();
+            state.runs().finish_run(run, "success", &at).unwrap();
+            let part = FilePart {
+                run_id: run,
+                export_name: "orders",
+                file_name: file,
+                rows: 1,
+                bytes,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            };
+            state.parts().record_file(part).unwrap();
+            let m = RunManifest {
+                status: ManifestStatus::Success,
+                ..RunManifest::for_test(run, &[(file, 1)])
+            };
+            let to = dir.path().join(run_unique_manifest_name(run));
+            std::fs::write(to, serde_json::to_vec(&m).unwrap()).unwrap();
+            std::fs::write(dir.path().join(file), "x").unwrap();
+            let due = state
+                .history(RunScope::new("orders", "s"))
+                .due_runs()
+                .unwrap();
+            due.into_iter().find(|d| d.run_id == run).unwrap()
+        };
+        let due = [
+            record("a", "a.parquet", 1),
+            record("bb", "b.parquet", 2),
+            record("ccc", "c.parquet", 1),
+        ];
+        std::fs::remove_file(dir.path().join(run_unique_manifest_name("ccc"))).unwrap();
+        let store = crate::destination::create_destination(&dest).unwrap();
+        let found = || {
+            let listing = store.list_prefix("").unwrap();
+            let found = incomplete_runs(&*store, due.to_vec(), &listing).unwrap();
+            let told = |(d, held): (_, Option<RunManifest>)| {
+                let d: crate::state::DueRun = d;
+                (d.run_id, held.map(|m| m.run_id))
+            };
+            found.into_iter().map(told).collect::<Vec<_>>()
+        };
+        let (named, unnamed) = (("bb".into(), Some("bb".into())), ("ccc".into(), None));
+        assert_eq!(found(), [named.clone(), unnamed]);
+        let m = RunManifest {
+            status: ManifestStatus::Success,
+            ..RunManifest::for_test("ccc", &[("c.parquet", 1)])
+        };
+        let canonical = dir.path().join(MANIFEST_FILENAME);
+        std::fs::write(canonical, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(found(), [named, ("ccc".into(), Some("ccc".into()))]);
+
+        let mut resumed = m;
+        resumed.source.extraction = Some(crate::manifest::ExtractionMetadata {
+            strategy: "keyset".into(),
+            cursor_column: None,
+            cursor_type: None,
+            cursor_low: Some("6".into()),
+            cursor_high: None,
+            source_row_count: None,
+            from_first_key: Some(false),
+        });
+        let mut run = due[0].clone();
+        run.cursor_low = Some("4".into());
+        let low = |m: RunManifest| m.source.extraction.unwrap().cursor_low;
+        assert_eq!(low(read_past(resumed.clone(), &run)).as_deref(), Some("4"));
+        resumed.source.extraction.as_mut().unwrap().from_first_key = None;
+        assert_eq!(low(read_past(resumed, &run)).as_deref(), Some("6"));
     }
 
     /// The key range of each part the newest chunk run completed is read back; a task that wrote no part names none.

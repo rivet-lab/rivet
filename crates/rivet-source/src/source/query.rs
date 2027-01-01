@@ -25,11 +25,12 @@ impl BuiltQuery {
     }
 }
 
-/// Build the effective extraction query for a base query + optional incremental cursor.
+/// Build the effective extraction query for a base query + optional incremental cursor; `upper`, inclusive, asks for the rows an earlier run read, NULL cursors with its first and settled ones without a second wait.
 pub(crate) fn build_incremental_query(
     base_query: &str,
     incremental: Option<&IncrementalCursorPlan>,
     cursor: Option<&CursorState>,
+    upper: Option<&str>,
     engine: SqlEngine,
 ) -> anyhow::Result<BuiltQuery> {
     let Some(plan) = incremental else {
@@ -63,7 +64,18 @@ pub(crate) fn build_incremental_query(
         preds.push(past(engine, &cursor, val, &rhs));
         cursor_param = param;
     }
-    if let Some(settle) = &plan.settle {
+    if let Some(hi) = upper {
+        let of = KeyOf {
+            base: base_query,
+            expr: &bare,
+        };
+        let within = format!("{cursor} <= {}", inline_literal(engine, hi, of));
+        preds.push(match cursor_value {
+            Some(_) => within,
+            None => format!("({within} OR {cursor} IS NULL)"),
+        });
+    }
+    if let Some(settle) = plan.settle.as_ref().filter(|_| upper.is_none()) {
         preds.extend(settle_predicates(
             plan,
             settle.column.as_deref(),
@@ -296,7 +308,13 @@ pub fn build_export_query(
                 ),
             }
         }
-        _ => build_incremental_query(request.query, request.incremental, request.cursor, engine)?,
+        _ => build_incremental_query(
+            request.query,
+            request.incremental,
+            request.cursor,
+            request.upper_bound,
+            engine,
+        )?,
     })
 }
 
@@ -793,7 +811,7 @@ mod tests {
         cursor: Option<&CursorState>,
         engine: SqlEngine,
     ) -> BuiltQuery {
-        crate::source::query::build_incremental_query(base_query, incremental, cursor, engine)
+        crate::source::query::build_incremental_query(base_query, incremental, cursor, None, engine)
             .unwrap()
     }
 
@@ -804,13 +822,48 @@ mod tests {
         plan.fallback_column = None;
         let pg = SqlEngine::Postgres;
         let whole =
-            crate::source::query::build_incremental_query("SELECT 1", Some(&plan), None, pg);
+            crate::source::query::build_incremental_query("SELECT 1", Some(&plan), None, None, pg);
         let edge = build_edge_query("SELECT 1", &plan, None, CursorEdge::Newest, pg);
         let rows = incremental_rows_query("SELECT 1", &plan, pg);
         for err in [whole.err(), edge.err(), rows.err()] {
             let err = err.expect("refused");
             crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
         }
+    }
+
+    /// The rows of an earlier run: up to its high, with the NULL cursors its first run delivered and no second settle wait.
+    #[test]
+    fn an_upper_bound_asks_for_the_rows_an_earlier_run_read() {
+        let build = crate::source::query::build_incremental_query;
+        let mut settled = single("updated_at");
+        settled.settle = Some(crate::source::cursor_plan::SettlePlan {
+            after_secs: 60,
+            column: Some("seen_at".into()),
+        });
+        for plan in [&single("updated_at"), &settled] {
+            for (after, want) in [
+                (
+                    None,
+                    "WHERE (\"updated_at\" <= E'9' OR \"updated_at\" IS NULL) ORDER BY",
+                ),
+                (
+                    Some("5"),
+                    "WHERE \"updated_at\" > E'5' AND \"updated_at\" <= E'9' ORDER BY",
+                ),
+            ] {
+                let from = cursor_with(after);
+                let pg = SqlEngine::Postgres;
+                let sql = build("SELECT 1", Some(plan), Some(&from), Some("9"), pg)
+                    .unwrap()
+                    .sql;
+                assert!(sql.contains(want), "{after:?}: {sql}");
+            }
+        }
+        let pair = coalesce("updated_at", "created_at");
+        let sql = build("SELECT 1", Some(&pair), None, Some("9"), SqlEngine::Mysql)
+            .unwrap()
+            .sql;
+        assert!(sql.contains("<= '9' OR COALESCE("), "{sql}");
     }
 
     #[test]

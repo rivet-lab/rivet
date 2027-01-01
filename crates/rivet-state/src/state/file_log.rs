@@ -2,9 +2,10 @@ use crate::error::Result;
 use crate::scalar::to_i64;
 
 use crate::state::StateStore;
+use crate::state::row::StateParam;
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FileRecord {
     pub run_id: String,
     pub export_name: String,
@@ -167,6 +168,22 @@ impl PartLog<'_> {
         )
     }
 
+    /// The parts of every run the query `runs` selects, in write order, each with the high-water key its keyset page recorded.
+    pub(super) fn files_of_runs(
+        &self,
+        runs: &str,
+        params: &[StateParam],
+    ) -> Result<Vec<(FileRecord, Option<String>)>> {
+        self.store.db.query(
+            &format!(
+                "SELECT {FILE_RECORD_COLUMNS}, cursor_high FROM file_log \
+                 WHERE run_id IN ({runs}) ORDER BY id ASC"
+            ),
+            params,
+            |r| (file_record(r), r.opt_text(10)),
+        )
+    }
+
     /// Each part `run_id` logged, in write order, with the high-water key its keyset page recorded.
     pub fn page_cursor_highs(&self, run_id: &str) -> Result<Vec<(String, Option<String>)>> {
         self.store.db.query(
@@ -232,6 +249,32 @@ impl PartLog<'_> {
             file_names
                 .iter()
                 .try_for_each(|name| self.forget_part(run_id, name))
+        })
+    }
+
+    /// Put `part` in the place of the `old` parts of one keyset page: the row with the page's last key keeps it and its order, the others go.
+    pub fn replace_page(&self, old: &[String], part: FilePart<'_>) -> Result<()> {
+        let Some((last, others)) = old.split_last() else {
+            return Ok(());
+        };
+        self.store.db.transaction(|| {
+            for name in others {
+                self.forget_part(part.run_id, name)?;
+            }
+            self.store.db.execute(
+                "UPDATE file_log SET file_name = ?1, row_count = ?2, bytes = ?3, \
+                 content_fingerprint = ?4, content_md5 = ?5 WHERE run_id = ?6 AND file_name = ?7",
+                &[
+                    part.file_name.into(),
+                    part.rows.into(),
+                    part.bytes.into(),
+                    recorded(part.content_fingerprint).into(),
+                    recorded(part.content_md5).into(),
+                    part.run_id.into(),
+                    last.as_str().into(),
+                ],
+            )?;
+            Ok(())
         })
     }
 
@@ -521,5 +564,36 @@ mod tests {
         }
         let files = s.parts().get_files(Some("t"), 3).unwrap();
         assert_eq!(files.len(), 3);
+    }
+
+    /// The part that replaces a page keeps the page's place and last key, so the pages after it still start where they did.
+    #[test]
+    fn a_replaced_page_keeps_its_place_and_its_last_key() {
+        let s = StateStore::open_in_memory().unwrap();
+        let part = |file_name, cursor_high| FilePart {
+            run_id: "r1",
+            export_name: "orders",
+            file_name,
+            rows: 1,
+            bytes: 1,
+            format: "parquet",
+            compression: None,
+            cursor_high,
+            content_fingerprint: "xxh3:1",
+            content_md5: "m",
+        };
+        for (file, high) in [("a0", None), ("a1", Some("10")), ("b", Some("20"))] {
+            s.parts().record_file(part(file, high)).unwrap();
+        }
+        let old = ["a0".to_string(), "a1".to_string()];
+        s.parts().replace_page(&old, part("a-again", None)).unwrap();
+        let held = s.parts().page_cursor_highs("r1").unwrap();
+        let want = [("a-again", "10"), ("b", "20")];
+        assert_eq!(
+            held,
+            want.map(|(f, hi)| (f.to_string(), Some(hi.to_string())))
+        );
+        s.parts().replace_page(&[], part("c", None)).unwrap();
+        assert_eq!(s.parts().page_cursor_highs("r1").unwrap(), held);
     }
 }

@@ -3,6 +3,7 @@
 use crate::config::ExportConfig;
 use crate::error::Result;
 use crate::journal::RunEvent;
+use crate::manifest::{ManifestPart, PartStatus, RunManifest};
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_validate_manifest;
 use crate::pipeline::job::meta_conn::MetaConn;
@@ -180,12 +181,7 @@ fn reconcile_source_count(
                 return Some(format!("source reconcile count '{val}' is not an integer"));
             };
             summary.source_count = Some(count);
-            let committed_rows: i64 = summary.manifest_parts.iter().map(|p| p.rows).sum();
-            let exported_total = if committed_rows > 0 {
-                committed_rows
-            } else {
-                summary.total_rows
-            };
+            let exported_total = summary.exported_rows();
             summary.reconciled = Some(exported_total == count);
             if exported_total == count {
                 log::info!(target: "rivet_pipeline::pipeline::job",
@@ -220,6 +216,50 @@ fn reconcile_source_count(
             Some(format!("source reconcile count query failed: {e:#}"))
         }
     }
+}
+
+/// Grade the delivery `manifest` describes once its gone parts were read again, before it is published: the `quality:` rules, and where `count` the source's count; the verdicts go to `summary`.
+pub(super) fn grade_restored(
+    plan: &ResolvedRunPlan,
+    count: bool,
+    manifest: &RunManifest,
+    meta: &mut MetaConn<'_>,
+    summary: &mut RunSummary,
+) -> Result<()> {
+    let committed = |p: &&ManifestPart| p.status == PartStatus::Committed;
+    let parts: Vec<_> = manifest.parts.iter().filter(committed).cloned().collect();
+    let not_kept = |why: &str| {
+        format!(
+            "export '{}': the gone part(s) of run {} were read again, but the delivery does not \
+             pass with them, so nothing read again for this run was kept and its part(s) are still \
+             gone: {why}",
+            plan.export_name, manifest.run_id
+        )
+    };
+    finalize::grade_delivery(plan, &parts, summary).map_err(|e| {
+        let code = crate::error::codes::RUN_QUALITY_FAILED;
+        crate::error::recoded(&e, code, not_kept(&format!("{e:#}")))
+    })?;
+    summary.manifest_parts = parts;
+    if !count {
+        return Ok(());
+    }
+    if let Some(reason) = reconcile_source_count(plan, summary, meta) {
+        let why = format!("the source was not counted, {reason}");
+        let code = crate::error::codes::RUN_RECONCILE_UNVERIFIED;
+        return Err(crate::error::coded(code, not_kept(&why)));
+    }
+    if summary.reconciled == Some(false) {
+        let why = format!(
+            "it holds {} row(s) and the source {}, since rows were added or deleted after the run; \
+             without `--reconcile` the delivery is completed as of that run",
+            summary.exported_rows(),
+            summary.source_count.unwrap_or_default()
+        );
+        let code = crate::error::codes::RUN_RECONCILE_MISMATCH;
+        return Err(crate::error::coded(code, not_kept(&why)));
+    }
+    Ok(())
 }
 
 /// Does this run's reconcile leg run?
@@ -284,6 +324,37 @@ mod tests {
                 .expect("the manifest pass left its verdict")
                 .success_marker_consistent
         );
+    }
+
+    /// A restored delivery is graded over every committed part: its rows by the quality rules, and by the source's count only where asked.
+    #[test]
+    fn a_restored_delivery_is_graded_before_it_is_published() {
+        use crate::manifest::{PartStatus, RunManifest};
+        let mut plan = test_plan();
+        let mut m = RunManifest::for_test("r1", &[("a", 2), ("b", 3), ("old", 9)]);
+        m.parts[2].status = PartStatus::Superseded;
+        let grade = |plan: &crate::plan::ResolvedRunPlan, count: Option<&str>| {
+            let mut summary = RunSummary::new(plan);
+            let answer = scripted(Ok(count.map(str::to_string)), Vec::new());
+            let mut meta = meta_holding(&plan.source, answer);
+            let graded =
+                job::gates::grade_restored(plan, count.is_some(), &m, &mut meta, &mut summary);
+            (graded.map_err(|e| format!("{e:#}")), summary)
+        };
+        let (graded, summary) = grade(&plan, None);
+        assert_eq!(graded, Ok(()));
+        assert_eq!((summary.exported_rows(), summary.reconciled), (5, None));
+        assert_eq!(grade(&plan, Some("5")).1.reconciled, Some(true));
+        let (graded, _) = grade(&plan, Some("6"));
+        let why = graded.unwrap_err();
+        assert!(why.contains("5 row(s) and the source 6"), "{why}");
+        assert!(why.contains("nothing read again for this run was kept"));
+        let (graded, _) = grade(&plan, Some("many"));
+        assert!(graded.unwrap_err().contains("was not counted"));
+        let rules = serde_json::json!({ "row_count_min": 6 });
+        plan.quality = Some(serde_json::from_value(rules).unwrap());
+        let (graded, _) = grade(&plan, None);
+        assert!(graded.unwrap_err().contains("quality"));
     }
 
     #[test]

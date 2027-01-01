@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{chunked, dead_parts, finalize};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{ProgressClaim, StateStore};
+use crate::state::{ProgressClaim, ReadRange, StateStore};
 
 /// Open the run-status row of a run at its START, refused by code when the state does not take it.
 pub(crate) fn ledger_begin_run(
@@ -138,15 +138,27 @@ pub(super) fn ledger_finish_owned_runs(
     opened_as: &str,
     summary: &RunSummary,
 ) {
-    ledger_finish_run(state, export_name, &summary.run_id, &summary.status);
+    ledger_finish_run(state, export_name, &summary.run_id, summary);
     if opened_as != summary.run_id {
-        ledger_finish_run(state, export_name, opened_as, &summary.status);
+        ledger_finish_run(state, export_name, opened_as, summary);
     }
 }
 
-fn ledger_finish_run(state: &StateStore, export_name: &str, run_id: &str, status: &str) {
+/// Close `run_id` with the status and the read range of `summary`.
+fn ledger_finish_run(state: &StateStore, export_name: &str, run_id: &str, summary: &RunSummary) {
     let finished_at = chrono::Utc::now().to_rfc3339();
-    if let Err(e) = state.runs().finish_run(run_id, status, &finished_at) {
+    let range = ReadRange {
+        low: summary.cursor_low.as_deref(),
+        high: summary.cursor_high.as_deref(),
+        schema_fingerprint: summary.schema_fingerprint.as_deref(),
+    };
+    let kept = state.metrics().keep_range(run_id, &range);
+    let finished = kept.and(
+        state
+            .runs()
+            .finish_run(run_id, &summary.status, &finished_at),
+    );
+    if let Err(e) = finished {
         log::warn!(target: "rivet_pipeline::pipeline::job", "export '{export_name}': run-status finish failed: {e:#}");
     }
 }

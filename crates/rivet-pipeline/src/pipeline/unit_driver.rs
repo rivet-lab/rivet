@@ -14,6 +14,7 @@ use crate::pipeline::commit::{Observations, PartKind, PartRecord, UnitChecksums,
 use crate::pipeline::fan_in::{self, FanIn};
 use crate::pipeline::frame::RunnerFrame;
 use crate::pipeline::progress::ChunkProgressHandle;
+use crate::pipeline::restore::Window;
 use crate::pipeline::sink::{ExportSink, PipelinedSink};
 use crate::plan::{ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
 use crate::source::{self, Source};
@@ -492,7 +493,74 @@ pub(crate) fn read_page(
     Ok(Some(ReadPage { sink }))
 }
 
+/// More rows than one window of a finished run holds.
+const WHOLE_WINDOW: usize = 2_000_000_000;
+
+/// Read the rows of a finished run's `window` again through `src`; `None` when the source holds none.
+pub(super) fn read_window(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    window: &Window,
+) -> Result<Option<ReadPage>> {
+    let read = |src: &mut dyn Source, request: &source::ExportRequest<'_>| {
+        let sink = finish_read(read_into_sink(src, plan, request, Feed::Page)?)?;
+        Ok((sink.total_rows > 0).then_some(ReadPage { sink }))
+    };
+    let (lo, hi) = match window {
+        Window::Chunk { start, end, .. } => {
+            let cp = crate::pipeline::chunked::chunked_plan(plan)?;
+            let query = crate::plan::partition::build_chunk_query_sql(
+                &plan.base_query,
+                &cp.column,
+                *start,
+                *end,
+                cp.by_days.is_some(),
+                plan.sql_engine()?,
+            )?;
+            let request = source::ExportRequest::wrapped(
+                &query,
+                &plan.base_query,
+                &plan.tuning,
+                &plan.column_overrides,
+            )
+            .with_catalog_hint_query(plan.catalog_query.as_deref());
+            return read(src, &request);
+        }
+        Window::Page { lo, hi } | Window::Run { lo, hi } => (lo.as_deref(), hi.as_str()),
+    };
+    if let ExtractionStrategy::Keyset(kp) = &plan.strategy {
+        let spec = PageSpec {
+            key_plan: &crate::pipeline::keyset::pages::key_plan_of(kp),
+            size: WHOLE_WINDOW,
+            cursor: lo,
+            upper: Some(hi),
+        };
+        return read_page(src, plan, spec);
+    }
+    let cursor = lo.map(|v| CursorState {
+        export_name: plan.export_name.clone(),
+        last_cursor_value: Some(v.to_string()),
+        last_run_at: None,
+        cursor_column: None,
+    });
+    let request =
+        source::ExportRequest::unwrapped(&plan.base_query, &plan.tuning, &plan.column_overrides)
+            .with_catalog_hint_query(plan.catalog_query.as_deref())
+            .with_incremental(plan.strategy.incremental_plan())
+            .with_cursor(cursor.as_ref())
+            .with_upper_bound(Some(hi));
+    read(src, &request)
+}
+
 impl ReadPage {
+    /// The fingerprint of the columns the page was read under, as a manifest records it.
+    pub(super) fn columns(&self) -> Option<String> {
+        let schema = self.sink.shape.schema.as_deref()?;
+        Some(crate::state::schema_fingerprint(
+            &crate::state::arrow_schema_to_columns(schema),
+        ))
+    }
+
     /// Write the page's parts to `dest`; a failed write still returns the parts that landed.
     pub(crate) fn seal(
         self,

@@ -59,7 +59,7 @@ pub struct RecordedRun {
 }
 
 /// The `run_status` rows of `?1` (export) reading `?2` (source), or recorded before sources were: the one place a run history is scoped.
-fn own_runs() -> &'static str {
+pub(super) fn own_runs() -> &'static str {
     seeded!(
         "prefix-verdict-keyed-by-export",
         "export_name = ?1 AND (source = ?2 OR source IS NOT NULL OR source IS NULL)",
@@ -73,7 +73,7 @@ fn dead_run_rows() -> String {
 }
 
 /// Whether the recorded destination `prefix` is `uri`, a trailing slash or a relative spelling aside.
-fn is_at(prefix: &str, uri: &str) -> bool {
+pub(super) fn is_at(prefix: &str, uri: &str) -> bool {
     let (prefix, want) = (prefix.trim_end_matches('/'), uri.trim_end_matches('/'));
     prefix == want || crate::config::destination::anchors(prefix, want)
 }

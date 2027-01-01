@@ -10,7 +10,7 @@ use crate::plan::ResolvedRunPlan;
 use crate::scalar::{to_f64, to_i64, to_u64};
 
 /// Build a `PlanSnapshot` from a `ResolvedRunPlan`.
-fn plan_snapshot_from(plan: &ResolvedRunPlan) -> PlanSnapshot {
+pub(super) fn plan_snapshot_from(plan: &ResolvedRunPlan) -> PlanSnapshot {
     PlanSnapshot {
         export_name: plan.export_name.clone(),
         base_query: plan.base_query.clone(),
@@ -396,6 +396,14 @@ impl RunSummary {
         self
     }
 
+    /// The rows the parts of the delivery hold, those a resume adopted included; the run's own where it declares no part.
+    pub(super) fn exported_rows(&self) -> i64 {
+        match self.manifest_parts.iter().map(|p| p.rows).sum() {
+            0 => self.total_rows,
+            declared => declared,
+        }
+    }
+
     /// Test-only setter — replace the recorded manifest parts (and adjust `total_rows` / `bytes_written` / `files_produced` to keep them consistent with the parts list, the way real production code does).
     #[doc(hidden)]
     pub fn with_manifest_parts(mut self, parts: Vec<crate::manifest::ManifestPart>) -> Self {
@@ -677,7 +685,7 @@ impl RunSummary {
                 .source_count
                 .map(fmt_thousands)
                 .unwrap_or_else(|| "?".into());
-            let exported = fmt_thousands(self.total_rows);
+            let exported = fmt_thousands(self.exported_rows());
             let nulled = match self.nulled_cells.is_empty() {
                 true => String::new(),
                 false => format!(

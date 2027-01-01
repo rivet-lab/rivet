@@ -72,7 +72,7 @@ What a part's range can be named from differs by mode, and is partly not recorde
 | keyset, parallel | not written (no per-page `cursor_high`) | n/a |
 | `incremental` | only the run's `cursor_low` / `cursor_high` in the manifest | n/a |
 
-So `CompleteGone` names a part's range for range `chunked` and sequential keyset (a read change, no schema change), and for parallel keyset and `incremental` names the run's range and says the part's range is not recorded. Recording it for those two would be a state write change and belongs to #1364 with owner review, not to this seam. Re-extraction of a range stays #1364's own scope.
+So `CompleteGone` names a part's range for range `chunked` and sequential keyset (a read change, no schema change), and for parallel keyset and `incremental` names the run's range and says the part's range is not recorded. Recording it for those two would be a state write change and belongs to #1364 with owner review, not to this seam. Re-extraction of a range was left to #1364 and is on main since 0.36 (*Amendment 2027-01-01*).
 
 Placement: a new decision-layer module `crates/rivet-pipeline/src/pipeline/prefix_verdict.rs` (Planning layer, ADR-0003: the listing is read by the caller and passed in, so the classification is pure and unit-testable). No new dependency, no SQL parsing.
 
@@ -97,8 +97,8 @@ Actions: **Run** (a plain run), **Continue** (skip what is present, redo what is
 | `Untracked` | Run + warning (today's rerun warning) | Run, quarantine untracked | Refuse (R1) | Run + warning | Run + warning | Run + warning |
 | `Partial` | Run (nothing to continue from) | Continue | Refuse (R1) | Continue the interrupted run | Continue from the checkpoint | Continue |
 | `Complete` | Skip | Refuse `DEST_ALREADY_COMPLETE` unless `--force` | Refuse (R1) | Delta | Delta | Skip |
-| `CompleteGone` | Refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Refuse `DEST_COMMITTED_PART_GONE` for a part the current `manifest.json` names; parts of earlier runs are not checked (owner decision 2) | Delta: CDC parts are consumer-owned, as earlier runs' parts in owner decision 2, so a gone part does not stop the stream | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
-| `Lost` | Refuse `DEST_COMMITTED_PART_GONE` (the delivery is gone; `validate` reports it as `RIVET_VERIFY_DELIVERY_ABSENT`) | same | Refuse (R1) | same | same | same |
+| `CompleteGone` | Restore (*Amendment 2027-01-01*), else refuse `DEST_COMMITTED_PART_GONE`, parts and ranges named | same | Refuse (R1) | Restore, then Delta, for a part of any due run (*Amendment 2027-01-01*), else refuse `DEST_COMMITTED_PART_GONE` | Delta: CDC parts are consumer-owned, so a gone part does not stop the stream | Refuse `DEST_COMMITTED_PART_GONE`, remedy `apply ... --split` without `--resume` |
+| `Lost` | Refuse `DEST_COMMITTED_PART_GONE` (the delivery is gone; `validate` reports it as `RIVET_VERIFY_DELIVERY_ABSENT`) | same | Refuse (R1) | Restore, then Delta (*Amendment 2027-01-01*) | same as S | same as S |
 | `Foreign` | Refuse: `DEST_PREFIX_MODE_MISMATCH` for a manifest of the other mode, `DEST_PREFIX_FOREIGN_EXPORT` for one of another export or window (owner decision 6) | same | same | same | same | same |
 | `Unreadable` | Refuse `DEST_PREFIX_UNLISTABLE` | same | same | same | same | same |
 | `NotInspectable` | Run | Run | Refuse (R1) | Run | Run | Run |
@@ -126,6 +126,22 @@ The table is data (`verdict x class -> action`) read by the code and by the test
 3. Live cells per engine, then a re-run of the behaviour matrix (1 to 2 days).
 
 Each step is one PR, with the defect RED on `main` first.
+
+---
+
+## Amendment 2027-01-01: a gone part is read again (#1364)
+
+`CompleteGone` of classes S, P and C asks for **Restore**: the unit the part belongs to (the chunk, the keyset page, or the whole run where only the run's bounds are recorded) is read again as the source holds it now, its parts replace the old ones in that run's manifest, and a class C export then delivers its delta. The code is `restore.rs`. Where no record names the rows, the refusal of the table stands. Order of the writes: new parts, the old parts of the unit to `_quarantine/`, the manifest under the run lease, then the state; a stop between any two leaves a part the next `--resume` finds gone and reads again under the same names. `finished_at` of the run does not change, so the order of runs does not either.
+
+Owner decision 2 (earlier runs' parts are not checked) is replaced by the owner's rule of 2027-01-01: `--resume` reads what is missing, whichever run delivered it. For class C the runs to look for are the **due** runs, `History::due_runs()` in `crates/rivet-state/src/state/due_runs.rs`: successful runs that logged a part, were not taken by `rivet load`, and lie between the newest run and the last one that read from the first key, each run starting where the one before it ended. A run keeps that range on its metrics row before it is closed, so a process that dies right after its cursor is stored hides no run before it; a run an earlier release left without a range is unknown, not read from the first key, and takes the keys of its neighbours. A break in that chain ends the walk, so an old state or a cursor moved by hand never asks for rows nobody expects. The state's part log is compared with the one listing of the prefix; a run's manifest is read only when a file or that manifest is missing, so a whole prefix costs no extra read. A run no manifest names is told by the state alone and its manifest is written again. `Lost` of class C is therefore Restore too, or Delta when `rivet load` took every run.
+
+The price, accepted with the rule: a consumer that takes the files of a cursor export away by itself and always runs with `--resume` gets those rows again. Files removed by `cleanup_source` belong to loaded runs and are not due.
+
+Where the destination is written with `{date}`, each earlier day's folder a due run delivered to gets its own verdict, and its runs are restored into it. A due run at any other destination is not looked for.
+
+The stored cursor is held to the destination's `manifest.json` after the restore, not before it. Where that file is of an older run of the export, as in a bucket set back to an older version, the restored run's manifest takes its place.
+
+Before it is published, a restored delivery is graded as the run that delivered it was: the `quality:` rules, and `--reconcile` where the run ends with the restore. One that does not pass keeps nothing that was read again.
 
 ---
 
@@ -163,7 +179,7 @@ Decisions 1 to 6 were taken as recommended. Decisions 7 and 8 were taken later t
 | # | Question | Decision |
 |---|---|---|
 | 1 | `--resume` with no checkpoint: today range refuses (exit 1) and keyset exits 0 with a WARN. | **Refuse everywhere (R1).** It removes the 9 undecided matrix cells and the one place `--resume` can look like success. Behaviour change for a keyset user who passes `--resume` out of habit: they get a refusal naming the plain command. |
-| 2 | Class C (and CDC parts): is a removed delivered part a refusal? #1347 says no ("those files belong to the consumer, and `manifest.json` names only the last run"); #1359 and the matrix say rows are lost. | **Check the parts the current `manifest.json` names (the last run), refuse `CompleteGone`; do not look at earlier runs' parts.** The cursor has moved past those rows, so a missing part of the last run is lost data; parts of older runs may be legitimately consumed (loaded, then deleted) and stay unchecked. This leaves part of #1359 open (an older run's removed part), by decision, to be said in its comment. |
+| 2 | Class C (and CDC parts): is a removed delivered part a refusal? #1347 says no ("those files belong to the consumer, and `manifest.json` names only the last run"); #1359 and the matrix say rows are lost. | **Check the parts the current `manifest.json` names (the last run), refuse `CompleteGone`; do not look at earlier runs' parts.** (Replaced, *Amendment 2027-01-01*.) The cursor has moved past those rows, so a missing part of the last run is lost data; parts of older runs may be legitimately consumed (loaded, then deleted) and stay unchecked. This leaves part of #1359 open (an older run's removed part), by decision, to be said in its comment. |
 | 3 | `Unreadable` prefix: today chunked goes on with state only (logged "not fatal"). | **Refuse** (`DEST_PREFIX_UNLISTABLE`), as split does. A resume that cannot see the destination is how a resume silently gaps. Behaviour change: a flaky listing now fails the run instead of resuming on state. |
 | 4 | Order against open PR #1347, which fixes the same seams instance by instance; its own shape (removed-part guard only, or build id plus state v40, or nothing) is still your choice there. | If #1347 goes ahead as the removed-part guard: **land the seam first and rebase #1347 onto it** (its tests become table cells). If #1347 lands first, the seam replaces its three call sites. The first avoids two rewrites of `needs_run`; the second ships the fix sooner. I recommend the first. |
 | 5 | A run killed after its first part: `validate --depth full` exits 0 as `legacy_run`. | **Refuse** when the state records the run (`Partial`): the parts are not a dataset. A prefix the state knows nothing about stays `legacy_run`, exit 0. The refusal names the run and the command that finishes it (R4), for example `the run '<run_id>' stopped after 1 part; run \`rivet run -c <cfg> --export <name>\` again (with --resume when the export keeps a checkpoint)`. `validate` itself never re-runs: it writes nothing. Behaviour change for `validate`, with a `changelog.d` fragment. |
@@ -184,7 +200,7 @@ Decisions 1 to 6 were taken as recommended. Decisions 7 and 8 were taken later t
 
 - **Fix each entry point where it is (the #1347 shape).** Closes the instance, and the matrix already shows the class returning: eight places decide and each fix touches one.
 - **Make `_SUCCESS` carry the verdict** (write part checks into the marker). A marker is written once and read later; a removal happens after it, so it cannot say a part is still there.
-- **Always verify every part of every run in the state `file_log`.** Ruled out by owner decision 2: consumers delete delivered files by design.
+- **Always verify every part of every run in the state `file_log`.** Ruled out by owner decision 2: consumers delete delivered files by design. Since the *Amendment 2027-01-01* the due runs of class C are looked at, against the listing alone.
 
 ## Not verified (command to check)
 

@@ -256,6 +256,33 @@ pub(in crate::pipeline) fn harvest_column_checksums(
     summary.checksum_key_column = integrity.checksum_key_column;
 }
 
+/// Record in `manifest`, whose parts are all of one write, the checksums of that write; one that recorded none stays without.
+pub(in crate::pipeline) fn record_checksums(
+    manifest: &mut crate::manifest::RunManifest,
+    written: &UnitChecksums,
+) {
+    if manifest.column_checksums.is_none() {
+        return;
+    }
+    let sums = written.sums.iter();
+    manifest.column_checksums = Some(
+        sums.map(|(name, sum)| crate::manifest::ColumnChecksum {
+            name: name.clone(),
+            checksum: sum.to_string(),
+        })
+        .collect(),
+    );
+    manifest.checksum_render = Some(crate::source::value_checksum::CHECKSUM_RENDER_ID.to_string());
+    manifest.checksum_key_column.clone_from(&written.key);
+}
+
+/// Drop the checksums of a manifest some of whose rows they no longer cover.
+pub(in crate::pipeline) fn forget_checksums(manifest: &mut crate::manifest::RunManifest) {
+    manifest.column_checksums = None;
+    manifest.checksum_render = None;
+    manifest.checksum_key_column = None;
+}
+
 /// A part written to the destination, ready to be recorded.
 pub(crate) struct PartRecord {
     pub file_name: String,

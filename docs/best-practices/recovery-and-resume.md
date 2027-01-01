@@ -79,10 +79,45 @@ no interrupted run; a plan validation warning says so
 (`[resume-no-checkpoint]`). What `--resume` does over the prefix a finished run
 left follows the prefix verdict (ADR-0041): a finished `full` export is skipped
 by `apply --resume` and refused by `run --resume` (`RIVET_DEST_ALREADY_COMPLETE`,
-`--force` goes on); an `incremental` export delivers the rows past its cursor;
-either is refused with `RIVET_DEST_COMMITTED_PART_GONE` when a part its current
-`manifest.json` names is gone. A `mode: chunked` export without
+`--force` goes on); an `incremental` export delivers the rows past its cursor.
+When a delivered part is gone, a `full` export is refused
+with `RIVET_DEST_COMMITTED_PART_GONE` and an `incremental` one reads the rows
+of its run again ([below](#a-delivered-file-was-removed)). A `mode: chunked` export without
 `chunk_checkpoint` is refused (`RIVET_CLI_OPTION_UNSUPPORTED`, exit 1).
+
+### A delivered file was removed
+
+When a delivered file is gone from the destination,
+`rivet run --resume` (or `rivet apply --resume`) reads the rows it held again and
+writes them under a new file name. It replaces the whole unit the file belongs to:
+
+| Export | What is read again |
+|---|---|
+| range `chunked` with `chunk_checkpoint: true` | the chunk |
+| `chunk_by_key` read by one worker, MongoDB with `page_size` | the page |
+| `incremental`; `chunk_by_key` with `parallel` above 1 | every row that run delivered |
+
+- The rows come from the source as it is **now**: a row deleted since is absent, and
+  a row changed since has its new values. The output names the run, the files, the
+  range and the number of rows before and after.
+- Other files of the same unit move to `_quarantine/<run_id>/`, and the manifest of
+  that run names the new ones. A cursor export then goes on with its new rows.
+- A run `rivet load` has already loaded is not loaded a second time, and a cursor
+  export does not read its files again, whoever removed them (`cleanup_source: true` too).
+- It is refused with `RIVET_DEST_COMMITTED_PART_GONE`, and nothing is written, where
+  no record tells the rows: `mode: full` and `time_window`, a
+  `chunked` export whose manifest is gone too, and a run whose format, compression
+  or columns are not the ones of the export now.
+- **Earlier** runs of a cursor export (`incremental`, `keyset_incremental`, MongoDB
+  `resume: true`) are looked at too, back to the last run that read from the first key,
+  also where a run is gone whole with its manifest. So do not take files of such an
+  export away yourself, and set no bucket lifecycle rule on them, while it always runs
+  with `--resume`: each run would deliver those rows again. Run it without `--resume`
+  and use `--resume` after a crash or a loss. Only the destination the export writes to
+  now is looked at: with `{date}` in the path, not the folders of other days.
+- The `quality:` rules are checked over the delivery with the rows read again, and so is
+  `--reconcile` where the run ends with them. Where it does not pass, the run fails with
+  the code of that check and nothing read again is kept.
 
 ---
 

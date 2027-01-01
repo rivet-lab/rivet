@@ -28,7 +28,7 @@ journeys:
       - cli: "run --config {config} --validate --reconcile"
 
   - id: j03_observe
-    docs: [docs/getting-started.md]
+    docs: [docs/getting-started.md, docs/best-practices/recovery-and-resume.md]
     needs: [mode_full]
     steps:
       - cli: "run --config {config} --validate"
@@ -36,6 +36,11 @@ journeys:
       - cli: "metrics --config {config} --last 10"
       - cli: "state files --config {config}"
       - cli: "journal --config {config} --export {export}"
+    unhappy:
+      - after: 1
+        cli: "run --config {config} --export {export} --resume"
+        code: RIVET_DEST_COMMITTED_PART_GONE
+        then: "run --config {config} --export {export}"
 
   - id: j04_incremental
     docs: [docs/modes/incremental.md, docs/reference/cli.md]
@@ -162,11 +167,6 @@ journeys:
         cli: "repair --config {config} --export {export}"
         code: RIVET_STATE_CHUNK_RUN_UNFINISHED
         remedy: "run --config {config} --export {export} --resume"
-      - after: 2
-        cli: "run --config {config} --export {export} --resume"
-        code: RIVET_DEST_COMMITTED_PART_GONE
-        remedy: "state reset-chunks --config {config} --export {export}"
-        then: "run --config {config} --export {export}"
       - after: 1
         cli: "run --config {config} --export {export} --resume"
         code: RIVET_DEST_PREFIX_UNLISTABLE
