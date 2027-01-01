@@ -2636,6 +2636,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("operator walk", lambda led: operator_walk.verify_operator_walk(led), *operator_walk.SERVERS),
         serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
+        serial("concurrent writers", lambda led: concurrency.verify_concurrent_writers_share_a_prefix(
+            led, **state, bucket=os.environ.get("BQ_ORACLE_BUCKET", "")), *state_and_source),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
         warehouse("warehouse layout", lambda led: warehouse_layout.verify_warehouse_layout(led)),
         warehouse("init delta", lambda led: init_delta.verify_init_delta(led)),
@@ -2643,8 +2645,6 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         # Alone on the stand: its CDC cells would queue on the engine locks init delta holds.
         serial("clickhouse load", lambda led: clickhouse_load.verify_clickhouse_load(led), "clickhouse", "minio"),
         serial("cdc schema drift", lambda led: cdc_schema_drift.verify_cdc_schema_drift(led)),
-        serial("concurrent writers", lambda led: concurrency.verify_concurrent_writers_share_a_prefix(
-            led, **state, bucket=os.environ.get("BQ_ORACLE_BUCKET", "")), *state_and_source),
         # Its own containers and ports; its CDC cells read the stand's CDC servers (blessed_flow).
         Stage("engine matrix", lambda led: engine_loop(led, ns), frozenset({"the gate's engine containers"}), SERIAL,
               servers=("postgres-cdc", "mysql-cdc", "mssql-cdc", "mongo-rs")),
