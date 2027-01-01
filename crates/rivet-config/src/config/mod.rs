@@ -9,6 +9,7 @@ pub(crate) mod destination_credential;
 pub(crate) mod dial;
 mod document_vars;
 mod export;
+mod export_name;
 mod format;
 mod gcp_secret;
 mod lints;
@@ -30,6 +31,7 @@ pub use destination::*;
 pub use destination_credential::DestinationCredential;
 pub use document_vars::{resolve_document, unset_vars};
 pub use export::*;
+pub use export_name::export_name_for;
 pub use format::*;
 pub use notifications::*;
 pub use resolve::{literal_parts, resolve_vars};
@@ -748,12 +750,12 @@ impl Config {
 
     /// Export and table names are safe path segments; a declared row-hash set fits one table.
     fn validate_export_names(export: &ExportConfig) -> crate::error::Result<()> {
-        if !is_filename_safe_name(&export.name) {
+        if !export_name::is_export_name(&export.name) {
             crate::config_bail!(
                 crate::error::codes::CONFIG_PATH_UNSAFE,
                 "export name '{}' is not filename-safe: it must not be absolute, contain \
-                 '/', '\\', '..', a NUL, be longer than 200 bytes, or start with '.' (the name is used in output paths \
-                 and state keys). Use a plain identifier like `orders` or `daily_events`.",
+                 '/', '\\', '..' or a control character, be longer than 200 bytes, start with '.', or start or end \
+                 with a space (the name is used in output paths and state keys). Use a plain identifier like `orders` or `daily_events`.",
                 export.name.escape_default(),
             );
         }
@@ -1241,28 +1243,11 @@ fn unused_cursors(config: &Config) -> Vec<String> {
         .collect()
 }
 
-/// One line for each export whose name holds a control character or a space at an end, which no reader of the config sees.
-fn unseen_in_names(config: &Config) -> Vec<String> {
-    let unseen = |name: &str| name.trim() != name || name.chars().any(char::is_control);
-    let named = config.exports.iter().filter(|e| unseen(&e.name));
-    named
-        .map(|e| {
-            format!(
-                "export name \"{}\" holds a control character or a space at its end. It is used as \
-                 written, so its state and its files are not those of the name without it. Correct \
-                 `name:` if that is a typing mistake.",
-                rivet_core::facade::redact::one_line(&e.name)
-            )
-        })
-        .collect()
-}
-
-/// Warn once a process about the settings `config` names for an older rivet or for another mode, and about names with characters nobody sees.
+/// Warn once a process about the settings `config` names for an older rivet or for another mode.
 fn warn_about_settings(config: &Config) {
     static WARNED: std::sync::Once = std::sync::Once::new();
     let mut lines = older_settings(config);
     lines.extend(unused_cursors(config));
-    lines.extend(unseen_in_names(config));
     if !lines.is_empty() {
         WARNED.call_once(|| {
             for line in &lines {

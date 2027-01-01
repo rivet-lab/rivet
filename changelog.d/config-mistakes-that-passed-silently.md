@@ -13,5 +13,11 @@
   a doubled backslash for a placeholder in double quotes.
 - **A `${name}` in a YAML comment was processed.** Its variable had to be set, and a `--param` named only in
   a comment counted as used. **Now** a comment is left alone, and such a `--param` gets the usual warning.
-- **An export name with a control character, or a space at an end, passed without a word.** Its state and files
-  are not those of the name without it. **Now** every command warns about such a name; it is still accepted.
+- **`rivet init` could write a config that rivet refuses.** It used the table's name as the export name as it
+  was, so one table named `a/b` or `.a` made `check` and `run` refuse the whole file, and a table name with a
+  line break or a space at its end gave an export name nobody can read. **Now** such a table gets an export
+  name and a directory of its letters and digits with a short hash, as `a_b_1f2e3d4c`; `table:` and `query:`
+  keep the real name. Every other table is named as before.
+- **An export name with a control character, or a space at an end, passed without a word.** **Now** it is
+  refused with `RIVET_CONFIG_PATH_UNSAFE`, like a name with `/`. **What to do:** correct `name:`. The progress
+  of an incremental export is stored under its name, so a renamed one starts from the beginning.

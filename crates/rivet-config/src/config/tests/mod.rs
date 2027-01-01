@@ -1792,27 +1792,21 @@ fn a_loaded_param_is_a_value_and_is_substituted_once() {
     assert_eq!(warned.len(), 1, "{warned:?}");
 }
 
-/// A name with a control character or a space at an end is told, each once and on one line; any other name is not.
+/// A name with a control character or a space at an end is refused by code on one line; a name a reader sees whole is not.
 #[test]
-fn a_name_with_an_unseen_character_is_told() {
-    let told = |name: &str| {
+fn a_name_with_an_unseen_character_is_refused() {
+    let load = |name: &str| {
         let yaml = format!(
             "source: {{type: postgres, url: 'postgresql://h/d'}}\nexports:\n  - {{name: {name}, table: t, format: parquet, destination: {{type: local, path: ./out}}}}\n"
         );
-        unseen_in_names(&Config::from_yaml(&yaml).unwrap())
+        Config::from_yaml(&yaml)
     };
-    for (name, shown) in [
-        (r#""orders ""#, "\"orders \""),
-        (r#"" orders""#, "\" orders\""),
-        (r#""a\nb""#, r#""a\nb""#),
-        (r#""a\x1bb""#, r#""a\u{1b}b""#),
-    ] {
-        let lines = told(name);
-        assert_eq!(lines.len(), 1, "{name}: {lines:?}");
-        assert!(lines[0].contains(shown), "{name}: {lines:?}");
-        assert!(!lines[0].contains('\n'), "{lines:?}");
+    for name in [r#""orders ""#, r#"" orders""#, r#""a\nb""#, r#""a\x1bb""#] {
+        let err = load(name).expect_err(name);
+        crate::error::assert_coded(&err, "RIVET_CONFIG_PATH_UNSAFE", 1);
+        assert!(!format!("{err:#}").contains(['\n', '\x1b']), "{err:#}");
     }
     for name in ["orders", r#""my orders""#, r#""\u0441""#] {
-        assert!(told(name).is_empty(), "{name}");
+        load(name).expect(name);
     }
 }

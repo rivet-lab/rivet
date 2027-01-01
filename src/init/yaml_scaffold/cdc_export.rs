@@ -1,6 +1,6 @@
 //! The export block of one captured table, and of one stream that carries several.
 
-use crate::config::SourceType;
+use crate::config::{SourceType, export_name_for};
 use crate::init::partition::PartitionPick;
 use crate::init::yaml_scaffold::cdc_names::{cdc_ident, per_cluster_note, server_id, slot_name};
 use crate::init::yaml_scaffold::decimals::{cdc_multiplex_column_lines, decimal_override_lines};
@@ -32,7 +32,7 @@ pub(super) fn cdc_export_lines(
             "  - name: {}",
             yaml_quote_if_needed(&format!(
                 "{}{}",
-                info.table,
+                export_name_for(&info.table),
                 seeded!("init-cdc-shares-batch-name", "", CDC_NAME_SUFFIX)
             ))
         ),

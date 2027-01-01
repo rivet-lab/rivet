@@ -1029,7 +1029,7 @@ fn snapshot_of(
     let keyset_form = yaml_scaffold::recipe::table_form_ok(info, engine);
     let d = yaml_scaffold::strategy::decided_strategy(info, mode_override, keyset_form);
     crate::state::StrategySnapshot {
-        export_name: info.table.clone(),
+        export_name: crate::config::export_name_for(&info.table),
         source_schema: (!info.schema.is_empty()).then(|| info.schema.clone()),
         source_table: info.table.clone(),
         row_estimate: info
