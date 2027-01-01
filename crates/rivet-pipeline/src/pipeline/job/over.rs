@@ -73,16 +73,21 @@ pub(crate) fn delivered(
 }
 
 /// Whether the published run `summary` stands for passes the `--validate` this run asks for.
-fn passes_validation(plan: &ResolvedRunPlan, summary: &mut RunSummary) -> bool {
+fn passes_validation(
+    warehouses: crate::load::target::Warehouses,
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+) -> bool {
     if plan.validate {
         summary.validated = Some(true);
-        finalize::finalize_validate_manifest(plan, summary, "export");
+        finalize::finalize_validate_manifest(warehouses, plan, summary, "export");
     }
     validate_run_gate(summary).is_ok()
 }
 
 /// Close the interrupted run of `plan` that had delivered: its cursor is stored, its ledger row ends and its resume point goes, so this run opens one of its own.
 pub(super) fn close_a_delivered_run(
+    warehouses: crate::load::target::Warehouses,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     family: &str,
@@ -107,7 +112,7 @@ pub(super) fn close_a_delivered_run(
     summary.cursor_high = ended.high;
     summary.cursor_low = state.cursors().get(export, &source)?.last_cursor_value;
     let stored_already = summary.cursor_low.is_some() && summary.cursor_low == summary.cursor_high;
-    if ended.published && !passes_validation(&own, &mut summary) {
+    if ended.published && !passes_validation(warehouses, &own, &mut summary) {
         log::warn!(
             "export '{export}': interrupted run {run} had published its manifest and does not pass \
              `--validate`, so this run reads its rows again"
@@ -145,6 +150,7 @@ mod tests {
     use crate::pipeline::finalize::tests::split_unit_success;
     use crate::pipeline::job::over::{Delivered, close_a_delivered_run, delivered};
     use crate::pipeline::job::test_support::{anchored_state, claimed, keyset_plan};
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::ResolvedRunPlan;
     use crate::state::FinishOutcome;
     use crate::state::LoadRecord;
@@ -317,7 +323,7 @@ mod tests {
         st.runs()
             .begin_run("r1", "orders", "file:///x", "2026-03-05T09:00:00+00:00")
             .unwrap();
-        close_a_delivered_run(st, plan, "orders", &claimed(st, plan)).unwrap();
+        close_a_delivered_run(TEST_WAREHOUSES, st, plan, "orders", &claimed(st, plan)).unwrap();
         let row = match (st
             .runs()
             .finish_run_checked("r1", "2026-03-05T10:00:00+00:00"))
@@ -385,7 +391,8 @@ mod tests {
             st.metrics()
                 .project_running_aggregate("r1", "orders", "keyset", "parquet")
                 .unwrap();
-            close_a_delivered_run(&st, &plan, "orders", &claimed(&st, &plan)).unwrap();
+            close_a_delivered_run(TEST_WAREHOUSES, &st, &plan, "orders", &claimed(&st, &plan))
+                .unwrap();
             let scope = crate::state::RunScope::new("orders", &source);
             let due = st.history(scope).due_runs().unwrap().pop();
             due.map(|run| [run.cursor_low, run.cursor_high])
@@ -409,7 +416,9 @@ mod tests {
         publish(dir.path(), "manifest.json", "r1", Some("7"), true);
         std::fs::create_dir_all(dir.path().join(run_unique_manifest_name("r1")).join("x")).unwrap();
         let st = anchored_state(&plan);
-        let stop = close_a_delivered_run(&st, &plan, "orders", &claimed(&st, &plan)).unwrap_err();
+        let stop =
+            close_a_delivered_run(TEST_WAREHOUSES, &st, &plan, "orders", &claimed(&st, &plan))
+                .unwrap_err();
         crate::error::assert_coded(&stop, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
     }
 
@@ -430,7 +439,7 @@ mod tests {
         st.runs()
             .begin_run("r1", "orders", &uri, "2026-03-05T23:00:00+00:00")
             .unwrap();
-        close_a_delivered_run(&st, &plan, "orders", &claimed(&st, &plan)).unwrap();
+        close_a_delivered_run(TEST_WAREHOUSES, &st, &plan, "orders", &claimed(&st, &plan)).unwrap();
         assert!(day.join("_SUCCESS").is_file());
         assert_eq!(std::fs::read_dir(&today).unwrap().count(), 0);
         let source = plan.source.state_key();

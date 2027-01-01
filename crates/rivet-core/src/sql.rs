@@ -237,22 +237,27 @@ pub fn oracle_catalog_name(part: &str) -> String {
     }
 }
 
-/// What a server finds under a relation's name: its schema and, for a table, the catalog's own number of it.
+/// What a server finds under a relation's name: its schema, for a table the catalog's own number of it, and the database it was found in where the server says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundRelation {
     pub schema: String,
     pub number: Option<String>,
+    pub database: Option<String>,
 }
 
-/// The answers of a CHAR(31)-joined catalog read in their order, each a schema and after CHAR(30) a table's number; `None` for a name that finds nothing.
+/// The answers of a CHAR(31)-joined catalog read in their order, each a schema and, behind a CHAR(30) each, a table's number and the database; `None` for a name that finds nothing.
 pub fn answers_of(joined: &str) -> Vec<Option<FoundRelation>> {
     joined
         .split('\u{1f}')
         .map(|answer| {
-            let (schema, number) = answer.split_once('\u{1e}').unwrap_or((answer, ""));
-            (!schema.is_empty()).then(|| FoundRelation {
-                schema: schema.to_string(),
-                number: (!number.is_empty()).then(|| number.to_string()),
+            let mut told = answer
+                .split('\u{1e}')
+                .map(|part| (!part.is_empty()).then(|| part.to_string()));
+            let schema = told.next().flatten()?;
+            Some(FoundRelation {
+                schema,
+                number: told.next().flatten(),
+                database: told.next().flatten(),
             })
         })
         .collect()
@@ -1331,15 +1336,21 @@ mod tests {
         proptest::collection::vec(proptest::sample::select(pieces), 0..14).prop_map(|p| p.concat())
     }
 
-    /// Joined answers keep their places, an empty one as `None`, and only a table has a number.
+    /// Joined answers keep their places, an empty one as `None`, only a table has a number, and a database stands behind it.
     #[test]
     fn joined_answers_keep_their_places() {
-        let a = |schema: &str, number: Option<&str>| {
+        let of = |schema: &str, number: Option<&str>, database: Option<&str>| {
             Some(FoundRelation {
                 schema: schema.into(),
                 number: number.map(Into::into),
+                database: database.map(Into::into),
             })
         };
+        let a = |schema: &str, number: Option<&str>| of(schema, number, None);
+        assert_eq!(
+            answers_of("a\u{1e}7\u{1e}App\u{1f}v\u{1e}\u{1e}App"),
+            [of("a", Some("7"), Some("App")), of("v", None, Some("App"))]
+        );
         assert_eq!(
             answers_of("a\u{1e}7\u{1f}\u{1f}b\u{1e}\u{1f}c"),
             [a("a", Some("7")), None, a("b", None), a("c", None)]

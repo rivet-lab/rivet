@@ -5,7 +5,8 @@ use crate::common::*;
 use crate::live_load_missing_part::Pipeline;
 use crate::live_load_missing_table::{Feed, Served, run_beside};
 use rivet::config::SourceType;
-use rivet::config::load::LoadTargetKind;
+use rivet_load::facade::load::target::Warehouse as _;
+use rivet_load_clickhouse::facade::clickhouse::ClickHouse;
 use std::rc::Rc;
 
 const NOT_RIVETS: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
@@ -54,7 +55,7 @@ impl TwoServers {
 
     /// How many loads `rivet state loads` lists under the server at `url`.
     fn loads_listed_at(&self, url: &str) -> usize {
-        let server = LoadTargetKind::Clickhouse.server_key(url);
+        let server = ClickHouse.server_key(url);
         let out = self.s.export_rig().cli(&["state", "loads"]);
         assert!(out.status.success(), "state loads: {out:?}");
         String::from_utf8_lossy(&out.stdout)

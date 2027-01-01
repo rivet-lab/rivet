@@ -1069,3 +1069,14 @@ fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_o
         );
     }
 }
+
+/// Only a document store tells a column's type from its values, so a load compares the types of every other engine.
+#[test]
+fn every_engine_but_a_document_store_declares_its_types() {
+    let observed: Vec<SourceType> = SourceType::ALL
+        .into_iter()
+        .filter(|engine| !of(*engine).declares_types())
+        .collect();
+    assert_eq!(observed, [SourceType::Mongo]);
+    assert!(UnreadTypes(SourceType::Mongo).declares_types());
+}

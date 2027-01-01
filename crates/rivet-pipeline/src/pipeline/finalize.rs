@@ -596,6 +596,7 @@ pub(super) fn should_downgrade_validated(
 
 /// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
 pub(super) fn finalize_validate_manifest(
+    warehouses: crate::load::target::Warehouses,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     kind: &str,
@@ -608,7 +609,7 @@ pub(super) fn finalize_validate_manifest(
         if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
             return Ok(None);
         }
-        verify_at_destination(&*dest, "", ValidateDepth::Full).map(Some)
+        verify_at_destination(warehouses, &*dest, "", ValidateDepth::Full).map(Some)
     });
     let mut v = match read_back {
         Ok(Some(v)) => v,
@@ -1047,20 +1048,15 @@ fn check_folder_for_resume(
             export.name
         )));
     }
-    let gone = || refusal_error(export, &v.inspection.verdict, Refusal::PartsGone, None);
+    let gone = || refusal_error(export, &v.verdict, Refusal::PartsGone, None);
     match v.action {
-        ResumeAction::Restore => Restore::of(config, export, plan, state, &v.inspection)?
+        ResumeAction::Restore => Restore::of(config, export, plan, state, &v.verdict)?
             .map(Some)
             .ok_or_else(gone),
-        ResumeAction::Refuse(why) => Err(refusal_error(
-            export,
-            &v.inspection.verdict,
-            why,
-            v.read_cause,
-        )),
+        ResumeAction::Refuse(why) => Err(refusal_error(export, &v.verdict, why, v.read_cause)),
         ResumeAction::Skip if !force => Err(refusal_error(
             export,
-            &v.inspection.verdict,
+            &v.verdict,
             Refusal::AlreadyComplete,
             None,
         )),
@@ -1180,7 +1176,7 @@ pub(crate) fn needs_run(
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
     let v = prefix_gate::resume_verdict(config, &expanded, export, None, state, false);
     let finished = v.state_error.is_none()
-        && v.inspection.verdict.kind() == VerdictKind::Complete
+        && v.verdict.kind() == VerdictKind::Complete
         && matches!(
             prefix_gate::mode_class(config, export),
             ModeClass::Snapshot | ModeClass::CheckpointedPaging
@@ -1366,6 +1362,7 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::pipeline::finalize;
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::test_support::test_plan;
 
     /// A single export names its report on stderr; one of several, and one whose report was not written, do not.
@@ -2362,7 +2359,7 @@ pub(crate) mod tests {
         let mut summary = fin_summary(&plan, "success");
         summary.validated = Some(true);
 
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         assert_eq!(
             summary.validated,
             Some(true),
@@ -2372,7 +2369,7 @@ pub(crate) mod tests {
         finalize_manifest(&plan, "e", &state, &summary, "export");
         assert!(dir.path().join("manifest.json").is_file());
         assert!(!dir.path().join("part-000001.parquet").exists());
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         assert_eq!(
             summary.validated,
             Some(false),
@@ -2403,7 +2400,7 @@ pub(crate) mod tests {
             let mut summary = fin_summary(&plan, "success");
             summary.validated = Some(true);
 
-            finalize_validate_manifest(&plan, &mut summary, "export");
+            finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
 
             let v = summary.manifest_verification.expect("a verdict");
             assert_eq!(summary.validated, Some(false), "{case}");
@@ -2435,10 +2432,11 @@ pub(crate) mod tests {
             .unwrap();
 
         let dest = crate::destination::create_destination(&plan.destination).unwrap();
-        let command = verify_at_destination(&*dest, "", ValidateDepth::Full).unwrap();
+        let command =
+            verify_at_destination(TEST_WAREHOUSES, &*dest, "", ValidateDepth::Full).unwrap();
         assert!(command.could_not_verify() && !command.passed, "{command:?}");
 
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         let v = summary.manifest_verification.expect("a verdict");
         assert_eq!(summary.validated, Some(true), "{v:?}");
         assert!(v.passed && !v.could_not_verify(), "{v:?}");
@@ -2458,7 +2456,7 @@ pub(crate) mod tests {
                 std::fs::write(dir.path().join("part-000001.parquet"), bytes).unwrap();
             }
             finalize_manifest(&plan, "e", &state, &summary, "export");
-            finalize_validate_manifest(&plan, &mut summary, "export");
+            finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
             let verdict = summary.manifest_verification.expect("a verdict");
             let fatal = verdict.failures.iter().filter(|f| f.is_fatal()).count();
             (summary.validated, fatal)

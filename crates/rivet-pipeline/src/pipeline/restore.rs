@@ -14,12 +14,10 @@ use crate::pipeline::frame::RunnerFrame;
 use crate::pipeline::manifest_reconcile::PartPresence;
 use crate::pipeline::manifest_writer::{Commit, write_manifest, write_manifest_as};
 use crate::pipeline::prefix_gate::{mode_class, read_manifest};
-use crate::pipeline::prefix_verdict::{
-    GonePart, GoneRun, ModeClass, PrefixInspection, PrefixVerdict,
-};
+use crate::pipeline::prefix_verdict::{GonePart, GoneRun, ModeClass, PrefixVerdict};
 use crate::pipeline::repair_cmd;
 use crate::pipeline::unit_driver::{PageRead, read_window};
-use crate::pipeline::{RunSummary, single};
+use crate::pipeline::{Assembly, RunSummary, single};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::engine_interface::Engines;
 use crate::state::{FilePart, LoadLease, StateStore};
@@ -43,8 +41,10 @@ struct Unit {
 struct Broken {
     run: RunManifest,
     units: Vec<Unit>,
-    /// The objects at the prefix besides the parts the verdict found missing.
+    /// The parts the run named that are at the prefix.
     held: BTreeSet<String>,
+    /// The objects at the prefix no manifest names.
+    beside: Vec<String>,
     /// Where the run delivered: the folder of its own day where the destination names one.
     dest: DestinationConfig,
 }
@@ -434,9 +434,14 @@ impl Restore {
         export: &ExportConfig,
         plan: &ResolvedRunPlan,
         state: &StateStore,
-        found: &PrefixInspection,
+        found: &PrefixVerdict,
     ) -> Result<Option<Self>> {
-        let PrefixVerdict::CompleteGone { runs, unfinished } = &found.verdict else {
+        let PrefixVerdict::CompleteGone {
+            runs,
+            unfinished,
+            untracked,
+        } = found
+        else {
             return Ok(None);
         };
         let goes_on = match mode_class(config, export) {
@@ -449,7 +454,7 @@ impl Restore {
         };
         let broken: Result<Option<Vec<Broken>>> = runs
             .iter()
-            .map(|gone| Broken::of(plan, state, gone, &found.untracked))
+            .map(|gone| Broken::of(plan, state, gone, untracked))
             .collect();
         Ok(broken?.map(|runs| Self { runs, goes_on }))
     }
@@ -471,7 +476,7 @@ impl Restore {
     /// Restore every run before the export runs, each graded before it is published, and add what was read to `summary`.
     pub(super) fn before_run(
         &self,
-        engines: Engines,
+        assembly: Assembly,
         state: &StateStore,
         plan: &ResolvedRunPlan,
         lease: &LoadLease<'_>,
@@ -484,7 +489,7 @@ impl Restore {
                 destination: broken.dest.clone(),
                 ..plan.clone()
             };
-            broken.perform(engines, (state, lease), &own, summary, grade)?;
+            broken.perform(assembly, (state, lease), &own, summary, grade)?;
         }
         summary.status = "success".into();
         Ok(())
@@ -513,11 +518,12 @@ impl Broken {
             parts.iter().any(gone)
         };
         let named = run.parts.iter().map(|p| &p.path).filter(|p| !missing(p));
-        let held = named.chain(untracked).cloned().collect();
+        let held = named.cloned().collect();
         Ok(units_of(state, plan, run, parts)?.map(|units| Self {
             run: run.clone(),
             units,
             held,
+            beside: untracked.to_vec(),
             dest: plan.destination.clone(),
         }))
     }
@@ -525,7 +531,7 @@ impl Broken {
     /// Read the gone parts' rows again and put them in their run's manifest, under the lease of the export.
     fn perform(
         &self,
-        engines: Engines,
+        assembly: Assembly,
         (state, lease): (&StateStore, &LoadLease<'_>),
         plan: &ResolvedRunPlan,
         summary: &mut RunSummary,
@@ -543,12 +549,17 @@ impl Broken {
             frame: RunnerFrame::open(plan)?,
             sums: UnitChecksums::default(),
         };
-        let done = work.read_all(engines, &self.units)?;
+        let done = work.read_all(assembly.engines, &self.units)?;
         let manifest = work.manifest(&done)?;
         if seeded!("restored-delivery-ungraded", false, !done.is_empty()) {
             grade(plan, &manifest, summary).inspect_err(|_| work.forget(&done))?;
         }
-        work.set_aside(&done, &self.held);
+        let mut held = self.held.clone();
+        let kept = |key: &String| assembly.warehouses.keep_beside_the_parts(key, "");
+        if !self.beside.iter().any(kept) {
+            held.extend(self.beside.iter().cloned());
+        }
+        work.set_aside(&done, &held);
         publish_under_lease(lease, state, plan, &run.run_id, || work.publish(&manifest))??;
         work.record(state, &done)?;
         self.tell(&plan.export_name, &done);
@@ -668,6 +679,7 @@ mod tests {
                     run: crate::pipeline::finalize::tests::split_unit_success(id, "orders"),
                     units: Vec::new(),
                     held: Default::default(),
+                    beside: Vec::new(),
                     dest: Default::default(),
                 })
                 .collect(),

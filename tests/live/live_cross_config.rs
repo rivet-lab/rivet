@@ -244,6 +244,8 @@ fn a_setting_past_its_bound_is_refused(kind: SourceType) {
         ("max_value_mb", "tuning: {max_value_mb: 8796093022208}"),
         ("parallel", "parallel: 513"),
         ("parallel", "parallel: 65"),
+        ("upload_parallelism", "upload_parallelism: 0"),
+        ("upload_parallelism", "upload_parallelism: 17"),
     ] {
         source.rig.rebuilt(|r| r.restage("full", &[line]));
         let rig = &source.rig;
