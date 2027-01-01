@@ -197,7 +197,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--json",
-        "run or apply summary rendering to stdout; cell `run_json_flag_prints_aggregate_summary_to_stdout` at tests/live/live_cli_flags.rs:149",
+        "run or apply summary rendering to stdout; cell `run_json_flag_prints_aggregate_summary_to_stdout` at tests/live/live_cli_flags.rs:122",
     ),
     (
         "--output",
@@ -289,7 +289,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--summary-output",
-        "run or apply summary file; cell `run_summary_output_writes_json_to_file` at tests/live/live_cli_flags.rs:198",
+        "run or apply summary file; cell `run_summary_output_writes_json_to_file` at tests/live/live_cli_flags.rs:171",
     ),
     (
         "--table",

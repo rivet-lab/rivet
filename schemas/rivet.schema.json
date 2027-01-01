@@ -1626,7 +1626,7 @@
       "type": "object",
       "properties": {
         "target": {
-          "description": "The warehouse: `bigquery`, `snowflake` or `clickhouse`.",
+          "description": "The warehouse: `bigquery`, `snowflake` or `clickhouse`; or `iceberg`, an Iceberg v3 table\nwhose data files are the exported parts, its metadata written beside them.",
           "$ref": "#/$defs/LoadTargetKind"
         },
         "project": {
@@ -1750,7 +1750,7 @@
           "default": null
         },
         "cleanup_source": {
-          "description": "After a successful load, delete the staged Parquet under the export prefix.",
+          "description": "After a successful load, delete the staged Parquet under the export prefix. For\n`target: iceberg` the load deletes nothing: `rivet compact` deletes the table versions\nreplaced over 5 days ago, and the files only they need.",
           "type": "boolean",
           "default": false
         },
@@ -1813,7 +1813,8 @@
       "enum": [
         "bigquery",
         "snowflake",
-        "clickhouse"
+        "clickhouse",
+        "iceberg"
       ]
     }
   }

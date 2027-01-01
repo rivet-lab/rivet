@@ -29,7 +29,7 @@ fn newest_delivery(plan: &ResolvedRunPlan) -> Option<Delivered> {
         .max_by(|a, b| a.finished_at.cmp(&b.finished_at))
 }
 
-/// What the destination holds of an export that continues from a stored cursor and that `state` has no record of; `None` for the state database is one that does not exist.
+/// What the destination holds of an export that continues from a stored cursor and that `state` has no record of, neither a delivery nor the run that made it; `None` for the state database is one that does not exist.
 fn unrecorded_delivery(
     state: Option<&StateStore>,
     plan: &ResolvedRunPlan,
@@ -42,7 +42,16 @@ fn unrecorded_delivery(
     {
         return Ok(None);
     }
-    Ok(newest_delivery(plan))
+    let Some(was) = newest_delivery(plan) else {
+        return Ok(None);
+    };
+    let knows_the_run = state.map_or(Ok(None), |s| s.runs().run_status_of(&was.run_id))?;
+    Ok(seeded!(
+        "known-run-taken-for-lost-state",
+        true,
+        knows_the_run.is_none()
+    )
+    .then_some(was))
 }
 
 /// The refusal of `plan`'s export over what `was` delivered; `loaded` when its config has a `load:` block, whose ledger was lost with the cursor.
@@ -267,6 +276,25 @@ mod tests {
             .update_with_column(&plan.progress_key(), "40")
             .unwrap();
         assert_eq!(said(Some(&cursor), &plan, false), None, "its own cursor");
+    }
+
+    /// A state that took the start of the run and nothing after it is not a lost one: the next run goes on without the operator.
+    #[test]
+    fn a_state_that_knows_the_run_of_the_manifest_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = ("orders", "success", "1");
+        manifest(dir.path(), "manifest.json", at, Some("40"));
+        let (plan, state) = (plan(dir.path()), state());
+        let begin = |run_id: &str| {
+            let source = plan.source.state_key();
+            let started = "2026-01-01T00:00:00Z";
+            let runs = state.runs();
+            runs.begin_run_under_lease(run_id, "orders", &source, "x", started)
+        };
+        begin("another").unwrap();
+        assert!(said(Some(&state), &plan, false).is_some());
+        begin("r1").unwrap();
+        assert_eq!(said(Some(&state), &plan, false), None);
     }
 
     #[test]

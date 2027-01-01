@@ -623,6 +623,41 @@ exports:
     );
 }
 
+/// A `cursor_column` is named as unused in every mode but `incremental`.
+#[test]
+fn a_cursor_column_outside_incremental_is_named_as_unused() {
+    let unused_on = |source: &str, rest: &str| {
+        let yaml = format!(
+            "source: {{{source}}}\nexports:\n  - {{name: a, table: t, \
+             {rest}, format: parquet, destination: {{type: local, path: ./a}}}}\n"
+        );
+        unused_cursors(&Config::from_yaml(&yaml).unwrap())
+    };
+    let unused = |rest: &str| unused_on("type: postgres, url: 'postgresql://h/d'", rest);
+    for mode in [
+        "mode: full",
+        "mode: chunked, chunk_column: id",
+        "mode: time_window, time_column: d, days_window: 3",
+        "mode: cdc, cdc: {checkpoint: ./c.json}",
+    ] {
+        assert!(unused(mode).is_empty(), "{mode}");
+        let lines = unused(&format!("{mode}, cursor_column: u"));
+        assert_eq!(lines.len(), 1, "{mode}: {lines:?}");
+        assert!(
+            lines[0].starts_with("export 'a': `cursor_column: u` is not used"),
+            "{lines:?}"
+        );
+    }
+    let sql = unused("cursor_column: u");
+    assert!(sql[0].contains("Set `mode: incremental`"), "{sql:?}");
+    let mongo = unused_on("type: mongo, url: 'mongodb://h/d'", "cursor_column: u");
+    assert!(
+        mongo[0].ends_with("reads from a cursor. Remove `cursor_column`."),
+        "{mongo:?}"
+    );
+    assert!(unused("mode: incremental, cursor_column: u").is_empty());
+}
+
 /// Reading a config of an older rivet warns about each removed key, and reading one of today warns about nothing (read in a child of this test, because a process warns once).
 #[test]
 fn a_removed_tuning_key_is_warned_about_when_the_config_is_read() {
@@ -1118,6 +1153,48 @@ exports:
     let url = url.expose();
     assert_eq!(url, "postgresql://rivet:topSecret@localhost:5432/rivet");
     crate::host_env::remove("RIVET_TEST_DBPASS");
+}
+
+#[test]
+fn a_password_that_holds_a_placeholder_is_used_as_it_is() {
+    crate::host_env::set("RIVET_TEST_ONCE_PW", "a${RIVET_TEST_ONCE_INNER}b${}c");
+    crate::host_env::set("RIVET_TEST_ONCE_INNER", "WRONG");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rivet.yaml");
+    let fields = "host: h, user: u, database: d";
+    for (source, literal) in [
+        (
+            format!("{{ type: postgres, {fields}, password: '${{RIVET_TEST_ONCE_PW}}' }}"),
+            true,
+        ),
+        (
+            format!("{{ type: postgres, {fields}, password_env: RIVET_TEST_ONCE_PW }}"),
+            true,
+        ),
+        (
+            "{ type: postgres, url: 'postgresql://u:${RIVET_TEST_ONCE_PW}@h/d' }".to_string(),
+            true,
+        ),
+        (
+            "{ type: postgres, url_env: RIVET_TEST_ONCE_URL }".to_string(),
+            false,
+        ),
+    ] {
+        crate::host_env::set(
+            "RIVET_TEST_ONCE_URL",
+            "postgresql://u:${RIVET_TEST_ONCE_INNER}@h/d",
+        );
+        std::fs::write(&path, format!(
+            "source: {source}\nexports: [{{ name: t, query: 'SELECT 1', format: csv, destination: {{ type: local, path: ./out }} }}]\n"
+        )).unwrap();
+        let cfg = Config::load(path.to_str().unwrap()).unwrap();
+        let url = cfg.source.resolve_url().unwrap();
+        assert_eq!(!url.expose().contains("WRONG"), literal, "{source}");
+        assert_eq!(url.expose().contains("INNER"), literal, "{source}");
+    }
+    for name in ["PW", "INNER", "URL"] {
+        crate::host_env::remove(format!("RIVET_TEST_ONCE_{name}"));
+    }
 }
 
 #[test]

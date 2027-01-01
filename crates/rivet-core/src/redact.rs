@@ -641,6 +641,13 @@ pub fn sanitize_terminal(text: &str) -> String {
     out
 }
 
+/// [`sanitize_terminal`] with every line break and tab escaped too: a name read from the source keeps to its own line of a report.
+pub fn one_line(text: &str) -> String {
+    sanitize_terminal(text)
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}
+
 /// The scheduler's error object for one failed unit (ADR-0039 D1): the one function every emitter calls.
 pub fn error_object(err: &anyhow::Error) -> serde_json::Value {
     use crate::error::{ExitClass, classify_exit, codes, error_code};
@@ -797,6 +804,12 @@ mod logger_tests {
 mod tests {
     /// The line the run history keeps begins with the code and hides a password; an error without a code is its text alone.
     #[test]
+    fn one_line_escapes_every_break_and_keeps_the_rest() {
+        assert_eq!(one_line("a\nb\tc\rd\u{1b}"), r"a\nb\tc\u{0d}d\u{1b}");
+        assert_eq!(one_line("größe ✓"), "größe ✓");
+    }
+
+    #[test]
     fn a_coded_line_begins_with_the_code_and_keeps_no_secret() {
         let text = "cannot reach postgresql://u:hunter2@db/x";
         let coded = crate::error::coded(crate::error::codes::SOURCE_CONNECT_FAILED, text);
@@ -914,6 +927,7 @@ mod tests {
         assert_eq!(redact_secrets("no urls here"), "no urls here");
     }
 
+    use crate::redact::one_line;
     use crate::redact::{
         MASK, MIN_MASKED_LEN, automaton, base64_runs, coded_line, has_keyword_password,
         known_spans, mask_value_in_output, merged, redact_by, redact_error,

@@ -68,7 +68,7 @@ fn whole_table(plan: &ResolvedRunPlan, cursor: &IncrementalCursorPlan) -> Option
         return None;
     }
     let engine = plan.sql_engine().ok()?;
-    let [name] = crate::sql::relations_read(&plan.base_query)
+    let [name] = crate::sql::relations_read(&crate::sql::shared_text(engine, &plan.base_query))
         .try_into()
         .ok()?;
     let written: Vec<String> = name
@@ -519,5 +519,10 @@ mod tests {
         );
         assert_eq!(asked(TABLE), None, "read whole already");
         assert_eq!(asked(JOINED), None, "two tables");
+        assert_eq!(
+            asked(r"SELECT id, E'it\'s from low w' FROM t WHERE x = 1").as_deref(),
+            Some("SELECT \"id\", \"made\" FROM t"),
+            "a table named inside a string is not the one it reads"
+        );
     }
 }

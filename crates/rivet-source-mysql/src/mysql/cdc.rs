@@ -12,6 +12,7 @@ pub(crate) mod session;
 
 use crate::config::TlsConfig;
 use crate::error::{Result, codes};
+use crate::mysql::MysqlSource;
 use crate::mysql::cdc::account_grants::{
     GrantWatch, grants_re_read_due, readable_on, refuse_grants_moved_since_resolved,
 };
@@ -41,6 +42,7 @@ use crate::mysql::errors::{MYSQL, My};
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, Waiting};
 use crate::source::column_grants as grants;
+use crate::source::engine_interface::SourceLink;
 use anyhow::OrCode as _;
 use mysql::binlog::EventType;
 use mysql::binlog::events::{EventData, QueryEvent, RowsEventData};
@@ -291,16 +293,14 @@ impl MysqlChangeStream {
 
     /// Refuse a checkpoint this server did not write, as the open of the stream does; writes nothing.
     pub(crate) fn refuse_a_lost_position(
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         pos: &Position,
         ckpt: &Path,
     ) -> Result<()> {
         match Self::resume_from_checkpoint(Some(pos), &ckpt.display().to_string())? {
-            Some((file, p)) => {
-                Self::refuse_a_foreign_position(&mut connect_conn(url, tls)?, pos, (&file, p))
-                    .map(drop)
-            }
+            Some((file, p)) => MysqlSource::asked(source, |conn| {
+                Self::refuse_a_foreign_position(conn, pos, (&file, p)).map(drop)
+            }),
             None => Ok(()),
         }
     }
@@ -343,14 +343,11 @@ impl MysqlChangeStream {
     }
 
     /// Persist the source's CURRENT position to `ckpt`.
-    pub(crate) fn pin_checkpoint_at_current(
-        url: &str,
-        ckpt: &Path,
-        tls: Option<&TlsConfig>,
-    ) -> Result<()> {
-        let mut conn = connect_conn(url, tls)?;
-        let (file, pos) = current_coordinates(&mut conn)?;
-        Self::write_anchor(ckpt, &file, pos, &server_identity(&mut conn))
+    pub(crate) fn pin_checkpoint_at_current(source: SourceLink<'_>, ckpt: &Path) -> Result<()> {
+        MysqlSource::asked(source, |conn| {
+            let (file, pos) = current_coordinates(conn)?;
+            Self::write_anchor(ckpt, &file, pos, &server_identity(conn))
+        })
     }
 
     /// Persist `file:pos` with the server's identity, refusing to write an anchor it cannot verify later.
@@ -797,6 +794,10 @@ impl ChangeStream for MysqlChangeStream {
 
     fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
         Ok(self.row_image.clone())
+    }
+
+    fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+        &crate::source::cdc::OpenedKeys::NOT_READ
     }
 
     fn resolved_identity(&self, configured: &str) -> Option<(String, String)> {

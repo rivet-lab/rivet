@@ -14,6 +14,7 @@ import contextlib
 import functools
 import json
 import os
+import queue
 import re
 import shutil
 import signal
@@ -23,6 +24,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -482,7 +484,7 @@ class Cargo:
     """Builds and runs nextest in the scratch tree with its own target dir and the tree's own rivet binary."""
 
     def __init__(self, tree: Path, base: Path, state_url: str | None, features: tuple[str, ...] = (), archive: Path | None = None) -> None:
-        self.tree, self.base, self.archive = tree, base, archive
+        self.tree, self.base, self.archive, self.features = tree, base, archive, features
         self.feature_args = ["--features", ",".join(features)] if features else []
         env = {k: v for k, v in os.environ.items()
                if k not in ("RIVET_BIN", "RIVET_BIN_OVERRIDE", "RIVET_STATE_URL", "RIVET_TEST_STATE_URL", "RIVET_SEED")}
@@ -504,6 +506,10 @@ class Cargo:
                 (t.scheme, f"{t.username}:{t.password}@127.0.0.1:15433", t.path, "", ""))
         self.env = env
         self.skipped: dict[str, str] = {}
+
+    def beside(self, state_url: str | None) -> Cargo:
+        """A second runner of this build, with its own env and the scratch state DB `state_url`."""
+        return Cargo(self.tree, self.base, state_url, self.features, self.archive)
 
     def binaries(self, cells) -> list[str]:
         """The nextest binary flags these cells need: `--lib` for `lib:` cells, else the top-level tests/<name>.rs or crates/*/tests/<name>.rs defining the cell, else offline_suite for a cell under tests/offline, else live_suite."""
@@ -828,9 +834,24 @@ def control_run(led: Ledger, cargo: Cargo, cells: list[str], log: Path, label: s
     return "", control, skips, stand
 
 
-def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], cargo: Cargo, logs: Path,
+#: Switches graded at once: a third of the cores each, never more than four. A hosted runner grades one.
+SWITCH_LANES = min(4, max(1, (os.cpu_count() or 1) // 3))
+
+
+def switch_lanes(cargo: Cargo, state_url: str | None, width: int) -> list[Cargo]:
+    """`cargo` and up to `width` - 1 runners of the same build, each with a scratch state DB of its own; one whose DB cannot be made is left out."""
+    lanes = [cargo]
+    for k in range(1, width):
+        own = isolate_state_db(state_url, f"seed_{os.getpid()}_{k}") if state_url else None
+        if state_url is None or own:
+            lanes.append(cargo.beside(own))
+    return lanes
+
+
+def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], lanes: list[Cargo], logs: Path,
                    book: stand_health.Book | None = None) -> dict[Row, Verdict]:
-    """Grade each switched seed on ONE `seeded` build of the clean tree: its own control with RIVET_SEED unset, then its cells with RIVET_SEED=<switch>."""
+    """Grade each switched seed on ONE `seeded` build of the clean tree: its own control with RIVET_SEED unset, then its cells with RIVET_SEED=<switch>, one switch per lane at once; a switch with a cell that needs the stand to itself runs after them, alone."""
+    cargo = lanes[0]
     book = book or stand_health.BOOK
     cells = sorted({c for r in live for c in r.cells})
     led.phase(f"SWITCHED BUILD — one `seeded` build, {len({r.switch for r in live})} switch(es), {len(cells)} cell(s)")
@@ -841,20 +862,41 @@ def grade_switches(led: Ledger, live: list[Row], control_skips: dict[str, str], 
     refused, control, skips, control_stand = control_run(led, cargo, cells, logs / "switched.control.log", "switched control", control_skips, book)
     if refused:
         return {r: Verdict(r, STAND_DOWN, refused) for r in live}
-    out: dict[Row, Verdict] = {}
-    for switch in sorted({r.switch for r in live}):
+    free: queue.SimpleQueue[Cargo] = queue.SimpleQueue()
+    for lane in lanes:
+        free.put(lane)
+
+    def one(switch: str) -> dict[Row, Verdict]:
+        """Grade one switch on a free lane."""
         group = [r for r in live if r.switch == switch]
-        mine = sorted({c for r in group for c in r.cells if control.get(c) == "PASS"})
-        led.phase(f"SWITCH {switch} — {', '.join(r.engine for r in group)} ({len(mine)} control-green cell(s))")
+        mine = passing(switch)
+        lane = free.get()
         since = book.mark()
-        cargo.env["RIVET_SEED"] = switch
+        lane.env["RIVET_SEED"] = switch
         try:
-            seeded = cargo.run(mine, logs / f"switch__{switch}.log") if mine else {}
+            with led.split(f"switch {switch}"):
+                seeded = lane.run(mine, logs / f"switch__{switch}.log") if mine else {}
         finally:
-            cargo.env.pop("RIVET_SEED", None)
+            lane.env.pop("RIVET_SEED", None)
+            free.put(lane)
         stand = stand_health.classify([control_stand, book.judge("", since)])
-        for r in group:
-            out[r] = grade(r, control, seeded, skips, stand)
+        led.ok(f"SWITCH {switch} — {', '.join(r.engine for r in group)} ({len(mine)} control-green cell(s))")
+        return {r: grade(r, control, seeded, skips, stand) for r in group}
+
+    def passing(switch: str) -> list[str]:
+        """The control-green cells of `switch`."""
+        return sorted({c for r in live if r.switch == switch for c in r.cells if control.get(c) == "PASS"})
+
+    alone = set(exclusive_tests())
+    switches = sorted({r.switch for r in live})
+    last = [s for s in switches if {c.removeprefix(LIB) for c in passing(s)} & alone]
+    led.phase(f"SWITCHES — {len(switches)} switch(es), {len(lanes)} at once, {len(last)} alone")
+    out: dict[Row, Verdict] = {}
+    with ThreadPoolExecutor(len(lanes)) as pool:
+        for got in pool.map(one, [s for s in switches if s not in last]):
+            out.update(got)
+    for switch in last:
+        out.update(one(switch))
     return out
 
 
@@ -887,7 +929,8 @@ def recall(led: Ledger, rows: list[Row], *, complete: bool = True, owed_fails: b
     sw = [r for r in live if r.switch]
     live = [r for r in live if not r.switch]
     if sw:
-        verdicts.update(grade_switches(led, sw, {}, Cargo(tree, base / "sw", state_url, ("seeded",), archive), logs))
+        switched = Cargo(tree, base / "sw", state_url, ("seeded",), archive)
+        verdicts.update(grade_switches(led, sw, {}, switch_lanes(switched, state_url, min(SWITCH_LANES, len({r.switch for r in sw}))), logs))
     workers = [cargo] + [Cargo(prepare_tree(base / f"w{k}")[0], base / f"w{k}", state_url)
                          for k in range(1, min(POOL, len({r.patch for r in live})))]
     control_cells = sorted({c for r in live for c in r.cells})
@@ -1123,10 +1166,52 @@ def stand_gate_self_test() -> None:
         assert got.startswith("STAND-DOWN: ") and "oracle: refused; needed by 1 cell(s) (live_a::t1)" in got, got
         assert "binary(=live_suite)" in " ".join(ran[0]) and "t0" not in " ".join(ran[0]), ran[0]
         with mock.patch.object(stand_needs.readiness, "RETRY_SECS", 0.0):
-            out = grade_switches(Ledger(colour=False), [row], {}, Fake(), Path("/l"), book=stand_health.Book())
+            out = grade_switches(Ledger(colour=False), [row], {}, [Fake()], Path("/l"), book=stand_health.Book())
     finally:
         globals()["sh"] = real_sh
     assert [(v.status, v.row) for v in out.values()] == [(STAND_DOWN, row)], out
+
+
+def switch_lanes_self_test() -> None:
+    """Switches run one per lane at once, each under its own RIVET_SEED, and grade as one lane does; a switch with an exclusive cell runs after them, alone."""
+    from unittest import mock
+
+    rows = [Row(s, "oracle", switch=s, cells=("lib:seen", f"lib:{s}")) for s in ("a", "b", "c", "d")]
+    for width in (1, 3):
+        together, lock = threading.Barrier(width), threading.Lock()
+        running, beside = [0], {}
+
+        class Fake:
+            tree, again, skipped = Path("/t"), None, {}
+
+            def __init__(self) -> None:
+                self.env: dict[str, str] = {}
+
+            def binaries(self, cells):
+                return ["--lib"]
+
+            def build(self, cells, log):
+                return subprocess.CompletedProcess([], 0, "")
+
+            def run(self, cells, log):
+                seed = self.env.get("RIVET_SEED")
+                if seed is None:
+                    return {c: "PASS" for c in cells}
+                with lock:
+                    running[0] += 1
+                if seed != "d":
+                    together.wait(30)
+                with lock:
+                    beside[seed] = running[0]
+                    running[0] -= 1
+                return {c: "FAIL" if c == f"lib:{seed}" and seed != "b" else "PASS" for c in cells}
+
+        led = Ledger(colour=False).buffered_child()
+        with mock.patch.dict(globals(), {"exclusive_tests": lambda: ["d"]}):
+            out = grade_switches(led, rows, {}, [Fake() for _ in range(width)], Path("/l"), book=stand_health.Book())
+        assert {r.switch: v.status for r, v in out.items()} == {"a": CAUGHT, "b": MISSED, "c": CAUGHT, "d": CAUGHT}, (width, out)
+        assert beside["d"] == 1, f"a switch that needs the stand to itself ran beside {beside}"
+        assert sorted(n for n, _ in led._splits) == [f"switch {s}" for s in "abcd"], led._splits
 
 
 def gone(pid: int, within: float) -> bool:
@@ -1192,19 +1277,22 @@ def selector_self_test() -> None:
         assert {r.engine: r.cells for r in every if r.cells} == {"postgres": ("scn::first::postgres",), "mongo": ("scn::first::mongo",)}
         own = parse_manifest(seed(engines={"postgres": {"cells": ["t1", sel, {**sel, "boundary": "second"}]}}), root=root)
         assert own[0].cells == ("t1", "scn::first::postgres", "scn::second::postgres"), "a selector in an engine's own list is for that engine"
-        for label, doc, want in (
-                ("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine"),
-                ("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `third` crash point"),
-                ("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'"),
-                ("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs"),
-                ("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`"),
-                ("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")):
+
+        def refused(label: str, doc: dict, want: str) -> None:
+            """The manifest `doc` is refused with a message that holds `want`."""
             try:
                 parse_manifest(doc, root=root)
             except ValueError as e:
                 assert want in str(e), (label, str(e))
             else:
                 raise AssertionError(f"{label} was accepted")
+
+        refused("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine")
+        refused("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `third` crash point")
+        refused("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'")
+        refused("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs")
+        refused("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`")
+        refused("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")
         row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
         assert unknown_cells([row], root) == []
         (root / "tests" / "live" / "scn.rs").write_text(macro.replace("cells! {", "other! {"))
@@ -1256,11 +1344,11 @@ def self_test() -> int:
         pd = Path(d)
         WHY = "the code path does not exist on this engine"
         (pd / "p.patch").write_text("--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n")
-        eng = {"postgres": {"patch": "p.patch", "cells": ["t1", "lib:u1"]}, "mysql": {"patch": "p.patch", "cells": []},
-               "mssql": {"na": WHY}, "mongo": {"na": WHY}, "oracle": {"na": WHY}}
+        eng = {**{e: {"na": WHY} for e in SCOPES["source"]},
+               "postgres": {"patch": "p.patch", "cells": ["t1", "lib:u1"]}, "mysql": {"patch": "p.patch", "cells": []}}
         rows = parse_manifest({"seeds": [{"name": "s", "scope": "source", "engines": eng}]}, pd)
-        assert [(r.engine, r.cells, r.na) for r in rows][:3] == [
-            ("postgres", ("t1", "lib:u1"), None), ("mysql", (), None), ("mssql", (), WHY)], rows
+        assert {r.engine: (r.cells, r.na) for r in rows} == {
+            **{e: ((), WHY) for e in SCOPES["source"]}, "postgres": (("t1", "lib:u1"), None), "mysql": ((), None)}, rows
         bad = [
             ({"seeds": []}, "no seeds"),
             ({"seeds": [{"name": "s", "scope": "nope", "engines": eng}]}, "scope"),
@@ -1269,7 +1357,7 @@ def self_test() -> int:
              "missing ['mongo']"),
             ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"na": ""}}}]}, "takes a reason"),
             ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"na": "n/a"}}}]}, "takes a reason"),
-            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mssql": {"patch": "gone.patch",
+            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"patch": "gone.patch",
                                                                                       "cells": []}}}]}, "does not exist"),
             ({"seeds": [{"name": "s", "scope": "source", "engines": eng}] * 2}, "duplicate"),
             ({"seeds": [{"name": "s", "scope": "state", "engines": eng}]}, "outside the scope"),
@@ -1282,7 +1370,7 @@ def self_test() -> int:
             else:
                 raise AssertionError(f"accepted a manifest that should fail with {want!r}")
         wh = {"seeds": [{"name": "w", "scope": "target", "patch": "p.patch", "engines": {
-            "bigquery": {"na": WHY}, "snowflake": {"cells": ["t1"]}, "clickhouse": {"na": WHY}}},
+            "bigquery": {"na": WHY}, "snowflake": {"cells": ["t1"]}, "clickhouse": {"na": WHY}, "iceberg": {"na": WHY}}},
             {"name": "d", "scope": "destination", "patch": "p.patch", "engines": {
                 "local": {"na": WHY}, "s3": {"cells": ["t2"]}, "gcs": {"na": WHY}, "azure": {"na": WHY}, "stdout": {"na": WHY},
                 "lib": {"cells": ["lib:u1"]}}}]}
@@ -1362,7 +1450,7 @@ def self_test() -> int:
     assert "src/a.rs, src/b.rs" in stale_message("s", patch, "fatal: corrupt patch")
     assert recompiled("   Compiling rivet-cli v0.30.0 (/x)\n") and not recompiled("       Fresh rivet-cli v0.30.0\n")
     table = render([Verdict(pg, CAUGHT, "t2"), Verdict(Row("s", "mysql", "p", ()), MISSED, "none"),
-                    Verdict(Row("s", "mongo", na="x"), NA, "x")])
+                    Verdict(Row("t", "mysql", na="x"), NA, "x")])
     assert "recall: 1/2" in table and "MISSED     s × mysql" in table, table
     skip = Row("s", "mysql", "p", ("t1", "t2"))
     v = grade(skip, {"t1": "SKIP", "t2": "SKIP"}, {}, {"t1": "no SNOWFLAKE_TEST_CONNECTION"})
@@ -1437,7 +1525,7 @@ def self_test() -> int:
     for status in (MISSED, STALE, BROKEN, NO_CONTROL, ABORTED):
         led = Ledger(colour=False)
         green = record(led, [Verdict(pg, CAUGHT, "t2"), Verdict(Row("s", "mysql", "p", ()), status, "x"),
-                             Verdict(Row("s", "mongo", na="x"), NA, "x")], ceiling=0)
+                             Verdict(Row("t", "mysql", na="x"), NA, "x")], ceiling=0)
         assert led.red and not green and [c.status.name for c in led.cells] == ["PASS", "FAIL", "NA"], (status, led.cells)
     real = parse_manifest(read_yaml(MANIFEST))
     assert not unknown_cells(real), unknown_cells(real)
@@ -1610,6 +1698,7 @@ def self_test() -> int:
     selector_self_test()
     hang_self_test()
     stand_gate_self_test()
+    switch_lanes_self_test()
     print(f"self-test ok: seeded recall — manifest ({len(real)} rows), grading, build pool, stale and build checks, run record")
     return 0
 

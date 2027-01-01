@@ -14,6 +14,7 @@ use std::path::Path;
 
 use crate::config::{Config, ExportConfig, ExportMode};
 use crate::error::Result;
+use crate::pipeline::sessions::RunSessions;
 use crate::plan::ResolvedRunPlan;
 use crate::plan::validate::Diagnostic;
 use crate::source::Source;
@@ -392,6 +393,29 @@ pub fn plan_run(
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
+    let sessions = RunSessions::of_run(engines, 0);
+    plan_run_over(
+        &sessions,
+        config,
+        config_path,
+        export_name,
+        params,
+        flags,
+        whole_run,
+    )
+}
+
+/// [`plan_run`] over the connections of `sessions`, which keep the one it asked over.
+pub fn plan_run_over(
+    sessions: &RunSessions,
+    config: &Config,
+    config_path: &str,
+    export_name: Option<&str>,
+    params: Option<&BTreeMap<String, String>>,
+    flags: PlanFlags,
+    whole_run: bool,
+) -> Result<Vec<(String, Result<AdmittedExport>)>> {
+    let engines = sessions.engines();
     let config_dir = cdc_job::dir_of(config_path);
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
@@ -401,7 +425,7 @@ pub fn plan_run(
             .flatten(),
         StateStore::open_beside_if_present(config_dir)?
     );
-    let mut src = match engines.create_source(&config.source) {
+    let mut src = match sessions.open(&config.source) {
         Err(e) if config.source.columns_from_grants() => return Err(e),
         opened => opened,
     };
@@ -428,7 +452,13 @@ pub fn plan_run(
             continue;
         }
         let shared = src.as_deref_mut().ok();
-        let stream = Stream::alone(engines, config, export, config_path);
+        let stream = Stream {
+            engines,
+            config,
+            export,
+            config_path,
+            kept: sessions,
+        };
         if let Some(Err(e)) = state
             .as_ref()
             .filter(|_| seeded!("check-skips-the-state-write", false, true))
@@ -478,6 +508,9 @@ pub fn plan_run(
             }
             Err(e) => planned.push((export.name.clone(), Err(e))),
         }
+    }
+    if let Ok(src) = src {
+        sessions.keep(src);
     }
     Ok(planned)
 }
@@ -572,7 +605,9 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use crate::pipeline::planning::plan_run_over;
     use crate::pipeline::planning::test_support::*;
+    use crate::pipeline::sessions::RunSessions;
 
     /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
     #[test]
@@ -1061,6 +1096,24 @@ mod tests {
         .unwrap();
         assert_eq!(planned.len(), 1);
         planned.remove(0).1
+    }
+
+    /// The plan asks over the connection the sessions keep and hands it back.
+    #[test]
+    fn the_plan_hands_back_the_connection_it_asked_over() {
+        use crate::source::engine_interface::KeptConnections as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        let mut config = incremental_config(dir.path(), "updated_at", "out");
+        config.source.columns_from = Some(crate::config::ColumnsFrom::Grants);
+        let sessions = RunSessions::of_questions(crate::pipeline::TEST_ENGINES);
+        let kept = crate::source::catalog::scripted::ScriptedSource::default();
+        sessions.give(Box::new(kept.context("kept")));
+        let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
+        let planned = plan_run_over(&sessions, &config, path, None, None, flags, false);
+        assert!(planned.is_ok(), "no connection of its own is opened");
+        let told = sessions.take().and_then(|mut src| src.server_context());
+        assert_eq!(told.as_deref(), Some("kept"));
     }
 
     /// A source that cannot be opened stops the whole plan under `columns_from: grants`, which reads it first, and leaves each export its own verdict otherwise.

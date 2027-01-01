@@ -1,6 +1,5 @@
-use crate::error::codes;
 use crate::scalar::{count_usize, to_i64};
-use anyhow::OrCode as _;
+use crate::state::lite::Lite as _;
 use rusqlite::TransactionBehavior;
 
 use crate::error::Result;
@@ -459,16 +458,10 @@ impl ChunkTasks<'_> {
              )
              RETURNING chunk_index, start_key, end_key",
             )
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
-        let mut rows = stmt
-            .query(rusqlite::params![now, run_id])
-            .or_code(&codes::STATE_BACKEND_FAILED)?;
-        let out = match rows.next().or_code(&codes::STATE_BACKEND_FAILED)? {
-            Some(row) => Some((
-                row.get(0).or_code(&codes::STATE_BACKEND_FAILED)?,
-                row.get(1).or_code(&codes::STATE_BACKEND_FAILED)?,
-                row.get(2).or_code(&codes::STATE_BACKEND_FAILED)?,
-            )),
+            .lite()?;
+        let mut rows = stmt.query(rusqlite::params![now, run_id]).lite()?;
+        let out = match rows.next().lite()? {
+            Some(row) => Some((row.get(0).lite()?, row.get(1).lite()?, row.get(2).lite()?)),
             None => None,
         };
         Ok(out)
@@ -485,16 +478,21 @@ impl ChunkTasks<'_> {
                     Some(self.store.db.write_turn())
                 );
                 let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
-                    .or_code(&codes::STATE_BACKEND_FAILED)?;
+                    .lite()?;
                 let res = Self::claim_next_chunk_in_sqlite_tx(&tx, &now, run_id)?;
-                tx.commit().or_code(&codes::STATE_BACKEND_FAILED)?;
+                tx.commit().lite()?;
                 Ok(res)
             }
-            StateConn::Postgres(client) => {
-                let mut client = client.borrow_mut();
-                let rows = client
-                    .query(
-                        "UPDATE chunk_task
+            StateConn::Postgres(session) => {
+                let run_id = run_id.to_string();
+                let locks = seeded!("pg-chunk-claim-locks-the-run", "", "OF ct ");
+                let rows = self
+                    .store
+                    .db
+                    .ask(session, move |client| {
+                        client.query(
+                            &format!(
+                                "UPDATE chunk_task
                          SET status = 'running', attempts = attempts + 1, updated_at = $1
                          WHERE id = (
                              SELECT ct.id FROM chunk_task ct
@@ -507,11 +505,13 @@ impl ChunkTasks<'_> {
                                )
                              ORDER BY ct.chunk_index ASC
                              LIMIT 1
-                             FOR UPDATE SKIP LOCKED
+                             FOR UPDATE {locks}SKIP LOCKED
                          )
-                         RETURNING chunk_index, start_key, end_key",
-                        &[&now, &run_id],
-                    )
+                         RETURNING chunk_index, start_key, end_key"
+                            ),
+                            &[&now, &run_id],
+                        )
+                    })?
                     .map_err(|e| crate::state::pg_failed("state(pg): claim chunk", &e))?;
                 Ok(rows.first().map(|row| (row.get(0), row.get(1), row.get(2))))
             }
@@ -947,6 +947,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A free chunk of a run that is over is never claimed.
+    #[test]
+    fn a_free_chunk_of_a_run_that_is_over_is_never_claimed() {
+        let (_dir, s) = store_on_disk();
+        s.chunk_runs()
+            .create_chunk_run("run_over", "orders", "h", 3)
+            .unwrap();
+        s.chunk_tasks()
+            .insert_chunk_tasks("run_over", &[(1, 5), (6, 10)])
+            .unwrap();
+        let claim = || s.chunk_tasks().claim_next_chunk_task("run_over").unwrap();
+        assert_eq!(claim().map(|c| c.0), Some(0));
+        s.db.execute("UPDATE chunk_run SET status = 'completed'", &[])
+            .unwrap();
+        assert_eq!(claim(), None);
     }
 
     /// A chunk that failed for a DETERMINISTIC reason must not be re-claimed.

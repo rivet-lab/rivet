@@ -563,6 +563,51 @@ fn a_silent_server_is_given_up(kind: SourceType) {
     assert!(!run.status.success(), "{ran}");
 }
 
+/// A read whose server says nothing for longer than rivet waits before it asks delivers every row while the server still answers a login; once the server is gone the run ends retryable within two minutes, and a rerun delivers. Fix cell of #2135 (postgres, mysql, mssql, oracle).
+fn a_silent_read_ends_only_with_its_server(kind: SourceType) {
+    const ROWS: i64 = 5000;
+    const HELD_AFTER: usize = 48 * 1024;
+    let seeded = seeded_full(kind, ROWS);
+    let direct = seeded.rig.export_line("tuning: {max_retries: 0}");
+    let (rig, slow) = direct.behind_a_forward();
+    slow.hold_answers_after(HELD_AFTER);
+    let (run, ()) = rig
+        .beside_a_live_run(
+            &[],
+            |_| slow.holds_an_answer(),
+            |_| {
+                std::thread::sleep(std::time::Duration::from_secs(45));
+                slow.let_answers_through();
+            },
+        )
+        .answered_while_alive();
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "a slow server is waited for: {said}");
+
+    let (rig, lost) = rig.behind_a_forward();
+    lost.hold_answers_after(HELD_AFTER);
+    let mut run = rig.spawn_mid_run(&[], |_| lost.holds_an_answer());
+    lost.refuse_new_connections();
+    lost.hold_answers_after(0);
+    let gone = std::time::Instant::now();
+    while std::process::Child::try_wait(&mut run)
+        .expect("try_wait")
+        .is_none()
+    {
+        if gone.elapsed().as_secs() >= 120 {
+            run.kill().expect("end the run");
+            panic!("still waits for a lost server after 120 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let waited = gone.elapsed().as_secs();
+    let run = run.wait_with_output().expect("reap the run");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(2), "waited {waited} s\n{said}");
+
+    rig.source_url_through(&slow).run_ok();
+}
+
 /// A small read that splits a SQL Server table by key and meets a lock is stopped by the setting's code; the run after the lock delivers every row once. Fix cell of #1848.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1042,6 +1087,42 @@ fn a_silent_server_is_given_up_oracle() {
 fn a_silent_server_is_given_up_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_silent_server_is_given_up(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_read_ends_only_with_its_server_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_silent_read_ends_only_with_its_server(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_read_ends_only_with_its_server_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_silent_read_ends_only_with_its_server(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_read_ends_only_with_its_server_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_silent_read_ends_only_with_its_server(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_read_ends_only_with_its_server_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_silent_read_ends_only_with_its_server(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_silent_read_ends_only_with_its_server_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_silent_read_ends_only_with_its_server(SourceType::Mongo)
 }
 
 #[test]

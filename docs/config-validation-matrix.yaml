@@ -120,6 +120,11 @@ scenarios:
     refused_by_its_rule: { test: layout_base_buffer_needs_a_compacting_warehouse_is_refused_by_its_rule }
     legit_form_loads: { test: layout_base_buffer_needs_a_compacting_warehouse_legit_form_loads }
 
+  - id: table_of_the_exported_files_takes_no_such_setting
+    code: RIVET_CONFIG_LOAD_BLOCK_INVALID
+    refused_by_its_rule: { test: table_of_the_exported_files_takes_no_such_setting_is_refused_by_its_rule }
+    legit_form_loads: { test: table_of_the_exported_files_takes_no_such_setting_legit_form_loads }
+
   - id: snowflake_cdc_base_needs_a_baseline
     code: RIVET_CONFIG_LOAD_BLOCK_INVALID
     refused_by_its_rule: { test: snowflake_cdc_base_needs_a_baseline_is_refused_by_its_rule }

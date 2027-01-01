@@ -20,7 +20,7 @@ struct MssqlProbe {
 /// Connect once for every export.
 pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
     Ok(Box::new(MssqlProbe {
-        conn: MssqlSource::connect_with_tls(source.url, source.tls)?,
+        conn: MssqlSource::lent(source.link)?,
         grants: source.grants,
     }))
 }
@@ -28,6 +28,10 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 impl ExportProbe for MssqlProbe {
     fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
         facts_mssql(&mut self.conn, export, self.grants)
+    }
+
+    fn into_source(self: Box<Self>) -> Option<Box<dyn Source>> {
+        Some(Box::new(self.conn))
     }
 }
 
@@ -255,6 +259,7 @@ mod tests {
     };
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::source::cdc::ReadableColumns;
+    use crate::source::engine_interface::SourceLink;
     use crate::source::preflight::ProbedSource;
     use crate::sql::{strip_select_star_from, table_from_simple_query};
 
@@ -301,8 +306,7 @@ mod tests {
     #[test]
     fn a_probe_of_an_unreachable_server_is_refused_with_its_connect_error() {
         let source = ProbedSource {
-            url: "sqlserver://u:p@127.0.0.1:1/app",
-            tls: None,
+            link: SourceLink::alone("sqlserver://u:p@127.0.0.1:1/app", None),
             mongo: None,
             grants: true,
         };

@@ -319,7 +319,7 @@ def live_self_test() -> None:
         (root / LIVE_FILE).write_text(text.replace("holds(SourceType::Oracle)", "holds(SourceType::Postgres)"))
         assert "(row `a_row_oracle`)" in stale(root, plain)[0], stale(root, plain)
         (root / LIVE_FILE).write_text(text)
-        grown = live_registry("holds", "a_row", ["Postgres", "Oracle", "Mysql"])
+        grown = live_registry("holds", "a_row", ["Mysql", "Oracle"])
         assert any(LIVE_FILE in m and "a_row_mysql" in m for m in stale(root, grown)), stale(root, grown)
         kept = live_registry("keeps", "b_row", ["Mysql"])
         write(root, kept)

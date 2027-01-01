@@ -47,16 +47,6 @@ fn put(table: &str, id: i64, v: i64) {
     ora_exec(&format!("INSERT INTO {table} VALUES ({id}, {v})"));
 }
 
-/// Run several statements in ONE transaction on one connection.
-fn ora_tx(stmts: &[String]) {
-    let conn = ora_conn();
-    for s in stmts {
-        conn.execute(s, &[])
-            .unwrap_or_else(|e| panic!("{s}: {e:?}"));
-    }
-    conn.commit().unwrap();
-}
-
 /// Three `(id, v)` capture tables and their config spellings (`RIVET.<name>`).
 pub(crate) fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
     let tables: Vec<OracleTable> = ["a", "b", "c"]
@@ -70,19 +60,6 @@ pub(crate) fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
         .collect();
     let names = [0, 1, 2].map(|i| format!("RIVET.{}", tables[i].name()));
     (tables, names)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let (tables, t) = ora_trio("ora_switch");
-    a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
-        Rig::oracle_cdc(tables[0].name()),
-        [&t[0], &t[1]],
-        &|r, t| r.repoint(t),
-        &mut |t, op| ora_exec(&op.sql(t)),
-    );
 }
 
 fn ops(v: &[(i64, &str)]) -> Vec<(i64, String)> {
@@ -176,73 +153,6 @@ fn oracle_cdc_state_reset_lifts_a_lost_checkpoint_refusal() {
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
 }
 
-/// The checkpoint file as JSON.
-fn checkpoint(path: &std::path::Path) -> serde_json::Value {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_resume_captures_only_new_changes() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_cres", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let ckpt = d.path().join("cdc.ckpt");
-    let low_water = || {
-        checkpoint(&ckpt)["low_water"]
-            .as_str()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-    };
-    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    let anchored = low_water();
-    put(t.name(), 1, 10);
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
-    let out1 = d.path().join("out1");
-    rig(&t, &ckpt, &out1).run_ok();
-    assert_eq!(cdc_id_ops(&out1), ops(&[(1, "insert"), (2, "insert")]));
-    assert!(
-        low_water() > anchored,
-        "a run that delivered changes moves the redo it reads next forward"
-    );
-
-    ora_exec(&format!("INSERT INTO {} VALUES (3, 30)", t.name()));
-    ora_exec(&format!("UPDATE {} SET v = 11 WHERE id = 1", t.name()));
-    let out2 = d.path().join("out2");
-    rig(&t, &ckpt, &out2).run_ok();
-    assert_eq!(
-        cdc_id_ops(&out2),
-        ops(&[(1, "update"), (3, "insert")]),
-        "run 2 captures only the changes after run 1's checkpoint"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_idle_first_run_then_change_is_captured() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_cidle", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let ckpt = d.path().join("cdc.ckpt");
-    let out1 = d.path().join("out1");
-    rig(&t, &ckpt, &out1).run_ok();
-    assert!(
-        cdc_id_ops(&out1).is_empty(),
-        "the idle first run captures nothing"
-    );
-    assert!(ckpt.exists(), "the idle first run leaves an anchor");
-
-    put(t.name(), 1, 10);
-    let out2 = d.path().join("out2");
-    rig(&t, &ckpt, &out2).run_ok();
-    assert_eq!(
-        cdc_id_ops(&out2),
-        ops(&[(1, "insert")]),
-        "a change after an idle run is captured, never skipped to 'now'"
-    );
-}
-
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
@@ -276,25 +186,7 @@ fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
     );
 }
 
-/// A steady-state Oracle CDC run opens at most two source connections, and never lists the rights of a login that holds them all.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_steady_state_run_opens_no_extra_source_connection() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let (forward, via) = respelled_source(oracle_cdc_url());
-    let mut scn = CdcScenario::oracle_with("conns_or", |r, _| r.source_url(&via));
-    let opened = scn.steady_state_connections(&forward);
-    assert!(
-        (1..=2).contains(&opened),
-        "a steady-state Oracle CDC run opens at most two source connections, got {opened}"
-    );
-    let asked = forward.sent_count("SELECT 1 INTO n FROM session_privs");
-    assert!(asked > 0, "a run asks for its rights by the probe");
-    let listed = forward.sent_count("SELECT object_name FROM all_objects");
-    assert_eq!(listed, 0, "the rights were listed");
-}
-
-/// The key of a captured table is read by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.
+/// The key of a captured table is read once in a run, by a statement that binds its name, which the server parses once for every table. Fix cell of #1884.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
@@ -304,36 +196,17 @@ fn oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement() {
     scn.rig.run_ok();
     scn.insert(1);
     scn.settle();
+    let before = forward.sent_count("all_constraints");
     scn.rig.run_ok();
     assert_eq!(cdc_id_ops(&scn.rig.out_dir()), ops(&[(1, "insert")]));
-    let asked = forward.sent_count("all_constraints");
-    assert!(asked > 0, "a run reads the key");
+    let asked = forward.sent_count("all_constraints") - before;
+    assert_eq!(asked, 1, "a run reads the key once");
     let named = format!(
         "c.constraint_type = 'P' AND c.table_name = '{}'",
         scn.table.to_uppercase()
     );
     let named = forward.sent_count(&named);
     assert_eq!(named, 0, "the statement holds the table's name");
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_orders_the_changes_of_one_transaction() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    const N: i64 = 50;
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_cseq", "id NUMBER(18) PRIMARY KEY, counter NUMBER(18)");
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 0)", t.name()));
-    let ckpt = d.path().join("cdc.ckpt");
-    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_tx(
-        &(1..=N)
-            .map(|i| format!("UPDATE {} SET counter = {i} WHERE id = 1", t.name()))
-            .collect::<Vec<_>>(),
-    );
-    let out = d.path().join("out");
-    rig(&t, &ckpt, &out).run_ok();
-    assert_intra_transaction_seq(&out, N);
 }
 
 /// A primary-key UPDATE is a delete of the old key then an insert of the new row (ADR-0030).
@@ -563,34 +436,6 @@ fn oracle_cdc_sum_reconciles_across_intra_txn_updates() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_crash_before_the_ack_is_reread_on_resume() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_ccrash", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let ckpt = d.path().join("cdc.ckpt");
-    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
-    let out1 = d.path().join("out1");
-    rig(&t, &ckpt, &out1).run_ok();
-
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
-    let crashed = rig(&t, &ckpt, &d.path().join("crash"))
-        .run_with_envs(&[("RIVET_TEST_PANIC_AT", "cdc_after_flush_before_ack")]);
-    assert!(
-        !crashed.status.success(),
-        "the injected crash fails the run"
-    );
-    let out2 = d.path().join("out2");
-    rig(&t, &ckpt, &out2).run_ok();
-    assert_eq!(
-        cdc_id_ops(&out2),
-        ops(&[(2, "insert")]),
-        "a crash before the checkpoint re-reads the un-acked change, and only it"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn roast_oracle_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
@@ -701,10 +546,8 @@ fn oracle_cdc_a_0_30_low_water_zero_checkpoint_is_refused_precisely_not_as_lost(
     assert!(!err.contains("LOST"), "{err}");
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_update_and_delete_carry_the_row() {
-    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+/// An Oracle UPDATE of one column still carries the untouched ones, and a DELETE the whole row.
+pub(crate) fn typed_columns_of_an_update_and_a_delete() {
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table(
         "ora_cupd",
@@ -928,41 +771,6 @@ fn oracle_cdc_refuses_a_view_before_the_first_ack() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
-/// A column added between two runs.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_delivers_a_column_added_to_the_source() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_cadd", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let ckpt = d.path().join("cdc.ckpt");
-    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
-    let out1 = d.path().join("out1");
-    rig(&t, &ckpt, &out1).run_ok();
-    assert_eq!(cdc_id_ops(&out1), ops(&[(1, "insert")]));
-
-    ora_exec(&format!("ALTER TABLE {} ADD (w NUMBER(18))", t.name()));
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20, 7)", t.name()));
-    let out2 = d.path().join("out2");
-    rig(&t, &ckpt, &out2).run_ok();
-    assert_eq!(
-        cdc_id_ops(&out2),
-        ops(&[(2, "insert")]),
-        "run 2 delivers only the row written after the ALTER"
-    );
-    let added: Vec<String> = read_all_parts(&out2)
-        .iter()
-        .flat_map(|b| {
-            let w = b.column_by_name("W").expect("the added column W").clone();
-            (0..b.num_rows())
-                .map(|i| arrow::util::display::array_value_to_string(&w, i).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    assert_eq!(added, ["7"], "the added column's value is delivered");
-}
-
 /// A change written before an ALTER and mined after it cannot be decoded by the online dictionary.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1080,86 +888,6 @@ fn oracle_cdc_commits_not_yet_on_disk_at_the_bound_are_delivered() {
     run_and_assert_complete(&s.rig, committed, "every commit is delivered once");
 }
 
-/// A writer commits through run 1.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_until_current_open_bound_two_runs_lose_nothing() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_cob", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let (ckpt, out) = (d.path().join("cdc.ckpt"), d.path().join("out"));
-    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL - 1, LEVEL - 1 FROM dual CONNECT BY LEVEL <= 30",
-        t.name()
-    ));
-    let table = t.name().to_string();
-    let mut writer = BgWriter::spawn(move |stop| {
-        let conn = ora_conn();
-        let mut i = 10_000i64;
-        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            conn.execute(&committed_row(&table, &i.to_string(), "COMMIT"), &[])
-                .unwrap();
-            i += 1;
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    });
-    let bounded = rig(&t, &ckpt, &out);
-    let run1 = run_rivet_bounded(&bounded.config_path(), std::time::Duration::from_secs(120));
-    writer.stop();
-    assert!(
-        run1.is_some(),
-        "run 1 must end at the SCN current at open while the writer keeps committing"
-    );
-    let after_run1: std::collections::BTreeSet<i64> =
-        cdc_id_ops(&out).into_iter().map(|(id, _)| id).collect();
-    assert!(
-        (0..30).all(|i| after_run1.contains(&i)),
-        "run 1 delivers the backlog committed before it opened, got {} ids",
-        after_run1.len()
-    );
-    let run2 = run_rivet_bounded(&bounded.config_path(), std::time::Duration::from_secs(120));
-    assert!(run2.is_some(), "run 2, with no writer, drains the tail");
-    let got: std::collections::BTreeSet<i64> =
-        cdc_id_ops(&out).into_iter().map(|(id, _)| id).collect();
-    let source: std::collections::BTreeSet<i64> =
-        ora_text_rows(&format!("SELECT TO_CHAR(id) FROM {}", t.name()))
-            .into_iter()
-            .map(|r| r[0].as_deref().unwrap().parse().unwrap())
-            .collect();
-    assert!(
-        source.len() > 30,
-        "fixture: the writer committed during run 1"
-    );
-    assert_eq!(got, source, "the two runs together deliver every source id");
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_initial_snapshot_covers_preexisting_rows() {
-    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let t = cdc_table("ora_csnap", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
-    let rig = Rig::oracle_cdc(t.name()).cdc("initial: snapshot");
-    let out = rig.out_dir();
-    rig.run_ok();
-    assert_eq!(
-        duckdb_dir_parquet_id_set(&out.join("snapshot"))
-            .into_iter()
-            .collect::<Vec<i64>>(),
-        vec![1, 2],
-        "the snapshot holds exactly the pre-existing rows"
-    );
-    ora_exec(&format!("INSERT INTO {} VALUES (3, 30)", t.name()));
-    rig.run_ok();
-    assert_eq!(
-        cdc_id_ops(&out),
-        ops(&[(3, "insert")]),
-        "the post-snapshot change streams"
-    );
-}
-
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_mixed_transaction_ending_on_uncaptured_table() {
@@ -1189,7 +917,7 @@ fn oracle_cdc_mixed_transaction_ending_on_uncaptured_table() {
 }
 
 /// Run `rig` expecting the TRUNCATE refusal; a pass shows what it captured instead.
-fn expect_truncate_refusal(rig: &Rig, out: &Path, table: &str, ctx: &str) {
+pub(crate) fn expect_truncate_refusal(rig: &Rig, out: &Path, table: &str, ctx: &str) {
     let r = rig.run_args(&[]);
     let err = String::from_utf8_lossy(&r.stderr);
     assert!(
@@ -1369,33 +1097,6 @@ fn oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes() {
     }
 }
 
-/// A truncate after its rows went out as change parts.
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites + the rivet-duckdb oracle"]
-fn oracle_cdc_rebaseline_remedy_recovers_the_lost_rows() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let t = cdc_table("ora_ctrr", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let mut rig = Rig::oracle_cdc(t.name());
-    rig.run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
-    rig.run_ok();
-    assert_eq!(
-        cdc_id_ops(&rig.out_dir()),
-        ops(&[(1, "insert")]),
-        "row 1 went out as a change part"
-    );
-    ora_exec(&format!("TRUNCATE TABLE {}", t.name()));
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", t.name()));
-    let out = rig.out_dir();
-    expect_truncate_refusal(&rig, &out, t.name(), "the run after the truncate");
-    follow_rebaseline_remedy(&mut rig, false);
-    assert_eq!(
-        dir_parquet_i64(&out.join("snapshot"), "id"),
-        vec![2],
-        "the remedy's baseline holds the row written after the truncate, and only it"
-    );
-}
-
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_truncate_refusal_delivers_the_rows_before_it_once() {
@@ -1503,30 +1204,6 @@ fn oracle_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
         err.contains("Error: [RIVET_SOURCE_CDC_CHECKPOINT_INVALID]")
             && err.contains(REBASELINE_REMEDY),
         "refused by code, ending with the re-baseline remedy:\n{err}"
-    );
-}
-
-/// The checkpoint with `edit` applied to its JSON.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_log_gone_before_the_first_changes_run_is_refused() {
-    let _oracle = needs::<InTurn<Oracle>>();
-    let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_cgone", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let ckpt = d.path().join("cdc.ckpt");
-    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
-    rewrite_checkpoint(&ckpt, |v| v["low_water"] = "1".into());
-    let out = d.path().join("out");
-    let mut r = rig(&t, &ckpt, &out);
-    let err = r.run_expect_fail();
-    assert!(err.contains("LOST to this stream"), "{err}");
-    assert!(err.contains(REBASELINE_REMEDY), "{err}");
-    follow_rebaseline_remedy(&mut r, false);
-    assert_eq!(
-        dir_parquet_i64(&out.join("snapshot"), "id"),
-        vec![1],
-        "the remedy's baseline holds the row the lost redo carried"
     );
 }
 

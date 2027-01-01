@@ -4,13 +4,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::Result;
 use crate::journal::RunEvent;
-use crate::pipeline::chunked;
+use crate::pipeline::chunked::{self, attempt};
 use crate::pipeline::commit::UnitId;
-use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, drive_chunk, read_chunk};
+use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, read_chunk};
 use crate::pipeline::{RunSummary, progress::ChunkProgress};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
-use crate::source::Source;
 use crate::state::StateStore;
 
 /// Count one more finished chunk and return how many have finished, this one included.
@@ -19,7 +18,7 @@ fn count_done(completed: &AtomicUsize) -> usize {
 }
 
 pub(crate) fn run_chunked_sequential(
-    src: &mut dyn Source,
+    mut reader: crate::pipeline::single::Reader<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     state: Option<&StateStore>,
@@ -28,10 +27,12 @@ pub(crate) fn run_chunked_sequential(
     let cp = crate::pipeline::chunked::chunked_plan(plan)?;
 
     let chunks = match chunk_source {
-        chunked::ChunkSource::Detect => chunked::prepare_chunk_plan(src, plan, state, summary)?,
+        chunked::ChunkSource::Detect => {
+            chunked::prepare_chunk_plan(&mut **reader.src, plan, state, summary)?
+        }
         chunked::ChunkSource::Precomputed(ranges) => {
             summary.chunks_precomputed = true;
-            chunked::check_drift_only(src, plan, state, summary)?;
+            chunked::check_drift_only(&mut **reader.src, plan, state, summary)?;
             ranges
         }
     };
@@ -63,19 +64,17 @@ pub(crate) fn run_chunked_sequential(
             end_key: end.to_string(),
         });
 
-        let sealed = drive_chunk(
-            src,
-            plan,
-            cp,
-            ChunkSpec::new(
-                &summary.run_id,
-                (chunk_index, *start, *end),
-                Some(chunked::arm_chunk_write_fault),
-            ),
-            ChunkDest::Fresh,
-            (&pb.handle(), &streamed_rows),
-            Fingerprint::Summary(summary),
-        )?;
+        let spec = ChunkSpec::new(
+            &summary.run_id,
+            (chunk_index, *start, *end),
+            Some(chunked::arm_chunk_write_fault),
+        );
+        let unit = format!("chunk {chunk_index}");
+        let sealed = reader
+            .read_unit(plan, &unit, summary, |src| {
+                read_chunk(src, plan, cp, spec, (&pb.handle(), &streamed_rows))
+            })?
+            .seal(plan, ChunkDest::Fresh, Fingerprint::Summary(summary))?;
         pb.inc(summary.total_rows + sealed.rows());
         log::info!(
             "export '{}': chunk {} -- {} rows",
@@ -134,23 +133,26 @@ struct ChunkWorkers<'r> {
     fingerprint: std::sync::OnceLock<String>,
     destination: std::sync::Arc<Box<dyn crate::destination::Destination>>,
     streamed_rows: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    tally: attempt::RetryTally,
     completed: AtomicUsize,
     total_chunks: usize,
     pb: crate::pipeline::progress::ChunkProgressHandle,
 }
 
 impl ChunkWorkers<'_> {
-    /// Read one chunk, put its parts at the destination and hand them to the fan-in.
+    /// Read one chunk with its retries, put its parts at the destination and hand them to the fan-in.
     fn read_one(&self, plan: &ResolvedRunPlan, spec: ChunkSpec, chunk_index: i64) -> Result<()> {
-        let mut thread_src = self.idle_sources.take(&plan.source)?;
-        let read = read_chunk(
-            &mut *thread_src,
+        let read = attempt::run_with_retries(
             plan,
-            self.cp,
-            spec,
-            (&self.pb, &self.streamed_rows),
+            &format!("chunk {chunk_index}"),
+            &self.tally,
+            |a| attempt::open_for_attempt(&self.idle_sources, &plan.source, a),
+            |src| {
+                let ticks = (&self.pb, &self.streamed_rows);
+                read_chunk(&mut **src, plan, self.cp, spec, ticks)
+            },
+            |src| self.idle_sources.give(src),
         )?;
-        self.idle_sources.give(thread_src);
         let sealed = read.seal(
             plan,
             ChunkDest::Shared(&**self.destination),
@@ -212,6 +214,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         fingerprint: std::sync::OnceLock::new(),
         destination,
         streamed_rows: std::sync::atomic::AtomicI64::new(0).into(),
+        tally: attempt::RetryTally::default(),
         completed: AtomicUsize::new(0),
         total_chunks,
         pb: pb.handle(),
@@ -243,6 +246,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
         }
     });
 
+    shared.tally.fold_into(summary);
     if let Some(fp) = shared.fingerprint.into_inner() {
         summary.schema_fingerprint = Some(fp);
     }
@@ -281,8 +285,17 @@ mod tests {
     use crate::pipeline::chunked::ChunkSource;
     use crate::source::catalog::scripted::ScriptedSource;
 
-    fn empty_source() -> ScriptedSource {
-        ScriptedSource::default().exports_nothing()
+    fn empty_source() -> Box<dyn crate::source::Source> {
+        Box::new(ScriptedSource::default().exports_nothing())
+    }
+
+    /// The reader of a run over `src`.
+    fn over(src: &mut Box<dyn crate::source::Source>) -> crate::pipeline::single::Reader<'_> {
+        crate::pipeline::single::Reader {
+            engines: crate::pipeline::TEST_ENGINES,
+            src,
+            types: crate::pipeline::open_columns::TypesFrom::Question,
+        }
     }
 
     fn chunked_plan_struct() -> ResolvedRunPlan {
@@ -311,11 +324,7 @@ mod tests {
 
         let progress = state.progress().claim(plan.progress_key()).expect("claim");
         crate::pipeline::single::run_export(
-            crate::pipeline::single::Reader {
-                engines: crate::pipeline::TEST_ENGINES,
-                src: &mut src,
-                types: crate::pipeline::open_columns::TypesFrom::Question,
-            },
+            over(&mut src),
             &state,
             &progress,
             &plan,
@@ -368,8 +377,9 @@ mod tests {
         let mut plan = chunked_plan_struct();
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let mut summary = empty_summary(&plan);
+        let mut src: Box<dyn crate::source::Source> = Box::new(rows_then_empty());
         run_chunked_sequential(
-            &mut rows_then_empty(),
+            over(&mut src),
             &plan,
             &mut summary,
             None,
@@ -396,7 +406,7 @@ mod tests {
         let mut summary = empty_summary(&plan);
         let mut src = empty_source();
         run_chunked_sequential(
-            &mut src,
+            over(&mut src),
             &plan,
             &mut summary,
             None,
@@ -413,7 +423,7 @@ mod tests {
         let mut summary = empty_summary(&plan);
         let mut src = empty_source();
         run_chunked_sequential(
-            &mut src,
+            over(&mut src),
             &plan,
             &mut summary,
             None,
@@ -439,7 +449,7 @@ mod tests {
         let mut summary = empty_summary(&plan);
         let mut src = empty_source();
         run_chunked_sequential(
-            &mut src,
+            over(&mut src),
             &plan,
             &mut summary,
             None,
@@ -472,5 +482,26 @@ mod tests {
         .unwrap();
         assert_eq!(summary.total_rows, 0);
         assert_eq!(summary.files_produced, 0);
+    }
+    /// A chunk no worker could read fails the run, which names it.
+    #[test]
+    fn a_parallel_run_whose_chunk_is_not_read_fails() {
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = chunked_plan_struct();
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        plan.tuning.max_retries = 0;
+        let err = run_chunked_parallel(
+            crate::pipeline::TEST_ENGINES,
+            &StateStore::open_in_memory().unwrap(),
+            &plan,
+            &mut empty_summary(&plan),
+            ChunkSource::Precomputed(vec![(1, 100)]),
+            &mut crate::pipeline::job::meta_conn::MetaConn::holding(
+                &plan.source,
+                ScriptedSource::default().exports_nothing(),
+            ),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("1 chunks failed"), "{err:#}");
     }
 }

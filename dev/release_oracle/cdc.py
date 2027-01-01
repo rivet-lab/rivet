@@ -69,6 +69,7 @@ try:  # imported as part of the package
         sqlcmd,
         wait_until,
     )
+    from .red_axes import SourceEngine
 except ImportError:  # run directly out of dev/release_oracle/
     import scenarios  # type: ignore[no-redef]
     from core import (  # type: ignore[no-redef]
@@ -88,6 +89,8 @@ except ImportError:  # run directly out of dev/release_oracle/
         sqlcmd,
         wait_until,
     )
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.release_oracle.red_axes import SourceEngine  # type: ignore[no-redef]
 
 CDC_HOOK_FLUSH = "cdc_after_flush_before_ack"  # flushed to store, anchor NOT yet advanced
 CDC_HOOK_ACK = "cdc_after_ack"  # past the ack — where a split transaction loses its tail
@@ -461,21 +464,12 @@ class _Engine:
 
 # Insertion order IS the gate's engine order (the bash `for eng in …` loop).
 #: The engines the differential compares with Debezium.
-DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo", "oracle")
-_ENGINES: dict[str, _Engine] = {
-    "postgres": _Engine(
-        "postgres", "id", _cdc_postgres, _cdc_postgres_changes, _cdc_postgres_crashdelta, _cdc_postgres_cleanup
-    ),
-    "mysql": _Engine(
-        "mysql", "id", _cdc_mysql, _cdc_mysql_changes, _cdc_mysql_crashdelta, _cdc_mysql_cleanup
-    ),
-    "mssql": _Engine(
-        "mssql", "id", _cdc_mssql, _cdc_mssql_changes, _cdc_mssql_crashdelta, _cdc_mssql_cleanup
-    ),
-    "mongo": _Engine(
-        "mongo", "_id", _cdc_mongo, _cdc_mongo_changes, _cdc_mongo_crashdelta, _cdc_mongo_cleanup
-    ),
-}
+DIFFERENTIAL_ENGINES = tuple(e.value for e in SourceEngine)
+_ENGINES: dict[str, _Engine] = {}
+_ENGINES["postgres"] = _Engine("postgres", "id", _cdc_postgres, _cdc_postgres_changes, _cdc_postgres_crashdelta, _cdc_postgres_cleanup)
+_ENGINES["mysql"] = _Engine("mysql", "id", _cdc_mysql, _cdc_mysql_changes, _cdc_mysql_crashdelta, _cdc_mysql_cleanup)
+_ENGINES["mssql"] = _Engine("mssql", "id", _cdc_mssql, _cdc_mssql_changes, _cdc_mssql_crashdelta, _cdc_mssql_cleanup)
+_ENGINES["mongo"] = _Engine("mongo", "_id", _cdc_mongo, _cdc_mongo_changes, _cdc_mongo_crashdelta, _cdc_mongo_cleanup)
 
 
 # ── the object store: the INDEPENDENT readback + the CDC id-set oracle ────────
@@ -970,8 +964,9 @@ def _cdc_resume_exact(led: Ledger, eng: str, url: str) -> None:
 # The fault point that sits right after the ANCHOR moves: PG's anchor is the slot
 # (moved by the ack); the other engines' anchor is the checkpoint file (moved just
 # before `cdc_after_checkpoint_before_ack`).
-_LTX_HOOK = {"postgres": CDC_HOOK_ACK, "mysql": "cdc_after_checkpoint_before_ack",
-             "mssql": "cdc_after_checkpoint_before_ack", "mongo": "cdc_after_checkpoint_before_ack"}
+def _ltx_hook(eng: str) -> str:
+    """The fault point right after `eng`'s anchor moves."""
+    return CDC_HOOK_ACK if eng == "postgres" else "cdc_after_checkpoint_before_ack"
 
 
 def _cdc_large_tx_atomic(led: Ledger, eng: str, url: str) -> None:
@@ -992,7 +987,7 @@ def _cdc_large_tx_atomic(led: Ledger, eng: str, url: str) -> None:
         return
     rivet("run", "-c", str(cap.yaml))  # anchor
     _lc_insert(eng, url, t, list(range(1, 13)))  # ONE transaction, larger than rollover 5
-    crashp = rivet("run", "-c", str(cap.yaml), env={"RIVET_TEST_PANIC_AT": _LTX_HOOK[eng]})
+    crashp = rivet("run", "-c", str(cap.yaml), env={"RIVET_TEST_PANIC_AT": _ltx_hook(eng)})
     recp = rivet("run", "-c", str(cap.yaml))
     src = _lc_source_ids(eng, url, t)
     with _lc_oracle() as o:
@@ -1001,7 +996,7 @@ def _cdc_large_tx_atomic(led: Ledger, eng: str, url: str) -> None:
     wall = f"{time.perf_counter() - t0:.1f}s"
     if crashp.ok:
         led.failed(eng, "cdc", "large-tx-atomic", "s3",
-                   f"cdc large-tx-atomic[{eng}]: crash-hook INERT — the {_LTX_HOOK[eng]} panic run exited 0, "
+                   f"cdc large-tx-atomic[{eng}]: crash-hook INERT — the {_ltx_hook(eng)} panic run exited 0, "
                    f"so no mid-flush crash was exercised ({len(got)}/12 proves nothing) ({wall})", "crash-inert")
     elif len(src) != 12 or got != src or not recp.ok:
         led.failed(eng, "cdc", "large-tx-atomic", "s3",
@@ -1011,7 +1006,7 @@ def _cdc_large_tx_atomic(led: Ledger, eng: str, url: str) -> None:
     else:
         led.passed(eng, "cdc", "large-tx-atomic", "s3",
                    f"cdc large-tx-atomic[{eng}]: all 12 source rows of the >rollover transaction survived a "
-                   f"{_LTX_HOOK[eng]} crash ({wall})", wall)
+                   f"{_ltx_hook(eng)} crash ({wall})", wall)
 
 
 def _cdc_pg_starvation_and_churn(led: Ledger, url: str) -> None:

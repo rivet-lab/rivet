@@ -125,6 +125,22 @@ scenarios:
     mssql: { test: parallel_range_crash_resume_checkpoint_mssql }
     oracle: { test: parallel_range_crash_resume_checkpoint_oracle }
 
+  - id: parallel_range_crash_before_commit
+    what: "`parallel` with `chunk_checkpoint`, a crash after a chunk's file is recorded and before its task commits, then `--resume` with another worker count: the chunk runs again (at-least-once), its first part is out of the destination's reach and every id lands once, on both state backends."
+    needs: [mode_chunked]
+    postgres: { test: parallel_range_crash_before_commit_postgres }
+    mysql: { test: parallel_range_crash_before_commit_mysql }
+    mssql: { test: parallel_range_crash_before_commit_mssql }
+    oracle: { test: parallel_range_crash_before_commit_oracle }
+
+  - id: permanent_sql_error_not_retried
+    what: "A query the server cannot parse, with `max_retries: 5`: the run ends at once, records the server's own error and no retry."
+    needs: [mode_chunked]
+    postgres: { test: permanent_sql_error_not_retried_postgres }
+    mysql: { test: permanent_sql_error_not_retried_mysql }
+    mssql: { test: permanent_sql_error_not_retried_mssql }
+    oracle: { test: permanent_sql_error_not_retried_oracle }
+
   - id: parallel_keyset_crash_recovery
     what: "`chunk_by_key` with `parallel: 4` and `chunk_checkpoint` (on MongoDB `page_size` with `parallel: 4` and `resume: true`), a hard exit after one key range commits (the unit of recovery is the range, not the chunk), then a re-run: the finished range is adopted, the manifest declares every row and none is delivered twice."
     postgres: { test: parallel_keyset_crash_recovery_postgres }

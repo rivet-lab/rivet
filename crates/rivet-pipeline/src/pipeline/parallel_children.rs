@@ -1078,7 +1078,10 @@ fn render_child_stderr(
         if lines.is_empty() {
             continue;
         }
-        out.push_str(&format!("  ── {} ──\n", export.name));
+        out.push_str(&format!(
+            "  ── {} ──\n",
+            crate::redact::one_line(&export.name)
+        ));
         for line in lines {
             out.push_str("    | ");
             out.push_str(line);

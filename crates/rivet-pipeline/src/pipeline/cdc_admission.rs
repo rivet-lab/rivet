@@ -194,7 +194,7 @@ impl<'a> AdmittedStream<'a> {
         } = self.stream;
         let mut anchored_at = None;
         if !captures_changes_only(export) {
-            self.baselines.mark_the_unmarked(state, export)?;
+            self.baselines.settle_the_recorded(state, export)?;
             let anew = self.starts_over(state)?;
             self.at_its_anchor(Some(state), |engine, at| {
                 engine.ensure_cdc_anchor(&CdcAnchor { anew, ..*at })
@@ -336,7 +336,7 @@ pub(super) fn taken(
     state: &StateStore,
 ) -> Result<bool> {
     let baselines = Baselines::of(vec![target], export, Some(state))?;
-    baselines.mark_the_unmarked(state, export)?;
+    baselines.settle_the_recorded(state, export)?;
     Ok(baselines.done() == [true])
 }
 
@@ -397,11 +397,20 @@ impl Baselines {
             .collect()
     }
 
-    /// Write the marker of every baseline that is recorded without one.
-    fn mark_the_unmarked(&self, state: &StateStore, export: &ExportConfig) -> Result<()> {
+    /// Bind every recorded baseline to the destination this stream writes to, and write the marker of each that has none.
+    fn settle_the_recorded(&self, state: &StateStore, export: &ExportConfig) -> Result<()> {
         let flags = self.recorded.iter().zip(&self.marked);
         for (target, (recorded, marked)) in self.targets.iter().zip(flags) {
-            if *recorded && !*marked {
+            if !*recorded {
+                continue;
+            }
+            if seeded!("unplaced-baseline-answers-for-every-folder", false, true) {
+                let key = target.dcfg.state_key();
+                state
+                    .baselines()
+                    .claim_unplaced(&export.name, &target.label, &key)?;
+            }
+            if !*marked {
                 mark_an_unmarked_baseline(state, export, target)?;
             }
         }

@@ -10,6 +10,7 @@
 use std::net::TcpStream;
 
 use crate::common::need::{Held, Sole, StandEntry, Toxiproxy};
+use crate::common::stand::{Entry, stand};
 use crate::common::unique_name;
 
 /// A Toxiproxy route in front of one stand entry: the only value a toxic is added through.
@@ -108,7 +109,22 @@ fn listening_on(proxies: &serde_json::Value, port: u16) -> Option<(String, Strin
 
 /// The route of `toxi` in front of `behind`, created when nothing listens on its port yet (Toxiproxy starts empty), enabled and free of toxics.
 pub fn ensure_toxi_front(toxi: &Sole<Toxiproxy>, behind: &Held<impl StandEntry>) -> Front {
-    let service = behind.entry().service.as_str();
+    front_of(toxi, behind.entry())
+}
+
+/// [`ensure_toxi_front`] of a body that takes its engine as a value: the route in front of the primary source of `kind`.
+pub fn ensure_toxi_front_of(toxi: &Sole<Toxiproxy>, kind: rivet::config::SourceType) -> Front {
+    front_of(
+        toxi,
+        stand()
+            .primary_source(kind)
+            .unwrap_or_else(|e| panic!("{e}")),
+    )
+}
+
+/// The route of `toxi` in front of the entry `behind`.
+fn front_of(toxi: &Sole<Toxiproxy>, behind: &Entry) -> Front {
+    let service = behind.service.as_str();
     let (_, listen) = toxi
         .entry()
         .fronts
@@ -116,7 +132,7 @@ pub fn ensure_toxi_front(toxi: &Sole<Toxiproxy>, behind: &Held<impl StandEntry>)
         .find(|(fronted, _)| fronted == service)
         .unwrap_or_else(|| panic!("{service}: the toxiproxy entry's `fronts` does not name it"));
     let port = listen.container_port;
-    let inner = behind.entry().primary.as_ref().map(|p| p.container_port);
+    let inner = behind.primary.as_ref().map(|p| p.container_port);
     let upstream = format!("{service}:{}", inner.expect("a fronted entry has a port"));
     let admin = toxi.addr();
     let proxy = match listening_on(&toxi_json(&admin, "/proxies"), port) {
@@ -147,7 +163,6 @@ pub fn ensure_toxi_front(toxi: &Sole<Toxiproxy>, behind: &Held<impl StandEntry>)
         proxy,
         addr: format!("{}:{}", listen.host_ip, listen.host_port),
         url: behind
-            .entry()
             .url_at(&listen.host_ip, listen.host_port)
             .unwrap_or_else(|| panic!("{service}: the stand entry carries no dsn")),
     };
@@ -266,7 +281,30 @@ pub fn toxi_enable(front: &Front) {
     );
 }
 
-/// Run `rig` with a byte-budget cut armed on `front`, lift the cut once the first retry starts, and grade exactly-once delivery.
+/// Run `rig` with every connection cut after `cut_after_bytes` of server data, and lift the cut once retry number `retry` starts.
+pub fn run_cut_until_retry(
+    rig: &crate::common::Rig,
+    args: &[&str],
+    front: &Front,
+    cut_after_bytes: u64,
+    retry: u32,
+) -> std::process::Output {
+    use std::time::{Duration, Instant};
+
+    toxi_add_limit_data(front, cut_after_bytes, "downstream");
+    let mut run = rig.spawn_args_env(args, &[]);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline
+        && !run.stderr_so_far().contains(&format!("retry {retry}/"))
+        && run.try_wait().expect("poll the run").is_none()
+    {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    toxi_reset_toxics(front);
+    run.wait_with_output().expect("reap the run")
+}
+
+/// Run `rig` with a byte-budget cut armed on `front`, lift the cut once the second retry starts, and grade exactly-once delivery.
 pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
     rig: &crate::common::Rig,
     export: &str,
@@ -276,23 +314,7 @@ pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
     pad_bytes: usize,
     out_container: &str,
 ) {
-    use std::time::{Duration, Instant};
-
-    toxi_add_limit_data(front, cut_after_bytes, "downstream");
-    let mut run = rig.spawn_args_env(&["--export", export], &[]);
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while Instant::now() < deadline {
-        if run.stderr_so_far().contains("retry 1/") {
-            toxi_reset_toxics(front);
-            break;
-        }
-        if run.try_wait().expect("poll the run").is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let out_run = run.wait_with_output().expect("reap the run");
-    toxi_reset_toxics(front);
+    let out_run = run_cut_until_retry(rig, &["--export", export], front, cut_after_bytes, 2);
 
     let stderr = String::from_utf8_lossy(&out_run.stderr);
     assert!(
@@ -302,8 +324,8 @@ pub fn assert_midrow_cut_retried_and_delivered_exactly_once(
     let recorded = crate::common::recorded_run_outcome(&rig.config_path(), export)
         .expect("the run's export_metrics row");
     assert!(
-        recorded.retries >= 1,
-        "export_metrics.retries must record the retry; got {}; stderr:\n{stderr}",
+        recorded.retries >= 2,
+        "export_metrics.retries must record the cut and the refused second read; got {}; stderr:\n{stderr}",
         recorded.retries
     );
     crate::common::duckdb_declared_assert_complete(

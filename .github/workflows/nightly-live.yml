@@ -144,8 +144,10 @@ jobs:
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-      - name: Load every seed file of the registry the stand does not hold yet and read back its counts and bytes
-        run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
+      - name: Load every seed file of the registry the stand does not hold yet, read back its counts and bytes, and refuse an object no seed file creates
+        run: |
+          uv run --frozen python -m dev.pytools.stand_seed --load-absent
+          uv run --frozen python -m dev.pytools.stand_seed --outside-the-seed
 
       - name: Seed heavy fixture (content_items)
         # tests/live_content_load.rs asserts count >= 50_000 for the
@@ -387,9 +389,9 @@ jobs:
         if: matrix.engine != 'mysql' || matrix.tag != '5.7'
         run: |
           if [ "${{ matrix.engine }}" = "mysql" ]; then
-            FILTER="(test(live_cdc::cdc_) and not test(cdc_table_removed_and_put_back)) or test(=live_cdc::mysql_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::mysql_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::mysql_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::mysql_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::mysql_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::mysql_cdc_resume_captures_only_new_changes) or test(=live_cdc::mysql_cdc_log_gone_before_the_first_changes_run_is_refused)"
+            FILTER="(test(live_cdc::cdc_) and not test(cdc_table_removed_and_put_back)) or test(=live_cdc_axis::mysql_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc_axis::mysql_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc_axis::mysql_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc_axis::mysql_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc_axis::mysql_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc_axis::mysql_cdc_resume_captures_only_new_changes) or test(=live_cdc_axis::mysql_cdc_log_gone_before_the_first_changes_run_is_refused)"
           else
-            FILTER="test(live_cdc::pg_cdc_) or test(=live_cdc::postgres_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc::postgres_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc::postgres_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc::postgres_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc::postgres_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc::postgres_cdc_resume_captures_only_new_changes) or test(=live_cdc::postgres_cdc_steady_state_run_opens_no_extra_source_connection)"
+            FILTER="test(live_cdc::pg_cdc_) or test(=live_cdc_axis::postgres_cdc_delivers_a_column_added_to_the_source) or test(=live_cdc_axis::postgres_cdc_crash_before_the_ack_is_reread_on_resume) or test(=live_cdc_axis::postgres_cdc_idle_first_run_then_change_is_captured) or test(=live_cdc_axis::postgres_cdc_initial_snapshot_covers_preexisting_rows) or test(=live_cdc_axis::postgres_cdc_orders_the_changes_of_one_transaction) or test(=live_cdc_axis::postgres_cdc_resume_captures_only_new_changes) or test(=live_cdc_axis::postgres_cdc_steady_state_run_opens_no_extra_source_connection)"
           fi
           # `from_a_standby` and `failover_to_the_standby` need the PG 16 primary/standby pair
           # (dev/pytools/cdc_stand), which this lane does not start; the e2e job skips both for
@@ -704,8 +706,10 @@ jobs:
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-      - name: Load every seed file of the registry the stand does not hold yet and read back its counts and bytes
-        run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
+      - name: Load every seed file of the registry the stand does not hold yet, read back its counts and bytes, and refuse an object no seed file creates
+        run: |
+          uv run --frozen python -m dev.pytools.stand_seed --load-absent
+          uv run --frozen python -m dev.pytools.stand_seed --outside-the-seed
 
       - name: Stand is ready
         id: stand

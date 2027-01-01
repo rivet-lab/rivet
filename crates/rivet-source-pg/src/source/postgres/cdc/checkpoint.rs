@@ -1,9 +1,8 @@
 //! Whether a stored checkpoint still belongs to the slot it is resumed on.
 
-use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::{Position, PriorRun};
-use crate::source::engine_interface::{CdcAnchor, SlotPosition};
+use crate::source::engine_interface::{CdcAnchor, SlotPosition, SourceLink};
 use crate::source::postgres::cdc::slot::{
     FoundSlot, SlotAction, refuse_a_foreign_slot_plugin, slot_action, slot_on,
 };
@@ -80,14 +79,14 @@ pub(super) fn resumed_slot(
 
 /// Refuse a slot the stream cannot go on with; writes nothing on the server or in the checkpoint.
 pub(crate) fn refuse_a_lost_position(
-    url: &str,
-    tls: Option<&TlsConfig>,
+    source: SourceLink<'_>,
     at: SlotRef<'_>,
     prior: PriorRun,
     kept: Confirmed<'_>,
 ) -> Result<()> {
-    let mut client = crate::source::postgres::connect_client(url, tls)?;
-    resumed_slot(&mut client, at, prior, kept).map(drop)
+    crate::source::postgres::PostgresSource::asked(source, |client| {
+        resumed_slot(client, at, prior, kept).map(drop)
+    })
 }
 
 /// Refuse a slot `confirmed` past the last position rivet confirmed for this export: another reader advanced it.

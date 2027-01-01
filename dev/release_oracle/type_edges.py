@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
-TARGETS = ("bigquery", "snowflake", "clickhouse")
+TARGETS = ("bigquery", "snowflake", "clickhouse", "iceberg")
 EXTRACT, LOAD = "extract", "load"
 EXACT, NULL, FORM, REFUSE = "exact", "null", "form", "refuse"
 UNCODED = "UNCODED"

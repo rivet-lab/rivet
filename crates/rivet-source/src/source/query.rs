@@ -495,9 +495,14 @@ pub fn inline_literal(engine: SqlEngine, value: &str, of: KeyOf<'_>) -> String {
     engine.key_literal(value, of.base, of.expr)
 }
 
-/// `base` limited to its first row, as a derived table every dialect accepts.
-pub(crate) fn first_row_probe_sql(engine: SqlEngine, base: &str) -> String {
-    engine.select_first(1, true, &format!("* FROM ({base}) rivet_probe"))
+/// `base` limited to its first row in the order of `key`, as a derived table every dialect accepts; with no key the source picks the row.
+pub(crate) fn first_row_probe_sql(engine: SqlEngine, base: &str, key: &[String]) -> String {
+    let columns: Vec<String> = key.iter().map(|c| quote_ident(engine, c)).collect();
+    let order = match seeded!("check-probes-an-unordered-row", true, columns.is_empty()) {
+        true => String::new(),
+        false => format!(" ORDER BY {}", columns.join(", ")),
+    };
+    engine.select_first(1, true, &format!("* FROM ({base}) rivet_probe{order}"))
 }
 
 /// Produce the `>` right-hand side for the cursor predicate plus any bind value.
@@ -514,20 +519,29 @@ mod tests {
     fn first_row_probe_sql_limits_each_dialect_to_one_row() {
         let q = "SELECT 1 AS a";
         assert_eq!(
-            first_row_probe_sql(SqlEngine::Postgres, q),
+            first_row_probe_sql(SqlEngine::Postgres, q, &[]),
             "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
         );
         assert_eq!(
-            first_row_probe_sql(SqlEngine::Mysql, q),
+            first_row_probe_sql(SqlEngine::Mysql, q, &[]),
             "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
         );
         assert_eq!(
-            first_row_probe_sql(SqlEngine::Mssql, q),
+            first_row_probe_sql(SqlEngine::Mssql, q, &[]),
             "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe"
         );
         assert_eq!(
-            first_row_probe_sql(SqlEngine::Oracle, q),
+            first_row_probe_sql(SqlEngine::Oracle, q, &[]),
             "SELECT * FROM (SELECT 1 AS a) rivet_probe FETCH FIRST 1 ROWS ONLY"
+        );
+        let key = ["Org".to_string(), "id".to_string()];
+        assert_eq!(
+            first_row_probe_sql(SqlEngine::Mssql, q, &key),
+            "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe ORDER BY [Org], [id]"
+        );
+        assert_eq!(
+            first_row_probe_sql(SqlEngine::Oracle, q, &key),
+            "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY \"Org\", \"id\" FETCH FIRST 1 ROWS ONLY"
         );
     }
 

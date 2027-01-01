@@ -245,7 +245,7 @@ impl Worker<'_> {
         } = self.run;
         let result = attempt::run_with_retries(
             plan,
-            chunk_index,
+            &format!("chunk {chunk_index}"),
             self.tally,
             |a| attempt::open_for_attempt(self.idle_sources, &plan.source, a),
             |thread_src| {

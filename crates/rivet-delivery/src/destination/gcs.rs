@@ -6,9 +6,10 @@ use crate::scalar::{to_u64, to_usize};
 use anyhow::OrCode as _;
 use opendal::Operator;
 use opendal::services::Gcs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::config::{DestinationConfig, DestinationCredential};
+use crate::config::{DestinationConfig, DestinationCredential, DestinationType};
 use crate::destination::cloud::{CloudBackend, CloudDestination};
 use crate::destination::transport::{GoogleIdentity, through_rivet_http};
 use crate::error::Result;
@@ -19,11 +20,18 @@ pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
     match config.destination_type {
         crate::config::DestinationType::S3 => s3::S3Backend::build_operator(config),
         crate::config::DestinationType::Azure => azure::AzureBackend::build_operator(config),
-        crate::config::DestinationType::Local
-        | crate::config::DestinationType::Gcs
-        | crate::config::DestinationType::Stdout => GcsBackend::build_operator(config),
+        crate::config::DestinationType::Local => {
+            Operator::new(opendal::services::Fs::default().root(LOCAL_ROOT))
+                .or_code(&codes::DEST_REQUEST_FAILED)
+        }
+        crate::config::DestinationType::Gcs | crate::config::DestinationType::Stdout => {
+            GcsBackend::build_operator(config)
+        }
     }
 }
+
+/// The directory the keys of a local destination are relative to.
+const LOCAL_ROOT: &str = "/";
 
 /// Scope a bucket-relative path to a DIRECTORY boundary for prefix listing and recursive delete.
 fn dir_boundary(path: &str) -> String {
@@ -46,6 +54,8 @@ pub struct GcsStore {
     op: opendal::blocking::Operator,
     /// The same operator unwrapped, for reads issued concurrently.
     async_op: Operator,
+    /// The directory its keys are relative to, when the store is one.
+    local: Option<PathBuf>,
 }
 
 /// Retries the object-store retry layer gives one load-store request.
@@ -66,16 +76,50 @@ fn load_budget() -> opendal::layers::ConcurrentLimitLayer {
         .clone()
 }
 
-/// Bytes a streamed object is read by.
-const STREAM_CHUNK: usize = 4 << 20;
+/// One object as a read found it: its length, and the tag its store changes when the object is written again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    size: u64,
+    tag: Option<String>,
+}
+
+impl Seen {
+    /// The object's length in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Whether the store can tell this object from one written over it.
+    pub fn is_tagged(&self) -> bool {
+        self.tag.is_some()
+    }
+
+    /// What `meta` says of an object.
+    fn of(meta: &opendal::Metadata) -> Self {
+        Self {
+            size: meta.content_length(),
+            tag: meta.etag().filter(|t| !t.is_empty()).map(str::to_string),
+        }
+    }
+}
+
+/// Bytes of a streamed object read before the rest of it is asked for.
+const STREAM_HEAD: usize = 4 << 20;
 
 impl GcsStore {
     /// Build a blocking GCS store for `config`'s bucket.
     pub fn new(config: &DestinationConfig) -> Result<Self> {
-        Self::wrap(operator_for(config)?.layer(load_budget()))
+        let local = match config.destination_type {
+            DestinationType::Local => Some(PathBuf::from(LOCAL_ROOT)),
+            DestinationType::S3
+            | DestinationType::Gcs
+            | DestinationType::Azure
+            | DestinationType::Stdout => None,
+        };
+        Self::wrap(operator_for(config)?.layer(load_budget()), local)
     }
 
-    fn wrap(async_op: Operator) -> Result<Self> {
+    fn wrap(async_op: Operator, local: Option<PathBuf>) -> Result<Self> {
         let runtime = cloud::io_runtime()?;
         let _guard = runtime.enter();
         let async_op = async_op.layer(crate::destination::cloud::retry_layer(
@@ -88,6 +132,7 @@ impl GcsStore {
             _runtime: runtime,
             op,
             async_op,
+            local,
         })
     }
 
@@ -129,21 +174,63 @@ impl GcsStore {
             .to_vec())
     }
 
-    /// The object at the bucket-relative `path` as a stream, and its size.
-    pub fn stream(&self, path: &str) -> Result<(impl std::io::Read + Send + 'static, u64)> {
-        let size = self.stat_size(path)?;
+    /// The last `len` bytes of the object at the bucket-relative `path`, all of a shorter one, and the object they are of; one request where the store serves a range counted from the end.
+    pub fn read_tail(&self, path: &str, len: u64) -> Result<(Vec<u8>, Seen)> {
+        let op = &self.async_op;
+        let from_the_end = op.info().capability().read_with_suffix();
+        self._runtime
+            .block_on(async {
+                let reader = op.reader(path).await?;
+                let (range, stated) = if from_the_end {
+                    (opendal::BytesRange::suffix(len), Seen::default())
+                } else {
+                    let size = op.stat(path).await?.content_length();
+                    (
+                        (size - size.min(len)..size).into(),
+                        Seen { size, tag: None },
+                    )
+                };
+                match reader.read(range).await {
+                    Ok(tail) => Ok((tail.to_vec(), reader.metadata().map_or(stated, Seen::of))),
+                    Err(e) if e.kind() == opendal::ErrorKind::RangeNotSatisfied => {
+                        Ok((Vec::new(), Seen::default()))
+                    }
+                    Err(e) => Err(e),
+                }
+            })
+            .or_code(&codes::DEST_REQUEST_FAILED)
+    }
+
+    /// The object at the bucket-relative `path` as a stream with its size, or `None` when it is no longer the one `seen`.
+    pub fn stream(
+        &self,
+        path: &str,
+        seen: &Seen,
+    ) -> Result<Option<(impl std::io::Read + Send + use<>, u64)>> {
         let options = opendal::options::ReaderOptions {
-            chunk: Some(STREAM_CHUNK),
+            if_match: seen.tag.clone(),
             ..Default::default()
         };
-        let reader = self
+        let head = seen.size.min(to_u64(STREAM_HEAD));
+        let opened = self._runtime.block_on(async {
+            let reader = self.async_op.reader_options(path, options.clone()).await?;
+            let first = reader.read(0..head).await?;
+            Ok((first, reader.metadata().map(Seen::of)))
+        });
+        let first = match opened {
+            Ok((first, now)) if seen.tag.is_none() || now.as_ref() == Some(seen) => first,
+            Ok(_) => return Ok(None),
+            Err(e) if opendal::Error::kind(&e) == opendal::ErrorKind::ConditionNotMatch => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e).or_code(&codes::DEST_REQUEST_FAILED),
+        };
+        let rest = self
             .op
             .reader_options(path, options)
+            .and_then(|reader| reader.into_std_read(head..seen.size))
             .or_code(&codes::DEST_REQUEST_FAILED)?;
-        let body = reader
-            .into_std_read(0..size)
-            .or_code(&codes::DEST_REQUEST_FAILED)?;
-        Ok((body, size))
+        Ok(Some((std::io::Read::chain(first, rest), seen.size)))
     }
 
     /// `parse(path, body)` over each object in `paths`, in order, 16 in flight.
@@ -215,6 +302,7 @@ impl GcsStore {
         Self::wrap(
             Operator::new(opendal::services::Fs::default().root(root))
                 .or_code(&codes::DEST_REQUEST_FAILED)?,
+            Some(PathBuf::from(root)),
         )
     }
 
@@ -224,13 +312,79 @@ impl GcsStore {
         &self._runtime
     }
 
-    /// Write `bytes` to the bucket-relative `path`.
-    #[cfg(any(test, feature = "testkit"))]
+    /// The file the object at `path` is, for a local store.
+    pub(crate) fn local_path(&self, path: &str) -> Option<PathBuf> {
+        self.local.as_ref().map(|root| root.join(path))
+    }
+
+    /// A stream into the remote object at `path`, sent in parts of `part` bytes.
+    pub(crate) fn remote_writer(
+        &self,
+        path: &str,
+        part: usize,
+    ) -> Result<opendal::blocking::StdWriter> {
+        let options = opendal::options::WriteOptions {
+            chunk: Some(part),
+            ..Default::default()
+        };
+        let writer = self
+            .op
+            .writer_options(path, options)
+            .or_code(&codes::DEST_REQUEST_FAILED)?;
+        Ok(writer.into_std_write())
+    }
+
+    /// Write `bytes` to `path` unless an object is there; whether they are what stands there now.
+    pub fn put_new(&self, path: &str, bytes: &[u8]) -> Result<bool> {
+        let taken = match &self.local {
+            Some(root) => match local_put(&root.join(path), bytes, crate::durable::publish_new) {
+                Ok(()) => false,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
+                Err(e) => return Err(e).or_code(&codes::DEST_REQUEST_FAILED),
+            },
+            None => {
+                let options = opendal::options::WriteOptions {
+                    if_not_exists: true,
+                    ..Default::default()
+                };
+                match self.op.write_options(path, bytes.to_vec(), options) {
+                    Ok(_) => false,
+                    Err(e) if e.kind() == opendal::ErrorKind::ConditionNotMatch => true,
+                    Err(e) => return Err(e).or_code(&codes::DEST_REQUEST_FAILED),
+                }
+            }
+        };
+        Ok(!taken || self.read(path)? == bytes)
+    }
+
+    /// Write `bytes` to the bucket-relative `path`, whole or not at all; on a disk when this returns, for a local store.
     pub fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        if let Some(root) = &self.local {
+            return local_put(&root.join(path), bytes, crate::durable::publish)
+                .or_code(&codes::DEST_REQUEST_FAILED);
+        }
         self.op
             .write(path, bytes.to_vec())
             .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(())
+    }
+}
+
+/// Write `bytes` beside `target` and give them to `publish`, which puts them in its place.
+fn local_put(
+    target: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&std::fs::File, &Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let dir = target.parent().unwrap_or(Path::new(LOCAL_ROOT));
+    crate::durable::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".rivet-{}", uuid::Uuid::new_v4()));
+    let mut staged = std::fs::File::create_new(&tmp)?;
+    let put =
+        std::io::Write::write_all(&mut staged, bytes).and_then(|()| publish(&staged, &tmp, target));
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => put.and(Err(e)),
+        _ => put,
     }
 }
 
@@ -305,15 +459,18 @@ fn unless_gone<T>(r: opendal::Result<T>) -> Result<Option<T>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::DestinationConfig;
+    use crate::config::{DestinationConfig, DestinationType};
     use crate::destination::cloud::CloudBackend;
-    use crate::destination::gcs::{GcsBackend, GcsStore, dir_boundary, operator_for, push_within};
+    use crate::destination::gcs::local_put;
+    use crate::destination::gcs::{
+        GcsBackend, GcsStore, STREAM_HEAD, dir_boundary, operator_for, push_within,
+    };
+    use crate::scalar::to_u64;
     use std::sync::Arc;
 
     /// The load store opens the destination's own backend, not GCS for every export.
     #[test]
     fn the_load_store_opens_each_destinations_own_backend() {
-        use crate::config::DestinationType;
         let dest = |t: DestinationType, extra: DestinationConfig| DestinationConfig {
             destination_type: t,
             bucket: Some("b".into()),
@@ -389,6 +546,84 @@ mod tests {
         }
     }
 
+    /// On a disk an object is put whole, a new one never over another, and nothing is left beside it.
+    #[test]
+    fn a_local_object_is_put_whole_and_a_new_one_never_over_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
+        let held = || std::fs::read(dir.path().join("t/a")).unwrap();
+        assert!(store.put_new("t/a", b"one").unwrap());
+        assert!(
+            !store.put_new("t/a", b"two").unwrap(),
+            "it holds other bytes"
+        );
+        assert_eq!(held(), b"one");
+        assert!(
+            store.put_new("t/a", b"one").unwrap(),
+            "it holds these bytes"
+        );
+        store.put("t/a", b"three").unwrap();
+        assert_eq!(held(), b"three");
+        let names = std::fs::read_dir(dir.path().join("t")).unwrap();
+        assert_eq!(names.count(), 1, "no temporary file stays");
+        std::fs::write(dir.path().join("file"), b"").unwrap();
+        let refused = store.put_new("file/a", b"x").unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_DEST_REQUEST_FAILED", 1);
+        assert!(store.put("file/a", b"x").is_err());
+    }
+
+    /// A publish that leaves the temporary file has it removed, and one that lost the directory reports its own failure.
+    #[test]
+    fn a_failed_publish_leaves_nothing_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a");
+        let failed = local_put(&target, b"x", |_, _, _| Err(std::io::Error::other("full")));
+        assert_eq!(failed.unwrap_err().to_string(), "full");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        local_put(&target, b"x", |_, tmp, to| std::fs::rename(tmp, to)).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"x");
+        let kept = local_put(&target, b"x", |_, tmp, _| {
+            std::fs::remove_file(tmp)?;
+            std::fs::create_dir(tmp)
+        });
+        assert!(
+            kept.is_err(),
+            "a temporary object that cannot be removed is reported"
+        );
+    }
+
+    /// A bucket is asked to refuse an object that is there; its refusal is an answer, and any other failure an error.
+    #[test]
+    fn a_new_object_in_a_bucket_is_put_on_the_condition_that_none_is_there() {
+        use crate::test_stub::http::Stand;
+        let answer = |status: u16, held: &'static str| {
+            let stand = Stand::start(move |request, _| match request.method.as_str() {
+                "GET" if request.query.contains("alt=media") => (200, held.to_string()),
+                "GET" => (200, format!(r#"{{"size":"{}"}}"#, held.len())),
+                _ => (status, r#"{"size":"4"}"#.to_string()),
+            });
+            let store = GcsStore::new(&DestinationConfig {
+                destination_type: crate::config::DestinationType::Gcs,
+                bucket: Some("b".into()),
+                allow_anonymous: true,
+                endpoint: Some(stand.endpoint().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+            let put = store.put_new("t/a", b"mine");
+            let sent = stand.seen().remove(0);
+            assert!(sent.query.contains("ifGenerationMatch=0"), "{sent:?}");
+            put
+        };
+        assert!(answer(200, "").unwrap());
+        assert!(!answer(412, "other").unwrap());
+        assert!(
+            answer(412, "mine").unwrap(),
+            "a repeated request finds its own bytes"
+        );
+        assert!(answer(403, "mine").is_err());
+    }
+
     #[test]
     fn read_each_within_keeps_order_and_never_reads_an_object_over_the_cap() {
         let dir = tempfile::tempdir().unwrap();
@@ -408,19 +643,111 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    /// A streamed object arrives 4 MB at a time, so its reader never holds it whole.
+    /// A streamed object arrives at most 4 MB at a time, so its reader never holds it whole.
     #[test]
-    fn a_streamed_object_arrives_four_megabytes_at_a_time() {
+    fn a_streamed_object_never_arrives_more_than_four_megabytes_at_a_time() {
         use std::io::Read as _;
         const MB: usize = 1024 * 1024;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("part"), vec![b'x'; 9 * MB]).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let (mut body, size) = store.stream("part").unwrap();
+        let (tail, seen) = store.read_tail("part", 8).unwrap();
+        assert_eq!(tail, [b'x'; 8]);
+        let (mut body, size) = store.stream("part", &seen).unwrap().unwrap();
         assert_eq!(size, 9 * 1024 * 1024);
         let mut whole = vec![0_u8; 9 * MB];
         let reads = std::iter::from_fn(|| Some(body.read(&mut whole).unwrap()).filter(|n| *n > 0));
-        assert_eq!(reads.collect::<Vec<_>>(), [4 * MB, 4 * MB, MB]);
+        let reads: Vec<usize> = reads.collect();
+        assert!(reads.iter().all(|n| *n <= 4 * MB), "{reads:?}");
+        assert_eq!(reads.iter().sum::<usize>(), 9 * MB);
+    }
+
+    /// A store over a stand-in bucket.
+    fn store_of(stand: &crate::test_stub::http::Stand) -> GcsStore {
+        GcsStore::new(&DestinationConfig {
+            destination_type: DestinationType::Gcs,
+            bucket: Some("b".into()),
+            allow_anonymous: true,
+            endpoint: Some(stand.endpoint().to_string()),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    /// The end of an object takes one request and says the whole object's size and tag; its stream then takes one request, and one more for what is past the first four megabytes.
+    #[test]
+    fn an_object_is_checked_and_streamed_without_asking_for_its_size() {
+        use crate::test_stub::http::Stand;
+        use std::io::Read as _;
+        let bytes: Vec<u8> = (0..3 * STREAM_HEAD)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        for (size, requests) in [(3, 1), (STREAM_HEAD, 1), (3 * STREAM_HEAD, 2)] {
+            let held = bytes[..size].to_vec();
+            let stand = Stand::bucket(true, move |_| ("one", held.clone()));
+            let store = store_of(&stand);
+            let (tail, seen) = store.read_tail("p", 4).unwrap();
+            assert_eq!(tail, bytes[size - size.min(4)..size], "{size}");
+            assert_eq!((seen.size(), seen.is_tagged()), (to_u64(size), true));
+            assert_eq!(stand.seen().len(), 1, "{:#?}", stand.seen());
+            let (mut body, told) = store.stream("p", &seen).unwrap().unwrap();
+            let mut whole = Vec::new();
+            body.read_to_end(&mut whole).unwrap();
+            assert!(whole == bytes[..size] && told == to_u64(size), "{size}");
+            assert_eq!(stand.seen().len(), 1 + requests, "{:#?}", stand.seen());
+        }
+    }
+
+    /// An object written again since it was seen is not streamed, whether the store holds to the condition or ignores it; one from a store without tags is.
+    #[test]
+    fn an_object_written_again_is_not_the_one_that_was_seen() {
+        use crate::test_stub::http::Stand;
+        for (holds, tags, opens) in [
+            (true, ["one", "two"], false),
+            (false, ["one", "two"], false),
+            (false, ["one", ""], false),
+            (true, ["", ""], true),
+        ] {
+            let stand = Stand::bucket(holds, move |nth| (tags[nth.min(1)], b"bytes".to_vec()));
+            let store = store_of(&stand);
+            let (_, seen) = store.read_tail("p", 4).unwrap();
+            assert_eq!(seen.is_tagged(), !tags[0].is_empty());
+            let opened = store.stream("p", &seen).unwrap();
+            assert_eq!(opened.is_some(), opens, "{holds} {tags:?}");
+        }
+    }
+
+    /// An object written again after its first bytes were streamed ends in an error, never in bytes of both.
+    #[test]
+    fn an_object_written_again_while_it_is_streamed_is_an_error() {
+        let stand = crate::test_stub::http::Stand::bucket(true, |nth| match nth {
+            0 | 1 => ("one", vec![1; STREAM_HEAD + 9]),
+            _ => ("two", vec![2; STREAM_HEAD + 9]),
+        });
+        let store = store_of(&stand);
+        let (_, seen) = store.read_tail("p", 4).unwrap();
+        let (mut body, _) = store.stream("p", &seen).unwrap().unwrap();
+        let mut got = Vec::new();
+        assert!(std::io::Read::read_to_end(&mut body, &mut got).is_err());
+        assert!(got.iter().all(|b| *b == 1), "{}", got.len());
+    }
+
+    /// An object of no bytes has an empty end, and one that is not there is an error.
+    #[test]
+    fn the_end_of_an_empty_object_is_empty_and_of_a_missing_one_an_error() {
+        let stand = crate::test_stub::http::Stand::bucket(true, |_| ("one", Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("p"), b"").unwrap();
+        let disk = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
+        for store in [&store_of(&stand), &disk] {
+            let (tail, seen) = store.read_tail("p", 4).unwrap();
+            assert_eq!((tail.len(), seen.size()), (0, 0));
+        }
+        let none = crate::test_stub::http::Stand::start(|_, _| (404, String::new()));
+        for store in [&store_of(&none), &disk] {
+            let gone = store.read_tail("gone", 4).unwrap_err();
+            crate::error::assert_coded(&gone, "RIVET_DEST_REQUEST_FAILED", 1);
+        }
     }
 
     #[test]
@@ -629,7 +956,7 @@ mod token_endpoint_tests {
     /// The store's reply to an upload it took.
     const STORED: &str = r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#;
 
-    /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
+    /// Writes through opendal's GCS service and the production retry layer whose backoffs a test build shortens to a millisecond.
     fn gcs_write_through_production_layers(
         creds: AdcCredentials,
         stand: &Stand,
@@ -654,7 +981,6 @@ mod token_endpoint_tests {
             ));
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .start_paused(true)
                 .build()
                 .unwrap();
             rt.block_on(op.write("k", vec![1u8]))

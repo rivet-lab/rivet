@@ -1945,6 +1945,10 @@ mod tests {
             Vec::new()
         }
 
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
+        }
+
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
             None
         }
@@ -1995,6 +1999,10 @@ mod tests {
 
         fn retention_warnings(&mut self) -> Vec<String> {
             Vec::new()
+        }
+
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
         }
 
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
@@ -2256,6 +2264,10 @@ mod tests {
             Vec::new()
         }
 
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
+        }
+
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
             None
         }
@@ -2341,6 +2353,10 @@ mod tests {
 
             fn retention_warnings(&mut self) -> Vec<String> {
                 Vec::new()
+            }
+
+            fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+                &crate::source::cdc::OpenedKeys::NOT_READ
             }
 
             fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
@@ -5901,6 +5917,10 @@ mod tests {
 
         fn retention_warnings(&mut self) -> Vec<String> {
             Vec::new()
+        }
+
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
         }
 
         fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {

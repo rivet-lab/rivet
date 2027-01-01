@@ -8,9 +8,53 @@ pub(crate) fn split(lo: &str, hi: &str, parts: usize) -> Vec<String> {
     }
     ints(lo, hi, parts)
         .or_else(|| floats(lo, hi, parts))
-        .or_else(|| uuids(lo, hi, parts))
+        .or_else(|| uuids(lo, hi, parts, &TEXT_BYTES))
         .or_else(|| stamps(lo, hi, parts))
         .unwrap_or_else(|| text(lo, hi, parts))
+}
+
+/// [`split`] in the order `st` sorts the key: a uuid is cut by the bytes that engine compares first.
+pub(crate) fn split_as_sorted(
+    st: crate::sql::dialect::SqlEngine,
+    (lo, hi): (&str, &str),
+    parts: usize,
+) -> Vec<String> {
+    let order = seeded!(
+        "keyset-uniqueidentifier-cut-as-text",
+        &TEXT_BYTES,
+        crate::sql::dialect::uuid_byte_order(st)
+    );
+    uuids(lo, hi, parts, order).unwrap_or_else(|| split(lo, hi, parts))
+}
+
+/// Whether the boundary `at` already lies at or past the split point `cut` in the order `st` sorts the key, as far as their text tells.
+pub(crate) fn passed(st: crate::sql::dialect::SqlEngine, cut: &str, at: &str) -> bool {
+    let number = |s: &str| s.parse::<f64>().ok().filter(|_| !zero_padded(s));
+    if let (Some(cut), Some(at)) = (number(cut), number(at)) {
+        return cut <= at;
+    }
+    let order = crate::sql::dialect::uuid_byte_order(st);
+    if !order.is_sorted()
+        && let (Some(cut), Some(at)) = (uuid_place(cut, order), uuid_place(at, order))
+    {
+        return cut <= at;
+    }
+    cut <= at
+}
+
+/// The bytes of a uuid as its text reads.
+const TEXT_BYTES: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Whether `s` is a number written with leading zeros, which only a text key holds and text sorts by its characters.
+fn zero_padded(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    seeded!(
+        "keyset-padded-text-cut-as-a-number",
+        false,
+        digits
+            .strip_prefix('0')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    )
 }
 
 /// True when `s` is the chrono text of a date or timestamp in year 0 or below, which no engine reads back as the year it names.
@@ -34,13 +78,13 @@ pub(crate) enum Axis {
 impl Axis {
     /// The axis a key's text reads on, or `None` for a shape with no integer order or an engine that sorts it differently.
     pub(crate) fn of(key: &str, st: crate::sql::dialect::SqlEngine) -> Option<Axis> {
-        if key.parse::<i128>().is_ok() {
+        if key.parse::<i128>().is_ok() && !zero_padded(key) {
             return Some(Axis::Int);
         }
         if seeded!(
             "keyset-mssql-uuid-gets-an-axis",
             false,
-            !crate::sql::dialect::orders_uuid_as_text(st)
+            !crate::sql::dialect::uuid_byte_order(st).is_sorted()
         ) {
             return None;
         }
@@ -109,6 +153,9 @@ fn steps(a: u128, b: u128, parts: usize, show: impl Fn(u128) -> String) -> Vec<S
 
 /// Integer keys (and text that reads as integers in the same order).
 fn ints(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
+    if zero_padded(lo) || zero_padded(hi) {
+        return None;
+    }
     let (a, b) = (lo.parse::<i128>().ok()?, hi.parse::<i128>().ok()?);
     (a < b).then(|| {
         steps(a.cast_unsigned(), b.cast_unsigned(), parts, |v| {
@@ -119,6 +166,9 @@ fn ints(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
 
 /// Float keys; a non-finite end has no even steps.
 fn floats(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
+    if zero_padded(lo) || zero_padded(hi) {
+        return None;
+    }
     let (a, b) = (lo.parse::<f64>().ok()?, hi.parse::<f64>().ok()?);
     if !(a.is_finite() && b.is_finite()) {
         return Some(Vec::new());
@@ -139,18 +189,28 @@ fn floats(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     })
 }
 
-/// Hyphenated UUID keys, split as 128-bit numbers in the case `lo` is written in.
-fn uuids(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
-    let parse = |s: &str| {
-        (s.len() == 36)
-            .then(|| uuid::Uuid::try_parse(s).ok())
-            .flatten()
-    };
-    let (a, b) = (parse(lo)?.as_u128(), parse(hi)?.as_u128());
+/// The number the bytes of a hyphenated uuid make when read in `order`.
+fn uuid_place(s: &str, order: &[usize; 16]) -> Option<u128> {
+    let u = (s.len() == 36)
+        .then(|| uuid::Uuid::try_parse(s).ok())
+        .flatten()?;
+    let byte = |i: usize| u.as_bytes().get(i).copied().unwrap_or(0);
+    Some(u128::from_be_bytes(order.map(byte)))
+}
+
+/// Hyphenated UUID keys, split as the 128-bit numbers their bytes make in `order`, in the case `lo` is written in.
+fn uuids(lo: &str, hi: &str, parts: usize, order: &[usize; 16]) -> Option<Vec<String>> {
+    let (a, b) = (uuid_place(lo, order)?, uuid_place(hi, order)?);
     let upper = lo.bytes().any(|c| c.is_ascii_uppercase());
     (a < b).then(|| {
         steps(a, b, parts, |v| {
-            let s = uuid::Uuid::from_u128(v).hyphenated().to_string();
+            let mut bytes = [0; 16];
+            for (at, byte) in order.iter().zip(v.to_be_bytes()) {
+                if let Some(slot) = bytes.get_mut(*at) {
+                    *slot = byte;
+                }
+            }
+            let s = uuid::Uuid::from_bytes(bytes).hyphenated().to_string();
             if upper { s.to_uppercase() } else { s }
         })
     })
@@ -238,64 +298,81 @@ fn stamps(lo: &str, hi: &str, parts: usize) -> Option<Vec<String>> {
     })
 }
 
-/// The digit a character counts as in [`text`]: 0 ends the string, control characters count as a space and non-ASCII as one digit above `~`.
-fn digit(c: char) -> u128 {
-    u128::from(u32::from(c).clamp(0x20, 0x7F) - 0x1F)
+/// The characters a [`text`] cut may write where the ends of the key range hold `a` and `b`: the digits, the lower and the upper case letters either end is one of, a separator both share, else all of printable ASCII.
+fn alphabet(a: Option<char>, b: Option<char>) -> Vec<char> {
+    let ends = [a.or(b), b.or(a)];
+    let classes = [('0', '9'), ('A', 'Z'), ('a', 'z')];
+    let narrow = seeded!(
+        "keyset-text-cut-in-all-of-ascii",
+        false,
+        a.or(b).is_some()
+            && ends
+                .iter()
+                .flatten()
+                .all(|c| classes.iter().any(|(x, y)| (x..=y).contains(&c)))
+    );
+    match ends {
+        _ if narrow => classes
+            .into_iter()
+            .filter(|(x, y)| ends.iter().flatten().any(|c| (x..=y).contains(&c)))
+            .flat_map(|(x, y)| x..=y)
+            .collect(),
+        [Some(x), Some(y)] if x == y && (' '..='~').contains(&x) => vec![x],
+        _ => (' '..='~').collect(),
+    }
 }
 
-/// The printable ASCII character a [`text`] digit is written as.
-fn glyph(d: u128) -> char {
-    char::from(u8::try_from(d.min(0x5F)).unwrap_or(0x5F) + 0x1F)
-}
-
-/// Text keys: the characters after the common prefix read as digits of one number, split, and written back in printable ASCII.
+/// Text keys: the characters after the common prefix read as digits of one number, each in the [`alphabet`] of its place, split, and written back.
 fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
-    let prefix: String = lo
+    let n = lo
         .chars()
         .zip(hi.chars())
         .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a)
-        .collect();
-    let n = prefix.chars().count();
+        .count();
+    let prefix: String = lo.chars().take(n).collect();
     let (rl, rh): (Vec<char>, Vec<char>) =
         (lo.chars().skip(n).collect(), hi.chars().skip(n).collect());
-    let base = rl.iter().chain(&rh).map(|c| digit(*c)).max().unwrap_or(1) + 1;
-    let mut width = 0;
-    let mut cap: u128 = 1;
-    while let Some(next) = cap
-        .checked_mul(base)
-        .filter(|_| width <= rl.len().max(rh.len()))
-    {
-        cap = next;
-        width += 1;
-    }
-    let num = |r: &[char]| {
-        (0..width).fold(0u128, |acc, j| {
-            acc * base + r.get(j).map_or(0, |c| digit(*c))
+    let ending = usize::from(rl.len() != rh.len());
+    let written = rl.len().max(rh.len());
+    let digit = |of: &[char], r: &[char], j: usize| {
+        r.get(j).map_or(0, |c| {
+            let c = (*c).clamp(' ', '~');
+            u128::from(to_u64(of.partition_point(|x| *x < c) + ending))
         })
     };
-    let (a, b) = (num(&rl).min(num(&rh)), num(&rl).max(num(&rh)));
+    let mut places: Vec<(Vec<char>, u128)> = Vec::new();
+    let (mut a, mut b) = (0u128, 0u128);
+    for j in 0..written + 2 {
+        if j >= written && a.abs_diff(b) >= u128::from(to_u64(parts)) {
+            break;
+        }
+        let of = alphabet(rl.get(j).copied(), rh.get(j).copied());
+        let radix = u128::from(to_u64(of.len() + ending));
+        let next = |v: u128, r: &[char]| v.checked_mul(radix)?.checked_add(digit(&of, r, j));
+        let (Some(x), Some(y)) = (next(a, &rl), next(b, &rh)) else {
+            break;
+        };
+        (a, b) = (x, y);
+        places.push((of, radix));
+    }
     if a == b {
         return Vec::new();
     }
-    steps(a, b, parts, |mut v| {
-        let mut ds = vec![0u128; width];
-        for d in ds.iter_mut().rev() {
-            *d = v % base;
-            v /= base;
+    steps(a.min(b), a.max(b), parts, |mut v| {
+        let mut tail: Vec<Option<char>> = Vec::with_capacity(places.len());
+        for (of, radix) in places.iter().rev() {
+            let at = usize::try_from(v % radix).unwrap_or(0);
+            tail.push(at.checked_sub(ending).and_then(|i| of.get(i).copied()));
+            v /= radix;
         }
-        let tail: String = ds
-            .iter()
-            .take_while(|d| **d != 0)
-            .map(|d| glyph(*d))
-            .collect();
+        let tail: String = tail.into_iter().rev().map_while(|c| c).collect();
         format!("{prefix}{tail}")
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::key_space::{Axis, before_year_one, split};
+    use crate::pipeline::key_space::{Axis, before_year_one, passed, split, split_as_sorted};
 
     const ST: crate::sql::dialect::SqlEngine = crate::sql::dialect::SqlEngine::Postgres;
 
@@ -427,6 +504,7 @@ mod tests {
         }
         assert_eq!(split("é", "ü", 2), Vec::<String>::new());
         assert!(split("same", "same", 4).is_empty());
+        assert_eq!(split("a", "b", 4), v(&["a7", "aO", "ag"]));
         assert_eq!(split("zeta", "alpha", 2).len(), 1);
     }
 
@@ -445,6 +523,73 @@ mod tests {
         assert_eq!(Axis::Int.show(Axis::Int.ord("-42").unwrap()), "-42");
         assert!(Axis::of("abc", ST).is_none());
         assert!(Axis::of("0123456789abcdef0123456789abcdef", ST).is_none());
+    }
+
+    /// Each place of a text key is cut in the characters its ends hold there: digits, letters of one case, a shared separator.
+    #[test]
+    fn text_is_cut_in_the_characters_of_its_ends() {
+        assert_eq!(
+            split("k000000001", "k001000000", 4),
+            v(&["k000250000", "k000500000", "k000750000"])
+        );
+        assert_eq!(
+            split("000001", "001000", 4),
+            v(&["000250", "000500", "000750"])
+        );
+        assert_eq!(split("-05", "-99", 2), v(&["-52"]));
+        assert_eq!(split("a-1", "c-1", 2), v(&["b-1"]));
+        assert_eq!(split("x1", "x1-9", 2).len(), 1);
+        let hex = split(
+            "00f3b2c4d5e6f708192a3b4c5d6e7f80",
+            "ffe1d2c3b4a5968778695a4b3c2d1e0f",
+            4,
+        );
+        assert!(
+            hex.iter()
+                .flat_map(|c| c.chars())
+                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()),
+            "{hex:?}"
+        );
+        assert!(Axis::of("000123", ST).is_none(), "text sorts by characters");
+        assert!(Axis::of("0", ST).is_some() && Axis::of("-10", ST).is_some());
+        assert_eq!(split("00.5", "09.5", 2).len(), 1);
+        assert_eq!(split("0001", "1000", 4), v(&["0250", "0500", "0750"]));
+        assert_eq!(split("00.5", "10.5", 2), v(&["05.5"]));
+        assert_eq!(split("a-", "az", 2), v(&["aS"]));
+        let mut near = split("a", "b", 256);
+        near.dedup();
+        assert_eq!(near.len(), 255, "places are added until every cut differs");
+    }
+
+    /// A uniqueidentifier is cut where SQL Server sorts it: by its last six bytes first, then towards the front.
+    #[test]
+    fn a_uniqueidentifier_is_cut_in_the_order_sql_server_sorts_it() {
+        use crate::sql::dialect::SqlEngine::{Mssql, Postgres};
+        let ends = (
+            "FFFFFFFF-FFFF-FFFF-FFFF-000000000000",
+            "00000000-0000-0000-0000-400000000000",
+        );
+        let cuts = split_as_sorted(Mssql, ends, 4);
+        let lead: Vec<&str> = cuts.iter().map(|c| &c[24..28]).collect();
+        assert_eq!(lead, ["1000", "2000", "3000"]);
+        assert_eq!(
+            split_as_sorted(Mssql, ("a", "c"), 2),
+            v(&["b"]),
+            "other keys are cut as their text"
+        );
+        let near = (
+            "01000000-0000-0000-0000-000000000000",
+            "05000000-0000-0000-0000-000000000000",
+        );
+        assert_eq!(
+            split_as_sorted(Mssql, near, 2),
+            v(&["03000000-0000-0000-0000-000000000000"])
+        );
+        assert!(passed(Mssql, ends.0, ends.1) && !passed(Postgres, ends.0, ends.1));
+        assert!(passed(Postgres, "9.5", "10") && !passed(Postgres, "b", "a"));
+        assert!(passed(Postgres, "b", "b") && passed(Postgres, "7", "7"));
+        assert!(passed(Mssql, ends.0, ends.0));
+        assert!(passed(Postgres, "0009", "0010"));
     }
 
     #[test]

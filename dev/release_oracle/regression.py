@@ -67,6 +67,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import scenarios
+from ..pytools import registry
 from ..pytools.duckcli import ARGV as DUCKDB
 from ..pytools.ab_regression import (
     CASE_TIMEOUT as _AB_CASE_TIMEOUT,
@@ -85,6 +86,7 @@ from ..pytools.field_replay import (
     StandLock as _StandLock,
 )
 from ..pytools.shell import Fail as _ChildFail, mysql_client
+from .engines import SOURCES
 from .core import (
     Ledger, SkipCause,
     Proc,
@@ -756,7 +758,7 @@ def verify_scale_memory(led: Ledger) -> None:
     tol_n = _tolerance(tol)
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-scale-"))
 
-    for engine in ("postgres", "mysql", "mssql", "mongo"):
+    for engine in (e for e in SOURCES if e != "oracle"):
         up = engine.upper()
         uvar = f"RIVET_SCALE_{up}_URL"
         url = os.environ.get(uvar, "")
@@ -1199,7 +1201,7 @@ def _verify_stand_restored(led: Ledger, p: Proc) -> None:
     under a live harness — un-spilling its fixture so ITS criterion 1 fails for a
     reason unrelated to the binaries. Two wrong verdicts from one unlocked read.
     """
-    container = os.environ.get("RIVET_FIELD_MYSQL_CONTAINER", "rivet-mysql-1")
+    container = os.environ.get("RIVET_FIELD_CONTAINER", "rivet-mysql-1")
     said_so = _FR_MUTATED in p.out
     risk = _stand_risk(said_so, _FR_FLIPPED in p.out, _FR_RESTORED in p.out)
     # Only the ACQUISITION is guarded: an OSError raised by the read-back itself
@@ -1663,7 +1665,7 @@ def _self_test() -> int:
                       _FR_FLIPPED + " (prior: x)\n" + _FR_RESTORED + " (normal exit): x\n", "")
     with tempfile.TemporaryDirectory() as td:
         with env(RIVET_FIELD_LOCK=str(Path(td) / "stand.lock"),
-                 RIVET_FIELD_MYSQL_CONTAINER="rivet-selftest-not-a-container"):
+                 RIVET_FIELD_CONTAINER="rivet-selftest-not-a-container"):
             real_stand_globals = _stand_globals
             reads: list[str] = []
             try:
@@ -1756,14 +1758,7 @@ def _self_test() -> int:
 #: Counters whose delta for one export of a fixed table is a property of the SQL
 #: rivet sends (rows scanned, temp spills), not of the machine. Cache and lock
 #: counters depend on what else runs, so they are recorded but not graded.
-HARM_GRADED = {
-    "postgres": ("pg_tup_returned", "pg_tup_fetched", "pg_temp_files"),
-    "mysql": ("mysql_innodb_rows_read", "mysql_handler_read_rnd_next",
-              "mysql_created_tmp_disk_tables"),
-    "mssql": ("mssql_logical_reads", "mssql_worktables_created", "mssql_workfiles_created"),
-    "mongo": ("mongo_docs_scanned", "mongo_keys_scanned"),
-    "oracle": ("oracle_logical_reads", "oracle_rows_processed"),
-}
+HARM_GRADED = {e: tuple(m) for e, m in registry.spelled("harm_graded").items()}
 
 
 def _last_run_harm(envdir: Path) -> dict[str, int]:

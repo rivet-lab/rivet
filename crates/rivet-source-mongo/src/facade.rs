@@ -2,9 +2,7 @@
 
 pub mod source {
     pub mod mongo {
-        pub use crate::source::mongo::{
-            MongoEngine, MongoSession, estimated_count, max_connections,
-        };
+        pub use crate::source::mongo::{MongoEngine, MongoSession};
         pub mod cdc {
             pub use crate::source::mongo::cdc::decode_resume_token;
         }

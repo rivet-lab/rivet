@@ -1,5 +1,6 @@
 use crate::error::codes;
 use crate::plan::analysis;
+use crate::source::engine_interface::KeptConnections;
 use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
 mod doctor;
@@ -182,6 +183,7 @@ fn refuse_source_decided_exports(
     params: Option<&std::collections::BTreeMap<String, String>>,
     strategies: &PlannedStrategies,
     admit_load: type_report::AdmitLoad,
+    kept: &dyn KeptConnections,
 ) -> Result<()> {
     let mut captured = Vec::with_capacity(exports.len());
     for export in exports {
@@ -194,9 +196,11 @@ fn refuse_source_decided_exports(
                 &column_overrides,
                 config_dir,
                 params,
+                kept,
             )?;
         }
-        let units = type_report::load_units(config, export, &column_overrides, config_dir, params)?;
+        let units =
+            type_report::load_units(config, export, &column_overrides, config_dir, params, kept)?;
         captured.push((*export, units));
     }
     type_report::refuse_unloadable_shape(config, captured, admit_load)
@@ -213,6 +217,7 @@ pub fn check(
     target: Option<ExportTarget>,
     strategies: &PlannedStrategies,
     admit_load: type_report::AdmitLoad,
+    kept: &dyn KeptConnections,
 ) -> Result<bool> {
     let config = Config::load_with_params(config_path, params)?;
 
@@ -241,8 +246,12 @@ pub fn check(
 
     let planned = exports_as_planned(&exports, strategies);
     let described: Vec<&ExportConfig> = planned.iter().collect();
-    let mut diagnostics =
-        crate::plan::preflight::diagnose_exports(crate::engines::ENGINES, &config, &described)?;
+    let mut diagnostics = crate::plan::preflight::diagnose_exports(
+        crate::engines::ENGINES,
+        &config,
+        &described,
+        kept,
+    )?;
     overlay_history(&mut diagnostics, &described, &config, config_path);
     for (d, raw) in diagnostics.iter_mut().zip(&exports) {
         if let Some(note) = one_pass_note(raw, strategies.get(&raw.name)) {
@@ -268,14 +277,11 @@ pub fn check(
             println!("{}", json_line(diag)?);
         }
     }
-    let diag_by_export: std::collections::HashMap<&str, &ExportDiagnostic> = if json_output {
-        diagnostics
-            .iter()
-            .map(|d| (d.export_name.as_str(), d))
-            .collect()
-    } else {
-        std::collections::HashMap::new()
-    };
+    let diag_by_export: std::collections::HashMap<&str, &ExportDiagnostic> = diagnostics
+        .iter()
+        .filter(|_| json_output)
+        .map(|d| (d.export_name.as_str(), d))
+        .collect();
 
     probe_destinations(&exports)?;
 
@@ -283,7 +289,7 @@ pub fn check(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
     refuse_source_decided_exports(
-        &config, &exports, config_dir, params, strategies, admit_load,
+        &config, &exports, config_dir, params, strategies, admit_load, kept,
     )?;
 
     let clean = !show_type_report
@@ -297,6 +303,7 @@ pub fn check(
                 strict,
                 json_output,
                 target,
+                kept,
             },
         )?;
 
@@ -342,6 +349,7 @@ struct TypeReportAsk<'a> {
     strict: bool,
     json_output: bool,
     target: Option<ExportTarget>,
+    kept: &'a dyn KeptConnections,
 }
 
 /// Print the type report of `exports`; false when a report could not be built or a target takes a column badly.
@@ -357,6 +365,7 @@ fn type_report_is_clean(
         strict,
         json_output,
         target,
+        kept,
     } = ask;
     let mut clean = true;
 
@@ -385,6 +394,7 @@ fn type_report_is_clean(
                 config_dir,
                 params,
                 on_unresolved: type_report::OnUnresolvedCapture::Degrade,
+                kept,
             },
         ) {
             Ok(reports) => {
@@ -531,7 +541,7 @@ fn print_report_json_with_diagnostic(
 
 fn print_diagnostic(diag: &ExportDiagnostic) {
     println!();
-    println!("Export: {}", diag.export_name);
+    println!("Export: {}", crate::redact::one_line(&diag.export_name));
     println!("  Strategy:     {}", diag.strategy);
     println!("  Mode:         {}", diag.mode);
     let src_suffix = diag
@@ -726,6 +736,7 @@ mod tests {
             None,
             &Default::default(),
             crate::targets::admit_load_shape,
+            &crate::source::engine_interface::NothingKept,
         );
         crate::error::assert_coded(&checked.unwrap_err(), "RIVET_SOURCE_CONNECT_FAILED", 2);
     }
@@ -1849,6 +1860,7 @@ exports:
                 None,
                 &strategies,
                 crate::targets::admit_load_shape,
+                &crate::source::engine_interface::NothingKept,
             )
         };
         let unadmitted = run(&[overridden], &[]).unwrap_err();

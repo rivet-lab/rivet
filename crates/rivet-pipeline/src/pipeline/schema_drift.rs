@@ -87,8 +87,17 @@ pub(super) fn refuse_open_drift(
         &plan.export_name,
         (mappings, BaselineOf::by(plan)),
         SchemaDriftPolicy::Fail,
-        &mut PendingBaselines::default(),
+        &mut baselines_of(plan),
         summary,
+    )
+}
+
+/// The schema baselines of the source `plan` reads and the destination it delivers to.
+pub(super) fn baselines_of(plan: &ResolvedRunPlan) -> PendingBaselines {
+    let written = plan.destination_written.clone();
+    PendingBaselines::of(
+        &plan.source.state_key(),
+        &written.unwrap_or_else(|| plan.destination.uri()),
     )
 }
 
@@ -187,7 +196,7 @@ pub(super) fn recall_windowed_probe(
     if plan.catalog_query.is_none() || seeded!("windowed-probe-not-recalled", true, false) {
         return;
     }
-    let stored = match state.schemas().get_stored_schema(&plan.export_name) {
+    let stored = match baselines_of(plan).effective(state, &plan.export_name) {
         Ok(Some(stored)) if stored != delivered_columns(mappings) => stored,
         _ => return,
     };
@@ -448,6 +457,7 @@ fn hold_or_refuse(
 #[cfg(test)]
 mod tests {
     use crate::config::SchemaDriftPolicy;
+    use crate::pipeline::schema_drift::baselines_of;
     use crate::pipeline::schema_drift::{
         BaselineOf, check_and_persist, check_from_cdc_mappings, check_from_sink_schema,
         check_from_type_mappings, delivered_columns, drift_lines, is_upgrade_label_migration,
@@ -468,6 +478,19 @@ mod tests {
     }
     fn summary() -> RunSummary {
         RunSummary::stub_for_testing("run-1", "orders")
+    }
+
+    /// A plan's columns are stored under its source and destination, and another destination has a key of its own.
+    #[test]
+    fn a_plans_baselines_are_of_its_source_and_destination() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.destination_written = Some("s3://b/{date}/".into());
+        let source = plan.source.state_key();
+        let key = |plan: &ResolvedRunPlan| baselines_of(plan).stored_key("e");
+        assert_eq!(key(&plan), format!("e#at {source} s3://b/{{date}}/"));
+        plan.destination_written = None;
+        let uri = plan.destination.uri();
+        assert_eq!(key(&plan), format!("e#at {source} {uri}"));
     }
 
     fn mapping(name: &str, native: &str, t: crate::types::RivetType) -> crate::types::TypeMapping {

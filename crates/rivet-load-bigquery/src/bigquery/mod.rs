@@ -373,6 +373,10 @@ impl TargetLoader for BigQueryLoader {
         Some(self)
     }
 
+    fn merges(&self) -> Option<&dyn crate::load::merge::MergeControl> {
+        None
+    }
+
     fn renames(&self) -> Option<&dyn RenameControl> {
         Some(self)
     }
@@ -1092,6 +1096,7 @@ impl crate::load::target::Warehouse for BigQuery {
             TargetType::Snowflake(_)
             | TargetType::ClickHouse(_)
             | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
             | TargetType::Unmapped => None,
         }
     }
@@ -1158,6 +1163,10 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn asks_with_the_destination_credential(&self) -> bool {
         true
+    }
+
+    fn table_identity(&self, table: &str) -> String {
+        table.to_string()
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {

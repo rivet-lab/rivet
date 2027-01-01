@@ -39,7 +39,7 @@ from .type_matrix import Chunk, Column, Unit
 
 SCENARIO = "no_silent_null_load"
 CLOUD_SCENARIO = "no_silent_null_load_cloud"
-STAND_TARGETS = ("duck", "clickhouse")
+STAND_TARGETS = ("duck", "clickhouse", "iceberg")
 CLOUD_TARGETS = ("bigquery", "snowflake")
 CH_URL = "http://127.0.0.1:8123"
 CH_USER, CH_PASSWORD, CH_PASSWORD_ENV = "rivet", "rivet", "RIVET_TEST_CH_PASSWORD"
@@ -340,6 +340,41 @@ class ClickHouse(Target):
             pass
 
 
+class Iceberg(Target):
+    name = "iceberg"
+    split = True
+
+    def start(self, run: str) -> None:
+        """A local directory that holds each table beside its files."""
+        self.root = Path(tempfile.mkdtemp(prefix=f"pm_nsn_{run}_"))
+
+    def stage(self, prefix: str) -> dict:
+        """The table's own directory, named by the last part of the prefix."""
+        return {"type": "local", "path": str(self.root / prefix.rsplit("/", 1)[-1])}
+
+    def load_block(self) -> dict:
+        """The table made of the exported files."""
+        return {"target": "iceberg", "pk": ["id"]}
+
+    def read(self, table: str, col: str, key: str = "id") -> dict[int, object]:
+        """Read by DuckDB's Iceberg reader."""
+        import duckdb
+
+        with duckdb.connect() as con:
+            con.execute("INSTALL iceberg; LOAD iceberg")
+            try:
+                held = con.execute("FROM iceberg_scan(?)", [str(self.root / table)]).to_arrow_table()
+            except duckdb.Error as e:
+                if "Unrecognized primitive type" in str(e):
+                    raise Unreachable(f"DuckDB {duckdb.__version__} has no reader for this Iceberg type: {str(e).splitlines()[0]}") from e
+                raise
+        return {i: r[col.lower()] for i, r in nsn.read_arrow(held, key)[1].items()}
+
+    def clean(self, tables: list[str], prefixes: list[str]) -> None:
+        """Delete the directory."""
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
 def stage_root() -> str:
     """The bucket prefix every staged object of this property lives under."""
     from ..pytools.registry import bq_tmp
@@ -435,7 +470,7 @@ class Snowflake(Target):
             gcp.gcs_delete_prefix(self.e["RIVET_TEST_GCS_BUCKET"], f"{stage_root()}/{p}/")
 
 
-TARGETS = {"clickhouse": ClickHouse, "bigquery": BigQuery, "snowflake": Snowflake}
+TARGETS = {"clickhouse": ClickHouse, "iceberg": Iceberg, "bigquery": BigQuery, "snowflake": Snowflake}
 
 
 class Matrix:
@@ -658,21 +693,26 @@ class Matrix:
                 self.splits.setdefault(key, set()).update(codes)
 
     def unit(self, u: Unit) -> None:
-        """Observe one unit at the extract and at every target."""
+        """Observe one unit at the extract, then at every target at once; the first target that could not be graded, in target order, is raised once all have ended."""
         got = self.extract(u, u.ids, [BISECT_RUNS])
         with self.lock:
             for i, g in got.items():
                 self.obs[(u.chunk.table, u.col.name, i, "duck")] = g
-        deliverable = tuple(i for i in u.ids if got[i].refused is None)
-        for t in (t for t in self.targets if not u.col.declared or t.name == "bigquery"):
-            have = {i: got[i] for i in u.ids if got[i].refused is not None}
-            if deliverable:
-                have |= self.load(t, u, deliverable, [BISECT_RUNS])
-            with self.lock:
-                for i, g in have.items():
-                    self.obs[(u.chunk.table, u.col.name, i, t.name)] = g
-            if t.split:
-                self.split(t, u, have)
+        targets = [t for t in self.targets if not u.col.declared or t.name == "bigquery"]
+        with cf.ThreadPoolExecutor(max(1, len(targets))) as ex:
+            for done in [ex.submit(self.at_target, t, u, got) for t in targets]:
+                done.result()
+
+    def at_target(self, t: Target, u: Unit, got: dict[int, Got]) -> None:
+        """Load what the extract of a unit delivered into `t` and keep what every id reads as there."""
+        have = {i: g for i, g in got.items() if g.refused is not None}
+        if deliverable := tuple(i for i in u.ids if got[i].refused is None):
+            have |= self.load(t, u, deliverable, [BISECT_RUNS])
+        with self.lock:
+            for i, g in have.items():
+                self.obs[(u.chunk.table, u.col.name, i, t.name)] = g
+        if t.split:
+            self.split(t, u, have)
 
     def stored(self, chunks: list[Chunk]) -> tuple[list[Result], list[dict]]:
         """The stored-cursor rows at BigQuery, over the first column declared json."""
@@ -828,7 +868,7 @@ def record_lane(led: Ledger, scenario: str, targets: tuple[str, ...], what: str,
 
 
 def verify_no_silent_null_load(led: Ledger) -> None:
-    """Every ledger edge value of every engine, extracted to Parquet and loaded into ClickHouse, read back by a second client."""
+    """Every ledger edge value of every engine, extracted to Parquet and loaded into ClickHouse and as Iceberg tables, read back by a second client."""
     load_targets()
     record_lane(led, SCENARIO, STAND_TARGETS, "ledger cells read back")
 
@@ -841,6 +881,7 @@ def verify_no_silent_null_load_cloud(led: Ledger, parallel: int = 1) -> None:
 def self_test() -> None:
     """Grade the grader: the targets come from the product, a refusal is read from its code, a value from the reader that holds it."""
     self_test_lanes()
+    self_test_targets_at_once()
     assert "clickhouse" in load_targets(), load_targets()
     assert ch_projection("Nullable(FixedString(16))", "c") == ("base64Encode(`c`)", True) and ch_projection("Array(Nullable(String))", "c")[1] and ch_projection("Array(Int32)", "c") == ("`c`", False)
     assert _json_of("BYTES", '"AQI="') == b"\x01\x02" and _json_of("NUMERIC", "1.50") == Decimal("1.50") and _json_of("INT64", '"7"') == 7
@@ -1016,6 +1057,34 @@ def self_test_lanes() -> None:
         assert sorted(n for n, _ in led._spans) == sorted(f"{CLOUD_SCENARIO} {e}" for e in engines), led._spans
 
 
+def self_test_targets_at_once() -> None:
+    """A unit meets its targets at once, keeps what each one read, and raises the first failure in target order after every target ended."""
+    from unittest import mock
+
+    col = Column("c001", "INT", "Int64", "int", None, ("1",), (te.Edge("1"),), te.Edge("NULL"))
+    unit = Unit(Chunk("pm_tm0", (col,)), col, (1, 2), False)
+    for broken in ((), ("bigquery",), ("snowflake", "bigquery")):
+        m = Matrix("mssql", "u", Path("/nonexistent"), CLOUD_TARGETS)
+        together = threading.Barrier(len(m.targets))
+
+        def load(t: Target, _u: Unit, ids: tuple[int, ...], _budget: list[int]) -> dict[int, Got]:
+            together.wait(30)
+            if t.name in broken:
+                raise Unreachable(t.name)
+            return {i: Got(f"{t.name}{i}") for i in ids}
+
+        with mock.patch.object(m, "extract", lambda u, ids, budget: {1: Got(1), 2: Got(refused=te.Verdict(te.REFUSE, code="RIVET_X", stage=te.EXTRACT))}), \
+                mock.patch.object(m, "load", load), mock.patch.object(m, "split", lambda *_: None):
+            try:
+                m.unit(unit)
+                raised = ""
+            except Unreachable as e:
+                raised = str(e)
+        assert raised == next((t for t in CLOUD_TARGETS if t in broken), ""), (broken, raised)
+        for t in set(CLOUD_TARGETS) - set(broken):
+            assert m.obs[("pm_tm0", "c001", 1, t)].value == f"{t}1" and m.obs[("pm_tm0", "c001", 2, t)].refused.code == "RIVET_X", (t, m.obs)
+
+
 def self_test_declared_cells(jcol: Column, kcol: Column) -> None:
     """Grade a declared row that was never loaded or never typed, a keyset table that is never bisected, and every staged prefix that is cleaned."""
     from unittest import mock
@@ -1178,7 +1247,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="no_silent_null_load")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--engines", default="postgres,mysql,mssql,oracle,mongo")
-    ap.add_argument("--targets", default="duck,clickhouse")
+    ap.add_argument("--targets", default=",".join(STAND_TARGETS))
     ap.add_argument("--url", action="append", default=[], help="engine=URL to run an engine on another server")
     ap.add_argument("--only", default="", help="only the columns whose native type contains this text")
     ap.add_argument("--work", default=str(Path(tempfile.gettempdir()) / "no_silent_null_load"))

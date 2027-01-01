@@ -375,7 +375,8 @@ fn an_env_substituted_url_keeps_the_key_bytes_it_has_always_had() {
         let by_env = structured(&format!("type: {}\nurl_env: {URL_VAR}", engine.label()));
         assert_eq!(&by_env.try_state_key().unwrap(), key, "url_env {url}");
         let templated = url.replace("Env.Host", &format!("${{{HOST_VAR}}}"));
-        let inline = structured(&format!("type: {}\nurl: '{templated}'", engine.label()));
+        let yaml = format!("type: {}\nurl: '{templated}'", engine.label());
+        let inline = structured(&crate::config::resolve_vars(&yaml, None).unwrap());
         assert_eq!(&inline.try_state_key().unwrap(), key, "url {templated}");
     }
     crate::host_env::remove(URL_VAR);

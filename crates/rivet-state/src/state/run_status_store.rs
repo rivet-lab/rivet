@@ -291,12 +291,17 @@ impl Runs<'_> {
         )
     }
 
-    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts.
+    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts, and one of a run refused before it began (an empty `mode`) does not.
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
         let newest = self.store.db.query_opt(
             &format!(
-                "SELECT status FROM export_metrics WHERE {} ORDER BY id DESC LIMIT 1",
-                scoped_metrics(own_runs())
+                "SELECT status FROM export_metrics WHERE {} {} ORDER BY id DESC LIMIT 1",
+                scoped_metrics(own_runs()),
+                seeded!(
+                    "refusal-counted-as-a-failed-run",
+                    "",
+                    "AND (mode IS NULL OR mode <> '')"
+                )
             ),
             &[scope.export.into(), scope.source.into()],
             |r| r.text(0),
@@ -378,17 +383,13 @@ impl Runs<'_> {
         ))
     }
 
-    /// The source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
-    pub(super) fn source_of_run(&self, run_id: &str) -> Result<Option<String>> {
-        Ok(self
-            .store
-            .db
-            .query_opt(
-                "SELECT source FROM run_status WHERE run_id = ?1",
-                &[run_id.into()],
-                |r| r.opt_text(0),
-            )?
-            .flatten())
+    /// The export and the source `run_id` recorded, or `None` for a run of no source and one the ledger never saw.
+    pub fn scope_of_run(&self, run_id: &str) -> Result<Option<(String, String)>> {
+        self.store.db.query_opt(
+            "SELECT export_name, source FROM run_status WHERE run_id = ?1 AND source IS NOT NULL",
+            &[run_id.into()],
+            |r| (r.text(0), r.text(1)),
+        )
     }
 
     /// Whether a run of `scope` finished `success` at the destination `uri`.
@@ -535,17 +536,22 @@ impl Runs<'_> {
         )
     }
 
-    /// The runs of `scope` closed as dead at the destination `prefix`, by another run or by `rivet state finish-run`, from the newest run there of a mode outside `keeps_parts` on: that run removed the parts of every dead run before it.
-    pub fn dead_runs_nobody_cleaned_after(
+    /// The runs of `scope` at the destination `prefix` that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
+    pub fn unfinished_runs_nobody_cleaned_after(
         &self,
         scope: RunScope<'_>,
         prefix: &str,
         keeps_parts: &[&str],
     ) -> Result<Vec<RecordedRun>> {
+        let ended = seeded!(
+            "failed-runs-parts-forgotten",
+            "'interrupted'",
+            "'interrupted', 'failed'"
+        );
         let closed = self.store.db.query(
             &format!(
                 "SELECT run_id, stops_on_lost_lease, started_at FROM run_status \
-                 WHERE {} AND prefix = ?3 AND status = 'interrupted'",
+                 WHERE {} AND prefix = ?3 AND status IN ({ended})",
                 own_runs()
             ),
             &[scope.export.into(), scope.source.into(), prefix.into()],
@@ -560,7 +566,7 @@ impl Runs<'_> {
         if closed.is_empty() {
             return Ok(Vec::new());
         }
-        let cleaned = self.newest_run_outside(scope, prefix, keeps_parts)?;
+        let cleaned = self.newest_delivery_outside(scope, prefix, keeps_parts)?;
         Ok(closed
             .into_iter()
             .filter(|(_, started)| cleaned.as_ref().is_none_or(|at| started >= at))
@@ -568,8 +574,8 @@ impl Runs<'_> {
             .collect())
     }
 
-    /// When the newest run of `scope` at `prefix` whose recorded mode is not among `modes` started.
-    fn newest_run_outside(
+    /// When the newest successful run of `scope` at `prefix` whose recorded mode is not among `modes` started.
+    fn newest_delivery_outside(
         &self,
         scope: RunScope<'_>,
         prefix: &str,
@@ -578,10 +584,15 @@ impl Runs<'_> {
         let mut params = vec![scope.export.into(), scope.source.into(), prefix.into()];
         params.extend(modes.iter().map(|mode| (*mode).into()));
         let listed: String = (4..).zip(modes).map(|(n, _)| format!(", ?{n}")).collect();
+        let delivered = seeded!(
+            "failed-run-counts-as-cleaned",
+            "",
+            " AND status = 'success'"
+        );
         self.store.db.query_opt(
             &format!(
                 "SELECT s.started_at FROM export_metrics m \
-                 JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3) s \
+                 JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3{delivered}) s \
                  ON s.run_id = m.run_id \
                  WHERE m.export_name = ?1 AND m.mode NOT IN (''{listed}) ORDER BY m.id DESC LIMIT 1",
                 own_runs()
@@ -619,11 +630,18 @@ impl Runs<'_> {
 
     /// The `rivet state finish-run` escape hatch.
     pub fn finish_run_checked(&self, run_id: &str, finished_at: &str) -> Result<FinishOutcome> {
-        let n = self.store.db.execute(
-            "UPDATE run_status SET status = 'interrupted', finished_at = ?2
-             WHERE run_id = ?1 AND status = 'running'",
-            &[run_id.into(), finished_at.into()],
-        )?;
+        let n = self.store.db.transaction(|| {
+            self.store.db.execute(
+                "UPDATE export_metrics SET status = 'interrupted'
+                 WHERE run_id = ?1 AND status = 'running'",
+                &[run_id.into()],
+            )?;
+            self.store.db.execute(
+                "UPDATE run_status SET status = 'interrupted', finished_at = ?2
+                 WHERE run_id = ?1 AND status = 'running'",
+                &[run_id.into(), finished_at.into()],
+            )
+        })?;
         if n > 0 {
             return Ok(FinishOutcome::Stamped);
         }
@@ -1223,6 +1241,29 @@ mod tests {
         }
     }
 
+    /// The record of a run refused before it began (an empty `mode`) neither makes the last run failed nor hides one that did fail.
+    #[test]
+    fn a_refused_run_is_not_the_last_failed_run() {
+        let s = StateStore::open_in_memory().unwrap();
+        let at = RunScope::new("orders", "pg://a/db");
+        let refused = |run: &str| {
+            let row = crate::state::MetricRow {
+                export_name: at.export.into(),
+                run_id: run.into(),
+                status: "failed".into(),
+                mode: Some(String::new()),
+                ..Default::default()
+            };
+            s.metrics().record_metric_full(&row).unwrap();
+        };
+        seed_metric(&s, "done", "success");
+        refused("no1");
+        assert!(!s.runs().last_run_failed(at).unwrap());
+        seed_metric(&s, "broke", "failed");
+        refused("no2");
+        assert!(s.runs().last_run_failed(at).unwrap());
+    }
+
     /// A metric row whose run has no status row still counts toward `last_run_failed`, as it did before sources were scoped.
     #[test]
     fn a_failed_metric_of_a_run_the_ledger_never_recorded_counts_for_every_source() {
@@ -1355,6 +1396,24 @@ mod tests {
         assert_eq!(rows[0].run_id, "r1");
         assert_eq!(rows[0].status, "interrupted");
         assert!(s.runs().recent_run_status(10, true).unwrap().is_empty());
+    }
+
+    /// Closing a run closes its metric row and no other run's.
+    #[test]
+    fn a_closed_run_leaves_no_running_metric() {
+        let s = StateStore::open_in_memory().unwrap();
+        for run in ["r1", "r2"] {
+            seed_run(&s, run, Some("pg/a"), "running", "2026-08-21T00:00:00Z");
+            seed_metric(&s, run, "running");
+        }
+        s.runs()
+            .finish_run_checked("r1", "2026-08-21T01:00:00Z")
+            .unwrap();
+        let status = |run: &str| {
+            let row = s.metrics().get_metric_by_run_id(run).unwrap();
+            row.unwrap().status
+        };
+        assert_eq!([status("r1"), status("r2")], ["interrupted", "running"]);
     }
 
     /// Round-10 mutants: `run_status_of` stubbed to Some("xyzzy") survived.
@@ -1922,7 +1981,7 @@ mod tests {
             .unwrap();
     }
 
-    /// Closed dead runs are named until a run of a mode that removes parts begins at their destination, and from the newest such run on.
+    /// Failed runs and closed dead ones are named until a run of a mode that removes parts succeeds at their destination, and from the newest such run on.
     fn assert_closed_dead_runs_are_named_until_a_run_removes_their_parts(s: &StateStore, t: &str) {
         let (here, there) = (format!("file:///{t}/a"), format!("file:///{t}/b"));
         let run = |n: u8| format!("{t}_{n}");
@@ -1930,9 +1989,11 @@ mod tests {
             let scope = RunScope::new(t, "pg://a/db");
             let runs = s
                 .runs()
-                .dead_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
+                .unfinished_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
                 .unwrap();
-            runs.into_iter().map(|r| r.run_id).collect()
+            let mut ids: Vec<String> = runs.into_iter().map(|r| r.run_id).collect();
+            ids.sort();
+            ids
         };
         closed_run(s, &run(1), t, &here, "", "interrupted");
         closed_run(s, &run(2), t, &here, "timewindow", "success");
@@ -1942,8 +2003,12 @@ mod tests {
         assert!(named(&there).is_empty());
         closed_run(s, &run(5), t, &here, "chunked", "interrupted");
         closed_run(s, &run(6), t, &here, "timewindow", "success");
-        assert_eq!(named(&here), [run(5)]);
-        closed_run(s, &run(7), t, &here, "full", "failed");
+        assert_eq!(named(&here), [run(1), run(5)]);
+        for (n, status) in [(7, "failed"), (8, "skipped")] {
+            closed_run(s, &run(n), t, &here, "full", status);
+            assert_eq!(named(&here), [run(1), run(5), run(7)], "{status}");
+        }
+        closed_run(s, &run(9), t, &here, "full", "success");
         assert!(named(&here).is_empty());
     }
 

@@ -20,12 +20,12 @@ fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<MssqlSou
     MssqlSource::connect_with_tls(url, tls)
 }
 
-/// Base tables and views in a SQL Server schema (`information_schema.TABLES`), without the system objects SQL Server ships (`IsMSShipped`, e.g.
+/// Base tables and views in a SQL Server schema (`INFORMATION_SCHEMA.TABLES`), without the system objects SQL Server ships (`IsMSShipped`, e.g.
 fn list_tables(conn: &mut dyn crate::source::Source, schema: &str) -> Result<Vec<String>> {
     let shipped = seeded!("mssql-shipped-tables-scaffolded", ">= 0", "= 0");
     let sql = format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), TABLE_NAME), CHAR(30)) WITHIN GROUP (ORDER BY TABLE_NAME) \
-         FROM information_schema.TABLES \
+         FROM INFORMATION_SCHEMA.TABLES \
          WHERE TABLE_SCHEMA = N'{}' AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') \
          AND OBJECTPROPERTY(OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME)), 'IsMSShipped') {shipped}",
         schema.replace('\'', "''"),
@@ -69,11 +69,11 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
                  ISNULL(CONVERT(varchar(12), c.NUMERIC_SCALE), ''), CHAR(31), \
                  CASE WHEN ix.name IS NULL THEN '0' ELSE '1' END \
              )), CHAR(30)) WITHIN GROUP (ORDER BY c.ORDINAL_POSITION) \
-         FROM information_schema.COLUMNS c \
+         FROM INFORMATION_SCHEMA.COLUMNS c \
          LEFT JOIN ( \
              SELECT ku.COLUMN_NAME \
-             FROM information_schema.TABLE_CONSTRAINTS tc \
-             JOIN information_schema.KEY_COLUMN_USAGE ku \
+             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc \
+             JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE ku \
                  ON ku.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
                  AND ku.TABLE_SCHEMA = tc.TABLE_SCHEMA \
                  AND ku.TABLE_NAME = tc.TABLE_NAME \

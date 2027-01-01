@@ -696,10 +696,22 @@ fn is_probe_refusal(err: &anyhow::Error) -> bool {
     })
 }
 
-/// Returns the run's refusal for a `columns:` override.
+/// The primary key that orders the first-row probe of `relation`; empty when there is none to order by.
+fn probe_order(src: &mut dyn Source, relation: Option<&str>) -> Vec<String> {
+    let Some(relation) = relation.map(crate::sql::TableName::written) else {
+        return Vec::new();
+    };
+    catalog::primary_key_or_empty(src.catalog(), relation).unwrap_or_else(|e| {
+        log::debug!(target: "rivet::source", "override probe of `{relation}` is unordered: {e:#}");
+        Vec::new()
+    })
+}
+
+/// Returns the run's refusal for a `columns:` override over `base_query`, the whole of `relation` when it names one.
 pub fn refuse_override_wire_mismatch(
     src: &mut dyn Source,
     source_type: crate::config::SourceType,
+    relation: Option<&str>,
     base_query: &str,
     column_overrides: &ColumnOverrides,
 ) -> Result<()> {
@@ -715,7 +727,8 @@ pub fn refuse_override_wire_mismatch(
     let Ok(dialect) = crate::sql::dialect::SqlEngine::try_from(source_type) else {
         return Ok(());
     };
-    let probe = query::first_row_probe_sql(dialect, base_query);
+    let key = probe_order(src, relation);
+    let probe = query::first_row_probe_sql(dialect, base_query, &key);
     let tuning = SourceTuning::from_config(None);
     let request = ExportRequest::wrapped(&probe, base_query, &tuning, column_overrides);
     let err = match src.export(&request, &mut FirstBatchProbe) {
@@ -1304,9 +1317,14 @@ mod override_probe_tests {
     #[test]
     fn the_runs_wire_refusal_is_returned_with_its_code() {
         let (mut src, _) = scripted(Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH), None);
-        let err =
-            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-                .unwrap_err();
+        let err = refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            None,
+            "SELECT 1",
+            &overrides(),
+        )
+        .unwrap_err();
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
@@ -1316,9 +1334,14 @@ mod override_probe_tests {
     #[test]
     fn a_value_refusal_of_the_probe_is_returned_with_its_code() {
         let (mut src, _) = scripted(Some(codes::SOURCE_VALUE_UNREPRESENTABLE), None);
-        let err =
-            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-                .unwrap_err();
+        let err = refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            None,
+            "SELECT 1",
+            &overrides(),
+        )
+        .unwrap_err();
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some(codes::SOURCE_VALUE_UNREPRESENTABLE.id)
@@ -1328,23 +1351,66 @@ mod override_probe_tests {
     #[test]
     fn any_other_failure_of_the_probe_is_no_verdict() {
         let (mut src, _) = scripted(Some(codes::SOURCE_QUERY_FAILED), None);
-        refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-            .unwrap();
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            None,
+            "SELECT 1",
+            &overrides(),
+        )
+        .unwrap();
     }
 
     #[test]
     fn the_probe_reads_one_row_of_the_export_query_and_stops_after_the_first_batch() {
         let (mut src, watch) = scripted(None, None);
-        refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-            .unwrap();
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            None,
+            "SELECT 1",
+            &overrides(),
+        )
+        .unwrap();
         assert_eq!(
             watch.lock().unwrap().seen,
             vec![(
-                query::first_row_probe_sql(crate::sql::dialect::SqlEngine::Postgres, "SELECT 1"),
+                query::first_row_probe_sql(
+                    crate::sql::dialect::SqlEngine::Postgres,
+                    "SELECT 1",
+                    &[]
+                ),
                 Some("SELECT 1".to_string())
             )]
         );
         assert_eq!(watch.lock().unwrap().sink_stopped, Some(true));
+    }
+
+    /// The probe of a table is ordered by its key, and by nothing when the key cannot be read.
+    #[test]
+    fn the_probe_of_a_table_reads_the_first_row_by_its_primary_key() {
+        for (key, order) in [
+            (Ok(Some(vec!["id".to_string()])), " ORDER BY \"id\""),
+            (Err("the key read failed"), ""),
+        ] {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&sent);
+            let catalog = ScriptedCatalog::default().key_with(move |table| {
+                assert_eq!(table, "app.t");
+                key.clone().map_err(anyhow::Error::msg)
+            });
+            let mut src = ScriptedSource::over(catalog).export_with(move |request, _| {
+                seen.lock().unwrap().push(request.query.to_string());
+                Ok(())
+            });
+            let on = Some("app.t");
+            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, on, "q", &overrides())
+                .unwrap();
+            assert_eq!(
+                *sent.lock().unwrap(),
+                [format!("SELECT * FROM (q) rivet_probe{order} LIMIT 1")]
+            );
+        }
     }
 
     #[test]
@@ -1353,11 +1419,13 @@ mod override_probe_tests {
         refuse_override_wire_mismatch(
             &mut src,
             SourceType::Postgres,
+            None,
             "SELECT 1",
             &ColumnOverrides::new(),
         )
         .unwrap();
-        refuse_override_wire_mismatch(&mut src, SourceType::Mongo, "{}", &overrides()).unwrap();
+        refuse_override_wire_mismatch(&mut src, SourceType::Mongo, None, "{}", &overrides())
+            .unwrap();
         assert_eq!(watch.lock().unwrap().seen.len(), 0);
     }
 
@@ -1365,8 +1433,9 @@ mod override_probe_tests {
     fn the_tables_refusal_stops_check_on_every_engine_before_any_row_is_read() {
         for engine in [SourceType::Postgres, SourceType::Mongo] {
             let (mut src, watch) = scripted(None, Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH));
-            let err = refuse_override_wire_mismatch(&mut src, engine, "SELECT 1", &overrides())
-                .unwrap_err();
+            let err =
+                refuse_override_wire_mismatch(&mut src, engine, None, "SELECT 1", &overrides())
+                    .unwrap_err();
             assert_eq!(
                 crate::error::code_of(&err).map(|c| c.id),
                 Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
@@ -1378,8 +1447,14 @@ mod override_probe_tests {
     #[test]
     fn any_other_failure_of_the_catalog_read_falls_through_to_the_row_probe() {
         let (mut src, watch) = scripted(None, Some(codes::SOURCE_QUERY_FAILED));
-        refuse_override_wire_mismatch(&mut src, SourceType::Postgres, "SELECT 1", &overrides())
-            .unwrap();
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Postgres,
+            None,
+            "SELECT 1",
+            &overrides(),
+        )
+        .unwrap();
         assert_eq!(watch.lock().unwrap().seen.len(), 1);
     }
 

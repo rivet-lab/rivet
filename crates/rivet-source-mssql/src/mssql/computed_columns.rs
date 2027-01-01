@@ -1,6 +1,6 @@
 //! The computed columns of a captured table: the change table holds NULL for them, so a poll has the server compute them from the stored columns of the same change.
 
-use crate::mssql::instance_catalog::literal;
+use crate::mssql::instance_catalog::{all_changes, literal};
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 
@@ -73,8 +73,9 @@ pub(super) fn rehearsal_sql(capture_instance: &str, columns: &str) -> String {
         "DECLARE @at binary(10) = sys.fn_cdc_get_min_lsn({}); \
          IF @at > 0x0 AND @at <= sys.fn_cdc_get_max_lsn() \
             SELECT TOP (0) {columns} \
-              FROM cdc.fn_cdc_get_all_changes_{capture_instance}(@at, @at, N'all');",
+              FROM {}(@at, @at, N'all');",
         literal(capture_instance),
+        all_changes(capture_instance),
     )
 }
 
@@ -153,7 +154,7 @@ mod tests {
         let rehearsal = rehearsal_sql("dbo_t", list);
         assert!(
             rehearsal.contains(&format!("SELECT TOP (0) {list}"))
-                && rehearsal.contains("cdc.fn_cdc_get_all_changes_dbo_t(@at, @at"),
+                && rehearsal.contains("cdc.[fn_cdc_get_all_changes_dbo_t](@at, @at"),
             "{rehearsal}"
         );
 
@@ -172,6 +173,6 @@ mod tests {
             let text = format!("{err:#}");
             assert!(text.contains("[a, b]") && text.contains(says), "{text}");
         }
-        assert!(of_table_sql("d'o", "t").contains("OBJECT_ID('[d''o].[t]')"));
+        assert!(of_table_sql("d'o", "t").contains("OBJECT_ID(N'[d''o].[t]')"));
     }
 }

@@ -31,6 +31,7 @@ rivet-env = { workspace = true }
 rivet-load = { workspace = true }
 rivet-load-bigquery = { workspace = true }
 rivet-load-clickhouse = { workspace = true }
+rivet-load-iceberg = { workspace = true }
 rivet-load-snowflake = { workspace = true }
 rivet-pipeline = { workspace = true }
 rivet-plan = { workspace = true }
@@ -76,8 +77,8 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
 
 [workspace]
-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
-default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-iceberg", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-env", "crates/rivet-error", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-iceberg", "crates/rivet-load-snowflake", "crates/rivet-pipeline", "crates/rivet-plan", "crates/rivet-source", "crates/rivet-source-mssql", "crates/rivet-source-mysql", "crates/rivet-source-oracle", "crates/rivet-source-pg", "crates/rivet-source-mongo", "crates/rivet-state", "tests/scenarios"]
 
 [workspace.lints.rust]
 elided_lifetimes_in_paths = "deny"
@@ -159,6 +160,7 @@ rivet-env = { package = "rivet-cli-env", path = "crates/rivet-env", version = "=
 rivet-load = { package = "rivet-cli-load", path = "crates/rivet-load", version = "=0.35.0" }
 rivet-load-bigquery = { package = "rivet-cli-load-bigquery", path = "crates/rivet-load-bigquery", version = "=0.35.0" }
 rivet-load-clickhouse = { package = "rivet-cli-load-clickhouse", path = "crates/rivet-load-clickhouse", version = "=0.35.0" }
+rivet-load-iceberg = { package = "rivet-cli-load-iceberg", path = "crates/rivet-load-iceberg", version = "=0.35.0" }
 rivet-load-snowflake = { package = "rivet-cli-load-snowflake", path = "crates/rivet-load-snowflake", version = "=0.35.0" }
 rivet-pipeline = { package = "rivet-cli-pipeline", path = "crates/rivet-pipeline", version = "=0.35.0" }
 rivet-plan = { package = "rivet-cli-plan", path = "crates/rivet-plan", version = "=0.35.0" }
@@ -219,6 +221,7 @@ rivet-env = { workspace = true, features = ["testkit"] }
 rivet-load = { workspace = true, features = ["testkit"] }
 rivet-load-bigquery = { workspace = true, features = ["testkit"] }
 rivet-load-clickhouse = { workspace = true, features = ["testkit"] }
+rivet-load-iceberg = { workspace = true, features = ["testkit"] }
 rivet-load-snowflake = { workspace = true, features = ["testkit"] }
 rivet-pipeline = { workspace = true, features = ["testkit"] }
 rivet-plan = { workspace = true, features = ["testkit"] }
@@ -276,7 +279,7 @@ jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
 oracle = ["dep:rivet-source-oracle", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-iceberg/seeded", "rivet-load-snowflake/seeded", "rivet-pipeline/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-source-mssql/seeded", "rivet-source-mysql/seeded", "rivet-source-oracle?/seeded", "rivet-source-pg/seeded", "rivet-source-mongo/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (one per `FuzzTarget` of tests/scenarios/src/fuzz.rs) for the cargo-fuzz targets in `fuzz/`. Off by
 # default; NOT part of the public API and never built for `cargo install`.

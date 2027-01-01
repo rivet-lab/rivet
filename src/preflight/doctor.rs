@@ -30,17 +30,14 @@ fn print_doctor_json(config_path: &str, all_ok: bool, checks: &[DoctorCheck]) {
 fn emit_check(checks: &mut Vec<DoctorCheck>, json: bool, mut check: DoctorCheck) {
     check.detail = check.detail.map(|d| crate::redact::redact_secrets(&d));
     if !json {
+        let name = crate::redact::one_line(&check.name);
         if check.ok {
             match &check.detail {
-                Some(d) => println!("[OK]  {} — {}", check.name, d),
-                None => println!("[OK]  {}", check.name),
+                Some(d) => println!("[OK]  {} — {}", name, d),
+                None => println!("[OK]  {}", name),
             }
         } else {
-            println!(
-                "[FAIL] {}: {}",
-                check.name,
-                check.detail.as_deref().unwrap_or("")
-            );
+            println!("[FAIL] {}: {}", name, check.detail.as_deref().unwrap_or(""));
             if let Some(h) = &check.hint {
                 println!("       Hint: {}", h);
             }
@@ -217,6 +214,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         }
     }
 
+    let mut source_refusal = None;
     match check_source_auth(&config) {
         Ok(harm) => {
             source_ok = true;
@@ -236,6 +234,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
             all_ok = false;
             keep_first_transient(&mut transient, &e);
             emit_check(&mut checks, json, failed_source_check(&e));
+            source_refusal = Some(e).filter(crate::error::is_config_fault);
         }
     }
 
@@ -253,12 +252,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
     all_ok &= destination_checks(&config, json, &mut checks, &mut transient)?;
 
     let (cdc_checks, cdc_probe) = cdc_health::collect(&config, config_dir);
-    if let Some((detail, class)) = cdc_probe
-        && class.is_transient()
-        && transient.is_none()
-    {
-        transient = Some((detail, class));
-    }
+    transient = transient.or(cdc_probe.filter(|(_, class)| class.is_transient()));
     for c in cdc_checks {
         if !c.ok {
             all_ok = false;
@@ -277,7 +271,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
             println!("Some checks failed. Fix the issues above before running exports.");
         }
     }
-    if let Some(refusal) = cursor_refusal.or(run_refusal) {
+    if let Some(refusal) = source_refusal.or(cursor_refusal).or(run_refusal) {
         return Err(refusal);
     }
     if all_ok {
@@ -692,6 +686,7 @@ mod tests {
     use crate::config::{Config, DestinationType, SourceType};
     use crate::destination::trim_probe_error;
     use crate::error::Result;
+    use crate::preflight::doctor::destination_checks;
     use crate::preflight::doctor::{
         Transient, categorize_dest_error, check_destination_auth, check_source_auth,
         destination_error_hint, doctor, doctor_failure_error, emit_check, failed_source_check,
@@ -962,10 +957,7 @@ exports:
 
         let err = doctor(config_path.to_str().unwrap(), false, &|_, _| Ok(vec![]))
             .expect_err("an unresolvable source must fail doctor, not pass it");
-        assert!(
-            format!("{err:#}").contains("one or more preflight checks failed"),
-            "{err:#}"
-        );
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
 
         let probe = crate::manifest::DOCTOR_PROBE_FILENAME;
 
@@ -1519,9 +1511,15 @@ exports:
 
         let err = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]))
             .expect_err("a directory under a regular file cannot be written");
-        assert_eq!(
-            format!("{err:#}"),
-            "doctor: one or more preflight checks failed (see output above)"
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
+        let config = Config::load(config_path.to_str().unwrap()).expect("the config loads");
+        let (mut checks, mut transient) = (Vec::new(), None);
+        let ok = destination_checks(&config, true, &mut checks, &mut transient).unwrap();
+        assert!(!ok && transient.is_none(), "{checks:?}");
+        crate::error::assert_coded(
+            &doctor_failure_error(transient),
+            "RIVET_CLI_PREFLIGHT_FAILED",
+            1,
         );
     }
 
@@ -1549,7 +1547,8 @@ exports:
         let config_path = dir.path().join("rivet.yaml");
         std::fs::write(&config_path, yaml).unwrap();
         let config = Config::load(config_path.to_str().unwrap()).expect("the config loads");
-        let (cdc, _) = crate::preflight::cdc_health::collect(&config, dir.path());
+        let (cdc, probe) = crate::preflight::cdc_health::collect(&config, dir.path());
+        assert!(probe.is_none_or(|(_, class)| !class.is_transient()));
         assert!(
             cdc.iter().any(|c| !c.ok && c.detail.is_some()),
             "fixture: a failed CDC health check with a detail: {cdc:?}"
@@ -1557,9 +1556,6 @@ exports:
 
         let err = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]))
             .expect_err("the source URL is not set");
-        assert_eq!(
-            format!("{err:#}"),
-            "doctor: one or more preflight checks failed (see output above)"
-        );
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
     }
 }

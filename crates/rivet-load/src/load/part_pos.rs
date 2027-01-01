@@ -9,7 +9,8 @@ use arrow::datatypes::DataType;
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
-    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
+    ParquetRecordBatchReaderBuilder,
 };
 use parquet::errors::ParquetError;
 use parquet::file::metadata::ParquetMetaData;
@@ -19,6 +20,9 @@ use std::sync::Arc;
 
 /// Rows of `__pos` read from a part: a part is written by one process, so its head speaks for it.
 const HEAD_ROWS: usize = 1024;
+
+/// Rows [`column_batches`] decodes at a time.
+const BATCH_ROWS: usize = 8192;
 
 /// One column chunk held in memory at its file offset, served as the file.
 pub(super) struct Chunk {
@@ -91,6 +95,39 @@ impl ChunkReader for Chunks {
     fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<Bytes> {
         self.at(start)?.get_bytes(start, length)
     }
+}
+
+/// The columns named in `columns` of row group `group` of the part at `key`, whose footer is `meta`, in batches of whole rows; a name the part lacks is left out.
+pub fn column_batches(
+    store: &GcsStore,
+    key: &str,
+    meta: &ArrowReaderMetadata,
+    group: usize,
+    columns: &[&str],
+) -> Result<ParquetRecordBatchReader> {
+    let file = meta.metadata();
+    let schema = file.file_metadata().schema_descr();
+    let leaves: Vec<usize> = (0..schema.num_columns())
+        .filter(|&i| {
+            let path = schema.column(i);
+            let root = path.path().parts().first().map(String::as_str);
+            root.is_some_and(|name| columns.contains(&name))
+        })
+        .collect();
+    let mut chunks = Vec::with_capacity(leaves.len());
+    for &leaf in &leaves {
+        let (offset, len) = file.row_group(group).column(leaf).byte_range();
+        chunks.push(Chunk {
+            offset,
+            bytes: Bytes::from(store.read_range(key, offset, len)?),
+        });
+    }
+    ParquetRecordBatchReaderBuilder::new_with_metadata(Chunks(chunks), meta.clone())
+        .with_row_groups(vec![group])
+        .with_projection(ProjectionMask::leaves(schema, leaves))
+        .with_batch_size(BATCH_ROWS)
+        .build()
+        .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
 }
 
 /// The non-null `__pos` values at the head of the part at `key`, whose footer is `meta`.
@@ -175,7 +212,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(name), file).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = partition_budget::read_footer(&store, name).unwrap();
+        let meta = partition_budget::read_footer(&store, name).unwrap().0;
         head_positions(&store, name, &meta).unwrap()
     }
 

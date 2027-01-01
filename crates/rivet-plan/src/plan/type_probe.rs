@@ -4,7 +4,9 @@ use crate::config::{Config, ExportConfig, ExportMode, SourceType};
 use crate::error::Result;
 use crate::source;
 use crate::source::catalog::primary_key_of;
-use crate::source::engine_interface::{EngineInterface, UnresolvedCapture};
+use crate::source::engine_interface::{
+    EngineInterface, KeptConnections, SourceLink, UnresolvedCapture,
+};
 use crate::types::ColumnOverrides;
 use crate::types::narrowing::downgrade_narrowing_overrides;
 
@@ -47,7 +49,13 @@ pub fn refuse_override_wire_mismatch_on(
             source::cdc::stream_override_refusal(src, &query, &overrides)?;
             continue;
         }
-        source::refuse_override_wire_mismatch(src, config.source.source_type, &query, &overrides)?;
+        source::refuse_override_wire_mismatch(
+            src,
+            config.source.source_type,
+            export.table.as_deref(),
+            &query,
+            &overrides,
+        )?;
     }
     Ok(())
 }
@@ -264,7 +272,7 @@ pub fn resolved_units(
     params: Option<&std::collections::BTreeMap<String, String>>,
     on_unresolved: OnUnresolvedCapture,
 ) -> Result<Vec<ReportUnit>> {
-    let SourceReach { engines, url, tls } = reach;
+    let SourceReach { engines, link } = reach;
     let mut units: Vec<ReportUnit> = report_units(export, config_dir, params)?
         .into_iter()
         .map(|(table, query)| ReportUnit {
@@ -277,7 +285,7 @@ pub fn resolved_units(
     if let Some(cdc) = &export.cdc
         && let Some(ci) = &cdc.capture_instance
         && let Some(resolved) =
-            engines(config.source.source_type).capture_instance_relation(url, tls, ci)
+            engines(config.source.source_type).capture_instance_relation(link, ci)
     {
         let engine = config.source.source_type.key_name();
         let unresolved = match resolved {
@@ -338,7 +346,7 @@ pub fn resolved_units(
         {
             return Ok(units);
         }
-        let readable = engines(config.source.source_type).readable_columns(url, tls, &tables)?;
+        let readable = engines(config.source.source_type).readable_columns(link, &tables)?;
         for unit in &mut units {
             if let Some(r) = unit.relation.as_ref().and_then(|t| readable.get(t)) {
                 unit.query = r.select.clone();
@@ -348,21 +356,31 @@ pub fn resolved_units(
     Ok(units)
 }
 
-/// Open the configured source for scan-free probes.
-pub fn connect_source(reach: SourceReach<'_>, config: &Config) -> Result<Box<dyn source::Source>> {
-    (reach.engines)(config.source.source_type).connect(
-        reach.url,
-        reach.tls,
-        config.source.mongo.as_ref(),
-    )
+/// What the scan-free probe `ask` reads over a connection kept to the source, or a new one, which is kept for the next question.
+pub fn on_source<T>(
+    reach: SourceReach<'_>,
+    config: &Config,
+    ask: impl FnOnce(&mut dyn source::Source) -> Result<T>,
+) -> Result<T> {
+    let SourceReach { engines, link } = reach;
+    let mut src = match link.kept.take() {
+        Some(src) => src,
+        None => engines(config.source.source_type).connect(
+            link.url,
+            link.tls,
+            config.source.mongo.as_ref(),
+        )?,
+    };
+    let told = ask(src.as_mut())?;
+    link.kept.give(src);
+    Ok(told)
 }
 
-/// Where a probe reaches its source: the engine assembly, the resolved URL and the TLS settings.
+/// Where a probe reaches its source: the engine assembly and the link to the source.
 #[derive(Clone, Copy)]
 pub struct SourceReach<'a> {
     pub engines: fn(SourceType) -> &'static dyn EngineInterface,
-    pub url: &'a str,
-    pub tls: Option<&'a crate::config::TlsConfig>,
+    pub link: SourceLink<'a>,
 }
 
 /// What a successful run records for the load about one unit.
@@ -381,11 +399,15 @@ pub fn capture_load_units(
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
+    kept: &dyn KeptConnections,
 ) -> Result<Vec<CapturedUnit>> {
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let tls = config.source.tls.as_ref();
-    let reach = SourceReach { engines, url, tls };
+    let reach = SourceReach {
+        engines,
+        link: SourceLink { url, tls, kept },
+    };
     let units = resolved_units(
         reach,
         config,
@@ -394,11 +416,12 @@ pub fn capture_load_units(
         params,
         OnUnresolvedCapture::Fail,
     )?;
-    let mut src = connect_source(reach, config)?;
-    units
-        .into_iter()
-        .map(|unit| captured_unit(src.as_mut(), export, column_overrides, unit))
-        .collect()
+    on_source(reach, config, |src| {
+        units
+            .into_iter()
+            .map(|unit| captured_unit(src, export, column_overrides, unit))
+            .collect()
+    })
 }
 
 /// One unit as the load later plans from it: its mappings, key and sub-microsecond columns, each read once.
@@ -431,6 +454,41 @@ fn captured_unit(
 #[cfg(test)]
 mod tests {
     use crate::plan::type_probe;
+
+    /// A question is asked over the kept connection, which waits for the next one after an answer and not after a refusal.
+    #[test]
+    fn a_question_hands_its_connection_to_the_next() {
+        use crate::source::catalog::scripted::ScriptedSource;
+        use crate::source::engine_interface::{
+            KeepsOne, KeptConnections as _, ReadsNothing, SourceLink,
+        };
+        let config = crate::config::Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u@127.0.0.1:1/d\" }\nexports:\n  - { name: e, table: t, mode: full, format: parquet, destination: { type: local, path: ./out } }\n",
+        )
+        .unwrap();
+        let kept = KeepsOne::default();
+        kept.give(Box::new(ScriptedSource::default()));
+        let reach = type_probe::SourceReach {
+            engines: |_| {
+                &ReadsNothing(crate::types::UnreadTypes(
+                    crate::config::SourceType::Postgres,
+                ))
+            },
+            link: SourceLink {
+                url: "postgresql://u@127.0.0.1:1/d",
+                tls: None,
+                kept: &kept,
+            },
+        };
+        for _ in 0..2 {
+            assert_eq!(type_probe::on_source(reach, &config, |_| Ok(7)).unwrap(), 7);
+        }
+        let refused = type_probe::on_source(reach, &config, |_| {
+            Err::<(), _>(rivet_core::test_anyhow!("refused"))
+        });
+        assert!(refused.is_err());
+        assert!(kept.take().is_none());
+    }
 
     /// A window over the query, by `partition_by` or `--split`, makes a full read a derived one, for the export and for its plan, and the plan types the query under it.
     #[test]

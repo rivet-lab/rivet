@@ -299,6 +299,11 @@ fn a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
             &live_run,
         );
         s.assert_refused(&["reset", "--export", &export], &mut owner, &live_run);
+        s.assert_refused(
+            &["finish-run", "--run-id", &live_run],
+            &mut owner,
+            &live_run,
+        );
         assert_eq!(
             s.chunk_runs(),
             runs_before,
@@ -448,6 +453,9 @@ fn a_killed_run_does_not_block_the_reset(engine: SqlEngine, key_line: &str, stat
         !owner.wait().unwrap().success(),
         "fixture: the run was killed"
     );
+    let (code, said, err) = s.state_cmd(&["finish-run", "--run-id", &live_run]);
+    assert_eq!(code, Some(0), "{said}{err}");
+    assert!(said.contains("stamped `interrupted`"), "{said}{err}");
 
     s.assert_uncontested_resets_answer_as_before(1);
 

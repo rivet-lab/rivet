@@ -501,7 +501,7 @@ pub(crate) fn export_verdict(
     compute_verdict(
         row_estimate,
         uses_index,
-        export.cursor_column.is_some(),
+        export.read_cursor().is_some(),
         avg_row_bytes,
         export.parallel,
     )
@@ -544,7 +544,7 @@ fn degraded_suggestion(uses_index: bool, export: &ExportConfig) -> String {
         parts.push("No index detected -- full table scan.".to_string());
     }
     match export.mode {
-        ExportMode::Full if export.cursor_column.is_none() => {
+        ExportMode::Full => {
             parts.push("Add an indexed cursor column and switch to incremental mode.".to_string());
         }
         ExportMode::Chunked if !uses_index => {
@@ -565,12 +565,11 @@ fn degraded_suggestion(uses_index: bool, export: &ExportConfig) -> String {
                 col
             ));
         }
-        ExportMode::Full
-        | ExportMode::Incremental
+        ExportMode::Incremental
         | ExportMode::Chunked
         | ExportMode::TimeWindow
         | ExportMode::Cdc => {
-            if export.cursor_column.is_none() && !matches!(export.mode, ExportMode::Chunked) {
+            if export.read_cursor().is_none() && !matches!(export.mode, ExportMode::Chunked) {
                 parts.push("Consider adding a cursor column for incremental mode.".to_string());
             }
         }
@@ -707,7 +706,7 @@ pub(crate) fn assemble_diagnostic(
     } else {
         (
             diagnose_mode_str(export),
-            export.cursor_column.clone(),
+            export.read_cursor().map(str::to_string),
             build_suggestion(&verdict, row_estimate, uses_index, export),
         )
     };
@@ -756,6 +755,7 @@ mod tests {
     }
 
     use crate::config::ExportConfig;
+    use crate::plan::analysis::degraded_suggestion;
     use crate::plan::analysis::{
         assemble_diagnostic, check_connection_limit, check_dense_surrogate_cost,
         check_missing_checkpoint, check_oversized_chunk, check_parallel_memory_risk,
@@ -1202,6 +1202,48 @@ mod tests {
         }
         assert!(matches!(whole.verdict, HealthVerdict::Unsafe));
         assert!(!matches!(paged.verdict, HealthVerdict::Unsafe));
+    }
+
+    /// A cursor column is suggested to an indexed time window only, whatever `cursor_column` it names.
+    #[test]
+    fn a_cursor_is_suggested_only_to_a_mode_that_could_change_to_one() {
+        let says = |yaml: &str| degraded_suggestion(true, &cfg(yaml));
+        let window = "mode: time_window\ntime_column: ts\ndays_window: 7\n";
+        let advice = "Consider adding a cursor column for incremental mode.";
+        assert_eq!(says(window), advice);
+        assert_eq!(says(&format!("{window}cursor_column: u\n")), advice);
+        assert_eq!(says("mode: chunked\nchunk_column: id\n"), "");
+        assert_eq!(says("mode: incremental\ncursor_column: u\n"), "");
+    }
+
+    /// `check` says the same of an export with and without a `cursor_column` its mode does not use.
+    #[test]
+    fn a_cursor_the_mode_does_not_use_changes_nothing_in_the_diagnosis() {
+        for mode in [
+            "mode: full\n",
+            "mode: chunked\nchunk_column: id\n",
+            "mode: time_window\ntime_column: ts\ndays_window: 7\n",
+        ] {
+            for (rows, indexed) in [(5_000_000, true), (900_000, false), (90_000_000, false)] {
+                let told = |cursor: &str| {
+                    let e = cfg(&format!("table: t\n{mode}{cursor}"));
+                    let d = assemble_diagnostic(
+                        &e,
+                        ProbeFacts {
+                            row_estimate: Some(rows),
+                            plan_uses_index: indexed,
+                            ..facts()
+                        },
+                    );
+                    serde_json::to_string(&d).unwrap()
+                };
+                assert_eq!(
+                    told("cursor_column: u\n"),
+                    told(""),
+                    "{mode} {rows} {indexed}"
+                );
+            }
+        }
     }
 
     #[test]

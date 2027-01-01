@@ -80,7 +80,7 @@ def batch_rows() -> int:
 
 def bound_mib(engine: str) -> int:
     """The peak RSS (MiB) a run may reach: the engine's batch ceiling plus COPIES copies of the rows one batch holds."""
-    return RSS_CEILING_MIB["batch"][engine] + -(-COPIES * batch_rows() * row_bytes() // MIB)
+    return RSS_CEILING_MIB[engine]["batch"] + -(-COPIES * batch_rows() * row_bytes() // MIB)
 
 
 def payload(i: int) -> bytes:
@@ -253,7 +253,7 @@ def self_test() -> None:
     assert row_bytes() == 1 << 20 and batch_rows() == 1, (row_bytes(), batch_rows())
     for engine in ENGINES:
         bound = bound_mib(engine)
-        assert bound == RSS_CEILING_MIB["batch"][engine] + COPIES, f"{engine}: the bound adds the rows a batch holds to the ceiling"
+        assert bound == RSS_CEILING_MIB[engine]["batch"] + COPIES, f"{engine}: the bound adds the rows a batch holds to the ceiling"
         assert not grade(engine, bound * MIB), f"{engine}: a peak at its bound holds"
         assert grade(engine, bound * MIB + 1) and grade(engine, 1 << 40), f"{engine}: a peak over its bound fails"
         assert grade(engine, None) and grade(engine, 0), f"{engine}: a run that gave no measurement fails"

@@ -250,8 +250,7 @@ pub mod without_oracle {
 
         fn refuse_uncapturable_cdc_tables(
             &self,
-            _url: &str,
-            _tls: Option<&TlsConfig>,
+            _source: SourceLink<'_>,
             _tables: &[String],
         ) -> Result<()> {
             Err(oracle_feature_missing())
@@ -259,8 +258,7 @@ pub mod without_oracle {
 
         fn readable_columns(
             &self,
-            _url: &str,
-            _tls: Option<&TlsConfig>,
+            _source: SourceLink<'_>,
             _tables: &[String],
         ) -> Result<HashMap<String, ReadableColumns>> {
             Ok(HashMap::new())
@@ -268,8 +266,7 @@ pub mod without_oracle {
 
         fn capture_instance_relation(
             &self,
-            _url: &str,
-            _tls: Option<&TlsConfig>,
+            _source: SourceLink<'_>,
             _capture_instance: &str,
         ) -> Option<std::result::Result<String, UnresolvedCapture>> {
             None
@@ -280,7 +277,7 @@ pub mod without_oracle {
 #[cfg(test)]
 mod without_oracle_tests {
     use crate::engines::without_oracle::OracleFeatureMissing;
-    use crate::source::engine_interface::EngineInterface as _;
+    use crate::source::engine_interface::{EngineInterface as _, SourceLink};
     use std::path::Path;
 
     const URL: &str = "oracle://u@127.0.0.1:1/app";
@@ -329,12 +326,12 @@ mod without_oracle_tests {
     #[test]
     fn the_load_probe_answers_of_an_oracle_less_build_are_empty() {
         let readable = OracleFeatureMissing
-            .readable_columns(URL, None, &["t".to_string()])
+            .readable_columns(SourceLink::alone(URL, None), &["t".to_string()])
             .expect("readable columns");
         assert!(readable.is_empty(), "{readable:?}");
         assert!(
             OracleFeatureMissing
-                .capture_instance_relation(URL, None, "ci")
+                .capture_instance_relation(SourceLink::alone(URL, None), "ci")
                 .is_none()
         );
     }
@@ -343,14 +340,13 @@ mod without_oracle_tests {
     #[test]
     fn the_preflight_of_an_oracle_source_names_the_missing_feature() {
         let source = crate::source::preflight::ProbedSource {
-            url: "oracle://u@127.0.0.1:1/app",
-            tls: None,
+            link: SourceLink::alone(URL, None),
             mongo: None,
             grants: false,
         };
         let probe = OracleFeatureMissing.open_export_probe(source).err();
         let vetted = OracleFeatureMissing
-            .refuse_uncapturable_cdc_tables(source.url, None, &[])
+            .refuse_uncapturable_cdc_tables(source.link, &[])
             .err();
         for refusal in [probe, vetted] {
             let refusal = refusal.expect("a build without oracle refuses");

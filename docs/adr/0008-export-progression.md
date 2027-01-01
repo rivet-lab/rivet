@@ -29,7 +29,7 @@ Observed is ephemeral (rebuilt each `rivet plan`); committed and verified are pe
 | **PG5** | Verified ⇒ all partitions match | Verified is recorded **only** when `summary.mismatches == 0 && summary.unknown == 0` in a `ReconcileReport`. A partially-verified run does not advance `last_verified_*`. | `reconcile_cmd::reconcile_chunked` |
 | **PG6** | Verified ≤ Committed | Verified is derived from the reconcile of a specific `run_id`, which can only advance after that run's commit. Reconcile refuses to run when `chunk_run` is missing (Epic F CC). | `reconcile_cmd`, by construction |
 | **PG7** | Advisory only | Progression fields are **observational**. They do not gate `rivet run`, `rivet apply`, or `rivet reconcile`. Consumers: `rivet state progression`, external monitoring. | No execution paths consult `export_progression` |
-| **PG8** | Progression survives schema changes | `export_progression` is keyed by `export_name`; column additions to the schema or changes to query SQL do not clear it. Operators drop progression explicitly via a state reset (future `rivet state reset-progression`). | DB key design |
+| **PG8** | Progression survives schema changes | `export_progression` is keyed by `export_name` and `source`; column additions to the schema or changes to query SQL do not clear it. Operators drop progression explicitly via a state reset (future `rivet state reset-progression`). | DB key design |
 
 ---
 
@@ -123,3 +123,10 @@ that takes a partition's lease after the probe stops the reset between two batch
 partitions were already reset and that the export kept its state, and repeating the command finishes the
 reset. A chunked export's partition that only has a boundary row belongs to this source unless its chunk runs
 are all of another source.
+
+## Amendment 2026-12-31: a boundary belongs to one source
+
+`export_progression` is keyed by `export_name` and `source` (state schema v44), as `export_state` is by its
+`prefix`. Before that two configs over two databases with an export of one name shared one boundary: the
+lower one was never recorded (PG3), `rivet state progression` showed it for both, and a reset of one cleared
+it for both. A row stored without a source stays visible to every source until that source records its own.

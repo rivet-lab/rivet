@@ -32,11 +32,10 @@ use crate::pipeline::keyset::anchor::{
     release_anchor, seeks_from_persisted_cursor, sequential_anchor, take_up,
 };
 use crate::pipeline::keyset::pages::{key_plan_of, keyset_plan, next_seek, seek_tag};
-use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, drive_page};
+use crate::pipeline::unit_driver::{PageSpec, commit_page_debris, read_page, seal_page};
 use crate::pipeline::{RunSummary, frame, summary};
 use crate::plan::{KeysetPlan, ResolvedRunPlan};
 use crate::scalar::to_i64;
-use crate::source::Source;
 use crate::state::StateStore;
 
 /// Does each committed page move the stored cursor?
@@ -100,7 +99,7 @@ fn first_seek(
 
 /// Read a table one key page after another.
 pub(crate) fn run_keyset(
-    src: &mut dyn Source,
+    mut reader: crate::pipeline::single::Reader<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     state: Option<&StateStore>,
@@ -134,18 +133,16 @@ pub(crate) fn run_keyset(
             seek_tag(last.as_deref()),
             ext
         );
-        let (parts, page) = drive_page(
-            src,
-            plan,
-            PageSpec {
-                key_plan: &key_plan,
-                size: kp.chunk_size,
-                cursor: last.as_deref(),
-                upper: None,
-            },
-            dest.as_ref(),
-            &base,
-        );
+        let spec = PageSpec {
+            key_plan: &key_plan,
+            size: kp.chunk_size,
+            cursor: last.as_deref(),
+            upper: None,
+        };
+        let read = reader.read_unit(plan, &format!("page {pages}"), summary, |src| {
+            read_page(src, plan, spec)
+        });
+        let (parts, page) = seal_page(read, plan, dest.as_ref(), &base);
         let index = to_i64(pages);
         let page = match page {
             Ok(page) => page,

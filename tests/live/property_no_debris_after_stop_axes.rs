@@ -83,8 +83,18 @@ impl Kind {
     }
 }
 
-/// The source engines of `SourceType`, as cell keys spell them.
-pub const ENGINES: [&str; 5] = ["mysql", "pg", "mssql", "oracle", "mongo"];
+/// The source engines, as cell keys spell them.
+pub fn engine_keys() -> Vec<&'static str> {
+    use rivet::config::SourceType;
+    let key = |engine: SourceType| {
+        if engine == SourceType::Postgres {
+            "pg"
+        } else {
+            engine.label()
+        }
+    };
+    SourceType::ALL.map(key).to_vec()
+}
 
 /// The part of the product a hook lives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -521,13 +531,15 @@ pub enum Warehouse {
     Bigquery,
     Snowflake,
     Clickhouse,
+    Iceberg,
 }
 
 impl Warehouse {
-    pub const ALL: [Warehouse; 3] = [
+    pub const ALL: [Warehouse; 4] = [
         Warehouse::Bigquery,
         Warehouse::Snowflake,
         Warehouse::Clickhouse,
+        Warehouse::Iceberg,
     ];
 
     /// Its `target:` word.
@@ -536,6 +548,7 @@ impl Warehouse {
             Warehouse::Bigquery => "bigquery",
             Warehouse::Snowflake => "snowflake",
             Warehouse::Clickhouse => "clickhouse",
+            Warehouse::Iceberg => "iceberg",
         }
     }
 
@@ -545,6 +558,9 @@ impl Warehouse {
             Warehouse::Bigquery => Some("BigQuery is a cloud warehouse, the stand has none"),
             Warehouse::Snowflake => Some("Snowflake is a cloud warehouse, the stand has none"),
             Warehouse::Clickhouse => None,
+            Warehouse::Iceberg => Some(
+                "the stop cells load into ClickHouse; live_three_cycles::a_load_that_died_after_its_commit_is_taken_up_by_the_next stops a load that commits files",
+            ),
         }
     }
 
@@ -1084,7 +1100,7 @@ pub fn warehouse_variants(base: &[Cell]) -> Vec<Variant> {
         for w in serving {
             let why_not = match w {
                 Warehouse::Clickhouse => continue,
-                Warehouse::Bigquery | Warehouse::Snowflake => w.off_stand(),
+                Warehouse::Bigquery | Warehouse::Snowflake | Warehouse::Iceberg => w.off_stand(),
             };
             out.push(Variant {
                 base: cell.clone(),

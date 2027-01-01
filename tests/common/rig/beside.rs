@@ -170,6 +170,18 @@ pub(crate) fn not_named_by_its_run(manifest: &serde_json::Value) -> Vec<String> 
     odd
 }
 
+/// An export's run lease held by a thread of the cell until dropped.
+pub struct LeaseHeld(Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>);
+
+impl Drop for LeaseHeld {
+    fn drop(&mut self) {
+        if let Some((release, holder)) = self.0.take() {
+            drop(release);
+            let _ = holder.join();
+        }
+    }
+}
+
 /// A local resource made read-only until dropped: the rule that names its paths, and the write bits taken.
 pub struct ReadOnly {
     what: Local,
@@ -579,6 +591,31 @@ impl Rig {
             std::fs::remove_file(l).expect("delete the lease file");
         }
         leases.len()
+    }
+
+    /// Hold the run lease `key` on the state `state_url` names (none: SQLite beside the config) as another process would, until the guard is dropped.
+    pub fn hold_the_lease(&self, key: String, state_url: Option<String>) -> LeaseHeld {
+        let cfg = self.config_path().display().to_string();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, is_held) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let state = match state_url {
+                Some(url) => rivet::state::StateStore::open_at_ref(
+                    &rivet::state::StateRef::Postgres(url.into()),
+                ),
+                None => rivet::state::StateStore::open(&cfg),
+            }
+            .expect("the rig's state");
+            let _lease = state
+                .leases()
+                .try_load_lease(&key)
+                .expect("take the lease")
+                .expect("the cell holds the export's run lease");
+            held.send(()).expect("the cell waits for the lease");
+            let _ = released.recv();
+        });
+        is_held.recv().expect("the holder took the lease");
+        LeaseHeld(Some((release, holder)))
     }
 
     /// Make a local resource of this rig read-only until the guard is dropped; panics unless it exists and a write to it is then refused.

@@ -1,12 +1,17 @@
 //! The captured tables: what the catalog says of them, and which of them LogMiner cannot mine.
 
-use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::source::cdc::OpenedKeys;
 use crate::source::cdc::ReadableColumns;
+use crate::source::engine_interface::SourceLink;
+use crate::source::oracle::OracleSource;
 use crate::source::oracle::cdc::cell::ColKind;
 use crate::source::oracle::cdc::query::{rows, scalar};
 use crate::source::oracle::ddl::RowMove;
-use crate::source::oracle::{KEYS_SQL, TextRows, connect, rows_about};
+use crate::source::oracle::{
+    KEYS_SQL, NAMED_OR_CURRENT_SCHEMA, TextRows, captured_relation, columns_of_kind,
+    owner_and_table, rows_about,
+};
 use oracledb::Connection;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +35,17 @@ pub(super) struct Captured {
     pub(super) rowid_stable: bool,
     /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key or a cluster: schema, and name when the account may read it.
     pub(super) parents: Vec<(String, Option<String>)>,
+    /// The primary key in key order, empty for a table without one.
+    pub(super) key: Vec<String>,
+}
+
+/// The key read of each table, by the name it is configured under; `captured` is in the order of `configured`.
+pub(super) fn keys_of(configured: &[String], captured: &[Captured]) -> OpenedKeys {
+    if seeded!("oracle-cdc-asks-the-key-again", true, false) {
+        return OpenedKeys::NOT_READ;
+    }
+    let keys = captured.iter().map(|t| t.key.clone());
+    OpenedKeys::of(configured.iter().cloned().zip(keys))
 }
 
 /// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere and for an UPDATE that changed no value, whose redo names no row.
@@ -81,10 +97,15 @@ pub struct CatalogColumn {
 pub fn catalog_columns_sql(owner_pred: &str, table_pred: &str) -> String {
     format!(
         "SELECT owner, table_name, column_name, data_type, identity_column, \
-                virtual_column FROM all_tab_cols \
+                virtual_column, char_length, char_used FROM all_tab_cols \
           WHERE owner = {owner_pred} AND table_name = {table_pred} AND hidden_column = 'NO' \
           ORDER BY column_id"
     )
+}
+
+/// [`catalog_columns_sql`] of `:own.:tab`, for [`rows_about`]; one text for both sessions of a run, so the server parses it once.
+pub(crate) fn bound_columns_sql() -> String {
+    catalog_columns_sql(NAMED_OR_CURRENT_SCHEMA, ":tab")
 }
 
 /// The server's major version, which decides whether LogMiner mines a table with an identity column.
@@ -182,7 +203,7 @@ pub(crate) fn refuse_unmineable_by(
     refuse_unmineable_rows(&rows, major).map(|_| ())
 }
 
-/// The catalog row `(owner, table, column, type, identity, virtual)` as a [`CatalogColumn`].
+/// The catalog row `(owner, table, column, type, identity, virtual, ..)` as a [`CatalogColumn`].
 pub fn catalog_column(r: &[Option<String>]) -> CatalogColumn {
     let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
     CatalogColumn {
@@ -251,16 +272,14 @@ fn catalog_of(
 }
 
 /// Refuse, by the code a run raises, a configured table LogMiner cannot capture whole; `check` asks it before any run.
-pub fn refuse_uncapturable_tables(
-    url: &str,
-    tls: Option<&TlsConfig>,
-    tables: &[String],
-) -> Result<()> {
-    let conn = connect(url, tls)?;
-    let major = major_of(scalar(&conn, MAJOR_VERSION_SQL)?);
-    refuse_unmineable_tables(tables, major, |cfg| {
-        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
-        rows(&conn, &catalog_columns_sql(&owner, &table))
+pub fn refuse_uncapturable_tables(source: SourceLink<'_>, tables: &[String]) -> Result<()> {
+    OracleSource::asked(source, |src| {
+        let major = major_of(scalar(&src.conn, MAJOR_VERSION_SQL)?);
+        refuse_unmineable_tables(tables, major, |cfg| {
+            let (owner, table) =
+                crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
+            rows(&src.conn, &catalog_columns_sql(&owner, &table))
+        })
     })
 }
 
@@ -281,16 +300,20 @@ pub(super) fn resolve_tables(
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Result<Vec<Captured>> {
     let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
+    let columns_sql = bound_columns_sql();
     let mut out = Vec::new();
     for cfg in configured {
-        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
-        let owner = seeded!(
-            "cdc-table-name-read-as-written",
-            cfg.rsplit_once('.')
-                .map_or(owner.clone(), |(o, _)| format!("'{o}'")),
-            owner
-        );
-        let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
+        let cols = match owner_and_table(&captured_relation(cfg)) {
+            Some((owner, table)) => {
+                let owner = seeded!(
+                    "cdc-table-name-read-as-written",
+                    cfg.rsplit_once('.').map(|(o, _)| o.to_string()),
+                    owner
+                );
+                rows_about(conn, &columns_sql, owner.as_deref(), &table)?
+            }
+            None => Vec::new(),
+        };
         if seeded!("cdc-table-not-checked-at-open", cols.is_empty(), false) {
             continue;
         }
@@ -315,7 +338,15 @@ pub(super) fn resolve_tables(
         .iter()
         .flatten()
         .any(Option::is_some);
-        let parents = parents_of(&o, &t, &mut |o, t| parents_step(conn, o, t))?;
+        let mut keys = Some(rows_about(conn, KEYS_SQL, Some(&o), &t)?);
+        let key = columns_of_kind("P", keys.iter().flatten());
+        let parents = parents_of(&o, &t, &mut |o, t| {
+            let keys = match keys.take() {
+                Some(read) => read,
+                None => rows_about(conn, KEYS_SQL, Some(o), t)?,
+            };
+            parents_step(conn, (o, t), &keys)
+        })?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -325,6 +356,7 @@ pub(super) fn resolve_tables(
             names,
             rowid_stable,
             parents,
+            key,
         });
     }
     Ok(out)
@@ -338,8 +370,12 @@ const PARENTS_SQL: &str = "SELECT c.r_owner, p.table_name \
      AND (c.delete_rule = 'CASCADE' OR c.constraint_name IN (SELECT ref_ptn_constraint_name \
      FROM all_part_tables WHERE owner = :own AND table_name = :tab))";
 
-/// The rows [`parents_of`] asks for one table: its cluster, and the parents of its foreign keys when it has any.
-fn parents_step(conn: &Connection, owner: &str, table: &str) -> Result<TextRows> {
+/// The rows [`parents_of`] asks for one table with these `keys`: its cluster, and the parents of its foreign keys when it has any.
+fn parents_step(
+    conn: &Connection,
+    (owner, table): (&str, &str),
+    keys: &TextRows,
+) -> Result<TextRows> {
     let mut found = rows_about(
         conn,
         "SELECT cluster_owner, cluster_name FROM all_tables \
@@ -347,10 +383,7 @@ fn parents_step(conn: &Connection, owner: &str, table: &str) -> Result<TextRows>
         Some(owner),
         table,
     )?;
-    let has_foreign_key = rows_about(conn, KEYS_SQL, Some(owner), table)?
-        .iter()
-        .any(|r| r.first().is_some_and(|kind| kind.as_deref() == Some("R")));
-    if has_foreign_key {
+    if !columns_of_kind("R", keys).is_empty() {
         found.extend(rows_about(conn, PARENTS_SQL, Some(owner), table)?);
     }
     Ok(found)
@@ -474,10 +507,11 @@ mod tests {
     use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::tables::{
         CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, catalog_column, catalog_of, event_spelling,
-        logging_gap, major_of, moved_table, parents_of, refuse_unmineable, refuse_unmineable_by,
-        refuse_unmineable_tables, row_identity, under_grants, unmineable,
+        keys_of, logging_gap, major_of, moved_table, parents_of, refuse_unmineable,
+        refuse_unmineable_by, refuse_unmineable_tables, row_identity, under_grants, unmineable,
     };
     use crate::source::oracle::cdc::test_support::captured;
+    use crate::source::oracle::columns_of_kind;
     use std::collections::HashMap;
 
     fn kinds_named(names: &[&str]) -> Vec<(String, ColKind)> {
@@ -598,6 +632,27 @@ mod tests {
             hit("TRUNCATE TABLE any CASCADE", ("OTHER", "ANY"), "APP"),
             None
         );
+    }
+
+    /// The key read at the open is told by the name a table is configured under, and another name is told nothing.
+    #[test]
+    fn the_key_read_at_the_open_is_told_by_the_configured_name() {
+        let row = |kind: &str, col: &str| vec![Some(kind.to_string()), Some(col.to_string())];
+        let keys = vec![
+            row("P", "B"),
+            row("R", "X"),
+            row("P", "A"),
+            vec![None, None],
+        ];
+        assert_eq!(columns_of_kind("P", &keys), ["B", "A"]);
+        assert_eq!(columns_of_kind("R", &keys), ["X"]);
+        let mut keyed = captured("APP", "T", &["A", "B"]);
+        keyed.key = columns_of_kind("P", &keys);
+        let tables = [captured("APP", "HEAP", &["A"]), keyed];
+        let keys = keys_of(&["heap".into(), "app.t".into()], &tables);
+        assert_eq!(keys.told("app.t"), Some(vec!["B".into(), "A".into()]));
+        assert_eq!(keys.told("heap"), Some(Vec::new()), "it has none");
+        assert_eq!(keys.told("app.other"), None);
     }
 
     #[test]

@@ -240,6 +240,14 @@ impl<'a> StagedCleanup<'a> {
         state: Option<&'a StateStore>,
         inputs: &load::orchestrate::LoadInputs,
     ) -> Self {
+        if plan.load.target.keeps_the_exported_files() {
+            return Self {
+                plan,
+                target: None,
+                writing: RunIds::new(),
+                _prefix_lease: None,
+            };
+        }
         let writing = still_writing(
             &inputs.active_at_fetch,
             &inputs.marker_active,
@@ -447,6 +455,17 @@ pub fn maybe_gc_orphans(
             plan.table
         ),
     }
+}
+
+/// Delete the manifests of `runs`, some of whose parts are about to go, and the canonical ones that name one of them.
+pub(crate) fn retire_manifests(
+    store: &GcsStore,
+    runs: &[(String, crate::manifest::RunManifest)],
+) -> Result<()> {
+    let nobody = RunIds::new();
+    let mut cleanup = cleanup_keys(runs, &nobody, |dir| canonical_run_id(store, dir));
+    cleanup.keys = runs.iter().map(|(key, _)| key.clone()).collect();
+    remove_cleanup(store, &cleanup)
 }
 
 /// Clean up iff `cleanup` is `Some`, downgrading a failure to a warning.

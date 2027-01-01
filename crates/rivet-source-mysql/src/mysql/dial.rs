@@ -4,8 +4,9 @@ use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said, codes};
 use crate::mysql::errors::MYSQL;
 use crate::mysql::{lean_pool_opts, session_opts, with_tls};
+use crate::source::silence::{self, Server};
 use crate::source::{LOGIN_WAIT, TCP_WAIT, source_answered};
-use crate::unreachable::{cause_by_wire, url_host_port};
+use crate::unreachable::cause_by_wire;
 use anyhow::OrCode as _;
 use mysql::error::DriverError;
 use mysql::{Conn, Opts, OptsBuilder, Pool, PooledConn};
@@ -20,6 +21,7 @@ pub fn connect_pool(url: &str, tls: Option<&TlsConfig>) -> Result<Pool> {
         .pool_opts(lean_pool_opts()),
         tls,
     );
+    ask_by_login(url, &opts);
     let pool = bounded(url, opts, Pool::new)?;
     pooled(&pool, url)?;
     Ok(pool)
@@ -34,7 +36,25 @@ pub(crate) fn dial_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
         )),
         tls,
     );
-    bounded(url, opts, Conn::new)
+    ask_by_login(url, &opts);
+    let conn = bounded(url, opts, Conn::new)?;
+    watch(&conn, url);
+    Ok(conn)
+}
+
+/// Make a login with `opts` the question whether the server at `url` still answers.
+fn ask_by_login(url: &str, opts: &Opts) {
+    let opts = opts.clone();
+    Server::at(url, move |at| {
+        bounded(at, opts.clone(), Conn::new).map(drop)
+    });
+}
+
+/// End `conn` once the server at `url` stops answering.
+fn watch(conn: &Conn, url: &str) {
+    if let Some(server) = Server::known(url) {
+        silence::watch(std::os::fd::AsRawFd::as_raw_fd(conn), server);
+    }
 }
 
 /// One session on a pool of its own, under the TLS gate and the errors of [`connect_pool`].
@@ -46,7 +66,9 @@ pub fn connect_session(url: &str, tls: Option<&TlsConfig>) -> Result<PooledConn>
 pub(super) fn pooled(pool: &Pool, url: &str) -> Result<PooledConn> {
     let pool = pool.clone();
     let dialled = source_answered(SourceType::Mysql, url, LOGIN_WAIT, move || pool.get_conn())?;
-    dialled.map_err(|e| failed(url, &e))
+    let conn = dialled.map_err(|e| failed(url, &e))?;
+    watch(conn.as_ref(), url);
+    Ok(conn)
 }
 
 /// What `dial` makes of `opts` within [`LOGIN_WAIT`], or within the longer connect timeout the URL asks for; an address that takes no connection is given up for the next.
@@ -60,15 +82,6 @@ fn bounded<T: Send + 'static>(
     let longest = asked.unwrap_or_default().max(LOGIN_WAIT);
     let dialled = source_answered(SourceType::Mysql, url, longest, move || dial(opts))?;
     dialled.map_err(|e| failed(url, &e))
-}
-
-/// The server's address in `url`, without the login.
-pub(super) fn address(url: &str) -> String {
-    let (host, port) = url_host_port(url);
-    match port.as_str() {
-        "" => format!("mysql://{host}"),
-        port => format!("mysql://{host}:{port}"),
-    }
 }
 
 /// The error of a dial of `url` that the driver ended with `e`.
@@ -122,7 +135,7 @@ fn cause_by_number(code: u16) -> ConnectCause {
 #[cfg(test)]
 mod tests {
     use crate::error::ConnectCause;
-    use crate::mysql::dial::{address, bounded, cause_of};
+    use crate::mysql::dial::{bounded, cause_of};
     use crate::source::TCP_WAIT;
     use ConnectCause::{
         DatabaseUnknown, LoginRefused, NoAnswer, Other, PortClosed, ServerBusy, TlsFailed,
@@ -201,12 +214,6 @@ mod tests {
                 Some(wait)
             );
         }
-    }
-
-    /// The address keeps the host and the port and never the login.
-    #[test]
-    fn the_address_names_the_server_without_the_login() {
-        assert_eq!(address(URL), "mysql://127.0.0.1:1");
     }
 
     /// A failure the driver raises itself is told by its type: no TLS on the server, a login method it does not speak, the socket under it.

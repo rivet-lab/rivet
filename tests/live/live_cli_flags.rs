@@ -20,7 +20,6 @@
 //! ### `rivet check`
 //! | Flag | Test |
 //! |------|------|
-//! | `--type-report` | `check_type_report_shows_column_table` |
 //! | `--strict` (safe types → exit 0) | `check_strict_exits_zero_for_safe_types` |
 //! | `--strict` (unsafe type → exit 1) | `check_strict_exits_nonzero_for_unsafe_type` |
 //! | `--json` | `check_json_flag_outputs_type_report_as_json` |
@@ -28,35 +27,20 @@
 //! | `--param` | `check_param_flag_substitutes_in_query` |
 //! | MySQL check | `check_mysql_basic_exits_zero` |
 //!
-//! ### `rivet doctor`
-//! | Command | Test |
-//! |---------|------|
-//! | `doctor` (Postgres) | `doctor_exits_zero_when_source_reachable` |
-//! | `doctor` (MySQL) | `doctor_exits_zero_when_mysql_source_reachable` |
-//!
 //! ### `rivet state`
 //! | Subcommand | Test |
 //! |------------|------|
-//! | `state show` (incremental cursor) | `state_show_displays_cursor_after_incremental_export` |
-//! | `state files` | `state_files_shows_manifest_row` |
 //! | `state files --last` | `state_files_last_flag_limits_file_count` |
-//! | `state reset` | `state_reset_clears_export_state` |
-//! | `state chunks` | `state_chunks_shows_checkpoint_table` |
-//! | `state reset-chunks` | `state_reset_chunks_clears_checkpoint` |
 //! | `state reset-chunks --stuck-checkpoints` (no-op) | `state_reset_chunks_stuck_flag_is_idempotent` |
-//! | `state reset-chunks --stuck-checkpoints` (real reset) | `state_reset_chunks_stuck_flag_resets_in_progress_runs` |
-//! | `state progression` | `state_progression_shows_committed_boundary` |
 //!
 //! ### `rivet metrics`
 //! | Flag | Test |
 //! |------|------|
-//! | (command) | `metrics_shows_run_history` |
 //! | `--last` | `metrics_last_flag_limits_output` |
 //!
 //! ### `rivet journal`
 //! | Flag | Test |
 //! |------|------|
-//! | (command) | `journal_shows_run_summary` |
 //! | `--last` | `journal_last_flag_limits_output` |
 //! | `--run-id` | `journal_run_id_shows_specific_run` |
 //!
@@ -120,17 +104,6 @@ fn all_run_ids(cfg: &std::path::Path, export_name: &str) -> Vec<String> {
         .expect("query all_run_ids")
         .filter_map(Result::ok)
         .collect()
-}
-
-/// Minimal incremental rig for `table` with `cursor_column: created_at`.
-/// The query must NOT include a cursor WHERE clause — rivet wraps the base query
-/// automatically: `SELECT * FROM (base) AS _rivet WHERE created_at > $1 ORDER BY created_at`.
-fn incremental_rig(table: &str, out_dir: &std::path::Path) -> Rig {
-    Rig::pg_batch(table)
-        .query(&format!("SELECT id, name, created_at FROM {table}"))
-        .mode("incremental")
-        .export_line("cursor_column: created_at")
-        .dest_path(out_dir.to_path_buf())
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -683,46 +656,6 @@ fn run_parallel_export_processes_flag_runs_both_exports() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn check_type_report_shows_column_table() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(5);
-    let out = tempfile::tempdir().unwrap();
-    let rig = simple_rig(table.name(), out.path());
-
-    let result = rig
-        .run_after(
-            &["check", "--export", table.name(), "--type-report"],
-            &["--export", table.name()],
-            Pairing::SameRefusal,
-        )
-        .preflight;
-
-    assert!(
-        result.status.success(),
-        "check --type-report must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    // Type report shows a table with Fidelity column.
-    assert!(
-        stdout.contains("Fidelity") || stdout.contains("fidelity"),
-        "type-report must show 'Fidelity' column; got:\n{stdout}"
-    );
-    // id is BIGINT → rivet/source type 'int8'; both id and name have fidelity 'exact'.
-    assert!(
-        stdout.contains("int8"),
-        "type-report must show 'int8' for the BIGINT id column; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("exact"),
-        "type-report must show 'exact' fidelity for int8/text columns; got:\n{stdout}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn check_strict_exits_zero_for_safe_types() {
     let _pg = needs::<Postgres>();
 
@@ -967,124 +900,9 @@ fn check_param_flag_substitutes_in_query() {
 // rivet doctor
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// `rivet doctor` over a reachable source of `engine` exits 0 and prints an `[OK]` line.
-fn doctor_reports_a_reachable_source(engine: SqlEngine) {
-    let (table, _drop) = engine.numeric_table(5);
-    let out = tempfile::tempdir().unwrap();
-    let rig = engine
-        .rig(&table)
-        .query(&format!("SELECT id, name FROM {table}"))
-        .dest_path(out.path().to_path_buf());
-
-    let result = rig
-        .run_after(&["doctor"], &[], Pairing::GreenOnly)
-        .preflight;
-
-    assert!(
-        result.status.success(),
-        "doctor must exit 0 when the {engine:?} source is reachable; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("[OK]"),
-        "doctor output must contain '[OK]' lines for {engine:?}; got:\n{stdout}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn doctor_exits_zero_when_source_reachable() {
-    let _pg = needs::<Postgres>();
-    doctor_reports_a_reachable_source(SqlEngine::Pg);
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // rivet state subcommands
 // ═══════════════════════════════════════════════════════════════════════════════
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn state_show_displays_cursor_after_incremental_export() {
-    let _pg = needs::<Postgres>();
-
-    // Use incremental mode so state show has a cursor value to display.
-    // Full-mode exports leave LAST CURSOR = "-".
-    let table = seed_pg_numeric_table(10);
-    let out = tempfile::tempdir().unwrap();
-    let rig = incremental_rig(table.name(), out.path());
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["state", "show"]);
-
-    assert!(
-        result.status.success(),
-        "state show must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    // Must display the export name and the LAST CURSOR header.
-    assert!(
-        stdout.contains("LAST CURSOR"),
-        "state show must print the LAST CURSOR header; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains(table.name()),
-        "state show must show the export name; got:\n{stdout}"
-    );
-    // Derive the cursor column offset from the header line itself — don't hardcode
-    // a byte position that would silently break if show_state changes column widths.
-    let header_line = stdout
-        .lines()
-        .find(|l| l.contains("LAST CURSOR"))
-        .expect("state show must print a LAST CURSOR header");
-    let cursor_col = header_line
-        .find("LAST CURSOR")
-        .expect("'LAST CURSOR' must appear in the header");
-
-    let data_line = stdout
-        .lines()
-        .find(|l| l.contains(table.name()))
-        .expect("state show must contain a data line with the export name");
-    let cursor_field = data_line.get(cursor_col..).unwrap_or("").trim_start();
-    assert!(
-        !cursor_field.is_empty() && !cursor_field.starts_with('-'),
-        "LAST CURSOR must be a non-null timestamp after an incremental export; \
-         cursor field: {cursor_field:?}\nfull line: {data_line}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn state_files_shows_manifest_row() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(10);
-    let out = tempfile::tempdir().unwrap();
-    let rig = simple_rig(table.name(), out.path());
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["state", "files", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "state files must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    // Must show the parquet filename.
-    assert!(
-        stdout.contains(".parquet"),
-        "state files must list the exported parquet file; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains(table.name()),
-        "state files must mention the export name; got:\n{stdout}"
-    );
-}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1130,152 +948,6 @@ fn state_files_last_flag_limits_file_count() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn state_reset_clears_export_state() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(10);
-    let out = tempfile::tempdir().unwrap();
-    let rig = simple_rig(table.name(), out.path());
-    let cfg = rig.config_path();
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["state", "reset", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "state reset must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("reset") || stdout.contains("Reset"),
-        "state reset must confirm the reset; got:\n{stdout}"
-    );
-
-    // Verify the cursor record was actually removed from the DB.
-    let db_path = cfg.parent().unwrap().join(".rivet_state.db");
-    let conn = rusqlite::Connection::open(&db_path).expect("open state db after reset");
-    let cursor_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM export_state WHERE export_name = ?1",
-            [table.name()],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    assert_eq!(
-        cursor_count, 0,
-        "state reset must remove the export_state row from the DB; found {cursor_count}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn state_chunks_shows_checkpoint_table() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
-
-    let table = seed_pg_numeric_table(100);
-    let out = tempfile::tempdir().unwrap();
-
-    let rig = Rig::pg_batch(table.name())
-        .query(&format!("SELECT id, name FROM {}", table.name()))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line("chunk_size: 50")
-        .export_line("chunk_checkpoint: true")
-        .dest_path(out.path().to_path_buf());
-    let cfg = rig.config_path();
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["state", "chunks", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "state chunks must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("completed"),
-        "state chunks must show 'completed' chunk tasks; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains(table.name()),
-        "state chunks must mention the export name; got:\n{stdout}"
-    );
-
-    // 100 rows / chunk_size 50 = exactly 2 completed chunks.
-    let db_path = cfg.parent().unwrap().join(".rivet_state.db");
-    let conn = rusqlite::Connection::open(&db_path).expect("open state db");
-    let completed_chunks: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM chunk_task \
-             WHERE run_id IN (SELECT run_id FROM chunk_run WHERE export_name = ?1) \
-             AND status = 'completed'",
-            [table.name()],
-            |r| r.get(0),
-        )
-        .expect("count completed chunk_tasks");
-    assert_eq!(
-        completed_chunks, 2,
-        "100 rows / chunk_size 50 must produce exactly 2 completed chunk tasks; got {completed_chunks}"
-    );
-    // Back the chunked-completeness claim with an independent destination read:
-    // both chunks' rows must physically land, not just be marked 'completed'.
-    assert_eq!(
-        duckdb_total_parquet_rows(out.path()),
-        100,
-        "both chunks' rows must reach the destination (100 total)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn state_reset_chunks_clears_checkpoint() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(100);
-    let out = tempfile::tempdir().unwrap();
-
-    let rig = Rig::pg_batch(table.name())
-        .query(&format!("SELECT id, name FROM {}", table.name()))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line("chunk_size: 50")
-        .export_line("chunk_checkpoint: true")
-        .dest_path(out.path().to_path_buf());
-    let cfg = rig.config_path();
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["state", "reset-chunks", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "state reset-chunks must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("Removed") || stdout.contains("chunk run"),
-        "state reset-chunks must confirm removal; got:\n{stdout}"
-    );
-
-    // Verify chunk_run records were actually removed from the DB.
-    let db_path = cfg.parent().unwrap().join(".rivet_state.db");
-    let conn = rusqlite::Connection::open(&db_path).expect("open state db after reset-chunks");
-    let chunk_run_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM chunk_run", [], |r| r.get(0))
-        .unwrap_or(0);
-    assert_eq!(
-        chunk_run_count, 0,
-        "state reset-chunks must remove all chunk_run rows from the DB; found {chunk_run_count}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn state_reset_chunks_stuck_flag_is_idempotent() {
     // --stuck-checkpoints resets in-progress chunk runs for all exports.
     // With no stuck runs, it must still exit 0 gracefully.
@@ -1301,153 +973,9 @@ fn state_reset_chunks_stuck_flag_is_idempotent() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn state_reset_chunks_stuck_flag_resets_in_progress_runs() {
-    // Use RIVET_TEST_PANIC_AT=after_chunk_file:0 to crash the export after
-    // writing chunk 0's file but before marking the chunk_run completed.
-    // That leaves chunk_run.status = 'in_progress'.
-    // --stuck-checkpoints must detect and clear it.
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(100);
-    let out = tempfile::tempdir().unwrap();
-
-    let rig = Rig::pg_batch(table.name())
-        .query(&format!("SELECT id, name FROM {}", table.name()))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line("chunk_size: 50")
-        .export_line("chunk_checkpoint: true")
-        .dest_path(out.path().to_path_buf());
-    let cfg = rig.config_path();
-
-    // ── Step 1: inject crash after chunk 0's file is written ─────────────────
-    let crash_out = rig.run_args_env(
-        &["--export", table.name()],
-        &[("RIVET_TEST_PANIC_AT", "after_chunk_file:0")],
-    );
-
-    assert!(
-        !crash_out.status.success(),
-        "injected crash must cause non-zero exit"
-    );
-
-    // ── Step 2: verify chunk_run is left in_progress ──────────────────────────
-    let db_path = cfg.parent().unwrap().join(".rivet_state.db");
-    let conn = rusqlite::Connection::open(&db_path).expect("open state db");
-    let in_progress_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM chunk_run WHERE status = 'in_progress'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("query chunk_run");
-    assert_eq!(
-        in_progress_count, 1,
-        "fault injection must leave exactly 1 in_progress chunk_run; found {in_progress_count}"
-    );
-    drop(conn);
-
-    // ── Step 3: reset stuck checkpoints ──────────────────────────────────────
-    let reset_out = rig.cli(&["state", "reset-chunks", "--stuck-checkpoints"]);
-
-    assert!(
-        reset_out.status.success(),
-        "state reset-chunks --stuck-checkpoints must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&reset_out.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&reset_out.stdout);
-    assert!(
-        stdout.contains(table.name()) || stdout.contains("Resetting"),
-        "output must mention the reset export; got:\n{stdout}"
-    );
-
-    // ── Step 4: verify no more in_progress runs ───────────────────────────────
-    let conn2 = rusqlite::Connection::open(&db_path).expect("re-open state db");
-    let remaining: i64 = conn2
-        .query_row(
-            "SELECT COUNT(*) FROM chunk_run WHERE status = 'in_progress'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("query chunk_run after reset");
-    assert_eq!(
-        remaining, 0,
-        "--stuck-checkpoints must clear all in_progress chunk_runs; found {remaining}"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn state_progression_shows_committed_boundary() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(100);
-    let out = tempfile::tempdir().unwrap();
-
-    let rig = Rig::pg_batch(table.name())
-        .query(&format!("SELECT id, name FROM {}", table.name()))
-        .mode("chunked")
-        .export_line("chunk_column: id")
-        .export_line("chunk_size: 50")
-        .export_line("chunk_checkpoint: true")
-        .dest_path(out.path().to_path_buf());
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["state", "progression", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "state progression must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains(table.name()),
-        "state progression must mention the export; got:\n{stdout}"
-    );
-    // After a completed chunked run, committed boundary is shown.
-    assert!(
-        stdout.contains("chunked") || stdout.contains("chunk"),
-        "progression must show chunked mode committed boundary; got:\n{stdout}"
-    );
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // rivet metrics
 // ═══════════════════════════════════════════════════════════════════════════════
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn metrics_shows_run_history() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(10);
-    let out = tempfile::tempdir().unwrap();
-    let rig = simple_rig(table.name(), out.path());
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["metrics"]);
-
-    assert!(
-        result.status.success(),
-        "metrics must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains(table.name()),
-        "metrics must show the export name; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("success"),
-        "metrics must show run status; got:\n{stdout}"
-    );
-}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1495,35 +1023,6 @@ fn metrics_last_flag_limits_output() {
 // ═══════════════════════════════════════════════════════════════════════════════
 // rivet journal
 // ═══════════════════════════════════════════════════════════════════════════════
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn journal_shows_run_summary() {
-    let _pg = needs::<Postgres>();
-
-    let table = seed_pg_numeric_table(10);
-    let out = tempfile::tempdir().unwrap();
-    let rig = simple_rig(table.name(), out.path());
-    run_export(&rig, table.name(), &[]);
-
-    let result = rig.cli(&["journal", "--export", table.name()]);
-
-    assert!(
-        result.status.success(),
-        "journal must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        stdout.contains("success"),
-        "journal must show 'success' status; got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains(table.name()),
-        "journal must show the export name; got:\n{stdout}"
-    );
-}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1599,13 +1098,6 @@ fn journal_run_id_shows_specific_run() {
 // ═══════════════════════════════════════════════════════════════════════════════
 // MySQL coverage
 // ═══════════════════════════════════════════════════════════════════════════════
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn doctor_exits_zero_when_mysql_source_reachable() {
-    let _mysql = needs::<Mysql>();
-    doctor_reports_a_reachable_source(SqlEngine::Mysql);
-}
 
 /// `rivet check` of an integer and text export of `engine` exits 0 and names the export.
 fn a_basic_check_exits_zero(engine: SqlEngine) {

@@ -692,6 +692,9 @@ fn after_failed_attempt(attempt: u32, url: &str, failure: GrantFailure) -> Resul
     }
 }
 
+/// The longest wait for the token endpoint, which answers in well under a second.
+const GRANT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// One POST of `body` to the token endpoint from the async client, judged by its status.
 async fn request_grant(
     client: &reqwest::Client,
@@ -701,6 +704,7 @@ async fn request_grant(
     let resp = client
         .post(url)
         .header("Content-Type", "application/x-www-form-urlencoded")
+        .timeout(GRANT_WAIT)
         .body(body.to_string())
         .send()
         .await

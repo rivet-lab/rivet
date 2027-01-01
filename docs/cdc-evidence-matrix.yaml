@@ -434,7 +434,7 @@ defects:
     mongo: { na: "no first-run refusal after the anchor is reachable on MongoDB: the baseline leg reads each document into one column and a `columns:` override names no column of it, so the file-anchor release is graded by the MySQL, SQL Server and Oracle cells (2026-11-06)" }
 
   - id: cdc-first-run-probe-opens-its-own-connection
-    what: "a PostgreSQL CDC run asks the server whether its slot exists on a connection of its own instead of the one the run already holds, so a steady-state run opens three source connections where the release before it opened two"
+    what: "a PostgreSQL CDC run asks the server whether its slot exists on a connection of its own instead of the one the run already holds, so a first run opens three source connections where the release before it opened two"
     postgres: { caught_by: ["postgres_cdc_steady_state_run_opens_no_extra_source_connection", "lib:the_slot_is_asked_on_the_connection_the_run_holds"] }
     mysql: { na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mysql; the engine count stays graded by mysql_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)" }
     mssql: { na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mssql; the engine count stays graded by mssql_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)" }
@@ -572,6 +572,22 @@ defects:
     oracle: { na: "a CDC load into Snowflake refuses Oracle (Capability::CdcLoad), and the patched rank is the Snowflake one" }
     mongo: { caught_by: ["snowflake_compact_cycle_mongo", "lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"] }
     every_engine: { caught_by: ["lib:the_winner_ranks_a_missing_position_last_on_snowflake_only"] }
+
+  - id: mssql-doctor-reads-an-unscanned-log-as-cdc-off
+    what: "before the first scan of the capture job doctor says CDC is not enabled, and the baseline is refused with the advice to enable it"
+    postgres: { na: "the max LSN written by a capture job exists only in SQL Server" }
+    mysql: { na: "the max LSN written by a capture job exists only in SQL Server" }
+    mssql: { caught_by: ["a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off"] }
+    oracle: { na: "the max LSN written by a capture job exists only in SQL Server" }
+    mongo: { na: "the max LSN written by a capture job exists only in SQL Server" }
+
+  - id: mssql-doctor-refuses-the-anchor-before-an-instance
+    what: "doctor calls the baseline anchor of a new capture instance, the position just before its start, lost to retention, and the run reads on from it"
+    postgres: { na: "capture instances exist only in SQL Server" }
+    mysql: { na: "capture instances exist only in SQL Server" }
+    mssql: { caught_by: ["a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off", "lib:a_resume_is_below_the_floor_only_when_the_next_position_is"] }
+    oracle: { na: "capture instances exist only in SQL Server" }
+    mongo: { na: "capture instances exist only in SQL Server" }
 
   - id: dropped-source-table-uncoded
     what: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
@@ -1814,13 +1830,21 @@ defects:
     mongo: { na: "one shared function adds the hint for every engine (crates/rivet-source/src/source/cdc/mod.rs), graded offline" }
     every_engine: { caught_by: ["lib:an_error_that_clears_on_its_own_does_not_get_the_setup_hint"] }
 
+  - id: oracle-cdc-asks-the-key-again
+    what: "a change stream reads the keys of a captured table when it opens, and the run asks the catalog for the same key again"
+    postgres: { na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table" }
+    mysql: { na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table" }
+    mssql: { na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table" }
+    oracle: { caught_by: ["oracle_cdc_reads_the_key_of_a_table_without_its_name_in_the_statement"] }
+    mongo: { na: "the switch sits in the Oracle reader, the only one whose open reads the primary key of a captured table" }
+
   - id: cdc-question-on-a-connection-of-its-own
     what: "each question a change stream asks before it reads opens a connection of its own, so a run logs in to the source many times for every table it captures"
-    postgres: { na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question" }
-    mysql: { na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question" }
+    postgres: { caught_by: ["the_baselines_of_a_postgres_stream_share_their_connections"] }
+    mysql: { caught_by: ["the_first_run_of_a_mysql_stream_asks_over_one_connection"] }
     mssql: { caught_by: ["a_sql_server_cdc_run_opens_at_most_two_source_connections"] }
-    oracle: { na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question" }
-    mongo: { na: "the switch sits in the SQL Server reader, the only one that takes a kept connection for a CDC question" }
+    oracle: { na: "the questions before an Oracle stream move their session to the root container, so none of them hands its connection on" }
+    mongo: { na: "the switch sits in the readers that take a kept connection for a CDC question, and the MongoDB reader takes none" }
 
   - id: oracle-redo-text-cut-at-its-first-row
     what: "a text the server hands over in several rows is read from the first row alone"

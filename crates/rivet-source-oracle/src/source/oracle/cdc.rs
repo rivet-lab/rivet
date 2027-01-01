@@ -15,7 +15,9 @@ use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::sorted_log::{SortedLog, SortedRows};
 use crate::source::cdc::value::RivetValue;
-use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns};
+use crate::source::cdc::{
+    ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns,
+};
 use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
 use crate::source::oracle::cdc::logs::{
@@ -33,7 +35,7 @@ use crate::source::oracle::cdc::statement::{
     value_slot,
 };
 use crate::source::oracle::cdc::tables::{
-    Captured, Grants, moved_table, row_identity, vetted_tables,
+    Captured, Grants, keys_of, moved_table, row_identity, vetted_tables,
 };
 use crate::source::oracle::ddl::DdlReader;
 use crate::source::oracle::{Ora, connect};
@@ -55,18 +57,25 @@ struct Mined {
 pub(crate) struct OracleChangeStream {
     conn: Connection,
     tables: Vec<Captured>,
+    keys: OpenedKeys,
     miner: Miner,
     window: Window,
     anchor: Anchor,
-    /// The commit group being handed out.
-    group: Option<SortedRows>,
-    /// Where a commit group past the memory limits goes.
-    spill_dir: Option<PathBuf>,
+    group: Group,
     owed: Owed,
     /// A captured table's TRUNCATE, raised on the pass after the changes before it are acked.
     truncated: Option<String>,
     /// The grants the run resolved before its anchor.
     grants: Option<Grants>,
+}
+
+/// The commit group the stream hands out.
+#[derive(Default)]
+struct Group {
+    /// What is left of it, `None` between two groups.
+    rows: Option<SortedRows>,
+    /// Where one past the memory limits goes.
+    spill_dir: Option<PathBuf>,
 }
 
 /// The LogMiner session of the stream.
@@ -149,7 +158,7 @@ impl OracleChangeStream {
 
     /// This stream with its large commit groups written under `dir`.
     pub(crate) fn spilling_to(mut self, dir: Option<PathBuf>) -> Self {
-        self.spill_dir = seeded!("oracle-commit-group-held-in-memory", None, dir);
+        self.group.spill_dir = seeded!("oracle-commit-group-held-in-memory", None, dir);
         self
     }
 
@@ -200,6 +209,7 @@ impl OracleChangeStream {
         };
         let mut stream = Self {
             conn,
+            keys: keys_of(tables, &captured),
             tables: captured,
             miner: Miner::default(),
             window: Window {
@@ -212,8 +222,7 @@ impl OracleChangeStream {
                 identity,
                 checkpoint: checkpoint.to_path_buf(),
             },
-            group: None,
-            spill_dir: None,
+            group: Group::default(),
             owed: Owed::default(),
             truncated: None,
             grants,
@@ -420,7 +429,7 @@ impl OracleChangeStream {
             }
         };
         let commit = first.commit;
-        let mut group = SortedLog::new(&TX_TERMS, self.spill_dir.clone());
+        let mut group = SortedLog::new(&TX_TERMS, self.group.spill_dir.clone());
         let mut transactions = Transactions::default();
         let mut row = first;
         loop {
@@ -442,7 +451,7 @@ impl OracleChangeStream {
         .position();
         let group = group.close(pos, &commit)?;
         self.prove_online_read(self.miner.carry.is_some().then_some(commit))?;
-        self.group = Some(group);
+        self.group.rows = Some(group);
         self.window.mined_through = commit;
         Ok(true)
     }
@@ -581,14 +590,14 @@ impl ChangeStream for OracleChangeStream {
         None
     }
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-        if self.group.is_none()
+        if self.group.rows.is_none()
             && let Some(why) = &self.truncated
         {
             return Some(Err(crate::source::cdc::checkpoint_identity::truncated(
                 why.clone(),
             )));
         }
-        while self.group.is_none() && !self.window.exhausted {
+        while self.group.rows.is_none() && !self.window.exhausted {
             match self.fill() {
                 Ok(true) => {}
                 Ok(false) => self.window.exhausted = true,
@@ -609,8 +618,8 @@ impl ChangeStream for OracleChangeStream {
                 }
             }
         }
-        let next = self.group.as_mut().map(SortedRows::next_change);
-        self.group.take_if(|group| group.is_empty());
+        let next = self.group.rows.as_mut().map(SortedRows::next_change);
+        self.group.rows.take_if(|group| group.is_empty());
         match next.transpose().map(Option::flatten) {
             Err(e) => Some(Err(e)),
             Ok(Some(mut ev)) => {
@@ -649,6 +658,10 @@ impl ChangeStream for OracleChangeStream {
 
     fn retention_warnings(&mut self) -> Vec<String> {
         vec![]
+    }
+
+    fn opened_keys(&self) -> &OpenedKeys {
+        &self.keys
     }
 
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {

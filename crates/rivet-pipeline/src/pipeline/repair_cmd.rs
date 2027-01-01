@@ -6,6 +6,7 @@ use crate::pipeline::commit;
 use crate::pipeline::finalize;
 use crate::pipeline::incarnation;
 use crate::pipeline::manifest_writer;
+use crate::pipeline::open_columns;
 use crate::pipeline::planning;
 use crate::scalar::to_u32;
 use anyhow::OrCode as _;
@@ -24,6 +25,7 @@ use crate::state::StateStore;
 use crate::pipeline::RunSummary;
 use crate::pipeline::chunked::{ChunkSource, run_chunked_sequential};
 use crate::pipeline::reconcile_cmd;
+use crate::pipeline::single;
 
 /// Output format for the repair plan / report.
 pub enum RepairOutputFormat {
@@ -243,7 +245,11 @@ pub fn execute_repair(
         let rows_before = summary.total_rows;
         let parts_before = summary.manifest_parts.len();
         let outcome = run_chunked_sequential(
-            &mut *src,
+            single::Reader {
+                engines,
+                src: &mut src,
+                types: open_columns::TypesFrom::Question,
+            },
             plan,
             &mut summary,
             Some(state),
@@ -655,7 +661,7 @@ fn relabel_repair_chunk_index(path: &str, original_chunk_index: i64) -> Option<S
 
 fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
     match format {
-        RepairOutputFormat::Pretty => print_plan_pretty(plan),
+        RepairOutputFormat::Pretty => print!("{}", plan_text(plan)),
         RepairOutputFormat::Json(None) => println!("{}", plan.to_json_pretty()?),
         RepairOutputFormat::Json(Some(path)) => {
             std::fs::write(path, plan.to_json_pretty()?).map_err(|e| {
@@ -687,33 +693,43 @@ fn emit_report(report: &RepairReport, format: &RepairOutputFormat) -> Result<()>
     Ok(())
 }
 
-fn print_plan_pretty(plan: &RepairPlan) {
-    println!();
-    println!("  Export            : {}", plan.export_name);
-    println!("  Reconcile run     : {}", plan.reconcile_run_id);
-    println!("  Actions           : {}", plan.actions.len());
+/// A repair plan as text: the export, the reconcile run and each action or skipped range.
+fn plan_text(plan: &RepairPlan) -> String {
+    let mut out = format!(
+        "\n  Export            : {}\n  Reconcile run     : {}\n  Actions           : {}\n",
+        crate::redact::one_line(&plan.export_name),
+        crate::redact::one_line(&plan.reconcile_run_id),
+        plan.actions.len()
+    );
     for a in &plan.actions {
-        println!(
-            "    • chunk {} [{}..{}] — {}",
+        out.push_str(&format!(
+            "    • chunk {} [{}..{}] — {}\n",
             a.chunk_index, a.start_key, a.end_key, a.reason
-        );
+        ));
     }
     if !plan.skipped.is_empty() {
-        println!("  Skipped           :");
+        out.push_str("  Skipped           :\n");
         for s in &plan.skipped {
-            println!("    • {s}");
+            out.push_str(&format!("    • {s}\n"));
         }
     }
     if plan.is_empty() && plan.skipped.is_empty() {
-        println!("  (nothing to repair)");
+        out.push_str("  (nothing to repair)\n");
     }
-    println!();
+    out.push('\n');
+    out
 }
 
 fn print_report_pretty(report: &RepairReport) {
     println!();
-    println!("  Export       : {}", report.plan.export_name);
-    println!("  Repair run   : {}", report.repair_run_id);
+    println!(
+        "  Export       : {}",
+        crate::redact::one_line(&report.plan.export_name)
+    );
+    println!(
+        "  Repair run   : {}",
+        crate::redact::one_line(&report.repair_run_id)
+    );
     println!(
         "  Summary      : planned {} · executed {} · skipped {} · failed {} · rows {}",
         report.summary.planned,
@@ -949,6 +965,8 @@ mod tests {
     };
     use crate::pipeline::chunked;
     use crate::pipeline::commit::chunk_part_filename;
+    use crate::pipeline::repair_cmd::emit_plan;
+    use crate::pipeline::repair_cmd::plan_text;
     use crate::pipeline::repair_cmd::test_support::*;
     use crate::pipeline::repair_cmd::{
         RepairOutputFormat, RepairReportSource, clear_a_settled_reconcile_failure, execute_repair,
@@ -960,6 +978,39 @@ mod tests {
     use crate::plan::{PartitionKind, PartitionResult, ReconcileReport, RepairPlan};
     use crate::state::StateStore;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_plan_that_cannot_be_written_is_refused_by_code() {
+        let plan = one_action(&crate::plan::test_support::test_plan(), "1");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        let err = emit_plan(&plan, &RepairOutputFormat::Json(Some(path))).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CLI_OUTPUT_UNWRITABLE", 1);
+    }
+
+    #[test]
+    fn a_plan_is_shown_with_what_it_repairs_and_skips() {
+        let mut plan = one_action(&crate::plan::test_support::test_plan(), "1");
+        plan.export_name = "a\nb".into();
+        plan.reconcile_run_id = "a\nb_1".into();
+        let head = |n| {
+            format!(
+                "\n  Export            : a\\nb\n  Reconcile run     : a\\nb_1\n  Actions           : {n}\n"
+            )
+        };
+        let action = "    • chunk 0 [1..10] — \n";
+        assert_eq!(plan_text(&plan), format!("{}{action}\n", head(1)));
+        plan.skipped = vec!["p1".into()];
+        let skipped = "  Skipped           :\n    • p1\n";
+        assert_eq!(plan_text(&plan), format!("{}{action}{skipped}\n", head(1)));
+        plan.actions.clear();
+        assert_eq!(plan_text(&plan), format!("{}{skipped}\n", head(0)));
+        plan.skipped.clear();
+        assert_eq!(
+            plan_text(&plan),
+            format!("{}  (nothing to repair)\n\n", head(0))
+        );
+    }
 
     /// The command refuses an export the config does not name, before any report, source or state is opened.
     #[test]

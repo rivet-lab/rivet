@@ -46,9 +46,14 @@ KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
 
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
 
+#: The cells the gate does not measure; every other (stage, source engine) pair runs.
+UNMEASURED: dict[tuple[str, str], Gap | NotApplicable] = {
+    ("cdc-spill", "oracle"): _NO_BUFFER,
+    ("cdc-spill", "mongo"): _NO_BUFFER,
+}
 PERF_MATRIX: dict[str, dict[str, Cell]] = {
-    stage: dict.fromkeys(SOURCE_ENGINES) for group in GROUPS.values() for stage in group
-} | {"cdc-spill": dict.fromkeys(SOURCE_ENGINES) | {"oracle": _NO_BUFFER, "mongo": _NO_BUFFER}}
+    stage: {e: UNMEASURED.get((stage, e)) for e in SOURCE_ENGINES} for group in GROUPS.values() for stage in group
+}
 
 _FULL_ONLY = "rivet reads a MongoDB collection in `mode: full` only"
 MODES_NA: dict[tuple[str, str], str] = {("mongo", "chunked"): _FULL_ONLY, ("mongo", "incremental"): _FULL_ONLY}

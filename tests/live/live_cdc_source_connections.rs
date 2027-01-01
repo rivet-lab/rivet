@@ -85,6 +85,20 @@ fn a_postgres_cdc_run_opens_at_most_two_source_connections() {
     );
 }
 
+/// An empty `(id, v)` table on the CDC stand, dropped with the guard.
+fn mysql_cdc_table(c: &mut mysql::Conn, column: &str) -> MysqlCdcTable {
+    let table = MysqlCdcTable(unique_name("rivet_cdc_conns"));
+    mysql::prelude::Queryable::query_drop(
+        c,
+        format!(
+            "CREATE TABLE {} (id INT PRIMARY KEY AUTO_INCREMENT, v {column})",
+            table.0
+        ),
+    )
+    .unwrap();
+    table
+}
+
 #[test]
 #[ignore = "live+exclusive: requires mysql-cdc; counts server-wide connections"]
 fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
@@ -103,15 +117,9 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
     };
     for (tables, column, needed) in [(1, "INT", 2), (4, "BLOB", 3)] {
         let own: Vec<_> = (0..tables)
-            .map(|_| MysqlCdcTable(unique_name("rivet_cdc_conns")))
+            .map(|_| mysql_cdc_table(&mut c, column))
             .collect();
         let names: Vec<&str> = own.iter().map(|t| t.0.as_str()).collect();
-        for tbl in &names {
-            c.query_drop(format!(
-                "CREATE TABLE {tbl} (id INT PRIMARY KEY AUTO_INCREMENT, v {column})"
-            ))
-            .unwrap();
-        }
         let rig = Rig::mysql_cdc(names[0]).no_oracle(COUNTED);
         let rig = if tables == 1 { rig } else { rig.tables(&names) };
         rig.run_ok();
@@ -319,7 +327,34 @@ fn exports_in_turn_open_no_connection_of_their_own(kind: SourceType) {
     );
 }
 
-/// The first run of a change stream over three tables opens the eight connections a run over one opens: the baselines share theirs.
+/// A check of three exports with its type report asks everything over one connection, which on MongoDB is three: its client watches its server over two of its own.
+fn a_check_opens_no_connection_for_each_export(kind: SourceType) {
+    let source = seeded_full(kind, 5);
+    let (forward, _) = respelled_source(source.rig.cdc_source_url());
+    let (table, most) = match LiveSource::of(kind) {
+        LiveSource::Sql(_) => (source.rig.export_name().to_string(), 1),
+        LiveSource::Mongo => ("t".to_string(), 3),
+    };
+    let rig = ["second", "third"]
+        .into_iter()
+        .fold(source.rig.source_url_through(&forward), |rig, name| {
+            rig.also_batch_export(name, &table, "full")
+        });
+    let out = rig.cli(&["check", "--type-report"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let opened = forward.accepted();
+    assert!(
+        (1..=most).contains(&opened),
+        "a check of three exports opened {opened} connections; it needs {most}"
+    );
+    rig.run_ok();
+}
+
+/// The first run of a PostgreSQL stream over three tables asks what it needs before its anchor over one connection, which its baselines then share.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_baselines_of_a_postgres_stream_share_their_connections() {
@@ -337,8 +372,26 @@ fn the_baselines_of_a_postgres_stream_share_their_connections() {
         .source_url(&via);
     let opened = connections_opened_by_run(&forward, &rig.config_path());
     assert!(
-        (1..=8).contains(&opened),
-        "a first run over three tables opened {opened} connections"
+        (1..=4).contains(&opened),
+        "a first run over three tables opened {opened} connections; it needs 4"
+    );
+}
+
+/// The first run of a MySQL stream asks its prerequisites, its start and its anchor over one connection.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_first_run_of_a_mysql_stream_asks_over_one_connection() {
+    let _mysql_cdc = needs::<MysqlCdc>();
+    let (forward, via) = respelled_source(mysql_cdc_url());
+    let mut c = mysql::Conn::new(mysql::Opts::from_url(mysql_cdc_url()).unwrap()).unwrap();
+    let table = mysql_cdc_table(&mut c, "INT");
+    let rig = Rig::mysql_cdc(&table.0)
+        .cdc_line("initial: snapshot")
+        .source_url(&via);
+    let opened = connections_opened_by_run(&forward, &rig.config_path());
+    assert!(
+        (1..=4).contains(&opened),
+        "a first run opened {opened} connections; it needs 4"
     );
 }
 
@@ -378,6 +431,42 @@ fn exports_in_turn_open_no_connection_of_their_own_oracle() {
 fn exports_in_turn_open_no_connection_of_their_own_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     exports_in_turn_open_no_connection_of_their_own(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_check_opens_no_connection_for_each_export(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_check_opens_no_connection_for_each_export(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_check_opens_no_connection_for_each_export(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_check_opens_no_connection_for_each_export(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_check_opens_no_connection_for_each_export_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_check_opens_no_connection_for_each_export(SourceType::Mongo)
 }
 
 // @generated end

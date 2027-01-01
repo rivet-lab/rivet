@@ -11,6 +11,7 @@ import re
 import socket
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -37,6 +38,13 @@ def stand_entries() -> dict[str, dict]:
 def _compose_services(file: str) -> dict[str, dict]:
     """The services of one compose file, anchors and merge keys resolved."""
     return yaml.safe_load((ROOT / file).read_text(encoding="utf-8"))["services"]
+
+
+def compose_environment(service: str, entry: dict) -> dict[str, str]:
+    """The environment the entry's compose service gives its container, `${...}` left as written."""
+    env = _compose_services(entry["file"]).get(service, {}).get("environment") or {}
+    pairs = env.items() if isinstance(env, dict) else (e.partition("=")[::2] for e in env)
+    return {str(k): "" if v is None else str(v) for k, v in pairs}
 
 
 def _mount(volume: str | dict) -> tuple[str, str]:
@@ -126,6 +134,42 @@ def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
 def sources() -> list[str]:
     """The stand services the harness creates test objects on: the entries marked `source: true`."""
     return [n for n, e in stand_entries().items() if e["source"]]
+
+
+def dialect(engine: str) -> dict:
+    """How `engine`'s own client and SQL spell what the stand's tools write; an engine without a row is an error."""
+    return load()["dialects"][engine]
+
+
+def spelled(key: str) -> dict:
+    """engine -> what its `dialects` row holds under `key`, for every engine whose row has it."""
+    return {e: d[key] for e, d in load()["dialects"].items() if key in d}
+
+
+def qualified(engine: str, table: str) -> str:
+    """`table` as the tools name it on `engine`: under the default schema where the stand keeps one, bare elsewhere."""
+    schema = dialect(engine)["default_schema"]
+    return table if not schema or schema == "@user@" else f"{schema}.{table}"
+
+
+def cdc_services() -> dict[str, str]:
+    """engine -> the stand service whose changes the CDC tools read."""
+    return {e: d["cdc_service"] for e, d in load()["dialects"].items() if "cdc_service" in d}
+
+
+def short(engine: str) -> str:
+    """The name the CDC tools take on their command line for `engine`."""
+    return {"postgres": "pg"}.get(engine, engine)
+
+
+def engine_named(name: str) -> str:
+    """The engine a CDC tool's command line calls `name`."""
+    return {"pg": "postgres"}.get(name, name)
+
+
+def database_url(service: str) -> str:
+    """The service's URL at its `rivet` database."""
+    return urlsplit(url_of(stand_entries()[service]))._replace(path="/rivet").geturl()
 
 
 def engine_of(service: str) -> str:

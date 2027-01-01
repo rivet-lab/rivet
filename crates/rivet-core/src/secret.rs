@@ -71,6 +71,19 @@ impl Secret {
         crate::url_text::host_port_span(&self.0)
     }
 
+    /// The same URL with its scheme in lower case, the only spelling every driver reads; a value without a scheme is unchanged.
+    pub fn with_lower_scheme(mut self) -> Self {
+        let scheme = self.0.find("://").and_then(|end| self.0.get_mut(..end));
+        if let Some(scheme) = scheme
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+        {
+            scheme.make_ascii_lowercase();
+        }
+        self
+    }
+
     /// Whether the secret holds no text.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -159,6 +172,20 @@ mod tests {
             wiped_on_drop::<SecretBytes>(),
             "rivet_core::secret::SecretBytes"
         );
+    }
+
+    /// Only the scheme changes case, and a value that merely holds `://` stays as written.
+    #[test]
+    fn only_the_scheme_of_a_url_is_lowered() {
+        for (written, read) in [
+            ("POSTGRESQL://U:P@H/Db", "postgresql://U:P@H/Db"),
+            ("MongoDB+SRV://U@H/A://B", "mongodb+srv://U@H/A://B"),
+            ("Server=H;Password=A://B", "Server=H;Password=A://B"),
+            ("PlainKey", "PlainKey"),
+            ("", ""),
+        ] {
+            assert_eq!(Secret::new(written).with_lower_scheme().expose(), read);
+        }
     }
 
     #[test]

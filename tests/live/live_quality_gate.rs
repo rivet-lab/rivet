@@ -10,6 +10,20 @@
 use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
+trait GatedAfterItsParts: Sized {
+    /// Declares what a run its quality gate fails leaves: the parts the gate judged.
+    fn gated_after_its_parts(self) -> Self;
+}
+
+impl GatedAfterItsParts for Rig {
+    fn gated_after_its_parts(self) -> Self {
+        self.a_failed_run_may_leave(
+            &[Leftover::OrphanPart, Leftover::FileLog],
+            "the quality gate judges the parts after they are written",
+        )
+    }
+}
+
 const DUPLICATE: &str = "column 'v': 1 duplicate values out of 20 rows";
 
 /// Export a table with one duplicated `v` under `unique_columns: [v]`; return the run.
@@ -39,10 +53,7 @@ fn pg_duplicate_run(tag: &str, text_key: bool, mode: &str, lines: &[&str]) -> st
         .export_line("quality:")
         .export_line("  unique_columns: [v]")
         .export_line("  unique_max_entries: 1000")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the quality gate judges the parts after they are written",
-        )
+        .gated_after_its_parts()
         .dest_path(out.path().to_path_buf());
     for l in lines {
         rig = rig.export_line(l);
@@ -92,7 +103,7 @@ fn quality_gate_fails_a_duplicate_split_across_keyset_pages() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn quality_gate_fails_a_duplicate_split_across_parallel_keyset_ranges() {
-    let lines = ["chunk_by_key: k", "chunk_size: 3", "parallel: 4"];
+    let lines = ["chunk_by_key: k", "chunk_size: 1", "parallel: 4"];
     let r = pg_duplicate_run("qg_keyset_par", true, "chunked", &lines);
     assert_failed_as_single_does("keyset-parallel", r.status.code(), &r.stderr, DUPLICATE);
 }
@@ -160,10 +171,7 @@ fn parallel_keyset_duplicate_run(engine: SqlEngine, tag: &str) -> std::process::
         .export_line("quality:")
         .export_line("  unique_columns: [v]")
         .export_line("  unique_max_entries: 1000")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the quality gate judges the parts after they are written",
-        )
+        .gated_after_its_parts()
         .run_args(&["--export", &export])
 }
 
@@ -204,10 +212,7 @@ fn quality_gate_fails_a_short_mongo_parallel_export() {
         .export_line("parallel: 4")
         .export_line("quality:")
         .export_line("  row_count_min: 5000")
-        .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog],
-            "the quality gate judges the parts after they are written",
-        );
+        .gated_after_its_parts();
     let r = rig.run_args(&[]);
     assert_failed_as_single_does(
         "mongo-parallel",

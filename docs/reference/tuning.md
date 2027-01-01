@@ -49,7 +49,7 @@ for a reason this page names.
 | `max_value_mb` | integer | `256` | Hard ceiling on a **single cell** (text/JSON/blob) in MB. A larger value stops the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables it. See [Per-value ceiling](#per-value-ceiling-max_value_mb) |
 | `statement_timeout_s` | integer | `300` | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
 | `lock_timeout_s` | integer | `30` | How long a statement waits for a lock another session holds, in seconds (0 = the server's own limit). On MySQL it is `lock_wait_timeout`, the wait for a table's metadata lock. An Oracle read waits for no lock |
-| `max_retries` | integer | `3` | Retries after a transient error. The first waits 2 s and each further one twice as long, 60 s at most |
+| `max_retries` | integer | `3` | Retries after a transient error. The first waits 2 s and each further one twice as long, 60 s at most. [What is read again](#what-a-retry-reads-again) depends on the mode |
 | `throttle_ms` | integer | `0` | Pause in ms for every batch's worth of rows read. A chunked or keyset export takes it between chunks and pages, with nothing open on the source; an unpaged read takes it between batches, inside its open query. See [What relieves a busy source](#what-relieves-a-busy-source) before you set it |
 | `adaptive` | boolean | `false` | Sample source write-pressure at runtime and react: shrink or restore the fetch batch size, and, on a `parallel > 1` chunked or keyset export, drive the [concurrency governor](#adaptive-concurrency-governor) (see that section for the exact per-runner coverage) |
 
@@ -60,6 +60,20 @@ Where the schema is not known yet (`plan` before resolve) reports show 10,000,
 or 50,000 on PostgreSQL. The batch is a CLIENT-side fetch window: it never
 enters the source SQL (page size is `chunk_size`), so a larger batch adds no
 server work.
+
+### What a retry reads again
+
+| The export | After a dropped connection or another transient error |
+|---|---|
+| `mode: full`, `incremental` and `time_window`, read as one query | The whole read starts again while no file is delivered. After the first delivered file the run stops with `RIVET_RUN_RETRY_WOULD_DUPLICATE` (exit 3): one query does not tell which rows are still missing |
+| `mode: chunked`, with and without `chunk_by_key`, any `parallel`, and MongoDB with `page_size` or `parallel` | Only the chunk or the page that was lost is read again, over a new connection. Each has its own `max_retries`. Before the first delivered file an export on one worker starts over instead |
+| `mode: cdc`, and `rivet cdc` | Nothing inside the run: it stops with exit 2, and the next run goes on from the stored position, so no change is lost or delivered twice |
+
+### When a server stops answering
+
+No setting limits how long rivet waits for a source or a store that is alive: a long query is not cut by it (`statement_timeout_s` is the limit you set). When a connection has been silent for 30 seconds, rivet asks the server over a second connection, by a login for a source and by an unsigned request for an object store. Any answer, a refusal too, keeps the wait going, and the next question comes after a silence of 60 seconds, then 120, up to every 5 minutes. When two questions in a row stay unanswered, the wait ends with an error that `max_retries` covers: after about one minute when the address takes no connection, after about three when the server accepts it and says nothing. A request to an object store is tried again five times before the run counts it as failed, so a run into a frozen store ends after about 14 minutes. MongoDB's driver watches its server by itself.
+
+A server that answers logins while the one connection of the run is stuck counts as alive; the keepalive probes of the connection (every 30 seconds) end it when the network lost it. A PostgreSQL connection over a Unix socket is not watched.
 
 ### Settings of an older rivet
 

@@ -23,6 +23,15 @@ use crate::source::engine_interface::{
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
+/// The refusal of a change stream that names no capture instance.
+fn no_capture_instance() -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+        "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
+         export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
+    )
+}
+
 /// The SQL Server engine, as the shared source code asks it.
 pub struct MssqlEngine;
 
@@ -78,7 +87,11 @@ impl EngineInterface for MssqlEngine {
     ) -> Result<()> {
         match capture_instance {
             Some(ci) => cdc::refuse_unmet_prerequisites(source, ci, tables, columns_from_grants),
-            None => Ok(()),
+            None => seeded!(
+                "mssql-check-passes-no-capture-instance",
+                Ok(()),
+                Err(no_capture_instance())
+            ),
         }
     }
 
@@ -124,13 +137,7 @@ impl EngineInterface for MssqlEngine {
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
         let opts = &cfg.opts;
-        let ci = opts.capture_instance.as_deref().ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
-                 export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
-            )
-        })?;
+        let ci = (opts.capture_instance.as_deref()).ok_or_else(no_capture_instance)?;
         let resume = match cfg.checkpoint.as_deref() {
             Some(p) => {
                 cdc::resume_from_checkpoint(Position::load(p)?.as_ref(), &p.display().to_string())?
@@ -204,8 +211,7 @@ impl EngineInterface for MssqlEngine {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
@@ -213,24 +219,45 @@ impl EngineInterface for MssqlEngine {
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut src = crate::mssql::MssqlSource::connect_with_tls(url, tls)?;
-        crate::source::column_grants::readable_through_source(&mut src, tables)
+        let mut src = crate::mssql::MssqlSource::lent(source)?;
+        let readable = crate::source::column_grants::readable_through_source(&mut src, tables)?;
+        src.leave(source);
+        Ok(readable)
     }
 
     fn capture_instance_relation(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         Some(cdc::emitted_relation(
             capture_instance,
-            cdc::source_object_of_capture_instance(url, capture_instance, tls),
+            cdc::source_object_of(source, capture_instance),
         ))
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use crate::mssql::interface::MssqlEngine;
+    use crate::source::cdc::DrainMode;
+    use crate::source::engine_interface::{EngineInterface, NothingKept, SourceLink};
+
+    /// A stream of no capture instance is refused before the server is asked.
+    #[test]
+    fn a_stream_of_no_capture_instance_is_refused_by_code() {
+        let source = SourceLink {
+            url: "sqlserver://sa@127.0.0.1:1/x",
+            tls: None,
+            kept: &NothingKept,
+        };
+        let refused = MssqlEngine
+            .refuse_unmet_cdc_prerequisites(source, &[], DrainMode::Continuous, None, false)
+            .unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
     }
 }
 
@@ -238,17 +265,23 @@ impl EngineInterface for MssqlEngine {
 mod load_probe_tests {
     use crate::mssql::interface::MssqlEngine;
     use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
 
     /// A source that cannot be reached refuses the grants read and the capture-instance lookup.
     #[test]
     fn the_load_probe_answers_of_this_engine() {
         assert!(
             MssqlEngine
-                .readable_columns("sqlserver://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .readable_columns(
+                    SourceLink::alone("sqlserver://u:p@127.0.0.1:1/app", None),
+                    &["t".to_string()]
+                )
                 .is_err()
         );
-        let relation =
-            MssqlEngine.capture_instance_relation("sqlserver://u:p@127.0.0.1:1/app", None, "dbo_t");
+        let relation = MssqlEngine.capture_instance_relation(
+            SourceLink::alone("sqlserver://u:p@127.0.0.1:1/app", None),
+            "dbo_t",
+        );
         let why = relation.unwrap().err().unwrap().why;
         assert!(why.starts_with("could not read cdc.change_tables"), "{why}");
     }

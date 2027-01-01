@@ -5,7 +5,9 @@ use crate::error::Result;
 use crate::plan::analysis;
 use crate::plan::diagnostic::ExportDiagnostic;
 use crate::plan::type_probe;
-use crate::source::engine_interface::{EngineInterface, Engines};
+use crate::source::engine_interface::{
+    EngineInterface, Engines, KeptConnections, NothingKept, SourceLink,
+};
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The diagnostic of a single export.
@@ -14,18 +16,19 @@ pub fn get_export_diagnostic(
     config: &Config,
     export: &ExportConfig,
 ) -> Result<ExportDiagnostic> {
-    on_probe(engines, config, |_, _, mut probe| {
+    on_probe(engines, config, &NothingKept, |_, _, mut probe| {
         diagnose(probe.as_mut(), export)
     })
 }
 
-/// The diagnostics of the `exports` `rivet check` describes, their change streams' tables vetted after them.
+/// The diagnostics of the `exports` `rivet check` describes over the connections `kept`, their change streams' tables vetted after them.
 pub fn diagnose_exports(
     engines: Engines,
     config: &Config,
     exports: &[&ExportConfig],
+    kept: &dyn KeptConnections,
 ) -> Result<Vec<ExportDiagnostic>> {
-    on_probe(engines, config, |engine, source, probe| {
+    on_probe(engines, config, kept, |engine, source, probe| {
         diagnosed_then_vetted(engine, source, exports, probe)
     })
 }
@@ -34,14 +37,18 @@ pub fn diagnose_exports(
 fn on_probe<T>(
     engines: Engines,
     config: &Config,
+    kept: &dyn KeptConnections,
     read: impl FnOnce(&dyn EngineInterface, ProbedSource<'_>, Box<dyn ExportProbe + '_>) -> Result<T>,
 ) -> Result<T> {
     let url = config.source.resolve_url()?;
     crate::source::warn_if_tls_disabled(&config.source);
     let engine = (engines.of)(config.source.source_type);
     let source = ProbedSource {
-        url: url.expose(),
-        tls: config.source.tls.as_ref(),
+        link: SourceLink {
+            url: url.expose(),
+            tls: config.source.tls.as_ref(),
+            kept,
+        },
         mongo: config.source.mongo.as_ref(),
         grants: config.source.columns_from_grants(),
     };
@@ -73,8 +80,10 @@ fn diagnosed_then_vetted(
         .iter()
         .map(|e| diagnose(probe.as_mut(), e))
         .collect::<Result<Vec<_>>>()?;
-    drop(probe);
-    engine.refuse_uncapturable_cdc_tables(source.url, source.tls, &cdc_tables_of(exports))?;
+    if let Some(src) = probe.into_source() {
+        source.link.kept.give(src);
+    }
+    engine.refuse_uncapturable_cdc_tables(source.link, &cdc_tables_of(exports))?;
     Ok(diagnosed)
 }
 
@@ -85,7 +94,11 @@ mod tests {
     use crate::plan::preflight::{
         cdc_tables_of, diagnose_exports, diagnosed_then_vetted, get_export_diagnostic,
     };
-    use crate::source::engine_interface::{Engines, ReadsNothing};
+    use crate::source::catalog::scripted::ScriptedSource;
+    use crate::source::engine_interface::KeptConnections;
+    use crate::source::engine_interface::NothingKept;
+    use crate::source::engine_interface::SourceLink;
+    use crate::source::engine_interface::{Engines, KeepsOne, ReadsNothing};
     use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
 
     /// A probe that answers a million rows for each export, or refuses every one by code.
@@ -114,11 +127,18 @@ mod tests {
                 db_max_connections: None,
             })
         }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            Some(Box::new(ScriptedSource::default().context("probe")))
+        }
     }
 
     const SOURCE: ProbedSource<'static> = ProbedSource {
-        url: "",
-        tls: None,
+        link: SourceLink {
+            url: "",
+            tls: None,
+            kept: &NothingKept,
+        },
         mongo: None,
         grants: false,
     };
@@ -165,6 +185,19 @@ mod tests {
         assert!(format!("{:#}", run(false)).contains("the test engine reads nothing"));
     }
 
+    /// The connection of the probe is handed on once every export is diagnosed.
+    #[test]
+    fn the_connection_of_the_diagnosis_is_handed_on() {
+        let engine = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
+        let kept = KeepsOne::default();
+        let mut source = SOURCE;
+        source.link.kept = &kept;
+        let probe = Box::new(ScriptedProbe { refuses: false });
+        diagnosed_then_vetted(&engine, source, &[&batch()], probe).unwrap();
+        let told = kept.take().and_then(|mut src| src.server_context());
+        assert_eq!(told.as_deref(), Some("probe"));
+    }
+
     /// Both entry points open the probe of the engine the config names, so its refusal reaches the caller.
     #[test]
     fn a_probe_that_does_not_open_refuses_the_diagnosis() {
@@ -178,7 +211,7 @@ mod tests {
         .unwrap();
         let export = &config.exports[0];
         let refusals = [
-            diagnose_exports(engines, &config, &[export]).err(),
+            diagnose_exports(engines, &config, &[export], &NothingKept).err(),
             get_export_diagnostic(engines, &config, export).err(),
         ];
         for refusal in refusals {

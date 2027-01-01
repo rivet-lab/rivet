@@ -75,8 +75,7 @@ impl EngineInterface for PostgresEngine {
         declared: &HashMap<String, Vec<String>>,
         _capture_instance: Option<&str>,
     ) -> Result<ColumnGrants> {
-        let SourceLink { url, tls, .. } = source;
-        column_grants::resolve_grants(url, tls, tables, declared)
+        column_grants::resolve_grants(source, tables, declared)
     }
 
     fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
@@ -91,14 +90,7 @@ impl EngineInterface for PostgresEngine {
         _capture_instance: Option<&str>,
         columns_from_grants: bool,
     ) -> Result<()> {
-        let SourceLink { url, tls, .. } = source;
-        cdc::PgChangeStream::refuse_unmet_prerequisites(
-            url,
-            tls,
-            tables,
-            drain,
-            columns_from_grants,
-        )
+        cdc::PgChangeStream::refuse_unmet_prerequisites(source, tables, drain, columns_from_grants)
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
@@ -126,8 +118,7 @@ impl EngineInterface for PostgresEngine {
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
         cdc::checkpoint::refuse_a_lost_position(
-            at.source.url,
-            at.source.tls,
+            at.source,
             slot_of(at),
             at.prior,
             Confirmed::from(at),
@@ -143,7 +134,7 @@ impl EngineInterface for PostgresEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::slot::refuse_an_unpublished_table(at.source.url, at.source.tls, slot_of(at))
+        cdc::slot::refuse_an_unpublished_table(at.source, slot_of(at))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
@@ -239,8 +230,7 @@ impl EngineInterface for PostgresEngine {
 
     fn refuse_uncapturable_cdc_tables(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _tables: &[String],
     ) -> Result<()> {
         Ok(())
@@ -248,18 +238,17 @@ impl EngineInterface for PostgresEngine {
 
     fn readable_columns(
         &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
         tables: &[String],
     ) -> Result<HashMap<String, ReadableColumns>> {
-        let mut client = postgres::connect_client(url, tls)?;
-        column_grants::readable_columns_of(&mut client, tables)
+        postgres::PostgresSource::asked(source, |client| {
+            column_grants::readable_columns_of(client, tables)
+        })
     }
 
     fn capture_instance_relation(
         &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
+        _source: SourceLink<'_>,
         _capture_instance: &str,
     ) -> Option<std::result::Result<String, UnresolvedCapture>> {
         None
@@ -281,6 +270,7 @@ fn prior_run(cfg: &CdcConfig) -> Result<PriorRun> {
 #[cfg(test)]
 mod load_probe_tests {
     use crate::source::engine_interface::EngineInterface;
+    use crate::source::engine_interface::SourceLink;
     use crate::source::postgres::interface::PostgresEngine;
 
     /// A source that cannot be reached refuses the grants read and names no capture-instance relation.
@@ -288,12 +278,18 @@ mod load_probe_tests {
     fn the_load_probe_answers_of_this_engine() {
         assert!(
             PostgresEngine
-                .readable_columns("postgresql://u:p@127.0.0.1:1/app", None, &["t".to_string()])
+                .readable_columns(
+                    SourceLink::alone("postgresql://u:p@127.0.0.1:1/app", None),
+                    &["t".to_string()]
+                )
                 .is_err()
         );
         assert!(
             PostgresEngine
-                .capture_instance_relation("postgresql://u:p@127.0.0.1:1/app", None, "ci")
+                .capture_instance_relation(
+                    SourceLink::alone("postgresql://u:p@127.0.0.1:1/app", None),
+                    "ci"
+                )
                 .is_none()
         );
     }

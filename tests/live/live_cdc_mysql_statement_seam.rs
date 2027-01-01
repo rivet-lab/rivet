@@ -56,18 +56,22 @@ fn service_of(base: &str) -> String {
     }
 }
 
-fn rig_base_url(base: &str) -> String {
+/// `base` with the login `user` in place of a root that has no password.
+fn rig_base_url(base: &str, user: &str) -> String {
     if !base.contains("root@") {
         return base.to_string();
     }
     let mut c = admin(base);
-    c.query_drop("CREATE USER IF NOT EXISTS 'seam_rig'@'%' IDENTIFIED BY 'rivet'")
+    c.query_drop(format!(
+        "CREATE USER IF NOT EXISTS '{user}'@'%' IDENTIFIED BY 'rivet'"
+    ))
+    .unwrap();
+    c.query_drop(format!("GRANT ALL ON *.* TO '{user}'@'%'"))
         .unwrap();
-    c.query_drop("GRANT ALL ON *.* TO 'seam_rig'@'%'").unwrap();
-    base.replace("root@", "seam_rig:rivet@")
+    base.replace("root@", &format!("{user}:rivet@"))
 }
 
-/// A database of its own on the stand under test, dropped with the value.
+/// A database of its own on the stand under test and the login of the same name, dropped with the value.
 struct Seam {
     base: String,
     db: String,
@@ -115,7 +119,7 @@ impl Seam {
     }
 
     fn url(&self) -> String {
-        format!("{}/{}", rig_base_url(&self.base), self.db)
+        format!("{}/{}", rig_base_url(&self.base, &self.db), self.db)
     }
 
     fn rig(&self, table: &str, dir: &Path) -> Rig {
@@ -166,7 +170,10 @@ impl Drop for Shadow {
 
 impl Drop for Seam {
     fn drop(&mut self) {
-        let _ = admin(&self.base).query_drop(format!("DROP DATABASE IF EXISTS `{}`", self.db));
+        let _ = admin(&self.base).query_drop(format!(
+            "DROP DATABASE IF EXISTS `{0}`; DROP USER IF EXISTS '{0}'@'%'",
+            self.db
+        ));
     }
 }
 

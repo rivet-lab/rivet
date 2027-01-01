@@ -1,115 +1,106 @@
-//! Runtime retry behaviour and mid-stream fault-injection via Toxiproxy.
+//! Runtime retry behaviour and network faults on the source link, through Toxiproxy.
 //!
-//! QA backlog:
-//!   * Task 4.1 — retry contract at runtime (not just classifier-level)
-//!   * Task 4.2 — mid-stream transient failures, then recovery
+//! One body per fault, called with the engine as a value: the stand registry gives PostgreSQL, MySQL and MongoDB a
+//! `fronts` route. The bodies take their route from `ensure_toxi_front_of`, which creates it on demand, enables it and
+//! clears leftover toxics, so the suite is resilient to interleaved reruns.
 //!
-//! Every test that manipulates Toxiproxy takes its route from `ensure_toxi_front`,
-//! which creates it on demand, enables it and clears leftover toxics, so the
-//! suite is resilient to interleaved reruns.
+//! The retryable-read command codes of MongoDB (replica-set failover) are server errors, which a network proxy cannot induce.
 
 use std::time::Duration;
 
-use crate::common::need::{Alone, DuckDb, Postgres, Toxiproxy, needs};
+use crate::common::need::{Alone, DuckDb, Postgres, Toxiproxy, needs, needs_source};
 use crate::common::*;
+use rivet::config::SourceType;
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn clean_postgres_via_toxi_works_as_a_baseline_and_exports_successfully() {
-    // Negative control: without any toxic, routing through Toxiproxy must
-    // behave identically to the direct postgres URL.  If this fails, the
-    // subsequent fault-injection tests cannot be trusted.
-    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
-    let front = ensure_toxi_front(&toxi, &pg);
+const TOXIC_MS: u64 = 50;
 
-    // Seed on primary, export through toxi URL.
-    let table = seed_pg_numeric_table(5);
-    let export_name = unique_name("qa41_baseline");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&export_name)
+/// The keys a seed wrote into the column `.0`.
+type Keys = (&'static str, std::ops::Range<i64>);
+
+/// A full export of a fresh `rows`-row table of `kind` that reads through `front`, its keys and the table's guard.
+fn read_through(
+    kind: SourceType,
+    front: &Front,
+    rows: i64,
+    max_retries: u32,
+) -> (Rig, Keys, Box<dyn std::any::Any>) {
+    let retries = format!("tuning: {{ max_retries: {max_retries} }}");
+    if kind == SourceType::Mongo {
+        let db = unique_name("rt_fault");
+        let mongo = MongoTest::connect(27017, &db);
+        mongo.seed_int_id("t", rows);
+        let rig = Rig::mongo_batch("t")
+            .source_url(&mongo_toxi_url(front, &db))
+            .mongo("page_size: 2000")
+            .export_line(&retries);
+        return (rig, ("_id", 1..rows + 1), Box::new(mongo));
+    }
+    let e = sql(kind);
+    let (table, guard) = e.numeric_table(rows);
+    let rig = e
+        .rig(&table)
         .source_url(front.url())
-        .query(&format!(
-            r#"SELECT id FROM {table_name}"#,
-            table_name = table.name()
-        ))
+        .query(&format!("SELECT id FROM {table}"))
         .mode("full")
-        .dest_path(out.path().to_path_buf());
-    let out_run = rig.run_args(&["--export", &export_name]);
-    assert!(
-        out_run.status.success(),
-        "baseline run through toxiproxy failed; stderr:\n{}",
-        String::from_utf8_lossy(&out_run.stderr),
-    );
+        .export_line(&retries);
+    (rig, ("id", 0..rows), guard)
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn export_survives_transient_latency_added_via_toxiproxy() {
-    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
-    let front = ensure_toxi_front(&toxi, &pg);
+/// Every seeded key lies under the rig's output exactly once, read by DuckDB.
+fn every_key_landed_once(rig: &Rig, (column, keys): Keys) {
+    let rows = keys.end - keys.start;
+    let distinct = duckdb_dir_parquet_distinct_strings(&rig.out_dir(), column);
+    assert!(
+        distinct == keys.map(|k| k.to_string()).collect(),
+        "the delivered keys must be the {rows} seeded ones; got {}",
+        distinct.len()
+    );
+    let total = duckdb_total_parquet_rows(&rig.out_dir());
+    assert_eq!(i64::try_from(total).unwrap(), rows, "no key may land twice");
+}
 
-    let toxic = toxi_add_latency(&front, 50);
+/// The outcome the run of `rig` recorded.
+fn recorded(rig: &Rig) -> RunOutcome {
+    recorded_run_outcome(&rig.config_path(), rig.export_name()).expect("the run's metrics row")
+}
 
-    let table = seed_pg_numeric_table(5);
-    let export_name = unique_name("qa41_latency");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&export_name)
-        .source_url(front.url())
-        .query(&format!(
-            r#"SELECT id FROM {table_name}"#,
-            table_name = table.name()
-        ))
-        .mode("full")
-        .export_line("tuning:")
-        .export_line("  max_retries: 2")
-        .dest_path(out.path().to_path_buf());
+/// The proxy without a toxic changes nothing: every row lands and no retry is spent. The negative control of the faults below.
+fn a_route_without_a_toxic_delivers_every_row(kind: SourceType) {
+    let (_duckdb, toxi) = needs_source::<(DuckDb, Alone<Toxiproxy>)>(kind);
+    let front = ensure_toxi_front_of(&toxi, kind);
+    let (rig, keys, _guard) = read_through(kind, &front, 5, 0);
+    rig.run_ok();
+    every_key_landed_once(&rig, keys);
+}
+
+/// A slow link slows the run, costs no retry and loses no row.
+fn a_slow_link_costs_no_retry_and_no_row(kind: SourceType) {
+    let (_duckdb, toxi) = needs_source::<(DuckDb, Alone<Toxiproxy>)>(kind);
+    let front = ensure_toxi_front_of(&toxi, kind);
+    let (rig, keys, _guard) = read_through(kind, &front, 8000, 2);
+    toxi_add_latency(&front, TOXIC_MS);
     let t0 = std::time::Instant::now();
-    let out_run = rig.run_args(&["--export", &export_name]);
+    rig.run_ok();
     let took = t0.elapsed();
-    let _ = toxic;
     toxi_reset_toxics(&front);
-
     assert!(
-        out_run.status.success(),
-        "export must complete under 50ms latency; stderr:\n{}",
-        String::from_utf8_lossy(&out_run.stderr),
+        took >= Duration::from_millis(3 * TOXIC_MS),
+        "the {TOXIC_MS} ms toxic must have slowed at least three sequential round trips; took {took:?}"
     );
-    assert!(
-        took >= Duration::from_millis(3 * 50),
-        "the 50 ms toxic must have slowed at least three sequential round trips; took {took:?}"
-    );
-    let ran =
-        recorded_run_outcome(&rig.config_path(), &export_name).expect("the run's metrics row");
+    let ran = recorded(&rig);
     assert_eq!(ran.retries, 0, "latency must not cost a retry: {ran:?}");
+    every_key_landed_once(&rig, keys);
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
-    let (pg, toxi) = needs::<(Postgres, Alone<Toxiproxy>)>();
-    let front = ensure_toxi_front(&toxi, &pg);
-
+/// A closed route with `max_retries: 0` fails the run, which records a lost connection that says `said`, no retry and no part.
+fn a_closed_route_fails_the_run_and_is_recorded(kind: SourceType, said: &[&str]) {
+    let (_duckdb, toxi) = needs_source::<(DuckDb, Alone<Toxiproxy>)>(kind);
+    let front = ensure_toxi_front_of(&toxi, kind);
+    let (rig, _keys, _guard) = read_through(kind, &front, 5, 0);
     toxi_disable(&front);
-
-    let export_name = unique_name("qa42_disabled");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&export_name)
-        .source_url(front.url())
-        .query("SELECT 1::int")
-        .mode("full")
-        .export_line("tuning:")
-        .export_line("  max_retries: 0")
-        .dest_path(out.path().to_path_buf());
-    let out_run = rig.run_args(&["--export", &export_name]);
-
-    // Re-enable before assertions so subsequent tests are not affected.
+    rig.run_expect_fail();
     toxi_enable(&front);
-
-    assert!(
-        !out_run.status.success(),
-        "export through a disabled proxy must exit non-zero"
-    );
-    let failed = assert_recorded_failure(&rig.config_path(), &export_name, &["CONNECT_FAILED"]);
+    let failed = assert_recorded_failure(&rig.config_path(), rig.export_name(), said);
     assert_eq!(
         failed.retries, 0,
         "max_retries 0 is not retried: {failed:?}"
@@ -118,6 +109,58 @@ fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
         failed.error_class.as_deref(),
         Some("connection"),
         "{failed:?}"
+    );
+    assert!(files_with_extension(&rig.out_dir(), "parquet").is_empty());
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn clean_postgres_via_toxi_works_as_a_baseline_and_exports_successfully() {
+    a_route_without_a_toxic_delivers_every_row(SourceType::Postgres);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_clean_via_toxi_works_as_a_baseline_and_exports_successfully() {
+    a_route_without_a_toxic_delivers_every_row(SourceType::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn export_survives_transient_latency_added_via_toxiproxy() {
+    a_slow_link_costs_no_retry_and_no_row(SourceType::Postgres);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_export_survives_transient_latency_added_via_toxiproxy() {
+    a_slow_link_costs_no_retry_and_no_row(SourceType::Mysql);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_export_survives_transient_latency_added_via_toxiproxy() {
+    a_slow_link_costs_no_retry_and_no_row(SourceType::Mongo);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
+    a_closed_route_fails_the_run_and_is_recorded(SourceType::Postgres, &["CONNECT_FAILED"]);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_export_fails_cleanly_when_toxiproxy_is_disabled_before_run() {
+    a_closed_route_fails_the_run_and_is_recorded(SourceType::Mysql, &["CONNECT_FAILED"]);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_export_fails_cleanly_when_proxy_is_disabled_before_run() {
+    a_closed_route_fails_the_run_and_is_recorded(
+        SourceType::Mongo,
+        &["no answer from", "server selection timeout"],
     );
 }
 
@@ -182,49 +225,49 @@ fn export_recovers_after_mid_stream_connection_reset_with_retries() {
     );
 }
 
-// ─── Task 4.1: retry counter & classification at runtime ───────────────────
-
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn permanent_sql_error_fails_fast_without_exhausting_retries() {
-    // An invalid SQL query (syntax error) is classified as permanent.
-    // Even with max_retries=5 the runtime must NOT retry — it should bail
-    // after the first attempt with an actionable error.  Observable: the
-    // process exit time is short (< 2s) even with many retries left.
-    let _pg = needs::<Postgres>();
+fn mongo_export_recovers_after_mid_stream_connection_cut_with_retries() {
+    let (_duckdb, toxi) = needs_source::<(DuckDb, Alone<Toxiproxy>)>(SourceType::Mongo);
+    let front = ensure_toxi_front_of(&toxi, SourceType::Mongo);
+    let (rig, keys, _guard) = read_through(SourceType::Mongo, &front, 100_000, 4);
+    let out = run_cut_until_retry(&rig, &[], &front, 30_000, 1);
+    assert!(
+        out.status.success(),
+        "a cut before any part is durable must be retried on a fresh connection; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ran = recorded(&rig);
+    assert!(
+        ran.status == "success" && ran.retries >= 1,
+        "the run must have retried the cut; recorded: {ran:?}"
+    );
+    every_key_landed_once(&rig, keys);
+}
 
-    let export_name = unique_name("qa43_permerr");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_batch(&export_name)
-        // intentional typo → a permanent SQL syntax error
+/// A statement the server cannot parse is not retried, however many retries are left: the run ends at once and records the server's own words.
+fn a_permanent_sql_error_is_not_retried(kind: SourceType) {
+    let e = sql(kind);
+    e.alive();
+    let rig = e
+        .rig(&unique_name("qa43_permerr"))
         .query("SELCT 1")
         .mode("full")
-        .export_line("tuning:")
-        .export_line("  max_retries: 5")
-        .dest_path(out.path().to_path_buf());
-
+        .export_line("tuning: { max_retries: 5 }");
     let t0 = std::time::Instant::now();
-    let out_run = rig.run_args(&["--export", &export_name]);
-    let elapsed = t0.elapsed();
-
+    rig.run_expect_fail();
+    let took = t0.elapsed();
     assert!(
-        !out_run.status.success(),
-        "invalid query must exit non-zero"
+        took < Duration::from_secs(15),
+        "five retries wait over a minute; took {took:?}"
     );
-
-    // If retries had been executed, wall time would approach
-    //   2 + 4 + 8 + 16 + 32 = 62 s.
-    // Permanent-error classification caps this at the first attempt +
-    // connection overhead — easily under 15 seconds.
-    assert!(
-        elapsed < Duration::from_secs(15),
-        "permanent error must short-circuit retry loop; elapsed={elapsed:?}"
-    );
-    let failed = assert_recorded_failure(
-        &rig.config_path(),
-        &export_name,
-        &["syntax error at or near"],
-    );
+    let said = match kind {
+        SourceType::Mysql => "1064",
+        SourceType::Mssql => "code: 2812",
+        SourceType::Oracle => "ORA-00900",
+        SourceType::Postgres | SourceType::Mongo => "syntax error at or near",
+    };
+    let failed = assert_recorded_failure(&rig.config_path(), rig.export_name(), &[said]);
     assert_eq!(
         failed.retries, 0,
         "a permanent error is not retried: {failed:?}"
@@ -232,44 +275,78 @@ fn permanent_sql_error_fails_fast_without_exhausting_retries() {
 }
 
 const CUT_ROWS: i64 = 100;
-const CUT_PAD_BYTES: u64 = 60_000;
-const CUT_AFTER_BYTES: u64 = 5 * CUT_PAD_BYTES + CUT_PAD_BYTES / 2;
+const CUT_PAD_BYTES: u32 = 60_000;
 
-/// A table of `rows` rows, each holding `pad_bytes` of text, so one result row is one large message.
-fn seed_pg_padded_table(rows: i64, pad_bytes: usize) -> PgTable {
-    let name = unique_name("rivet_qa_cut");
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "CREATE TABLE {name} (id BIGINT PRIMARY KEY, pad TEXT NOT NULL); \
-         INSERT INTO {name} SELECT g, repeat('x', {pad_bytes}) FROM generate_series(1, {rows}) g;"
-    ))
-    .expect("seed padded postgres table");
-    PgTable::adopt(name)
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once() {
-    let (pg, _duckdb, toxi) = needs::<(Postgres, DuckDb, Alone<Toxiproxy>)>();
-    let front = ensure_toxi_front(&toxi, &pg);
-
-    let table = seed_pg_padded_table(CUT_ROWS, usize::try_from(CUT_PAD_BYTES).unwrap());
-    let export_name = unique_name("pg_cut_midrow");
-    let (out_host, out_container) = duckdb_shared_workdir("pg_cut_midrow_oracle");
-    let rig = Rig::pg_batch(&export_name)
+/// A connection cut in the middle of a wide row of `kind` is retried, and every row lands whole and once.
+fn a_connection_cut_in_the_middle_of_a_row_is_retried(kind: SourceType, wide_text: &str) {
+    let (_duckdb, toxi) = needs_source::<(DuckDb, Alone<Toxiproxy>)>(kind);
+    let front = ensure_toxi_front_of(&toxi, kind);
+    let e = sql(kind);
+    let columns = format!("id BIGINT PRIMARY KEY, pad {wide_text} NOT NULL");
+    let (table, _guard) = e.create("rivet_qa_cut", &columns);
+    e.insert_rows(&table, "id, pad", 1..=CUT_ROWS, |i| {
+        format!("({i}, REPEAT('x', {CUT_PAD_BYTES}))")
+    });
+    let (out_host, out_container) = duckdb_shared_workdir("cut_midrow_oracle");
+    let rig = e
+        .rig(&table)
         .source_url(front.url())
-        .query(&format!("SELECT id, pad FROM {}", table.name()))
+        .query(&format!("SELECT id, pad FROM {table}"))
         .mode("full")
-        .export_line("tuning:")
-        .export_line("  max_retries: 3")
-        .dest_path(out_host.clone());
+        .export_line("tuning: { max_retries: 3 }")
+        .dest_path(out_host);
     assert_midrow_cut_retried_and_delivered_exactly_once(
         &rig,
-        &export_name,
+        rig.export_name(),
         &front,
-        CUT_AFTER_BYTES,
+        u64::from(CUT_PAD_BYTES * 11 / 2),
         CUT_ROWS,
         usize::try_from(CUT_PAD_BYTES).unwrap(),
         &out_container,
     );
 }
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once() {
+    a_connection_cut_in_the_middle_of_a_row_is_retried(SourceType::Postgres, "TEXT");
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once() {
+    a_connection_cut_in_the_middle_of_a_row_is_retried(SourceType::Mysql, "LONGTEXT");
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn permanent_sql_error_not_retried_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_permanent_sql_error_is_not_retried(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn permanent_sql_error_not_retried_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_permanent_sql_error_is_not_retried(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn permanent_sql_error_not_retried_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_permanent_sql_error_is_not_retried(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn permanent_sql_error_not_retried_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_permanent_sql_error_is_not_retried(SourceType::Oracle)
+}
+
+// @generated end

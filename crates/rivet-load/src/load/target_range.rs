@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use parquet::file::metadata::ParquetMetaData;
 
-use crate::destination::gcs::GcsStore;
+use crate::destination::gcs::{GcsStore, Seen};
 use crate::load::part_lists;
 use crate::load::partition_budget;
 use crate::load::plan;
@@ -41,17 +41,17 @@ pub fn refuse_outside_ranges(meta: &ParquetMetaData, uri: &str, ranges: &Ranges)
     }
 }
 
-/// `one` over the footer of every part in `uris`, in order, `FOOTER_READERS` parts at a time.
+/// `one` over the footer, and the object it was read from, of every part in `uris`, in order, `FOOTER_READERS` parts at a time.
 pub fn map_footers<T: Send>(
     store: &GcsStore,
     uris: &[String],
-    one: impl Fn(&str, &str, &ParquetMetaData) -> Result<T> + Sync,
+    one: impl Fn(&str, &str, &ParquetMetaData, &Seen) -> Result<T> + Sync,
 ) -> Result<Vec<T>> {
     let read = |uri: &String| -> Result<T> {
         let (_, key) = crate::load::split_object_uri(uri)?;
-        let meta = partition_budget::read_footer(store, key)
+        let (meta, seen) = partition_budget::read_footer(store, key)
             .with_context(|| format!("reading the footer of {uri}"))?;
-        one(key, uri, &meta)
+        one(key, uri, &meta, &seen)
     };
     let mut out = Vec::with_capacity(uris.len());
     for wave in uris.chunks(FOOTER_READERS) {
@@ -89,7 +89,7 @@ pub(crate) fn refuse_unholdable_parts(
         return Ok(());
     }
     let cdc = plan.mode == plan::LoadMode::Cdc;
-    map_footers(store, uris, |key, uri, meta| {
+    map_footers(store, uris, |key, uri, meta, _| {
         refuse_outside_ranges(meta, uri, ranges)?;
         match lists {
             true => refuse_null_lists(store, key, uri, meta, cdc),
@@ -133,6 +133,7 @@ pub fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
         TargetType::Snowflake(_)
         | TargetType::ClickHouse(_)
         | TargetType::DuckDb(_)
+        | TargetType::Iceberg(_)
         | TargetType::Unmapped => false,
     }
 }

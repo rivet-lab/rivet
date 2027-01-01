@@ -172,7 +172,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("p.parquet"), out).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = partition_budget::read_footer(&store, "p.parquet").unwrap();
+        let meta = partition_budget::read_footer(&store, "p.parquet")
+            .unwrap()
+            .0;
         (dir, store, meta)
     }
 
