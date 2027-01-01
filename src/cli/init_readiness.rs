@@ -78,16 +78,13 @@ mod tests {
         };
         let none = |_: &str| String::new();
         let together = [["dbo.a", "dbo.c", "dbo.d"]];
-        let server = |t: &str| format!(", server_id: {}", t.bytes().map(u32::from).sum::<u32>());
         let mongo = "mongodb://127.0.0.1:1/d?serverSelectionTimeoutMS=300";
-        let of_each: [(&str, &str, fn(&str) -> String); 3] = [
-            ("mongo", mongo, none),
-            ("mysql", "mysql://u:p@127.0.0.1:1/d", server),
-            ("oracle", "oracle://u:p@127.0.0.1:1/d", none),
-        ];
-        for (engine, url, cdc) in of_each {
-            assert_eq!(asked(engine, url, cdc), together, "{engine}");
-        }
+        assert_eq!(asked("mongo", mongo, none), together);
+        let server = |t: &str| format!(", server_id: {}", t.bytes().map(u32::from).sum::<u32>());
+        let mysql = asked("mysql", "mysql://u:p@127.0.0.1:1/d", server);
+        assert_eq!(mysql, together);
+        let oracle = asked("oracle", "oracle://u:p@127.0.0.1:1/d", none);
+        assert_eq!(oracle, together);
         let instance = |t: &str| format!(", capture_instance: dbo_{t}");
         let apart = [["dbo.a"], ["dbo.c"], ["dbo.d"]];
         assert_eq!(
