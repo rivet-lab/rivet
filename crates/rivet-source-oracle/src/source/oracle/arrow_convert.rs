@@ -1389,12 +1389,14 @@ mod tests {
         );
     }
 
-    /// The client prints infinity and 1E125 alike; the bytes it read differ.
+    /// The client prints infinity and 1E125 alike, and only 1E125 is read back from that text.
     #[test]
-    fn exactly_1e125_is_not_infinity() {
+    fn only_a_number_its_own_text_reads_back_as_is_not_infinity() {
         let printed = format!("1{}", "0".repeat(125));
         let exact: oracledb::OracleNumber = printed.parse().unwrap();
         assert!(!is_number_infinity(&exact, &exact.to_string()));
+        let another: oracledb::OracleNumber = "2".parse().unwrap();
+        assert!(is_number_infinity(&another, &printed));
         assert_eq!(number_text(&exact, "n").unwrap(), printed);
     }
 
