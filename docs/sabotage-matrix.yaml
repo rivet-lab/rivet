@@ -340,6 +340,14 @@ scenarios:
     oracle: { test: around_row_written_oracle }
     mongo: { test: around_row_written_mongo }
 
+  - id: around_transaction_committed
+    what: "a transaction open since before a stream's run committed at each phase of the run, between its manifest and its end, and before its load, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    postgres: { test: around_transaction_committed_postgres }
+    mysql: { test: around_transaction_committed_mysql }
+    mssql: { test: around_transaction_committed_mssql }
+    oracle: { test: around_transaction_committed_oracle }
+    mongo: { test: around_transaction_committed_mongo }
+
   - id: around_part_gone
     what: "a part deleted between a run and its load and during it, over every mode class: ClickHouse holds the source, or rivet stops by a code twice"
     postgres: { test: around_part_gone_postgres }

@@ -17,6 +17,8 @@ pub const BODY: &str = "a_change_around_rivet";
 pub enum Change {
     /// One row is added to the source, and no other change follows it: a second one would hide a stream that forgets the first.
     RowWritten,
+    /// A transaction that was open before the run, with a row in it, commits.
+    TransactionCommitted,
     /// A part of the newest run is deleted.
     PartGone,
     /// A part of the newest run is cut in half.
@@ -73,8 +75,9 @@ fn run_holds(class: ModeClass) -> Vec<&'static str> {
 
 impl Change {
     /// Every change, in ledger order.
-    pub const ALL: [Change; 4] = [
+    pub const ALL: [Change; 5] = [
         Change::RowWritten,
+        Change::TransactionCommitted,
         Change::PartGone,
         Change::PartCut,
         Change::TableDropped,
@@ -98,6 +101,14 @@ impl Change {
                     .chain(ends)
                     .collect()
             }
+            Change::TransactionCommitted => {
+                if !matches!(class, ModeClass::Cdc) {
+                    return Vec::new();
+                }
+                let during = run_holds(class).into_iter().map(Moment::DuringRun);
+                let ends = [Moment::BeforeRunEnds, Moment::BeforeLoad];
+                during.chain(ends).collect()
+            }
             Change::PartGone | Change::PartCut => {
                 vec![Moment::BeforeLoad, Moment::DuringLoad]
             }
@@ -110,7 +121,7 @@ impl Change {
     /// How rivet may end after the change.
     pub const fn ends(self) -> Ends {
         match self {
-            Change::RowWritten => Ends::Delivers,
+            Change::RowWritten | Change::TransactionCommitted => Ends::Delivers,
             Change::PartGone | Change::PartCut | Change::TableDropped => Ends::DeliversOrStops,
         }
     }
@@ -119,6 +130,7 @@ impl Change {
     const fn label(self) -> &'static str {
         match self {
             Change::RowWritten => "row_written",
+            Change::TransactionCommitted => "transaction_committed",
             Change::PartGone => "part_gone",
             Change::PartCut => "part_cut",
             Change::TableDropped => "table_dropped",
@@ -136,6 +148,10 @@ impl Change {
             Change::RowWritten => (
                 "one row added at the source and nothing after it",
                 "before a run, at each phase of it, before each message a stream's run sends its source, between its manifest and its end, before its load and during it",
+            ),
+            Change::TransactionCommitted => (
+                "a transaction open since before a stream's run committed",
+                "at each phase of the run, between its manifest and its end, and before its load",
             ),
             Change::PartGone => ("a part deleted", "between a run and its load and during it"),
             Change::PartCut => (

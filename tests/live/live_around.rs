@@ -92,6 +92,7 @@ impl Cycle {
         let bucket = self.scn.rig.fake_gcs_destination().0.to_string();
         match self.change {
             Change::RowWritten => self.add_a_row(),
+            Change::TransactionCommitted => self.scn.commit(),
             Change::PartGone => assert_eq!(fake_gcs_delete_prefix(&bucket, &self.last_part()), 1),
             Change::PartCut => {
                 let part = self.last_part();
@@ -106,7 +107,7 @@ impl Cycle {
     fn met(&self) -> Rig {
         let rig = self.scn.rig.twin();
         match self.change {
-            Change::RowWritten => over_a_moving_source(rig),
+            Change::RowWritten | Change::TransactionCommitted => over_a_moving_source(rig),
             Change::PartGone | Change::PartCut | Change::TableDropped => rig,
         }
     }
@@ -318,6 +319,10 @@ fn a_change_around_rivet(kind: SourceType, change: Change) {
             let Some(mut cycle) = last.take().or_else(|| Cycle::of(kind, class, change)) else {
                 return;
             };
+            if change == Change::TransactionCommitted {
+                cycle.last += 1;
+                cycle.scn.insert_open(cycle.last);
+            }
             (0..2).for_each(|_| cycle.add_a_row());
             let went_on = cycle.meets(moment);
             if !went_on {
@@ -327,7 +332,7 @@ fn a_change_around_rivet(kind: SourceType, change: Change) {
                 );
                 continue;
             }
-            if change == Change::RowWritten {
+            if change.ends() == Ends::Delivers {
                 let what = format!("{moment:?}, then silence");
                 assert!(cycle.cycles(&what));
                 cycle.holds_the_source(&what);
@@ -379,6 +384,42 @@ fn around_row_written_oracle() {
 fn around_row_written_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_change_around_rivet(SourceType::Mongo, Change::RowWritten)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_transaction_committed_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_change_around_rivet(SourceType::Postgres, Change::TransactionCommitted)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_transaction_committed_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_change_around_rivet(SourceType::Mysql, Change::TransactionCommitted)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_transaction_committed_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_change_around_rivet(SourceType::Mssql, Change::TransactionCommitted)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_transaction_committed_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_change_around_rivet(SourceType::Oracle, Change::TransactionCommitted)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_transaction_committed_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_change_around_rivet(SourceType::Mongo, Change::TransactionCommitted)
 }
 
 #[test]

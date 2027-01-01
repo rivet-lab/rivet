@@ -350,6 +350,24 @@ impl MongoTest {
         });
     }
 
+    /// The document `{_id: id, v: id}` inserted in a transaction that stays open until the answer is called.
+    pub fn open_insert(self, name: &str, id: i64) -> Box<dyn FnOnce()> {
+        let mut session = self.rt.block_on(async {
+            let mut s = self.client.start_session().await.expect("mongo: a session");
+            s.start_transaction().await.expect("mongo: a transaction");
+            let rows = self.coll(name);
+            let row = rows.insert_one(doc! { "_id": id, "v": id });
+            row.session(&mut s).await.expect("mongo: the open insert");
+            s
+        });
+        Box::new(move || {
+            let done = self
+                .rt
+                .block_on(async { session.commit_transaction().await });
+            done.expect("mongo: commit");
+        })
+    }
+
     /// `ops` upserts then a delete of `delete_id`, all inside ONE transaction.
     pub fn txn_updates_then_delete(&self, name: &str, ops: &[(i64, &str, &str)], delete_id: i64) {
         self.rt.block_on(async {
