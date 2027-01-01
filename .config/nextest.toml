@@ -22,6 +22,11 @@ filter = 'test(/^retry_pause_cell::/)'
 slow-timeout = { period = "300s", terminate-after = 4 }
 
 [[profile.default.overrides]]
+filter = 'test(/^live_around::/)'
+priority = 100
+slow-timeout = { period = "300s", terminate-after = 6 }
+
+[[profile.default.overrides]]
 filter = 'test(/^seek_order_matrix::/)'
 slow-timeout = { period = "300s", terminate-after = 12 }
 

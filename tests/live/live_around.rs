@@ -17,7 +17,7 @@ const HOLD_MS: u64 = 4000;
 const MOVES: &str =
     "the source moves beside this step; the cell compares ClickHouse with it after the next cycle";
 
-/// An export into ClickHouse that has delivered the ids 1..=10 and has 11 and 12 to deliver, and the change it meets.
+/// An export into ClickHouse that has delivered every row of its source, and the change it meets.
 struct Cycle {
     kind: SourceType,
     class: Class,
@@ -67,7 +67,6 @@ impl Cycle {
             front: front.take(),
         };
         cycle.holds_the_source("the first load");
-        (0..2).for_each(|_| cycle.add_a_row());
         Some(cycle)
     }
 
@@ -312,17 +311,23 @@ fn marker(bucket: &str, prefix: &str) -> Option<String> {
     Some(listed["items"][0]["generation"].as_str()?.to_string())
 }
 
-/// `change` at each of its moments, over every class `kind` runs: ClickHouse holds the source, or rivet stops by a code where the change allows it.
+/// `change` at each of its moments, with two rows to deliver, over every class `kind` runs, one export after another moment until rivet stops: ClickHouse holds the source, or rivet stops by a code where the change allows it.
 fn a_change_around_rivet(kind: SourceType, change: Change) {
     WarehouseKind::ClickHouse.needs_stream::<()>(kind);
     for class in classes(kind) {
+        let mut last: Option<Cycle> = None;
         for moment in change.at(class) {
-            let Some(mut cycle) = Cycle::of(kind, class, change) else {
+            let since = Instant::now();
+            let Some(mut cycle) = last.take().or_else(|| Cycle::of(kind, class, change)) else {
                 return;
             };
+            (0..2).for_each(|_| cycle.add_a_row());
             let went_on = cycle.meets(moment);
-            eprintln!("around: {kind:?} {class:?} {change:?} {moment:?}: went on {went_on}");
             if !went_on {
+                eprintln!(
+                    "around: {class:?} {moment:?}: stopped, {:?}",
+                    since.elapsed()
+                );
                 continue;
             }
             if change == Change::RowWritten {
@@ -332,6 +337,11 @@ fn a_change_around_rivet(kind: SourceType, change: Change) {
                 assert!(cycle.cycles(&what));
             }
             cycle.holds_the_source(&format!("{moment:?}"));
+            eprintln!(
+                "around: {class:?} {moment:?}: delivered, {:?}",
+                since.elapsed()
+            );
+            last = Some(cycle);
         }
     }
 }
