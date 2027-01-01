@@ -342,7 +342,8 @@ impl LoadPlan {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
                 "cannot load `{}`: columns `{a}` and `{b}` differ only by letter case, and {} takes \
-                 them for one — give one of them another name in the export's `query:`",
+                 them for one. Rename one of them in the source, or alias it in the export's `query:` \
+                 (a CDC export has no query to alias it in)",
                 self.table,
                 warehouse.label()
             );
@@ -358,7 +359,8 @@ impl LoadPlan {
         {
             log::warn!(
                 "export '{}': columns `{a}` and `{b}` differ only by letter case. The table holds both, \
-                 but not every reader of {} tells them apart: {readers}. Give one of them another name in `query:`",
+                 but not every reader of {} tells them apart: {readers}. Rename one of them in the source, or alias it in the export's `query:` \
+                 (a CDC export has no query to alias it in)",
                 self.export_name,
                 warehouse.label()
             );

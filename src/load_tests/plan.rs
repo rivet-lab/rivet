@@ -495,6 +495,8 @@ load:
             plan.load.target = target;
             let said = plan.refused();
             assert_eq!(said.is_err(), one, "{name}: {said:?}");
+            let advised = format!("{said:?}").contains("Rename one of them in the source");
+            assert_eq!(advised, one, "a CDC export has no `query:`: {said:?}");
             assert!(!one || code_of(said) == Some("RIVET_LOAD_IDENTIFIER_UNSAFE"));
             plan.specs.retain(|s| s.column_name != "V");
             plan.refused().expect(name);

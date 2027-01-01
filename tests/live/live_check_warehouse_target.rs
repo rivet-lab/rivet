@@ -549,7 +549,9 @@ fn check_warns_of_two_iceberg_columns_that_differ_by_case() {
     let said = stderr_of(&checked);
     assert_eq!(checked.status.code(), Some(0), "{said}");
     assert!(
-        said.contains("columns `v` and `V` differ only by letter case") && said.contains("DuckDB"),
+        said.contains("columns `v` and `V` differ only by letter case")
+            && said.contains("DuckDB")
+            && said.contains("Rename one of them in the source"),
         "{said}"
     );
     rig.run_ok();
