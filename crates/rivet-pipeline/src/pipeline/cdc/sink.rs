@@ -18,8 +18,8 @@ use crate::manifest::{
     ColumnFill, ColumnRename, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
     ManifestStatus, PartStatus, RunManifest, file_token,
 };
+use crate::pipeline::cdc::Hold;
 use crate::pipeline::commit::{PartRecord, write_part_file};
-use crate::pipeline::dead_parts::stream::Hold;
 use crate::pipeline::manifest_writer::{
     Commit, is_unmarked_stop, write_manifest, write_manifest_as,
 };
@@ -445,6 +445,8 @@ struct Delivered {
     nulled: std::collections::BTreeMap<String, u64>,
     /// How many of `parts` the last per-roll manifest already declared.
     manifested: usize,
+    /// How many of `parts` a manifest was written to declare, whether or not the write was seen to succeed.
+    offered: usize,
     /// Whether this table's `running` marker is already at the destination.
     marked: bool,
 }
@@ -668,9 +670,9 @@ impl TableSink<'_> {
         )
     }
 
-    /// Removes the parts no manifest declared, whose changes the run that took the export lease reads again.
+    /// Removes the parts no manifest was asked to declare, whose changes the run that took the export lease reads again.
     fn remove_undeclared(&self) {
-        for part in self.delivered.parts.iter().skip(self.delivered.manifested) {
+        for part in self.delivered.parts.iter().skip(self.delivered.offered) {
             if let Err(e) = self.out.dest.remove(&part.file_name) {
                 log::warn!(
                     "cdc: '{}': part {} of this run stays, and its changes are delivered by another run too; delete it by hand: {e:#}",
@@ -1037,11 +1039,6 @@ impl FileSink<'_, '_> {
     }
 }
 
-/// The destination of every table.
-fn destinations<'d>(sinks: &[TableSink<'d>]) -> Vec<&'d dyn crate::destination::Destination> {
-    sinks.iter().map(|s| s.out.dest).collect()
-}
-
 /// Deliver every part held, then checkpoint and acknowledge the last commit taken, in that order.
 fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_>) -> Result<()> {
     if seeded!(
@@ -1052,7 +1049,6 @@ fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_
         drain.save_last()?;
         drain.ack()?;
     }
-    run.hold.clear_dead_parts(&destinations(sinks));
     let mut pending: Vec<&mut TableSink<'_>> = sinks.iter_mut().filter(|s| s.has_rows()).collect();
     let markers: Vec<(&dyn crate::destination::Destination, RunManifest)> = pending
         .iter()
@@ -1105,7 +1101,7 @@ fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_
         crate::test_hook::maybe_pause_at("cdc_after_parts_before_ack");
     }
     if drain.owes_an_ack() {
-        run.hold.check()?;
+        run.hold.confirm()?;
         declare_parts(sinks, run)?;
         drain.save_last()?;
         crate::test_hook::maybe_panic_at("cdc_after_checkpoint_before_ack");
@@ -1124,6 +1120,9 @@ fn declare_parts(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>) -> Result<()> {
         .iter_mut()
         .filter(|s| s.delivered.parts.len() != s.delivered.manifested)
         .collect();
+    for sink in &mut dirty {
+        sink.delivered.offered = sink.delivered.parts.len();
+    }
     let pending: Vec<(&dyn crate::destination::Destination, RunManifest)> = dirty
         .iter()
         .map(|s| (s.out.dest, s.manifest(run)))
@@ -1188,10 +1187,9 @@ fn close_run(
     run: &SinkRun<'_>,
     drain: Result<()>,
 ) -> (Vec<RunManifest>, Result<()>) {
-    let drain = drain.and_then(|()| run.hold.check());
+    let drain = drain.and_then(|()| run.hold.confirm());
     let manifests: Vec<RunManifest> = sinks.iter().map(|s| s.manifest(run)).collect();
     let write_err: Option<anyhow::Error> = if drain.is_ok() {
-        run.hold.clear_dead_parts(&destinations(sinks));
         let jobs: Vec<(&dyn crate::destination::Destination, &RunManifest)> = sinks
             .iter()
             .zip(&manifests)
@@ -1832,9 +1830,8 @@ mod partition_budget_tests {
 #[cfg(test)]
 mod tests {
     use crate::config::SourceType;
+    use crate::pipeline::cdc::Hold;
     use crate::pipeline::cdc::sink;
-    use crate::pipeline::dead_parts::stream::Hold;
-    use crate::pipeline::dead_parts::stream::tests::streamed;
     use crate::state::LoadLease;
     use std::collections::VecDeque;
 
@@ -2075,7 +2072,6 @@ mod tests {
             let (out, at) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let dest = local_dest(&out);
             let (cols, ckpt) = (int_col(), at.path().join("ck"));
-            let (config, export) = streamed(out.path());
             let lease = LoadLease::kept_for_test(&state, "k");
             let events = [insert(1), insert(2), insert(3), insert(4)];
             let fake = FakeStream {
@@ -2088,7 +2084,7 @@ mod tests {
                 &mut stream,
                 SinkConfig {
                     checkpoint: Some(ckpt.clone()),
-                    hold: Hold::of(Some(&lease), &state, &config, &export),
+                    hold: Hold::of(Some(&lease), "o"),
                     ..cfg(dest.as_ref(), &cols, FormatType::Parquet, 2)
                 },
             );
@@ -2107,6 +2103,30 @@ mod tests {
                 "{left} left"
             );
         }
+    }
+
+    /// A run without its lease removes only parts no manifest was written to name: a write that failed here can have landed.
+    #[test]
+    fn a_part_a_manifest_may_name_stays() {
+        let out = tempfile::tempdir().unwrap();
+        let (dest, cols) = (local_dest(&out), int_col());
+        let mut outputs = cfg(dest.as_ref(), &cols, FormatType::Parquet, 2).outputs;
+        let mut sink = TableSink::new(outputs.remove(0));
+        for name in ["cdc-r-0", "cdc-r-1"] {
+            std::fs::write(out.path().join(name), b"x").unwrap();
+            sink.delivered
+                .parts
+                .push(crate::pipeline::commit::PartRecord {
+                    file_name: name.into(),
+                    rows: 1,
+                    bytes: 1,
+                    fingerprint: String::new(),
+                    md5: String::new(),
+                });
+        }
+        sink.delivered.offered = 1;
+        sink.remove_undeclared();
+        assert_eq!(names(out.path(), "cdc-"), ["cdc-r-0"]);
     }
 
     /// A `FakeStream` that also reports a drained frontier.

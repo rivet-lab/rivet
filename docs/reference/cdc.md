@@ -1135,9 +1135,7 @@ durably written. So on *any* failure — a dropped connection, a query error, a 
 source disk — the run **fails loudly** (non-zero exit, with the per-engine setup
 hint), the checkpoint/slot is **not advanced**, and the **next run re-reads** from
 the last good position. Rivet never silently loses a change; the trade-off is
-at-least-once. The next run removes the parts a failed run wrote and never published before it
-delivers their changes again; a run killed between its manifest and its position, and parts that
-cannot be removed (a WARN names them), still leave changes that are delivered twice — **dedupe
+at-least-once, so a failed run's already-uploaded parts can reappear — **dedupe
 downstream by primary key + `__op`** (the output is the upsert / after-image shape).
 
 A failed run leaves its durable parts in the destination but **no `manifest.json` /

@@ -14364,39 +14364,22 @@ seeds:
       mongo:
         cells: [mongo_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
 
-  - name: dead-stream-parts-kept
-    class: "a cdc run leaves the parts a dead or failed run wrote and never published, although it delivers their changes again, so a reader of every file sees them twice"
-    history: "2027-01-01 - asked on PR 2177: 80 changes in the files for 40 on five engines"
+  - name: expired-lease-not-taken-again
+    class: "a cdc run that slept longer than its lease stops although no other run took the lease, so a healthy stream ends with exit 2"
+    history: "2027-01-01 - found by the review of PR 2230 on its first version: 6 of 6 runs frozen past the lease with nobody else stopped; 0.35.0 went on"
     scope: source
-    switch: dead-stream-parts-kept
+    switch: expired-lease-not-taken-again
     engines:
       postgres:
-        cells: [cdc_axis_crash_after_flush_before_ack_postgres, "lib:only_the_parts_no_manifest_names_go"]
+        cells: [postgres_cdc_whose_lease_nobody_took_goes_on]
       mysql:
-        cells: [cdc_axis_crash_after_flush_before_ack_mysql, "lib:only_the_parts_no_manifest_names_go"]
+        cells: [mysql_cdc_whose_lease_nobody_took_goes_on]
       mssql:
-        cells: [cdc_axis_crash_after_flush_before_ack_mssql, "lib:only_the_parts_no_manifest_names_go"]
+        cells: [mssql_cdc_whose_lease_nobody_took_goes_on]
       oracle:
-        cells: [cdc_axis_crash_after_flush_before_ack_oracle, "lib:only_the_parts_no_manifest_names_go"]
+        cells: [oracle_cdc_whose_lease_nobody_took_goes_on]
       mongo:
-        cells: [cdc_axis_crash_after_flush_before_ack_mongo, "lib:only_the_parts_no_manifest_names_go"]
-
-  - name: published-stream-part-removed
-    class: "a cdc run removes a part of a dead run that the run's manifest published, whose changes no later run reads again"
-    history: "2027-01-01 - asked on PR 2177: the removal of unpublished parts"
-    scope: source
-    switch: published-stream-part-removed
-    engines:
-      postgres:
-        cells: [cdc_axis_crash_after_ack_of_parts_postgres, "lib:only_the_parts_no_manifest_names_go"]
-      mysql:
-        cells: [cdc_axis_crash_after_ack_of_parts_mysql, "lib:only_the_parts_no_manifest_names_go"]
-      mssql:
-        cells: [cdc_axis_crash_after_ack_of_parts_mssql, "lib:only_the_parts_no_manifest_names_go"]
-      oracle:
-        cells: [cdc_axis_crash_after_ack_of_parts_oracle, "lib:only_the_parts_no_manifest_names_go"]
-      mongo:
-        cells: [cdc_axis_crash_after_ack_of_parts_mongo, "lib:only_the_parts_no_manifest_names_go"]
+        cells: [mongo_cdc_whose_lease_nobody_took_goes_on]
 
   - name: unit-read-refused-as-duplicate
     class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"

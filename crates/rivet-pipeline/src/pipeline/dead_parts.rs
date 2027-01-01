@@ -9,9 +9,7 @@ use crate::manifest::{
 };
 use crate::pipeline::validate_manifest;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{Cleaners, LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
-
-pub(super) mod stream;
+use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
 
 /// Why a part of a dead run stays at the destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,12 +110,6 @@ fn base(key: &str) -> &str {
 pub(super) fn is_quarantined(key: &str) -> bool {
     key.split_once('/')
         .is_some_and(|(dir, _)| dir == crate::manifest::QUARANTINE_PREFIX)
-}
-
-/// The keys at `dest` outside quarantine.
-fn keys_at_rest(dest: &dyn Destination) -> Result<Vec<String>> {
-    let listed = dest.list_prefix("")?.into_iter().map(|o| o.key);
-    Ok(listed.filter(|key| !is_quarantined(key)).collect())
 }
 
 /// The refusal for debris that cannot be listed or removed, naming what was left and how to clear it.
@@ -296,16 +288,22 @@ impl Debris {
         if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
             return Ok(Self::default());
         }
-        let keys = keys_at_rest(dest.as_ref()).map_err(|e| {
-            unremovable(
-                &plan.export_name,
-                &format!(
-                    "the destination could not be listed; {}",
-                    recorded.left_over()
-                ),
-                &e,
-            )
-        })?;
+        let keys: Vec<String> = dest
+            .list_prefix("")
+            .map_err(|e| {
+                unremovable(
+                    &plan.export_name,
+                    &format!(
+                        "the destination could not be listed; {}",
+                        recorded.left_over()
+                    ),
+                    &e,
+                )
+            })?
+            .into_iter()
+            .map(|o| o.key)
+            .filter(|key| !is_quarantined(key))
+            .collect();
         let found = candidates(&keys, &plan.export_name, runs);
         if found.is_empty() {
             return Ok(Self::default());
@@ -421,7 +419,7 @@ pub(super) fn reads_the_rows_of(plan: &ResolvedRunPlan, run_id: &str, windowed: 
     reads_a_dead_runs_rows_again(&plan.strategy) || same_window()
 }
 
-/// The labels of the modes whose run can leave a dead batch run's parts where they are: a time window and a change stream.
+/// The labels of the modes whose run can leave a dead run's parts where they are: a time window and a change stream.
 const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
     ExtractionStrategy::TIME_WINDOW_LABEL,
     crate::pipeline::cdc_job::MODE_LABEL,
@@ -435,7 +433,7 @@ fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedR
         dead.extend(state.runs().unfinished_runs_nobody_cleaned_after(
             RunScope::new(&plan.export_name, &source),
             &crate::manifest::destination_uri_for_manifest(&plan.destination),
-            Cleaners::Outside(&KEEP_A_DEAD_RUNS_PARTS),
+            &KEEP_A_DEAD_RUNS_PARTS,
         )?);
     }
     Ok(dead)

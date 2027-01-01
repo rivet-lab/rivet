@@ -214,7 +214,7 @@ impl Shape {
             | Shape::MongoFull => None,
             Shape::TimeWindow => Some("the time_window shape is not built in this matrix"),
             Shape::Cdc => Some(
-                "every crash point of a stream is stopped and followed by a run in live_cdc_axis.rs, where a file no manifest declares is red",
+                "the CDC leg has no equal-re-run rule yet: a change log delivered at least once may repeat a change, and which repeat is debris is not decided",
             ),
         }
     }

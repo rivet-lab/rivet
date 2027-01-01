@@ -28,6 +28,41 @@ impl LoadLease<'_> {
             .as_ref()
             .is_none_or(|(keeper, id)| keeper.shared.holds(*id))
     }
+
+    /// Whether the state still records the lease as ours, asked now and renewed by the asking, so one that only ran out is taken again; a state that does not answer leaves it to [`LoadLease::is_held`].
+    pub fn confirm(&self) -> bool {
+        let Some((keeper, id)) = &self.kept else {
+            return true;
+        };
+        if seeded!("expired-lease-not-taken-again", true, false) {
+            return self.is_held();
+        }
+        let sent = Instant::now();
+        let ours = self.store.db.query_opt(
+            "UPDATE state_lease SET expires_at = now() + CAST(CAST(?1 AS TEXT) AS INTERVAL) \
+             WHERE lease_key = ?2 AND holder = ?3 RETURNING CAST(1 AS BIGINT)",
+            &[
+                format!("{} seconds", keeper.shared.ttl).into(),
+                self.key.as_str().into(),
+                self.holder.as_str().into(),
+            ],
+            |r| r.i64(0),
+        );
+        match ours {
+            Ok(row) => {
+                let mine = (self.key.clone(), self.holder.clone());
+                let asked = [(*id, mine.0.clone(), mine.1.clone())];
+                keeper
+                    .shared
+                    .settle(&asked, &row.map(|_| mine).into_iter().collect(), sent);
+                self.is_held()
+            }
+            Err(e) => {
+                log::warn!(target: "rivet::state::load_lease", "state lease '{}': could not be asked for ({e:#})", self.key);
+                self.is_held()
+            }
+        }
+    }
 }
 
 impl Drop for LoadLease<'_> {

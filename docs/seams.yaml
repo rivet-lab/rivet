@@ -31,7 +31,7 @@ seams:
       - {at: crates/rivet-pipeline/src/pipeline/finalize.rs::warn_if_prefix_has_completed_run, dated: 2026-12-04, reason: "rerun warning of a plain run, not a --resume decision", closes: "the rerun warning reads the verdict's Untracked and Complete"}
       - {at: crates/rivet-pipeline/src/pipeline/keyset/pages.rs::rehydrate_keyset_pages_probed, dated: 2026-12-04, reason: "keyset resume preamble lists the prefix itself", closes: "ADR-0041 step 2: the keyset preamble takes the verdict's listing and refuses Unreadable"}
       - {at: crates/rivet-pipeline/src/pipeline/split.rs::list_split_prefix, dated: 2026-12-04, reason: "split unit census lists the prefix itself", closes: "ADR-0041 step 2: split::skip_completed asks the verdict per window"}
-      - {at: crates/rivet-pipeline/src/pipeline/dead_parts.rs::keys_at_rest, dated: 2026-12-10, reason: "lists a dead run's parts for removal, not a resume decision", closes: "inspect returns untracked parts keyed by run (#1456)"}
+      - {at: crates/rivet-pipeline/src/pipeline/dead_parts.rs::of_runs, dated: 2026-12-10, reason: "lists a dead run's parts for removal, not a resume decision", closes: "inspect returns untracked parts keyed by run (#1456)"}
   - id: run-set
     owner: crates/rivet-config/src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"

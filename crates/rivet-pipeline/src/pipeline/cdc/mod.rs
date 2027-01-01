@@ -1,9 +1,10 @@
 //! The CDC capture: open the change stream, resolve each table, drive the file sink.
 
+mod hold;
 pub(crate) mod sink;
 
 use crate::error::Result;
-pub use crate::pipeline::dead_parts::stream::Hold;
+pub use crate::pipeline::cdc::hold::Hold;
 use crate::source::catalog::{CapturedTable, ColumnMark};
 use crate::source::cdc::{
     CdcConfig, CdcSchemaResolver, PeekBound, RowImage, create_change_stream, partition_guard,
