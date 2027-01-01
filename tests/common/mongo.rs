@@ -326,9 +326,8 @@ impl MongoTest {
         });
     }
 
-    /// Apply `(id, field, value)` ops inside ONE transaction — the same `_id`
-    /// touched twice is exactly the intra-transaction CDC-ordering case.
-    pub fn txn_updates(&self, name: &str, ops: &[(i64, &str, &str)]) {
+    /// `(id, field, value)` upserts of `ops`, in order, in a transaction that is left open.
+    fn open_updates(&self, name: &str, ops: &[(i64, &str, &str)]) -> mongodb::ClientSession {
         self.rt.block_on(async {
             let mut s = self
                 .client
@@ -346,26 +345,26 @@ impl MongoTest {
                     .await
                     .expect("mongo: txn update");
             }
-            s.commit_transaction().await.expect("mongo: commit");
-        });
+            s
+        })
     }
 
-    /// The document `{_id: id, v: id}` inserted in a transaction that stays open until the answer is called.
+    /// Commit what [`Self::open_updates`] left open.
+    fn commit(&self, mut session: mongodb::ClientSession) {
+        self.rt
+            .block_on(async { session.commit_transaction().await })
+            .expect("mongo: commit");
+    }
+
+    /// Apply `(id, field, value)` ops inside ONE transaction — the same `_id` touched twice is exactly the intra-transaction CDC-ordering case.
+    pub fn txn_updates(&self, name: &str, ops: &[(i64, &str, &str)]) {
+        self.commit(self.open_updates(name, ops));
+    }
+
+    /// The document `id` upserted with `v` in a transaction that stays open until the answer is called.
     pub fn open_insert(self, name: &str, id: i64) -> Box<dyn FnOnce()> {
-        let mut session = self.rt.block_on(async {
-            let mut s = self.client.start_session().await.expect("mongo: a session");
-            s.start_transaction().await.expect("mongo: a transaction");
-            let rows = self.coll(name);
-            let row = rows.insert_one(doc! { "_id": id, "v": id });
-            row.session(&mut s).await.expect("mongo: the open insert");
-            s
-        });
-        Box::new(move || {
-            let done = self
-                .rt
-                .block_on(async { session.commit_transaction().await });
-            done.expect("mongo: commit");
-        })
+        let session = self.open_updates(name, &[(id, "v", &id.to_string())]);
+        Box::new(move || self.commit(session))
     }
 
     /// `ops` upserts then a delete of `delete_id`, all inside ONE transaction.
