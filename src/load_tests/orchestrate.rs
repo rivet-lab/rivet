@@ -4295,6 +4295,7 @@ mod live_only_decisions {
                 &target.into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .unwrap()
             .expect("the run is unloaded")
@@ -4586,6 +4587,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .err()
         .expect("an unreadable ledger must refuse, not skip the cross-source check");
@@ -4638,6 +4640,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .err()
             .expect("an unreadable ledger refuses the load");
@@ -4706,6 +4709,7 @@ mod live_only_decisions {
             &target.into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .expect("a live run's marker is not another source");
         assert!(prepared.is_some(), "run-1 is unloaded and must be selected");
@@ -4744,6 +4748,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .err()?;
         crate::error::assert_coded(&err, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
@@ -4844,6 +4849,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .err()
             .expect("a refusal");
@@ -4947,6 +4953,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .map(|inputs| inputs.expect("unloaded runs").uris)
         };
@@ -5383,6 +5390,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .unwrap()
         .expect("two unloaded Success runs must select");

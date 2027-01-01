@@ -74,10 +74,11 @@ fn lost_runs_refusal(plan: &LoadPlan, lost: &[&DueRun]) -> String {
         Some(n) => format!(" and {n} more"),
     };
     format!(
-        "`{}`: the state records {} finished run(s) that no load has taken and whose manifest is no \
-         longer under {}: {}{more}. The files were removed before their load; no row was written to the \
-         target, and going on would leave theirs out. Restore the files with their manifests from a \
-         backup and load again. Without one: {}",
+        "`{}`: by the state, {} finished run(s) were never loaded, and no manifest of theirs is \
+         under {} any more: {}{more}. The files were removed before their load, or the state was \
+         put back from a copy older than that load; no row was written to the target, and going on \
+         could leave theirs out. Restore the files with their manifests from a backup and load again. \
+         Without one: {}",
         plan.table,
         lost.len(),
         plan.gcs_prefix,
