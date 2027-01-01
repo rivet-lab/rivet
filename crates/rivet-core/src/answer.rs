@@ -1,5 +1,7 @@
 //! What an engine answers about a user's object: proven with its evidence, refuted by a named cause, or not known (ADR-0047).
 
+use crate::error::{Code, named_code};
+
 /// The answer to one question about an object; `P` is what a yes hands on and `C` the causes of a no, an enum of the question's own. What it says is read only through [`Answer::settle`].
 #[must_use = "an answer nobody settles refuses nothing"]
 #[derive(Clone)]
@@ -30,6 +32,39 @@ pub enum Evidence {
     Rows,
     /// The server's log holds every statement made of this object since.
     Log,
+    /// These other questions, put on the same run, refuse such an object.
+    Asked(&'static [Question]),
+}
+
+/// A question another answer may rest on; each has a live test that puts it after the event and is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// `EngineInterface::refuse_unmet_cdc_prerequisites`.
+    CdcPrerequisites,
+    /// `EngineInterface::refuse_a_lost_cdc_position`.
+    LostCdcPosition,
+    /// `Catalog::same_table` of every captured table.
+    SameTable,
+}
+
+impl Question {
+    /// Every question, for the test that walks them.
+    pub const ALL: [Question; 3] = [
+        Question::CdcPrerequisites,
+        Question::LostCdcPosition,
+        Question::SameTable,
+    ];
+}
+
+/// The cause of a no that the caller only hands on: the engine's own refusal, with its code and its text.
+#[derive(Debug)]
+pub struct Refusal(anyhow::Error);
+
+impl Refusal {
+    /// The refusal as the error a run stops by.
+    pub fn into_error(self) -> anyhow::Error {
+        self.0
+    }
 }
 
 /// Why an engine cannot say; a question that failed is an `Err`, never this.
@@ -41,8 +76,10 @@ pub enum Why {
     NotListed(String),
     /// The catalog shows a change, and the server's log holds no statement that made it.
     NotLogged,
-    /// The log that would tell is not there or not for this login, in the words named here.
+    /// The log that would tell is not there, not for this login or too long to look through, in the words named here.
     LogUnread(String),
+    /// Reading stopped at something else the run reads too and refuses itself.
+    LeftToTheRun,
 }
 
 /// What stands against going on: the cause of a no, or that nobody knows.
@@ -98,9 +135,46 @@ impl<P, C> Answer<P, C> {
     }
 }
 
+impl<P> Answer<P, Refusal> {
+    /// What a check that stops by its own error says: an error that names one of `codes` is the no, every other one a failure to ask.
+    pub fn of_check(
+        said: crate::error::Result<Self>,
+        codes: &[Code],
+    ) -> crate::error::Result<Self> {
+        said.or_else(|err| match named_code(&err) {
+            Some(code) if codes.contains(&code) => Ok(Self::refuted(Refusal(err))),
+            _ => Err(err),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::answer::{Answer, Evidence, No, Why};
+    use crate::answer::{Answer, Evidence, No, Refusal, Why};
+    use crate::error::{assert_coded, coded, codes};
+
+    /// Only an error with a listed code is the no, handed on as it was; an error of another code or of none stays a failure.
+    #[test]
+    fn only_a_listed_code_is_a_refusal() {
+        let listed = [codes::SOURCE_CDC_TRUNCATED];
+        let asked = |err| Answer::<(), Refusal>::of_check(Err(err), &listed);
+        let no = asked(coded(codes::SOURCE_CDC_TRUNCATED, "the table is gone"));
+        match no.unwrap().settle(|no| no) {
+            Err(No::Cause(refusal)) => {
+                let err = refusal.into_error();
+                assert_coded(&err, "RIVET_SOURCE_CDC_TRUNCATED", 5);
+                assert_eq!(err.to_string(), "the table is gone");
+            }
+            other => panic!("not the refusal: {other:?}"),
+        }
+        let lost = asked(coded(codes::SOURCE_QUERY_FAILED, "no answer")).err();
+        assert_eq!(lost.unwrap().to_string(), "no answer");
+        let uncoded = asked(crate::test_anyhow!("no code")).err();
+        assert_eq!(uncoded.unwrap().to_string(), "no code");
+        let yes = Answer::<(), Refusal>::proven((), Evidence::Log);
+        let kept = Answer::of_check(Ok(yes), &listed).unwrap().settle(|no| no);
+        assert_eq!(kept.unwrap().evidence(), Evidence::Log);
+    }
 
     type Told = Answer<u8, &'static str>;
 

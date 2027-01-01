@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::answer::{Answer, Evidence, Question, Refusal};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mysql::cdc;
@@ -12,6 +13,7 @@ use crate::mysql::init;
 use crate::mysql::preflight;
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
+use crate::source::cdc::checkpoint_identity::OF_THE_POSITION;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
@@ -107,15 +109,14 @@ impl EngineInterface for MysqlEngine {
         crate::mysql::column_alters::logged(at, table)
     }
 
-    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        at.checkpoint.map_or(Ok(()), |ckpt| {
-            cdc::MysqlChangeStream::refuse_a_removed_capture(
-                at.source.url,
-                at.source.tls,
-                ckpt,
-                at.tables,
-            )
-        })
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
+        let Some(ckpt) = at.checkpoint else {
+            let asked = Evidence::Asked(&[Question::CdcPrerequisites]);
+            return Ok(Answer::proven((), asked));
+        };
+        let (url, tls) = (at.source.url, at.source.tls);
+        let said = cdc::MysqlChangeStream::refuse_a_removed_capture(url, tls, ckpt, at.tables);
+        Answer::of_check(said, &OF_THE_POSITION)
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

@@ -141,7 +141,7 @@ fn create_sql(name: &str, shape: &str) -> String {
 }
 
 /// The statement that removes the table `name`.
-fn drop_table_sql(name: &str) -> String {
+pub(in crate::common) fn drop_table_sql(name: &str) -> String {
     format!("DROP TABLE {name}")
 }
 

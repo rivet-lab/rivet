@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::answer::{Answer, Evidence, Question, Refusal};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
@@ -116,8 +117,9 @@ impl EngineInterface for OracleEngine {
         crate::source::oracle::cdc::ddl_log::logged_alters(at, table)
     }
 
-    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
-        Ok(())
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
+        let asked = Evidence::Asked(&[Question::CdcPrerequisites, Question::SameTable]);
+        Ok(Answer::proven((), asked))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

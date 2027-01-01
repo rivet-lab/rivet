@@ -1,6 +1,6 @@
 //! Where in the binlog the stream stands, where it may stop, and what it tells while the server is quiet.
 
-use crate::error::{Result, codes};
+use crate::error::Result;
 use crate::mysql::cdc::identity::CheckpointIdentity;
 use crate::source::cdc::Position;
 use serde_json::{Value as Json, json};
@@ -203,12 +203,9 @@ pub(super) fn file_started(pos: &Position) -> Option<u32> {
 
 /// Whether a refusal of this `code` is about the position the stream reads from, not about one change after it.
 pub(super) fn tells_of_the_position(code: Option<&str>) -> bool {
-    let of_the_position = [
-        codes::SOURCE_CDC_TRUNCATED,
-        codes::SOURCE_CDC_LOG_GAP,
-        codes::SOURCE_CDC_FOREIGN_CHECKPOINT,
-    ];
-    of_the_position.iter().any(|c| code == Some(c.id))
+    crate::source::cdc::checkpoint_identity::OF_THE_POSITION
+        .iter()
+        .any(|c| code == Some(c.id))
 }
 
 /// Is the commit at `(file, pos)` past the open-time bound?

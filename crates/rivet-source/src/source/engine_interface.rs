@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::answer::{Answer, Refusal};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
@@ -173,8 +174,8 @@ pub trait EngineInterface: Sync {
         table: crate::sql::TableName<'_>,
     ) -> Result<Vec<crate::source::catalog::ColumnAlter>>;
 
-    /// Refuse a stream whose unread log or publication tells that a captured table was removed, by the code the run raises; `Ok` where the position or the catalog tells it. Writes nothing.
-    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()>;
+    /// Whether every captured table is still the one the stream read, as its unread log or publication tells; a removed one is refuted by the refusal the run raises. Writes nothing.
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>>;
 
     /// What this engine's change stream does to a captured cell before it is built.
     fn cdc_cell_rules(&self) -> &'static CellRules;
@@ -485,7 +486,7 @@ impl EngineInterface for ReadsNothing {
         Ok(Vec::new())
     }
 
-    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
         Err(anyhow::Error::uncoded(std::io::Error::other(
             "the test engine reads nothing",
         )))

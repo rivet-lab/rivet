@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::answer::{Answer, Refusal};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
-use crate::error::Result;
+use crate::error::{Result, codes};
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
@@ -133,8 +134,14 @@ impl EngineInterface for PostgresEngine {
         Ok(Vec::new())
     }
 
-    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::slot::refuse_an_unpublished_table(at.source, slot_of(at))
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
+        let said = cdc::slot::refuse_an_unpublished_table(at.source, slot_of(at));
+        let codes = [
+            codes::SOURCE_CDC_LOG_GAP,
+            codes::SOURCE_CDC_PREREQUISITE,
+            codes::SOURCE_CDC_TABLE_UNRESOLVED,
+        ];
+        Answer::of_check(said, &codes)
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

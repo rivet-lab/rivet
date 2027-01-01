@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::answer::{Answer, Evidence, Question, Refusal};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mssql::cdc;
@@ -122,8 +123,9 @@ impl EngineInterface for MssqlEngine {
         Ok(Vec::new())
     }
 
-    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
-        Ok(())
+    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
+        let asked = Evidence::Asked(&[Question::CdcPrerequisites, Question::LostCdcPosition]);
+        Ok(Answer::proven((), asked))
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {

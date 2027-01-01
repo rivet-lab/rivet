@@ -11,6 +11,8 @@ use crate::common::need::*;
 use crate::common::*;
 use crate::live_cdc_schema_drift::accepts_what_no_log_tells;
 use rivet::config::SourceType;
+use rivet_core::facade::answer::{Evidence, No, Question};
+use rivet_core::facade::sql::{NamePart, Sighting};
 
 const ROWS: i64 = 40;
 const MONGO_PORT: u16 = 27017;
@@ -5128,9 +5130,133 @@ fn a_table_altered_past_the_log_is_read_on_after_state_accept(mut s: CdcScenario
     assert_eq!(parquet_rows(&s.rig.out_dir()), 3);
 }
 
+/// What the catalog of `s` tells of its captured table now; none where the engine's capture tells another table itself.
+fn sighting_of(s: &CdcScenario, kind: SourceType) -> Option<(Vec<NamePart>, Sighting)> {
+    let mut source = rivet::engines::connect(kind, s.rig.cdc_source_url(), None, None).unwrap();
+    let captured = source.catalog().captured_relations(s.rig.table_names());
+    let name = captured.unwrap().into_iter().next()??;
+    let found = source.catalog().schemas_of(std::slice::from_ref(&name));
+    let found = found.unwrap().into_iter().next()??;
+    let (number, log) = (found.number?, found.log);
+    Some((name, Sighting { number, log }))
+}
+
+/// A captured table that `vanish` took away is refused by the engine's answer to `refuse_a_removed_cdc_table`, or by a question that answer names.
+fn the_engine_tells_of_a_removed_table(
+    mut s: CdcScenario,
+    kind: SourceType,
+    (event, vanish): (&str, fn(&mut CdcScenario)),
+) -> Vec<(Question, bool)> {
+    use rivet::source::engine_interface::{CdcAnchor, SourceLink};
+    s.rig.run_ok();
+    s.insert(1);
+    s.settle();
+    s.rig.run_ok();
+    let engine = rivet::engines::of(kind);
+    let (ckpt, before) = (s.rig.checkpoint(), sighting_of(&s, kind));
+    let (slot, instance) = s.rig.stream_names();
+    let tables = s.rig.table_names().to_vec();
+    let url = s.rig.cdc_source_url().to_string();
+    let at = CdcAnchor {
+        source: SourceLink::alone(&url, None),
+        slot: slot.as_deref().unwrap_or_default(),
+        publication: None,
+        tables: &tables,
+        capture_instance: instance.as_deref(),
+        checkpoint: Some(&ckpt),
+        position: None,
+        prior: rivet::source::cdc::PriorRun {
+            checkpoint: true,
+            snapshot: true,
+        },
+        anew: false,
+        export_args: None,
+    };
+    let told = || engine.refuse_a_removed_cdc_table(&at).expect("answered");
+    let Ok(_) = told().settle(|no| no) else {
+        panic!("{kind:?}: a table that stands is no removed one");
+    };
+    vanish(&mut s);
+    let questions = match told().settle(|no| no) {
+        Ok(proof) => match proof.evidence() {
+            Evidence::Asked(questions) => questions,
+            by => panic!("{kind:?}: the removed table stands, by {by:?}"),
+        },
+        Err(No::Cause(refusal)) => {
+            let code = rivet::error::error_code(&refusal.into_error());
+            assert!(code.is_some(), "{kind:?}: a refusal has its code");
+            return Vec::new();
+        }
+        Err(No::NotKnown(why)) => panic!("{kind:?}: not known: {why:?}"),
+    };
+    let refused = |question: &Question| match question {
+        Question::CdcPrerequisites => engine
+            .refuse_unmet_cdc_prerequisites(
+                at.source,
+                &tables,
+                rivet::source::cdc::DrainMode::BoundedAtOpen,
+                at.capture_instance,
+                false,
+            )
+            .is_err(),
+        Question::LostCdcPosition => engine.refuse_a_lost_cdc_position(&at).is_err(),
+        Question::SameTable => {
+            let (_, was) = before.as_ref().expect("a captured table has a number");
+            sighting_of(&s, kind).is_some_and(|(_, now)| now.number != was.number)
+        }
+    };
+    let by: Vec<_> = questions.iter().map(|q| (*q, refused(q))).collect();
+    assert!(by.iter().any(|(_, no)| *no), "{kind:?}: {event}: {by:?}");
+    by
+}
+
+/// An engine whose answer names `question`, so its cell proves it.
+fn proven_on(question: Question) -> SourceType {
+    match question {
+        Question::CdcPrerequisites | Question::SameTable => SourceType::Postgres,
+        Question::LostCdcPosition => SourceType::Mssql,
+    }
+}
+
 /// The operator-contract row `cdc_table_replaced_code` on the source `kind`.
 fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
     needs_stream::<()>(kind);
+    let mut asked = Vec::new();
+    for text in [false, true]
+        .into_iter()
+        .take(1 + usize::from(kind == SourceType::Postgres))
+    {
+        let recaptured = (
+            "a new capture of a new table",
+            CdcScenario::capture_a_new_table as fn(&mut CdcScenario),
+        );
+        let events: [(&str, fn(&mut CdcScenario)); 3] = [
+            ("a drop", CdcScenario::drop_captured),
+            ("a drop and a create", |s| s.replace_table(7, true)),
+            ("a swap", |s| s.replace_table(7, false)),
+        ];
+        let named = (kind == SourceType::Mssql).then_some(recaptured);
+        for vanish in events.into_iter().chain(named) {
+            let s = match LiveSource::of(kind) {
+                LiveSource::Sql(SqlEngine::Pg) => pg_on_its_own_slot("oc_told", text),
+                LiveSource::Sql(SqlEngine::Mysql) => {
+                    CdcScenario::mysql("oc_told", "id BIGINT PRIMARY KEY, v BIGINT")
+                }
+                LiveSource::Sql(SqlEngine::Mssql) => {
+                    CdcScenario::mssql("oc_told", "id BIGINT PRIMARY KEY, v BIGINT")
+                }
+                #[cfg(feature = "oracle")]
+                LiveSource::Sql(SqlEngine::Oracle) => CdcScenario::oracle_with("oc_told", |r, _| r),
+                LiveSource::Mongo => CdcScenario::mongo_with("oc_told", |r, _| r),
+            };
+            asked.extend(the_engine_tells_of_a_removed_table(s, kind, vanish));
+        }
+    }
+    let due = Question::ALL.into_iter().filter(|q| proven_on(*q) == kind);
+    for question in due.chain(asked.iter().map(|(q, _)| *q)) {
+        let refuses = asked.contains(&(question, true));
+        assert!(refuses, "{kind:?}: {question:?} refuses nothing: {asked:?}");
+    }
     for recreated in [false, true] {
         let vanish = |s: &mut CdcScenario| s.replace_table(7, recreated);
         match LiveSource::of(kind) {

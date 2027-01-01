@@ -1823,6 +1823,7 @@ mod tests {
                 crate::source::engine_interface::SourceLink::alone(&p.url, None),
                 at,
             )
+            .map(drop)
             .unwrap();
             assert_eq!(LOOKUPS.replace((0, 0)), (2, 1), "{side}: the check");
             drop(

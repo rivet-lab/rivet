@@ -96,7 +96,10 @@ impl EngineInterface for Spilling {
         NOTHING.logged_alters(at, table)
     }
 
-    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> crate::error::Result<()> {
+    fn refuse_a_removed_cdc_table(
+        &self,
+        at: &CdcAnchor<'_>,
+    ) -> crate::error::Result<crate::answer::Answer<(), crate::answer::Refusal>> {
         NOTHING.refuse_a_removed_cdc_table(at)
     }
 

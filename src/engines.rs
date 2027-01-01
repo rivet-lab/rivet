@@ -82,6 +82,7 @@ pub mod without_oracle {
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
     use crate::types::{EngineTypes, UnreadTypes};
+    use rivet_core::facade::answer::{Answer, Refusal};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
     pub struct OracleFeatureMissing;
@@ -181,7 +182,7 @@ pub mod without_oracle {
             Err(oracle_feature_missing())
         }
 
-        fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<()> {
+        fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
             Err(oracle_feature_missing())
         }
 
@@ -370,7 +371,9 @@ mod without_oracle_tests {
             export_args: None,
         };
         let lost = OracleFeatureMissing.refuse_a_lost_cdc_position(&at);
-        let removed = OracleFeatureMissing.refuse_a_removed_cdc_table(&at);
+        let removed = OracleFeatureMissing
+            .refuse_a_removed_cdc_table(&at)
+            .map(drop);
         for refusal in [lost, removed] {
             let refusal = refusal.expect_err("a build without oracle refuses");
             crate::error::assert_coded(&refusal, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);

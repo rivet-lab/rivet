@@ -57,7 +57,9 @@ fn moved(
             Err(No::NotKnown(why)) => {
                 let why = match why {
                     Why::LogUnread(why) => format!(" ({why})"),
-                    Why::NotLogged | Why::NotSaid | Why::NotListed(_) => String::new(),
+                    Why::NotLogged | Why::NotSaid | Why::NotListed(_) | Why::LeftToTheRun => {
+                        String::new()
+                    }
                 };
                 log::warn!(
                     "cdc: export '{export}': the captured table `{table}` was altered or created \

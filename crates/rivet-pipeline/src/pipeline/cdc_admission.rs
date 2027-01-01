@@ -1,5 +1,6 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
+use crate::answer::{No, Why};
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::cdc_job::{
@@ -62,6 +63,27 @@ impl Asker {
     pub(super) fn of_run(opts: &crate::pipeline::RunOptions<'_>) -> Self {
         Self::Run {
             validated: opts.validate || opts.reconcile,
+        }
+    }
+}
+
+/// Stop by the engine's refusal of a captured table that was removed; where the log was not looked through that is said, and the run finds it out as it reads.
+pub(super) fn refuse_a_removed_table(
+    engine: &dyn EngineInterface,
+    at: &CdcAnchor<'_>,
+) -> Result<()> {
+    match engine.refuse_a_removed_cdc_table(at)?.settle(|no| no) {
+        Ok(_) | Err(No::NotKnown(Why::LeftToTheRun)) => Ok(()),
+        Err(No::Cause(refusal)) => Err(refusal.into_error()),
+        Err(No::NotKnown(Why::LogUnread(said))) => {
+            log::warn!("{said}");
+            Ok(())
+        }
+        Err(No::NotKnown(why @ (Why::NotSaid | Why::NotListed(_) | Why::NotLogged))) => {
+            log::warn!(
+                "cdc: whether a captured table was removed is not known ({why:?}); the run refuses it"
+            );
+            Ok(())
         }
     }
 }
@@ -177,7 +199,7 @@ impl<'a> AdmittedStream<'a> {
     /// What the run would go on to refuse when it reads its log, else its baseline legs; writes nothing.
     pub(super) fn rehearse(self, state: Option<&StateStore>) -> Result<Vec<ExportConfig>> {
         let legs = self.legs(None)?;
-        self.at_its_anchor(state, |engine, at| engine.refuse_a_removed_cdc_table(at))?;
+        self.at_its_anchor(state, refuse_a_removed_table)?;
         if let Some(state) = state {
             crate::pipeline::cdc_added::refuse_ahead(self.stream, state, &self.pending)?;
         }

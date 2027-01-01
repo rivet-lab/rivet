@@ -4,7 +4,7 @@ use crate::config::{Config, ExportConfig, SchemaDriftPolicy};
 use crate::error::{Result, codes};
 use crate::manifest::ColumnRename;
 use crate::pipeline::cdc::CaptureMeta;
-use crate::pipeline::cdc_admission::Stream;
+use crate::pipeline::cdc_admission::{Stream, refuse_a_removed_table};
 use crate::pipeline::cdc_job::{
     at_the_anchor, cdc_drift_key, cdc_tables, resolve_grants, snapshot_targets,
 };
@@ -547,9 +547,7 @@ const RAN_BEFORE: PriorRun = PriorRun {
 
 /// The refusal of a captured table the log says was removed, as `check` gives it, else `later`.
 pub(super) fn removed_or(stream: Stream<'_>, later: anyhow::Error) -> anyhow::Error {
-    let removed = at_the_anchor(stream, RAN_BEFORE, None, |engine, at| {
-        engine.refuse_a_removed_cdc_table(at)
-    });
+    let removed = at_the_anchor(stream, RAN_BEFORE, None, refuse_a_removed_table);
     removed.err().unwrap_or(later)
 }
 

@@ -101,9 +101,9 @@ fn is_same(
         Ok(_) => return Ok(true),
         Err(No::Cause(Replaced::Renumbered | Replaced::Logged)) => return Ok(false),
         Err(No::NotKnown(Why::LogUnread(why))) => format!("its log was not read: {why}"),
-        Err(No::NotKnown(Why::NotLogged | Why::NotSaid | Why::NotListed(_))) => {
-            "its log holds no statement that did it".to_string()
-        }
+        Err(No::NotKnown(
+            Why::NotLogged | Why::NotSaid | Why::NotListed(_) | Why::LeftToTheRun,
+        )) => "its log holds no statement that did it".to_string(),
     };
     log::warn!(
         "export '{}': table `{}` was altered or created again since its stored progress was \

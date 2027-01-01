@@ -603,6 +603,18 @@ impl Rig {
         &self.source_url
     }
 
+    /// The tables of this rig as its config names them.
+    pub fn table_names(&self) -> &[String] {
+        &self.tables
+    }
+
+    /// The slot and the capture instance of this rig's stream, each when its engine has one.
+    pub fn stream_names(&self) -> (Option<String>, Option<String>) {
+        let of = |key| self.cdc_lines.iter().find_map(|l| l.strip_prefix(key));
+        let named = |key| of(key).map(str::to_string);
+        (named("slot: "), named("capture_instance: "))
+    }
+
     /// The table a `rivet cdc` of this rig names, as its capture user must spell it.
     pub fn cdc_table(&self) -> &str {
         &self.tables[0]
