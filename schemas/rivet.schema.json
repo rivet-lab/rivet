@@ -558,6 +558,15 @@
           "minimum": 0,
           "default": 1
         },
+        "upload_parallelism": {
+          "description": "How many finished files of one read are uploaded at once (default 1, at most 16).\nA read whose rows make several files (`max_file_size`) writes all of them on this\nmachine's disk first and then uploads them one after another; `4` uploads four at a time,\nwhich shortens the run when the store answers slowly. With `parallel` above 1 every\nworker uploads its own files this way, so up to `parallel` x `upload_parallelism`\nuploads are on their way. A read that makes one file is not changed. A change\nstream (`mode: cdc`) does not read it; its `initial: snapshot` does.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
         "wave": {
           "description": "Advisory execution wave (1 = highest priority, run first). Written by\n`rivet plan` from the source-aware prioritization score (see ADR-0006)\nand consumed by `rivet apply`, which runs exports wave-by-wave in\nascending order. `None` = unscheduled (apply treats it as the last wave).\nOperators may hand-edit it; a later `rivet plan` refreshes it in place.",
           "type": [
