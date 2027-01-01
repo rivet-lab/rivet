@@ -43,7 +43,7 @@ pub(super) fn rehydrate_keyset_pages_probed(
         let names: Vec<&str> = missing.iter().map(|(_, n)| n.as_str()).collect();
         return Err(committed_pages_gone(&plan.export_name, &names));
     }
-    Ok(())
+    crate::pipeline::finalize::record_where_it_goes_on(st, plan, run_id)
 }
 
 /// The cursor plan a keyset page seeks by: the key column alone.

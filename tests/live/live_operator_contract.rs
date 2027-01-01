@@ -8017,6 +8017,44 @@ fn resume_delivers_a_gone_part_of_an_earlier_day(rig: Rig, grow: impl FnOnce()) 
     }
 }
 
+/// A run that began the day before and died before its first page is finished today under `{date}`: its parts are today's, so `--resume` misses none and reads nothing again.
+fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
+    let root = tempfile::tempdir().expect("a destination root");
+    let day = |ago: u64| {
+        let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
+        root.path().join(day.format("%Y-%m-%d").to_string())
+    };
+    let mut rig = rig.dest_path(day(1));
+    let point = "keyset_after_open_before_first_page";
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the run dies before its first page: {}",
+        text(&killed)
+    );
+    rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
+    rig.run_ok();
+    let held = total_parquet_rows(&day(0));
+    let out = rig.run_args(&["--resume"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        !text(&out).contains("gone from the destination"),
+        "no file is missing: {}",
+        text(&out)
+    );
+    let twice = std::fs::read_dir(day(1))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "parquet"))
+        .count();
+    assert_eq!(
+        (twice, total_parquet_rows(&day(0))),
+        (0, held),
+        "the rows are read once"
+    );
+}
+
 /// A later run killed once its cursor is stored hides no run before it: the gone part of the first run is read again.
 fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: impl FnOnce()) {
     rig.run_ok();
@@ -8033,6 +8071,9 @@ fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: im
 }
 
 fn resume_killed_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vnextday", ROWS);
+    let [_, keyset] = cursor_rigs(engine, &table);
+    resume_leaves_a_run_finished_a_day_later(keyset);
     let (table, _guard) = range_table(engine, "oc_vkilledend", ROWS);
     let rig = engine
         .rig(&table)
@@ -8070,6 +8111,13 @@ fn resume_killed_sql(engine: SqlEngine) {
 }
 
 fn resume_killed_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vnextday", 1);
+    m.seed_objectid("t", ROWS);
+    resume_leaves_a_run_finished_a_day_later(
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 10, resume: true"),
+    );
     let (url, m, _guard) = mongo_db("oc_vkilledend", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")
