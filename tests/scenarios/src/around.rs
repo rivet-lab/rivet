@@ -25,6 +25,8 @@ pub enum Change {
     PartCut,
     /// The warehouse table is dropped.
     TableDropped,
+    /// Another process loads the export for the first time ever.
+    FirstLoad,
 }
 
 /// When the change happens, in a cycle of one run and its load.
@@ -75,12 +77,13 @@ fn run_holds(class: ModeClass) -> Vec<&'static str> {
 
 impl Change {
     /// Every change, in ledger order.
-    pub const ALL: [Change; 5] = [
+    pub const ALL: [Change; 6] = [
         Change::RowWritten,
         Change::TransactionCommitted,
         Change::PartGone,
         Change::PartCut,
         Change::TableDropped,
+        Change::FirstLoad,
     ];
 
     /// The moments the change can meet an export of `class`.
@@ -115,13 +118,14 @@ impl Change {
             Change::TableDropped => {
                 vec![Moment::BeforeRun, Moment::BeforeLoad, Moment::DuringLoad]
             }
+            Change::FirstLoad => vec![Moment::BeforeRunEnds],
         }
     }
 
     /// How rivet may end after the change.
     pub const fn ends(self) -> Ends {
         match self {
-            Change::RowWritten | Change::TransactionCommitted => Ends::Delivers,
+            Change::RowWritten | Change::TransactionCommitted | Change::FirstLoad => Ends::Delivers,
             Change::PartGone | Change::PartCut | Change::TableDropped => Ends::DeliversOrStops,
         }
     }
@@ -134,6 +138,7 @@ impl Change {
             Change::PartGone => "part_gone",
             Change::PartCut => "part_cut",
             Change::TableDropped => "table_dropped",
+            Change::FirstLoad => "first_load",
         }
     }
 
@@ -157,6 +162,10 @@ impl Change {
             Change::PartCut => (
                 "a part cut in half",
                 "between a run and its load and during it",
+            ),
+            Change::FirstLoad => (
+                "the first load ever made",
+                "between a run's manifest and its end",
             ),
             Change::TableDropped => (
                 "the warehouse table dropped",

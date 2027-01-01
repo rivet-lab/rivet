@@ -52,7 +52,10 @@ impl Cycle {
         become_class(&mut scn, kind, &stream, class);
         scn.rig.rebuilt(whose_load_fails_after_a_write);
         scn.rig.run_ok();
-        w.load(&scn.rig);
+        let loaded = change != Change::FirstLoad;
+        if loaded {
+            w.load(&scn.rig);
+        }
         let mut cycle = Self {
             kind,
             class,
@@ -63,7 +66,9 @@ impl Cycle {
             text_ids,
             front: front.take(),
         };
-        cycle.holds_the_source("the first load");
+        if loaded {
+            cycle.holds_the_source("the first load");
+        }
         Some(cycle)
     }
 
@@ -100,6 +105,12 @@ impl Cycle {
                 fake_gcs_put(&bucket, &part, &whole[..whole.len() / 2]);
             }
             Change::TableDropped => self.w.drop_table(&self.scn.landed()),
+            Change::FirstLoad => {
+                let out = self.load(&self.met());
+                let said = String::from_utf8_lossy(&out.stderr);
+                let well = out.status.success();
+                assert!(well, "{:?} a load beside the run:\n{said}", self.class);
+            }
         }
     }
 
@@ -107,7 +118,9 @@ impl Cycle {
     fn met(&self) -> Rig {
         let rig = self.scn.rig.twin();
         match self.change {
-            Change::RowWritten | Change::TransactionCommitted => over_a_moving_source(rig),
+            Change::RowWritten | Change::TransactionCommitted | Change::FirstLoad => {
+                over_a_moving_source(rig)
+            }
             Change::PartGone | Change::PartCut | Change::TableDropped => rig,
         }
     }
@@ -528,6 +541,42 @@ fn around_table_dropped_oracle() {
 fn around_table_dropped_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_change_around_rivet(SourceType::Mongo, Change::TableDropped)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_first_load_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_change_around_rivet(SourceType::Postgres, Change::FirstLoad)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_first_load_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_change_around_rivet(SourceType::Mysql, Change::FirstLoad)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_first_load_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_change_around_rivet(SourceType::Mssql, Change::FirstLoad)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_first_load_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_change_around_rivet(SourceType::Oracle, Change::FirstLoad)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn around_first_load_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_change_around_rivet(SourceType::Mongo, Change::FirstLoad)
 }
 
 // @generated end
