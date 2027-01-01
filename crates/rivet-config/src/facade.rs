@@ -53,10 +53,10 @@ pub mod config {
     }
     pub mod load {
         pub use crate::config::load::{
-            BaseSupport, Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LayoutChoice, LoadSection,
-            LoadTarget, LoadTargetKind, MAX_TABLE_PARTITIONS, PartitionForm, PartitionSpec,
-            effective_load,
+            Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LayoutChoice, LoadSection,
+            MAX_TABLE_PARTITIONS, PartitionForm, PartitionSpec, effective_load,
         };
+        pub use crate::config::load_target::{BaseSupport, LoadTarget, LoadTargetKind};
     }
     pub mod quantity {
         pub use crate::config::quantity::{DEFAULT_COUNT, Knob};

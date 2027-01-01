@@ -220,7 +220,7 @@ fn manifests_to_read(
 ) -> Result<Vec<crate::manifest::RunManifest>> {
     use crate::manifest::census::ManifestCensus;
     use crate::pipeline::due_delivery::stands_as_logged;
-    use crate::pipeline::manifest_reconcile::listed_by_key;
+    use crate::pipeline::manifest_reconcile::outside_quarantine;
     use crate::pipeline::validate_manifest::read_run_copies;
     if canonical.export_family.is_empty() && due.is_empty() {
         return Ok(vec![canonical]);
@@ -234,7 +234,7 @@ fn manifests_to_read(
     let family = canonical.export_family.clone();
     let mut out = vec![canonical];
     let census = ManifestCensus::new(&copies.read);
-    let listed = listed_by_key(&listing, prefix);
+    let listed = outside_quarantine(&listing, prefix);
     let copied: std::collections::BTreeMap<&str, &crate::manifest::RunManifest> = census
         .succeeded()
         .into_iter()

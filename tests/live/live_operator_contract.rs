@@ -8022,32 +8022,84 @@ fn resume_delivers_a_gone_part_of_an_earlier_day(rig: Rig, grow: impl FnOnce()) 
     );
 }
 
-/// A run that began the day before and died at `point` is finished today under `{date}`: every row is delivered once over both folders, and `--resume` misses none of them.
-fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
+/// Where [`resume_leaves_a_run_finished_a_day_later`] delivers, by the name of a day's folder.
+struct DayStore<'a> {
+    dest: &'a dyn Fn(Rig, &str) -> Rig,
+    rows: &'a dyn Fn(&str) -> usize,
+    /// Move what the first folder holds to the second; a cloud store keeps the `running` manifest the run wrote when it began.
+    shift: &'a dyn Fn(&str, &str),
+}
+
+/// A run that began the day before and died at `point` is finished today under `{date}`, in a local folder and in GCS: every row is delivered once over both folders, `validate` passes and `--resume` misses none of them.
+fn resume_leaves_a_run_finished_a_day_later(fresh: impl Fn() -> Rig, point: &str) {
     let root = tempfile::tempdir().expect("a destination root");
+    let at = |day: &str| root.path().join(day);
+    let local = DayStore {
+        dest: &|rig, day| rig.dest_path(at(day)),
+        rows: &|day| total_parquet_rows(&at(day)),
+        shift: &|first, last| {
+            std::fs::create_dir_all(at(last)).expect("the later day");
+            for entry in std::fs::read_dir(at(first))
+                .expect("the first day")
+                .flatten()
+            {
+                std::fs::rename(entry.path(), at(last).join(entry.file_name()))
+                    .expect("move the run");
+            }
+        },
+    };
+    resume_leaves_a_later_day_in(fresh(), &local, point);
+    ensure_gcs_bucket(UNREAD_BUCKET);
+    let prefix = unique_name("oc_vnextday");
+    let names = |day: &str| fake_gcs_names(UNREAD_BUCKET, &format!("{prefix}/{day}/"));
+    let gcs = DayStore {
+        dest: &|rig, day| {
+            rig.dest_gcs(UNREAD_BUCKET, &format!("{prefix}/{day}"), FAKE_GCS_ENDPOINT)
+        },
+        rows: &|day| match names(day).is_empty() {
+            true => 0,
+            false => fake_gcs_parquet_total_rows(UNREAD_BUCKET, &format!("{prefix}/{day}/")),
+        },
+        shift: &|first, last| {
+            for name in names(first) {
+                let bytes = fake_gcs_bytes(UNREAD_BUCKET, &name);
+                fake_gcs_put(UNREAD_BUCKET, &name.replace(first, last), &bytes);
+                fake_gcs_delete_prefix(UNREAD_BUCKET, &name);
+                if name.contains("/manifest-") {
+                    let mut began: serde_json::Value =
+                        serde_json::from_slice(&bytes).expect("a manifest");
+                    began["status"] = "running".into();
+                    fake_gcs_put(UNREAD_BUCKET, &name, began.to_string().as_bytes());
+                }
+            }
+        },
+    };
+    resume_leaves_a_later_day_in(fresh(), &gcs, point);
+}
+
+/// [`resume_leaves_a_run_finished_a_day_later`] in one store.
+fn resume_leaves_a_later_day_in(rig: Rig, store: &DayStore<'_>, point: &str) {
     let day = |ago: u64| {
         let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
-        root.path().join(day.format("%Y-%m-%d").to_string())
+        day.format("%Y-%m-%d").to_string()
     };
-    let held = || -> i64 {
-        let days = [day(0), day(1)];
-        let there = days.iter().filter(|d| d.exists());
-        let rows: usize = there.map(|d| total_parquet_rows(d)).sum();
-        i64::try_from(rows).expect("a row count")
-    };
-    let mut rig = rig.dest_path(day(1));
+    let held = || i64::try_from((store.rows)(&day(0)) + (store.rows)(&day(1))).expect("a count");
+    let mut rig = (store.dest)(rig, &day(1));
     let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
     assert!(
         !killed.status.success(),
         "fixture: the run dies at {point}: {}",
         text(&killed)
     );
-    rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
+    rig.rebuilt(|r| (store.dest)(r, "{date}"));
     rig.run_ok();
     assert_eq!(held(), ROWS, "{point}: every row is delivered once");
     if point == KEYSET_DEATHS[0] {
-        as_0_35_left_it(&rig, &day(1), &day(0));
+        (store.shift)(&day(1), &day(0));
+        began_on(&rig, &day(1), &day(0));
     }
+    let checked = rig.cli(&["validate"]);
+    assert!(checked.status.success(), "{point}: {}", text(&checked));
     let out = rig.run_args(&["--resume"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(
@@ -8058,23 +8110,15 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
     assert_eq!(held(), ROWS, "{point}: the rows are read once");
 }
 
-/// Move the delivered run of `rig` from the folder of its `first` day, where its record stays, to that of its `last`: 0.35.0 finished a killed run there.
-fn as_0_35_left_it(rig: &Rig, first: &std::path::Path, last: &std::path::Path) {
-    std::fs::create_dir_all(last).expect("the later day");
-    for entry in std::fs::read_dir(first).expect("the first day").flatten() {
-        std::fs::rename(entry.path(), last.join(entry.file_name())).expect("move the run");
-    }
-    let day = |folder: &std::path::Path| {
-        let name = folder.file_name().expect("a day");
-        name.to_string_lossy().into_owned()
-    };
+/// Record that the delivered run of `rig`, whose folder stays the one of its `first` day, ended on its `last`: 0.35.0 left that of a killed run it finished later.
+fn began_on(rig: &Rig, first: &str, last: &str) {
     let state = rig.config_path().with_file_name(".rivet_state.db");
     let recorded = rusqlite::Connection::open(state)
         .and_then(|state| {
             state.execute(
                 "UPDATE run_status SET started_at = replace(started_at, ?1, ?2) \
                  WHERE run_id IN (SELECT run_id FROM file_log)",
-                [day(last), day(first)],
+                [last, first],
             )
         })
         .expect("record when the run began");
@@ -8100,11 +8144,12 @@ fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: im
 }
 
 fn resume_killed_sql(engine: SqlEngine) {
+    let _gcs = needs_source::<FakeGcs>(engine.source_type());
     let (table, _guard) = range_table(engine, "oc_vnextday", ROWS);
-    let [incremental, _] = cursor_rigs(engine, &table);
+    let incremental = || cursor_rigs(engine, &table).into_iter().next().expect("one");
     resume_leaves_a_run_finished_a_day_later(incremental, "after_manifest_update");
     for point in KEYSET_DEATHS {
-        let [_, keyset] = cursor_rigs(engine, &table);
+        let keyset = || cursor_rigs(engine, &table).into_iter().last().expect("two");
         resume_leaves_a_run_finished_a_day_later(keyset, point);
     }
     let (table, _guard) = range_table(engine, "oc_vkilledend", ROWS);
@@ -8144,12 +8189,14 @@ fn resume_killed_sql(engine: SqlEngine) {
 }
 
 fn resume_killed_mongo() {
+    let _gcs = needs_source::<FakeGcs>(SourceType::Mongo);
     let (url, m, _guard) = mongo_db("oc_vnextday", 1);
     m.seed_objectid("t", ROWS);
     for point in KEYSET_DEATHS {
-        let keyset = Rig::mongo_batch("t")
-            .source_url(&url)
-            .mongo("page_size: 10, resume: true");
+        let keyset = || {
+            let rig = Rig::mongo_batch("t").source_url(&url);
+            rig.mongo("page_size: 10, resume: true")
+        };
         resume_leaves_a_run_finished_a_day_later(keyset, point);
     }
     let (url, m, _guard) = mongo_db("oc_vkilledend", 1);

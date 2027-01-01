@@ -91,6 +91,7 @@ fn exports_to_validate(
 struct Asked<'a> {
     export: &'a ExportConfig,
     target: &'a ValidateTarget,
+    warehouses: crate::load::target::Warehouses,
     ledger: &'a DueLedger,
     /// How rows this export lost come back, `None` under a pinned `--prefix`.
     way_back: Option<WayBack>,
@@ -102,12 +103,13 @@ impl<'a> Asked<'a> {
         config: &Config,
         config_path: &str,
         export: &'a ExportConfig,
-        target: &'a ValidateTarget,
+        (target, warehouses): (&'a ValidateTarget, crate::load::target::Warehouses),
         ledger: &'a DueLedger,
     ) -> Self {
         Self {
             export,
             target,
+            warehouses,
             ledger,
             way_back: target
                 .prefix_override
@@ -266,12 +268,13 @@ fn validation_outcome(all_results: &[ExportVerdict], hard_failures: usize) -> Re
 
 /// Driver for `rivet validate <export>` (or every export when `export_name` is `None`).
 pub fn run_validate_command(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     config_path: &str,
     export_name: Option<&str>,
     format: ValidateOutputFormat,
     target: ValidateTarget,
 ) -> Result<()> {
+    let engines = assembly.engines;
     let config = Config::load_with_params(config_path, None)?;
 
     let config_dir = Path::new(config_path).parent().unwrap_or(Path::new("."));
@@ -301,13 +304,32 @@ pub fn run_validate_command(
     let mut all_results: Vec<ExportVerdict> = Vec::with_capacity(exports.len());
     let mut hard_failures: Vec<String> = Vec::new();
 
-    let ledger = ledger_of(config_path, &config, &target);
+    let mut ledger = ledger_of(config_path, &config, &target);
     for export in &exports {
-        let asked = Asked::new(&config, config_path, export, &target, &ledger);
+        let on = |day| expanded_destination(export, &target.on(day));
+        if let Err(e) = ledger.follow(&export.name, on) {
+            hard_failures.push(format!(
+                "export '{}': the folders of its earlier runs could not be read: {e}",
+                export.name
+            ));
+        }
+        let asked = Asked::new(
+            &config,
+            config_path,
+            export,
+            (&target, assembly.warehouses),
+            &ledger,
+        );
         verify_export(&asked, &mut all_results, &mut hard_failures);
         for day in asked.other_days() {
             let of_day = target.on(day);
-            let asked = Asked::new(&config, config_path, export, &of_day, &ledger);
+            let asked = Asked::new(
+                &config,
+                config_path,
+                export,
+                (&of_day, assembly.warehouses),
+                &ledger,
+            );
             verify_export(&asked, &mut all_results, &mut hard_failures);
         }
     }
@@ -733,7 +755,7 @@ fn verify_one_prefix(
         );
         return;
     }
-    match verify_with_due(&*dest, "", target.depth, due) {
+    match verify_with_due(asked.warehouses, &*dest, "", target.depth, due) {
         Ok(mut v) => {
             v.enforce_content_policy(export.verify.requires_content());
             if drop_snapshot_untracked {
@@ -1044,6 +1066,7 @@ pub mod test_support {
 mod tests {
     use crate::config::{Config, ExportConfig};
     use crate::pipeline::due_delivery::{DueLedger, WayBack};
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::pipeline::validate_cmd::test_support::*;
     use crate::pipeline::validate_cmd::{
         Asked, ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
@@ -1294,7 +1317,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let err = run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1333,7 +1356,7 @@ mod tests {
         .unwrap();
         let run = |depth| {
             run_validate_command(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 cfg.to_str().unwrap(),
                 Some("orders"),
                 ValidateOutputFormat::Pretty,
@@ -1361,7 +1384,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1391,7 +1414,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1421,7 +1444,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1470,7 +1493,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1529,7 +1552,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         let err = run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1551,7 +1574,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1575,7 +1598,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let err = run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1614,7 +1637,7 @@ mod tests {
         std::fs::write(&cfg, yaml).unwrap();
 
         let err = run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("events"),
             ValidateOutputFormat::Json(None),
@@ -1635,7 +1658,7 @@ mod tests {
         let partition = root.join("created_at=2026-03-01");
         stage_dataset(&partition, &success_manifest(Vec::new()).unwrap()).unwrap();
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("events"),
             ValidateOutputFormat::Json(None),
@@ -1656,7 +1679,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1697,7 +1720,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1724,7 +1747,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         let err = run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1759,7 +1782,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let _ = run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1790,7 +1813,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1898,7 +1921,7 @@ mod tests {
             .unwrap();
             let report = dir.path().join("report.json");
             let err = run_validate_command(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 cfg.to_str().unwrap(),
                 Some("orders"),
                 ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1992,7 +2015,7 @@ mod tests {
             let report = dir.path().join("report.json");
             let validate = |depth| {
                 run_validate_command(
-                    crate::pipeline::TEST_ENGINES,
+                    crate::pipeline::TEST_ASSEMBLY,
                     cfg.to_str().unwrap(),
                     Some("orders"),
                     ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -2068,6 +2091,81 @@ mod tests {
         };
         assert!(asks(ValidateDepth::Sample, None) && asks(ValidateDepth::Full, None));
         assert!(!asks(ValidateDepth::Light, None) && !asks(ValidateDepth::Full, Some("p")));
+    }
+
+    /// A recorded run whose files are all gone fails with the way back of its mode, and a prefix no run delivered to with a plain run.
+    #[test]
+    fn a_lost_due_run_is_told_with_the_way_back_of_its_mode() {
+        for recorded in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            std::fs::create_dir_all(&out).unwrap();
+            let cfg = write_cfg(dir.path(), &out);
+            let yaml = std::fs::read_to_string(&cfg).unwrap();
+            let cursor = "mode: incremental\n    cursor_column: id";
+            std::fs::write(&cfg, yaml.replace("mode: full", cursor)).unwrap();
+            let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+            let dest = &config.exports[0].destination;
+            if recorded {
+                record_run(&cfg, "orders", "r1", &dest.uri(), "success");
+                let state = crate::state::StateStore::open(cfg.to_str().unwrap()).unwrap();
+                let source = config.source.state_key();
+                state.runs().record_run_source("r1", &source).unwrap();
+                let part = crate::state::DurablePart {
+                    run_id: "r1",
+                    export_name: "orders",
+                    file_name: "p",
+                    rows: 1,
+                    bytes: 1,
+                    format: "parquet",
+                    compression: None,
+                    mode: "incremental",
+                    cursor_high: None,
+                    content_fingerprint: "xxh3:1",
+                    content_md5: "",
+                };
+                state.parts().record_durable_part(part).unwrap();
+            }
+            let (target, mut results) = (ValidateTarget::default(), Vec::new());
+            let ledger = ledger_of(cfg.to_str().unwrap(), &config, &target);
+            let asked = Asked::new(
+                &config,
+                "c.yaml",
+                &config.exports[0],
+                (&target, TEST_WAREHOUSES),
+                &ledger,
+            );
+            verify_export(&asked, &mut results, &mut Vec::new());
+            let way = results[0].way_back.as_ref().unwrap();
+            assert_eq!(way.is_any_run(), !recorded);
+            assert_eq!(results[0].verification.has_failures(), recorded);
+        }
+    }
+
+    /// A state that does not answer is one finding of an export whose last run is not the whole of it, and none of any other.
+    #[test]
+    fn an_unanswered_question_is_told_once_and_only_of_a_cursor_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        let full = std::fs::read_to_string(&cfg).unwrap();
+        let cursor = full.replace("mode: full", "mode: incremental\n    cursor_column: id");
+        for (yaml, want) in [(full, 0), (cursor, 1)] {
+            std::fs::write(&cfg, yaml).unwrap();
+            let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+            let (target, ledger) = (ValidateTarget::default(), DueLedger::empty());
+            let asked = Asked::new(
+                &config,
+                "c.yaml",
+                &config.exports[0],
+                (&target, TEST_WAREHOUSES),
+                &ledger,
+            );
+            let mut told = Vec::new();
+            for _ in 0..2 {
+                assert!(asked.due(|_| Err("[CODE] no".into()), &mut told).is_empty());
+            }
+            assert_eq!(told.len(), want, "{told:?}");
+        }
     }
 
     /// A target asked for another day keeps all else it asks.
@@ -2274,7 +2372,13 @@ mod tests {
             };
             let (mut results, mut hard) = (Vec::new(), Vec::new());
             let ledger = DueLedger::empty();
-            let asked = Asked::new(&config, path, &config.exports[0], &target, &ledger);
+            let asked = Asked::new(
+                &config,
+                path,
+                &config.exports[0],
+                (&target, TEST_WAREHOUSES),
+                &ledger,
+            );
             verify_export(&asked, &mut results, &mut hard);
             assert!(hard.is_empty(), "{hard:?}");
             results

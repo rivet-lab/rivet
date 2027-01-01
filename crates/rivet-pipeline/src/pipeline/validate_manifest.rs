@@ -704,6 +704,7 @@ pub(crate) fn read_run_copies(dest: &dyn Destination, listing: &[ObjectMeta]) ->
 
 /// Check the parts of `manifest`, of the runs it stands for and of the `due` runs against the prefix listing; a listing or a run copy the store does not return goes to `failures`.
 fn reconcile_with_run_copies(
+    warehouses: crate::load::target::Warehouses,
     dest: &dyn Destination,
     manifest: &RunManifest,
     manifest_dir: &str,
@@ -721,6 +722,7 @@ fn reconcile_with_run_copies(
     };
     if manifest.export_family.is_empty() && due.is_empty() {
         return Some(reconcile_manifest_against_listing(
+            warehouses,
             manifest,
             &listing,
             manifest_dir,
@@ -749,7 +751,7 @@ fn reconcile_with_run_copies(
         &listing,
         manifest_dir,
     ));
-    let mut rec = reconcile_manifest_against_listing(&target, &listing, manifest_dir);
+    let mut rec = reconcile_manifest_against_listing(warehouses, &target, &listing, manifest_dir);
     let claimed = census.claimed_parts(&manifest.export_family, manifest_dir);
     rec.untracked.retain(|o| !claimed.contains(&o.key));
     Some(rec)
@@ -799,21 +801,23 @@ fn merge_split_unit_parts(
 
 /// The verdict at `manifest_dir`, every failure's store text masked by the shared redactor.
 pub fn verify_at_destination(
+    warehouses: crate::load::target::Warehouses,
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
 ) -> Result<ManifestVerification> {
-    verify_with_due(dest, manifest_dir, depth, &[])
+    verify_with_due(warehouses, dest, manifest_dir, depth, &[])
 }
 
 /// The verdict at `manifest_dir` that also answers for every `due` run.
 pub(crate) fn verify_with_due(
+    warehouses: crate::load::target::Warehouses,
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
     due: &[PromisedRun],
 ) -> Result<ManifestVerification> {
-    let mut verdict = verify_unredacted(dest, manifest_dir, depth, due)?;
+    let mut verdict = verify_unredacted(warehouses, dest, manifest_dir, depth, due)?;
     for failure in &mut verdict.failures {
         if seeded!("store-error-detail-unmasked", false, true) {
             failure.redact_store_text();
@@ -989,6 +993,7 @@ fn judge_marker(dest: &dyn Destination, success_key: &str, manifest_bytes: &[u8]
 
 /// Run the manifest-aware verification at `manifest_dir` (the destination- relative directory containing `manifest.json` and `_SUCCESS`).
 fn verify_unredacted(
+    warehouses: crate::load::target::Warehouses,
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
@@ -1018,7 +1023,14 @@ fn verify_unredacted(
     }
 
     let reconciliation = if depth.runs_part_reconcile() {
-        reconcile_with_run_copies(dest, &manifest, manifest_dir, due, &mut out.failures)
+        reconcile_with_run_copies(
+            warehouses,
+            dest,
+            &manifest,
+            manifest_dir,
+            due,
+            &mut out.failures,
+        )
     } else {
         None
     };
@@ -1069,6 +1081,7 @@ mod tests {
         MANIFEST_FILENAME, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
         ManifestStatus, PartStatus, RunManifest, SUCCESS_FILENAME, success_marker_body,
     };
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::pipeline::validate_manifest::{
         Failure, ManifestVerification, SUCCESS_MARKER_MAX_BYTES, ValidateDepth,
         merge_split_unit_parts, preview, read_capped, read_run_copies,
@@ -1390,7 +1403,7 @@ mod tests {
         std::fs::write(dir.path().join("orders#1-part.parquet"), b"BBBBB").unwrap();
 
         let dest = local_dest(dir.path());
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(
             !v.passed,
             "a missing part of a NON-last split unit must fail validation, not pass silently"
@@ -1424,7 +1437,7 @@ mod tests {
         );
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(v.manifest_found);
         assert!(!v.legacy_run);
         assert_eq!(v.parts_verified, 2);
@@ -1442,7 +1455,7 @@ mod tests {
         std::fs::write(dir.path().join("_SUCCESS"), b"{}").unwrap();
         std::fs::write(dir.path().join("part-0.parquet"), b"rows").unwrap();
         let dest = local_dest(dir.path());
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.legacy_run && !v.passed && !v.manifest_found);
         assert_eq!(
             v.failures,
@@ -1456,7 +1469,7 @@ mod tests {
         assert_eq!(pinned.failures, v.failures, "one failure, not two");
 
         std::fs::remove_file(dir.path().join("_SUCCESS")).unwrap();
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(v.legacy_run && v.failures.is_empty());
     }
 
@@ -1464,7 +1477,7 @@ mod tests {
     fn no_manifest_returns_legacy_run_label() {
         let dir = tempfile::tempdir().unwrap();
         let dest = local_dest(dir.path());
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.manifest_found);
         assert!(v.legacy_run);
         assert_eq!(v.parts_verified, 0);
@@ -1485,7 +1498,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"AAAA")]);
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert_eq!(v.parts_verified, 1);
         assert_eq!(v.parts_failed, 1);
         assert!(!v.passed);
@@ -1506,7 +1519,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"OOPSIE")]);
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.passed);
         let mismatch = v
             .failures
@@ -1544,7 +1557,7 @@ mod tests {
         .unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.success_marker_consistent);
         assert!(!v.passed);
         assert!(
@@ -1565,7 +1578,7 @@ mod tests {
         std::fs::write(dir.path().join(SUCCESS_FILENAME), b"not even xxh3 shaped").unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.passed);
         assert!(
             v.failures
@@ -1585,7 +1598,7 @@ mod tests {
         std::fs::remove_file(dir.path().join(SUCCESS_FILENAME)).unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(v.manifest_found);
         assert!(
             !v.success_marker_consistent,
@@ -1603,7 +1616,7 @@ mod tests {
         assert!(!dir.path().join(SUCCESS_FILENAME).exists());
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(
             !v.passed,
             "a failed run's manifest must not validate as PASSED"
@@ -1640,7 +1653,7 @@ mod tests {
         .unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(v.manifest_found);
         assert!(!v.manifest_self_consistent);
         assert!(!v.passed);
@@ -1660,7 +1673,7 @@ mod tests {
         std::fs::write(dir.path().join(MANIFEST_FILENAME), b"{ this is not json").unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
 
         assert!(
             v.manifest_found,
@@ -1715,7 +1728,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"AAAA")]);
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(v.manifest_found, "manifest is at the prefix");
         assert_eq!(v.parts_verified, 1, "part 1 is present at its size");
         assert_eq!(v.parts_failed, 1, "part 2 is missing");
@@ -1780,7 +1793,7 @@ mod tests {
         std::fs::write(dir.path().join("rogue.parquet"), b"XX").unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(
             v.failures.iter().any(
                 |f| matches!(f, Failure::UntrackedObject { key, .. } if key == "rogue.parquet")
@@ -1807,7 +1820,7 @@ mod tests {
         .unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(v.passed);
         assert!(
             !v.failures
@@ -1832,7 +1845,7 @@ mod tests {
         .unwrap();
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(
             !v.has_failures(),
             "doctor probe must not surface as a failure: {:?}",
@@ -1859,11 +1872,13 @@ mod tests {
         .unwrap();
         let dest = local_dest(outer.path());
 
-        let v = verify_at_destination(&dest, "sub/run", ValidateDepth::Full).unwrap();
+        let v =
+            verify_at_destination(TEST_WAREHOUSES, &dest, "sub/run", ValidateDepth::Full).unwrap();
         assert!(v.passed);
         assert_eq!(v.parts_verified, 1);
 
-        let v2 = verify_at_destination(&dest, "sub/run/", ValidateDepth::Full).unwrap();
+        let v2 =
+            verify_at_destination(TEST_WAREHOUSES, &dest, "sub/run/", ValidateDepth::Full).unwrap();
         assert!(v2.passed);
     }
 
@@ -1910,7 +1925,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000000.parquet", b"abc")]);
         let dest = ListFails(local_dest(dir.path()));
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(v.manifest_found);
         assert!(v.manifest_self_consistent);
         assert!(
@@ -1976,7 +1991,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"AAAA")]);
         let dest = ManifestReadFails(local_dest(dir.path()), MANIFEST_FILENAME);
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.manifest_found);
         assert!(!v.legacy_run, "a read error is not the M6 legacy label");
         assert!(!v.passed);
@@ -2015,7 +2030,12 @@ mod tests {
             std::fs::write(dir.path().join(&copy), body).unwrap();
             std::fs::write(dir.path().join("part-000002.parquet"), b"BBBB").unwrap();
 
-            let healthy = verify_at_destination(&local_dest(dir.path()), "", ValidateDepth::Full);
+            let healthy = verify_at_destination(
+                TEST_WAREHOUSES,
+                &local_dest(dir.path()),
+                "",
+                ValidateDepth::Full,
+            );
             let healthy = healthy.unwrap();
             let strays: Vec<&str> = healthy
                 .failures
@@ -2043,9 +2063,21 @@ mod tests {
                 cursor_low: None,
                 cursor_high: None,
                 schema_fingerprint: None,
-                files: Vec::new(),
+                files: vec![crate::state::FileRecord {
+                    run_id: "r1".into(),
+                    export_name: "daily".into(),
+                    file_name: "part-000002.parquet".into(),
+                    row_count: 10,
+                    bytes: 4,
+                    format: "parquet".into(),
+                    compression: None,
+                    created_at: String::new(),
+                    content_fingerprint: "xxh3:2222222222222222".into(),
+                    content_md5: String::new(),
+                }],
             };
-            let v = verify_with_due(&dest, "", ValidateDepth::Full, &[due]).unwrap();
+            let v =
+                verify_with_due(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full, &[due]).unwrap();
             assert!(v.manifest_found && !v.passed, "{v:?}");
             assert!(v.could_not_verify() && !v.has_verified_wrong_failure());
             assert!(
@@ -2055,7 +2087,8 @@ mod tests {
                 "the verdict names the copy: {:?}",
                 v.failures
             );
-            let light = verify_at_destination(&dest, "", ValidateDepth::Light).unwrap();
+            let light =
+                verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Light).unwrap();
             assert!(light.passed, "`light` reads no run copy: {light:?}");
         }
     }
@@ -2125,7 +2158,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"AAAA")]);
         let dest = ManifestHeadFails(local_dest(dir.path()));
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.manifest_found);
         assert!(!v.legacy_run);
         assert!(!v.passed);
@@ -2142,6 +2175,8 @@ mod tests {
     /// Wraps a real `LocalDestination` and fails one named operation with a store error that carries `SAS_IN_STORE_ERROR`.
     struct StoreErrorAt(LocalDestination, &'static str);
     const SAS_IN_STORE_ERROR: &str = "QxSasCanaryForValidate0123Vm";
+    /// A signature no credential setting registered: only its parameter name tells what it is.
+    const SIGNATURE_IN_STORE_ERROR: &str = "QxSignatureOfNoSetting0123Vm";
     impl StoreErrorAt {
         fn fails(&self, op: &str, k: &str) -> Result<()> {
             let hit = match op {
@@ -2151,7 +2186,7 @@ mod tests {
             };
             if hit && self.1 == op {
                 test_bail!(
-                    "Unexpected (persistent) at {op}, context: {{ uri: http://h/c/{k}?{SAS_IN_STORE_ERROR}, status: 500 }}"
+                    "Unexpected (persistent) at {op}, context: {{ uri: http://h/c/{k}?sig={SIGNATURE_IN_STORE_ERROR}&{SAS_IN_STORE_ERROR}, status: 500 }}"
                 )
             }
             Ok(())
@@ -2196,17 +2231,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_store_error_in_a_failure_detail_never_carries_a_registered_credential() {
-        crate::redact::mask_value_in_output(SAS_IN_STORE_ERROR);
-        let mut plain = Failure::ListPrefixError {
-            detail: "permission denied (simulated) ?page=2&limit=10".into(),
-        };
-        plain.redact_store_text();
-        assert!(
-            matches!(&plain, Failure::ListPrefixError { detail } if detail == "permission denied (simulated) ?page=2&limit=10"),
-            "a store error without a credential is unchanged: {plain:?}"
-        );
+    /// Fails every store read of a verification in turn and looks for `credential` in the verdict, as text and as JSON.
+    fn every_store_error_shows_no(credential: &str) {
         for (op, with_dataset) in [
             ("head-manifest", true),
             ("read-manifest", true),
@@ -2221,7 +2247,7 @@ mod tests {
                 write_dataset(dir.path(), &m, &[("part-000000.parquet", b"abc")]);
             }
             let dest = StoreErrorAt(local_dest(dir.path()), op);
-            let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+            let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
             let shown = format!(
                 "{}\n{}",
                 v.failures
@@ -2236,10 +2262,25 @@ mod tests {
                 "{op}: the store's own words are kept: {shown}"
             );
             assert!(
-                !shown.contains(SAS_IN_STORE_ERROR),
+                !shown.contains(credential),
                 "{op}: credential in the verification output: {shown}"
             );
         }
+    }
+
+    #[test]
+    fn a_store_error_in_a_failure_detail_never_carries_a_registered_credential() {
+        every_store_error_shows_no(SIGNATURE_IN_STORE_ERROR);
+        crate::redact::mask_value_in_output(SAS_IN_STORE_ERROR);
+        every_store_error_shows_no(SAS_IN_STORE_ERROR);
+        let mut plain = Failure::ListPrefixError {
+            detail: "permission denied (simulated) ?page=2&limit=10".into(),
+        };
+        plain.redact_store_text();
+        assert!(
+            matches!(&plain, Failure::ListPrefixError { detail } if detail == "permission denied (simulated) ?page=2&limit=10"),
+            "a store error without a credential is unchanged: {plain:?}"
+        );
     }
 
     struct SuccessMarkerOversized(LocalDestination);
@@ -2300,7 +2341,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"AAAA")]);
         let dest = SuccessMarkerOversized(local_dest(dir.path()));
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
         assert!(
             v.failures.iter().any(|f| matches!(
                 f,
@@ -2531,7 +2572,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[]);
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Light).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Light).unwrap();
         assert_eq!(v.depth_level, "light");
         assert_eq!(
             v.parts_verified, 0,
@@ -2567,7 +2608,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000000.parquet", b"abc")]);
         let dest = ListFails(local_dest(dir.path()));
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Light).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Light).unwrap();
         assert_eq!(v.depth_level, "light");
         assert!(
             !v.failures
@@ -2593,7 +2634,7 @@ mod tests {
         write_dataset(dir.path(), &m, &[("part-000001.parquet", b"AAAA")]);
         let dest = local_dest(dir.path());
 
-        let v = verify_at_destination(&dest, "", ValidateDepth::Sample).unwrap();
+        let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Sample).unwrap();
         assert_eq!(v.depth_level, "sample");
         assert_eq!(v.parts_verified, 1);
         assert_eq!(v.parts_failed, 1);
@@ -2616,7 +2657,7 @@ mod tests {
             ValidateDepth::Sample,
             ValidateDepth::Full,
         ] {
-            let v = verify_at_destination(&dest, "", depth).unwrap();
+            let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", depth).unwrap();
             assert!(v.legacy_run, "empty prefix is the legacy shape");
             assert_eq!(
                 v.depth_level,
