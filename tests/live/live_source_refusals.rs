@@ -397,3 +397,28 @@ fn a_cursor_finer_than_a_microsecond_is_refused_and_walked_out() {
         ],
     );
 }
+
+/// A refilled source is refused though a text of the query names a table that holds rows past the cursor. Fix cell of #2123.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_named_only_in_a_text_of_the_query_does_not_hide_a_refilled_source() {
+    let (rig, _guard) = exported(
+        "ref_text",
+        "id BIGINT PRIMARY KEY, v INT",
+        (40, |i| format!("({i}, {i})")),
+        ("incremental", &["cursor_column: id"]),
+    );
+    let (other, _other) = SqlEngine::Pg.create("ref_text_other", "id BIGINT PRIMARY KEY, v INT");
+    SqlEngine::Pg.insert_rows(&other, "id, v", 1..=50, |i| format!("({i}, {i})"));
+    let table = rig.export_name().to_string();
+    let rig = rig.query(&format!(
+        r"SELECT id, v, E'it\\'s from {other} x' AS note FROM {table} WHERE v > 0"
+    ));
+    rig.run_ok();
+    SqlEngine::Pg.exec(&format!("TRUNCATE {table}"));
+    SqlEngine::Pg.insert_rows(&table, "id, v", 1..=5, |i| format!("({i}, {i})"));
+    let out = rig.cli(&["run"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(5), "{err}");
+    assert!(err.contains("RIVET_STATE_CURSOR_PAST_SOURCE"), "{err}");
+}

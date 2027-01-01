@@ -435,15 +435,19 @@ fn lease_path(db: &std::path::Path, key: &str) -> std::path::PathBuf {
     db.with_file_name(name)
 }
 
-/// `path` opened and locked `how` (`LOCK_EX` / `LOCK_SH`) without waiting.
-fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::File>> {
+/// `path`, a lease file of the state `db`, opened and locked `how` (`LOCK_EX` / `LOCK_SH`) without waiting.
+fn flocked(
+    db: &std::path::Path,
+    path: &std::path::Path,
+    how: libc::c_int,
+) -> Result<Option<std::fs::File>> {
     use std::os::unix::io::AsRawFd;
     let file = if seeded!("unwritable-state-run-exports", true, false) {
-        std::fs::File::create(path)
+        crate::private_file::create_like(path, db)
             .or_else(|_| std::fs::File::open(path))
             .or_code(&codes::STATE_NOT_WRITABLE)?
     } else {
-        std::fs::File::create(path).or_code(&codes::STATE_NOT_WRITABLE)?
+        crate::private_file::create_like(path, db).or_code(&codes::STATE_NOT_WRITABLE)?
     };
     #[expect(unsafe_code, reason = "the lease is a non-blocking flock on its file")]
     // SAFETY: `file` owns the open descriptor for the whole call.
@@ -721,11 +725,11 @@ impl<'a> Leases<'a> {
             }
             StateRef::Sqlite(db) => {
                 use std::os::unix::io::AsRawFd;
-                let Some(file) = flocked(&lease_path(db, key), libc::LOCK_EX)? else {
+                let Some(file) = flocked(db, &lease_path(db, key), libc::LOCK_EX)? else {
                     return Ok(None);
                 };
                 let legacy = match legacy_lease_path(db, key) {
-                    Some(old) => match flocked(&old, libc::LOCK_SH)? {
+                    Some(old) => match flocked(db, &old, libc::LOCK_SH)? {
                         Some(f) => Some(f),
                         None => {
                             #[expect(
@@ -1181,7 +1185,7 @@ mod lease_file_tests {
             panic!("a SQLite state");
         };
         let old = legacy_lease_path(&db, "orders x").unwrap();
-        let held_by_0_32_1 = flocked(&old, libc::LOCK_EX)
+        let held_by_0_32_1 = flocked(&old, &old, libc::LOCK_EX)
             .unwrap()
             .expect("the old holder");
         assert!(
@@ -1200,7 +1204,7 @@ mod lease_file_tests {
             .unwrap()
             .expect("free again");
         assert!(
-            flocked(&old, libc::LOCK_EX).unwrap().is_none(),
+            flocked(&old, &old, libc::LOCK_EX).unwrap().is_none(),
             "this release holding the key excludes a 0.32.1 run of it"
         );
         let alike = store.leases().try_load_lease("orders-x").unwrap();
@@ -1210,7 +1214,7 @@ mod lease_file_tests {
         );
         drop((mine, alike));
         assert!(
-            flocked(&old, libc::LOCK_EX).unwrap().is_some(),
+            flocked(&old, &old, libc::LOCK_EX).unwrap().is_some(),
             "both let go"
         );
     }

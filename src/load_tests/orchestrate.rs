@@ -85,6 +85,7 @@ mod load_ledger_tests {
             rename_warnings: Vec::new(),
             refusal: None,
             landings: Vec::new(),
+            declares_types: true,
             export_name: "c1".into(),
             unit: None,
             table: "content_items".into(),
@@ -329,6 +330,7 @@ mod load_ledger_tests {
             rename_warnings: Vec::new(),
             refusal: None,
             landings: Vec::new(),
+            declares_types: true,
             export_name: "orders".into(),
             unit: None,
             table: table.into(),
@@ -1836,6 +1838,16 @@ mod load_ledger_tests {
         live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
     }
 
+    /// The staged run `run` wrote no row.
+    fn stage_no_row(dir: &tempfile::TempDir, run: &str) {
+        let at = format!("p/manifest-{run}.json");
+        let held = std::fs::read(dir.path().join(&at)).unwrap();
+        let mut m: crate::manifest::RunManifest = serde_json::from_slice(&held).unwrap();
+        (m.row_count, m.part_count) = (0, 0);
+        m.parts.clear();
+        live_only_decisions::write_at(dir, &at, &serde_json::to_vec(&m).unwrap());
+    }
+
     /// The two cycles of a stream over a table loaded under `loaded` that holds `rows` in its table and its log, with `runs` staged oldest first.
     fn cycles_after_a_key_change(
         plan: impl FnOnce(&tempfile::TempDir) -> load::plan::LoadPlan,
@@ -1870,6 +1882,422 @@ mod load_ledger_tests {
             }
         };
         vec![one("L1"), one("L2")]
+    }
+
+    /// Record that run `run` of `plan` wrote a column `v` of `source_type` as `v_type`, or nothing when `v` is `None`.
+    fn typed(
+        state: &StateStore,
+        plan: &load::plan::LoadPlan,
+        run: &str,
+        v: Option<(&str, &str, crate::types::RivetType)>,
+    ) {
+        let Some((name, source_type, rivet_type)) = v else {
+            return;
+        };
+        let column = crate::state::LoadSpecColumn {
+            finer_than_microsecond: false,
+            name: name.into(),
+            source_type: source_type.into(),
+            fidelity: if rivet_type == crate::types::RivetType::String {
+                crate::types::TypeFidelity::LogicalString
+            } else {
+                crate::types::TypeFidelity::Exact
+            },
+            rivet_type,
+            nullable: true,
+            warnings: Vec::new(),
+            in_read_key: false,
+        };
+        state
+            .load_specs()
+            .record_load_spec(&plan.export_name, None, "", &[column], None, run)
+            .unwrap();
+    }
+
+    /// One column as a run recorded it: its name, source type and type, or `None` for a run that recorded none.
+    type Typed = Option<(&'static str, &'static str, crate::types::RivetType)>;
+
+    /// A plan of `mode` and `layout` over `table`, pinned to the run `pinned`.
+    fn retyped_plan(
+        dir: &tempfile::TempDir,
+        table: &str,
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        pinned: &str,
+    ) -> load::plan::LoadPlan {
+        let mut plan = plan_of(dir, table, mode, layout);
+        plan.pinned_run = Some((pinned.into(), "listing".into()));
+        plan
+    }
+
+    /// The two cycles of a load of `runs`, staged oldest first and pinned to the newest, over `table` last loaded as `loaded` that holds `rows` in its table and its log.
+    fn cycles_after_a_type_change(
+        table: &str,
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        loaded: Typed,
+        rows: [u64; 2],
+        runs: &[Typed],
+    ) -> Vec<Cycle> {
+        cycles_after_runs_some_empty(table, (mode, layout), (loaded, rows), runs, &[])
+    }
+
+    /// [`cycles_after_a_type_change`] where the runs `empty` names by their place wrote no row.
+    fn cycles_after_runs_some_empty(
+        table: &str,
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        (loaded, rows): (Typed, [u64; 2]),
+        runs: &[Typed],
+        empty: &[usize],
+    ) -> Vec<Cycle> {
+        use load::ObjectKind::{Table, View};
+        use load::plan::LoadMode;
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = retyped_plan(&dir, table, (mode, layout), &format!("r-{}", runs.len()));
+        delivered_before(&state, &plan, &format!("db.{table}"), "r-0", "full", 6);
+        typed(&state, &plan, "r-0", loaded);
+        for (i, v) in runs.iter().enumerate() {
+            let run = format!("r-{}", i + 1);
+            let at = u32::try_from(i).unwrap();
+            stage_ended(&dir, &run, mode.ledger_str(), at, None);
+            if empty.contains(&i) {
+                stage_no_row(&dir, &run);
+            }
+            typed(&state, &plan, &run, v.clone());
+        }
+        let base = mode == LoadMode::Cdc && plan.layout.compacts();
+        let served = match base || mode == LoadMode::Full {
+            true => Table,
+            false => View,
+        };
+        let one = |id: &str| {
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind(table, served)
+                .with_kind(&format!("{table}__changes"), Table)
+                .holding(table, rows[0])
+                .holding(&format!("{table}__changes"), rows[1]);
+            match base {
+                true => cdc_base_cycle(&dir, &state, &plan, id, fake),
+                false => cycle(&dir, &state, &plan, id, fake),
+            }
+        };
+        vec![one("L1"), one("L2")]
+    }
+
+    /// The column `v` read from `source_type` as `of`.
+    fn v(source_type: &'static str, of: crate::types::RivetType) -> Typed {
+        Some(("v", source_type, of))
+    }
+
+    /// Waiting runs that wrote one column under types that do not read equal, and a loaded run whose intervals, bytes or UUIDs are text now, stop the load on every cycle with both types named and nothing written.
+    #[test]
+    fn a_changed_column_type_stops_a_load_on_every_cycle() {
+        const TABLE: &str = "type_stop";
+        use crate::types::RivetType::{Binary, Date, Int32, Int64, Interval, Text, Uuid};
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        use load::plan::LoadMode::{Cdc, Incremental};
+        let (int, big) = (v("int4", Int32), v("int8", Int64));
+        let (day, text) = (v("date", Date), v("text", Text));
+        let span = v("interval", Interval);
+        let mut wrong = Vec::new();
+        for (mode, layout) in [
+            (Incremental, LogAndView),
+            (Cdc, LogAndView),
+            (Cdc, BaseAndBuffer),
+        ] {
+            for (why, loaded, rows, runs, said) in [
+                (
+                    "between two waiting runs",
+                    None,
+                    [0, 0],
+                    &[day.clone(), text.clone()][..],
+                    "run r-1 wrote column `v` as date (date), now it is text (text)",
+                ),
+                (
+                    "a run between two of the newest type",
+                    None,
+                    [0, 0],
+                    &[big.clone(), day.clone(), big.clone()][..],
+                    "run r-2 wrote column `v` as date (date), now it is int64 (int8)",
+                ),
+                (
+                    "a narrower number",
+                    None,
+                    [0, 0],
+                    &[big.clone(), int.clone()][..],
+                    "run r-1 wrote column `v` as int64 (int8), now it is int32 (int4)",
+                ),
+            ] {
+                for seen in cycles_after_a_type_change(TABLE, (mode, layout), loaded, rows, runs) {
+                    wrong.extend(not_stopped(&seen, said).map(|w| format!("{mode:?} {why}: {w}")));
+                }
+            }
+        }
+        for (was, held) in [
+            (
+                span,
+                "the table holds column `v` loaded as interval (interval), now it is text (text)",
+            ),
+            (
+                v("bytea", Binary),
+                "the table holds column `v` loaded as binary (bytea), now it is text (text)",
+            ),
+            (
+                v("uuid", Uuid),
+                "the table holds column `v` loaded as uuid (uuid), now it is text (text)",
+            ),
+        ] {
+            for (layout, rows) in [(LogAndView, [3, 3]), (BaseAndBuffer, [3, 0])] {
+                let (way, runs) = ((Cdc, layout), [text.clone()]);
+                for seen in cycles_after_a_type_change(TABLE, way, was.clone(), rows, &runs) {
+                    wrong.extend(
+                        not_stopped(&seen, held).map(|w| format!("{layout:?} loaded: {w}")),
+                    );
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// Why `seen` is not the coded stop that says `said` and writes nothing.
+    fn not_stopped(seen: &Cycle, said: &str) -> Option<String> {
+        let coded = seen.exit == Some((5, Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")));
+        let told = seen.refusal.as_ref().is_some_and(|r| r.contains(said));
+        let kept = seen.typed && seen.writes.is_empty() && seen.ledger[0] == "refused";
+        (!(coded && told && kept)).then(|| format!("{seen:?}"))
+    }
+
+    /// Types that read equal, a run that recorded no columns or wrote no row, a column another run lacks, a table that holds no older row, a loaded number in a column of another width, and a full export are no stop.
+    #[test]
+    fn a_load_of_types_that_read_equal_is_not_stopped() {
+        const TABLE: &str = "type_equal";
+        use crate::types::RivetType::{Date, Int32, Int64, Interval, Json, Text};
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        use load::plan::LoadMode::{Cdc, Full, Incremental};
+        let (int, big) = (v("int4", Int32), v("int8", Int64));
+        let (day, text) = (v("date", Date), v("text", Text));
+        let other = Some(("w", "date", Date));
+        let span = v("interval", Interval);
+        let document = v("document", Json);
+        let stopped = |cycles: Vec<Cycle>| {
+            let code = |c: &Cycle| c.exit.and_then(|(_, code)| code);
+            assert!(
+                cycles
+                    .iter()
+                    .all(|c| code(c) != Some("RIVET_LOAD_TABLE_BUSY"))
+            );
+            cycles
+                .iter()
+                .any(|c| code(c) == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED"))
+        };
+        for (mode, layout) in [
+            (Incremental, LogAndView),
+            (Cdc, LogAndView),
+            (Cdc, BaseAndBuffer),
+        ] {
+            for (why, loaded, rows, runs) in [
+                (
+                    "a wider number",
+                    None,
+                    [0, 0],
+                    &[int.clone(), big.clone()][..],
+                ),
+                ("no record", None, [0, 0], &[None, text.clone()][..]),
+                ("no newest record", None, [0, 0], &[day.clone(), None][..]),
+                (
+                    "another column",
+                    None,
+                    [0, 0],
+                    &[other.clone(), text.clone()][..],
+                ),
+                ("emptied tables", span.clone(), [0, 0], &[text.clone()][..]),
+                ("nothing new", span.clone(), [3, 3], &[][..]),
+                (
+                    "a loaded number that is text now",
+                    int.clone(),
+                    [3, 3],
+                    &[text.clone()][..],
+                ),
+                ("a narrower number", big.clone(), [3, 3], &[int.clone()][..]),
+                (
+                    "a document that is text in the next run",
+                    None,
+                    [0, 0],
+                    &[document.clone(), text.clone()][..],
+                ),
+                (
+                    "a loaded document that is text now",
+                    document.clone(),
+                    [3, 3],
+                    &[text.clone()][..],
+                ),
+            ] {
+                let seen = cycles_after_a_type_change(TABLE, (mode, layout), loaded, rows, runs);
+                assert!(!stopped(seen), "{mode:?} {layout:?} {why}");
+            }
+        }
+        let left_log = (span.clone(), [3, 3], &[text.clone()][..]);
+        let runs = [day, text];
+        let after_a_baseline = [None, runs[0].clone(), runs[1].clone()];
+        for (runs, empty, want) in [
+            (&runs[..], &[0][..], false),
+            (&runs[..], &[1][..], true),
+            (&after_a_baseline[..], &[1][..], true),
+            (&after_a_baseline[..], &[][..], true),
+            (&after_a_baseline[..], &[0, 1][..], false),
+        ] {
+            let mode = (Cdc, LogAndView);
+            let seen = cycles_after_runs_some_empty(TABLE, mode, (None, [0, 0]), runs, empty);
+            let of = runs.len();
+            assert_eq!(stopped(seen), want, "runs {empty:?} of {of} wrote no row");
+        }
+        for (loaded, rows, runs) in [(None, [3, 0], &runs[..]), left_log] {
+            let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), loaded, rows, runs);
+            assert!(!stopped(seen), "a full export loads its newest run alone");
+        }
+    }
+
+    /// A column the last load did not have is compared with the newest load that had it, while a table of the warehouse still has the column or the warehouse does not say.
+    #[test]
+    fn a_column_added_again_is_compared_with_the_last_load_that_had_it() {
+        use crate::types::RivetType::{Date, Interval, Text};
+        const TABLE: &str = "type_again";
+        let stopped = |held: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let mode = load::plan::LoadMode::Cdc;
+            let plan = retyped_plan(&dir, TABLE, (mode, layout), "r-3");
+            let target = format!("db.{TABLE}");
+            for (run, of) in [
+                ("r-1", v("interval", Interval)),
+                ("r-2", Some(("w", "date", Date))),
+            ] {
+                delivered_before(&state, &plan, &target, run, "cdc", 6);
+                typed(&state, &plan, run, of);
+            }
+            stage_ended(&dir, "r-3", mode.ledger_str(), 0, None);
+            typed(&state, &plan, "r-3", v("text", Text));
+            let log = format!("{TABLE}__changes");
+            let mut fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, load::ObjectKind::View)
+                .with_kind(&log, load::ObjectKind::Table)
+                .holding(&log, 3);
+            if let Some(name) = held {
+                let column = load::renamed::HeldColumn {
+                    name: name.into(),
+                    lays_out: false,
+                };
+                fake = fake.with_columns(&log, vec![column]);
+            }
+            let (_, code) = cycle(&dir, &state, &plan, "L", fake).exit.unzip();
+            code.flatten() == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")
+        };
+        assert!(stopped(Some("v")), "the log still has it");
+        assert!(stopped(None), "the warehouse does not say");
+        assert!(!stopped(Some("w")), "the tables were made without it");
+    }
+
+    /// Text of another source type stops a load, waiting or loaded, where the source declares its types, and not where the type is what the values of the moment tell.
+    #[test]
+    fn a_source_type_no_source_declared_stops_no_load() {
+        use crate::types::RivetType::String;
+        const TABLE: &str = "type_told";
+        let stopped = |declares: bool, loaded: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (mode, layout) = (load::plan::LoadMode::Cdc, load::plan::CdcLayout::LogAndView);
+            let mut plan = retyped_plan(&dir, TABLE, (mode, layout), "r-2");
+            plan.declares_types = declares;
+            match loaded {
+                true => delivered_before(&state, &plan, &format!("db.{TABLE}"), "r-1", "cdc", 6),
+                false => stage_ended(&dir, "r-1", mode.ledger_str(), 0, None),
+            }
+            stage_ended(&dir, "r-2", mode.ledger_str(), 1, None);
+            typed(&state, &plan, "r-1", v("mixed", String));
+            typed(&state, &plan, "r-2", v("number", String));
+            let log = format!("{TABLE}__changes");
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, load::ObjectKind::View)
+                .with_kind(&log, load::ObjectKind::Table)
+                .holding(&log, 3);
+            let (_, code) = cycle(&dir, &state, &plan, "L", fake).exit.unzip();
+            code.flatten() == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")
+        };
+        for loaded in [false, true] {
+            assert!(stopped(true, loaded), "declared, loaded: {loaded}");
+            assert!(!stopped(false, loaded), "told by values, loaded: {loaded}");
+        }
+    }
+
+    /// A column the source renamed is followed by its type: the same one is no stop, another one is told under the new name, loaded or waiting.
+    #[test]
+    fn a_renamed_column_is_compared_under_its_new_name() {
+        use crate::types::RivetType::{self, Date, Interval, Text};
+        let seen = |loaded: Option<RivetType>, waiting: RivetType, now: RivetType| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let plan = retyped_plan(
+                &dir,
+                "type_renamed",
+                (load::plan::LoadMode::Cdc, layout),
+                "r-2",
+            );
+            delivered_before(&state, &plan, "db.type_renamed", "r-0", "full", 6);
+            typed(&state, &plan, "r-0", loaded.map(|t| ("v", "s", t)));
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            typed(&state, &plan, "r-1", Some(("v", "s", waiting)));
+            stage_ended(&dir, "r-2", "cdc", 2, Some(("v", "w")));
+            typed(&state, &plan, "r-2", Some(("w", "s", now)));
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("type_renamed", load::ObjectKind::View)
+                .with_kind("type_renamed__changes", load::ObjectKind::Table)
+                .holding("type_renamed__changes", 3);
+            let said = cycle(&dir, &state, &plan, "L1", fake).refusal;
+            said.unwrap_or_default()
+        };
+        assert!(!seen(Some(Text), Text, Text).contains("wrote column"));
+        let waiting = seen(None, Date, Text);
+        assert!(
+            waiting.contains("run r-1 wrote column `w` as date (s), now it is text (s)"),
+            "{waiting}"
+        );
+        let held = seen(Some(Interval), Text, Text);
+        assert!(
+            held.contains("the table holds column `w` loaded as interval (s), now it is text (s)"),
+            "{held}"
+        );
+    }
+
+    /// The way on names the tables to drop and, per mode, what delivers the whole table again.
+    #[test]
+    fn the_stop_over_a_changed_type_names_the_way_on_of_each_mode() {
+        use crate::types::RivetType::{Date, Text};
+        use load::plan::LoadMode::{Cdc, Incremental};
+        let runs = [v("date", Date), v("text", Text)];
+        for (mode, again) in [
+            (
+                Incremental,
+                "set a new `destination.prefix` for this export, not one inside the old prefix, then run `rivet state reset",
+            ),
+            (
+                Cdc,
+                "give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, then set a new `destination.prefix`",
+            ),
+        ] {
+            let layout = load::plan::CdcLayout::LogAndView;
+            let cycles =
+                cycles_after_a_type_change("type_way_on", (mode, layout), None, [0, 0], &runs);
+            let said = cycles[0].refusal.clone().unwrap_or_default();
+            assert!(said.contains(again), "{said}");
+            assert!(said.contains("Nothing was written"), "{said}");
+            assert!(
+                said.contains(
+                    "drop `db.type_way_on__changes` and `db.type_way_on` where they exist"
+                ),
+                "{said}"
+            );
+        }
     }
 
     /// A CDC plan of `layout` for the table `rekeyed`.

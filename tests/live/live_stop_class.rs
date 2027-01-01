@@ -454,10 +454,33 @@ pub(super) fn locked_against_readers(
     }
 }
 
+/// A view whose ten documents take the server half a second each is read whole without a written limit, and stops at one of a second.
+fn a_collection_read_keeps_its_time_limit() {
+    let db = unique_name("sc_limit");
+    let _guard = MongoDbGuard {
+        port: MONGO_PORT,
+        db: db.clone(),
+    };
+    let m = MongoTest::connect(MONGO_PORT, &db);
+    m.seed_int_id("t", 10);
+    let busy = "function() { var t = Date.now(); while (Date.now() - t < 500) {} return true; }";
+    let slow = mongodb::bson::doc! { "$function": { "body": busy, "args": [], "lang": "js" } };
+    let view = mongodb::bson::doc! { "create": "slow", "viewOn": "t", "pipeline": [{ "$match": { "$expr": slow } }] };
+    m.run_command_on(&db, view).expect("the slow view");
+    let rig = Rig::mongo_batch("slow").source_url(&MongoTest::url(MONGO_PORT, &db));
+    rig.run_ok();
+    let out = rig
+        .export_line("tuning: {statement_timeout_s: 1, max_retries: 0}")
+        .run();
+    assert_refused(&out, Refused::by_code("RIVET_SOURCE_STATEMENT_TIMEOUT", 1));
+}
+
 /// The operator-contract row `time_limits_hold_for_every_statement` on the source `kind`; a run still going after 15 s is killed and fails the cell.
 fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     needs_source::<()>(kind);
-    let e = sql(kind);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        return a_collection_read_keeps_its_time_limit();
+    };
     let columns = format!("id {} PRIMARY KEY, payload INT NOT NULL", e.range_int());
     let (table, _guard) = e.create("limits", &columns);
     e.insert_rows(&table, "id, payload", 1..=20_000, |i| format!("({i}, {i})"));
@@ -1179,6 +1202,13 @@ fn time_limits_hold_for_every_statement_mssql() {
 fn time_limits_hold_for_every_statement_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     every_statement_of_a_run_keeps_the_time_limits(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn time_limits_hold_for_every_statement_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    every_statement_of_a_run_keeps_the_time_limits(SourceType::Mongo)
 }
 
 // @generated end

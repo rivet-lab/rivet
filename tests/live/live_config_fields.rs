@@ -1,7 +1,8 @@
 //! Fields of the config no other live test is red without: each test here fails when rivet does not read its field.
 
 use crate::common::need::{
-    Azurite, ClickHouse, Minio, Mongo, MongoRs, Mysql, Postgres, PostgresCdc, needs,
+    Alone, Azurite, ClickHouse, FakeGcs, Minio, Mongo, MongoRs, Mysql, Postgres, PostgresCdc,
+    Toxiproxy, needs,
 };
 use crate::common::*;
 use crate::live_clickhouse_load::{Db, PASSWORD_ENV, S3_BUCKET, ch, load_line, on_s3};
@@ -411,6 +412,39 @@ fn a_part_over_the_one_shot_budget_is_uploaded_in_pieces() {
     assert!(!pieces(64), "within the budget: the etag of one request");
 }
 
+/// `upload_parallelism: 4` uploads the files of one read four at a time: with a store that answers half a second late the run is shorter than one file after another, and delivers the same rows.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn several_files_of_one_read_are_uploaded_at_once() {
+    let (_pg, (gcs, toxi)) = needs::<(Postgres, (FakeGcs, Alone<Toxiproxy>))>();
+    let bucket = "rivet-qa-config-fields";
+    ensure_gcs_bucket(bucket);
+    let front = ensure_toxi_front(&toxi, &gcs);
+    let took = |lines: &[&str]| {
+        let prefix = unique_name("uploads");
+        let rig = wide(8_000).export_line("compression: none");
+        let rig = lines.iter().fold(rig, |rig, line| rig.export_line(line));
+        let rig = rig.dest_gcs(bucket, &prefix, front.url());
+        let late = toxi_add_latency(&front, 500);
+        let started = std::time::Instant::now();
+        said_ok(&rig.run());
+        let took = started.elapsed();
+        toxi_remove_toxic(&front, &late);
+        let parts = fake_gcs_names(bucket, &prefix);
+        let parts = parts.iter().filter(|n| n.ends_with(".parquet")).count();
+        assert!(parts >= 8, "{parts} parts");
+        assert_eq!(fake_gcs_parquet_total_rows(bucket, &prefix), 8_000);
+        took
+    };
+    let one = took(&["max_file_size: 512KB"]);
+    let four = took(&["max_file_size: 512KB", "upload_parallelism: 4"]);
+    let saved = one.saturating_sub(four);
+    assert!(
+        saved > std::time::Duration::from_secs(2),
+        "one at a time {one:?}, four at a time {four:?}"
+    );
+}
+
 /// `mongo.read_concern: snapshot` and `mongo.no_cursor_timeout:` reach the server's `find`, read off its profiler; a server before 5.0 refuses the snapshot by name.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -618,4 +652,31 @@ fn a_fixed_row_strategy_cuts_a_group_every_so_many_rows() {
     let rig = rig.export_line("parquet: { row_group_strategy: fixed_rows, row_group_rows: 100 }");
     rig.run_ok();
     assert_eq!(parquet_row_group_bytes(&rig.out_dir()).len(), 5);
+}
+
+/// A `cursor_column` outside `mode: incremental` is named as unused, and `check` shows no cursor. Fix cell of #2118.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cursor_column_the_mode_does_not_use_is_named() {
+    let _pg = needs::<Postgres>();
+    let (rig, _table, _guard) = five_keys();
+    let rig = rig.export_line("cursor_column: id");
+    let out = rig.cli(&["check"]);
+    let said = said_ok(&out) + &String::from_utf8_lossy(&out.stdout);
+    assert!(!said.contains("Cursor col"), "{said}");
+    assert!(
+        said.contains("cursor_column") && said.contains("mode: incremental"),
+        "{said}"
+    );
+    rig.run_ok();
+}
+
+/// The scheme of a source URL is read in any letter case. Fix cell of #2124.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_url_scheme_in_upper_case_reaches_the_server() {
+    let _pg = needs::<Postgres>();
+    let (rig, _table, _guard) = five_keys();
+    let (_, rest) = POSTGRES_URL.split_once("://").expect("a scheme");
+    rig.source_url(&format!("POSTGRESQL://{rest}")).run_ok();
 }
