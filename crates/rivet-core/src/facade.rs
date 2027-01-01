@@ -1,7 +1,7 @@
 //! The public surface of rivet-core: every item named outside the crate, by module path.
 
 pub mod answer {
-    pub use crate::answer::{Answer, Evidence, Fact, Proven, Question, Why};
+    pub use crate::answer::{Answer, Evidence, No, Proven, Why};
 }
 pub mod seeded {
     #[cfg(feature = "seeded")]
@@ -206,9 +206,9 @@ pub mod sql {
         FoundRelation, NamePart, TableName, aggregate_sql, alias, answers_of, bare_column_source,
         bind_marker, bounded_count_sql, count_expr, derived, first_relation, first_rows,
         null_key_probe_sql, oracle_catalog_name, oracle_catalog_preds, outer_from_relation,
-        page_limit, quote_ident, relations_read, row_at, row_estimate_sql, row_set, select_over,
-        shared_text, single_relation, strip_select_star_from, strip_simple_projection_from,
-        table_from_simple_query,
+        page_limit, quote_ident, relations_read, row_at, row_estimate_sql, row_set,
+        rows_of_one_relation, select_over, shared_text, single_relation, strip_select_star_from,
+        strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {
         pub use crate::sql::dialect::{

@@ -12,16 +12,16 @@ use arrow::record_batch::RecordBatch;
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use rivet::config::{IncrementalCursorMode, SourceType};
-use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled};
+use rivet::source::catalog::{
+    CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, HoldsNull, nullability,
+};
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::cursor_plan::IncrementalCursorPlan;
 use rivet::source::{BatchSink, Described, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
-#[cfg(feature = "oracle")]
-use rivet_core::facade::answer::Fact;
-use rivet_core::facade::answer::{Evidence, Proven, Question};
+use rivet_core::facade::answer::Answer;
 use rivet_core::facade::error::{Result, error_code};
 use rivet_core::facade::sql::{FoundRelation, NamePart, TableName};
 use rivet_scenarios::source_method::SourceMethod;
@@ -380,7 +380,11 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         }
         SourceMethod::PrimaryKey => answers_the_key_in_key_order(s, engine, table),
         SourceMethod::ReadableColumns => reads_every_column(s, engine, table),
-        SourceMethod::ColumnNullable => tells_nullable_columns(s, engine, table),
+        SourceMethod::ColumnNullable => {
+            tells_nullable_columns(s, engine, table);
+            proves_no_column_that_holds_null(s, engine);
+            proves_no_declaration_the_rows_escape(s, engine);
+        }
         SourceMethod::FinerThanMicrosecondColumns => {
             names_finer_columns(engine, table, |t| {
                 s.catalog()
@@ -630,7 +634,7 @@ fn reads_every_column(s: &mut Noted, engine: SqlEngine, table: &str) {
     );
 }
 
-/// The server's NOT NULL flag of a column, unknown for one the query lacks.
+/// A nullable column of a table is refuted, a NOT NULL one proven, and one the query lacks unknown.
 fn tells_nullable_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
     let probe = format!("SELECT * FROM {table}");
     for (name, want) in [
@@ -640,8 +644,86 @@ fn tells_nullable_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
         ("no_such_column", None),
     ] {
         let said = s.catalog().column_nullable(&probe, &column(engine, name));
-        assert_eq!(said.unwrap(), want, "{name}");
+        assert_eq!(said.unwrap(), nullability(want), "{name}");
     }
+}
+
+/// Over every query [`MadeQuery`] makes of a table with a NOT NULL column, the answer is no proof where the server counts a NULL in that column, and a proof for some where it counts none.
+fn proves_no_column_that_holds_null(s: &mut Noted, engine: SqlEngine) {
+    let stamp = match engine {
+        SqlEngine::Mysql => "DATETIME(6)",
+        SqlEngine::Mssql => "DATETIME2(6)",
+        _ => "TIMESTAMP(6)",
+    };
+    let (table, _guard) = engine.create(
+        "made",
+        &format!("id INT NOT NULL, c {stamp} NOT NULL, d {stamp} NOT NULL"),
+    );
+    let literal = if engine.folds_upper() {
+        "TIMESTAMP "
+    } else {
+        ""
+    };
+    engine.insert_rows(&table, "id, c, d", 1..=4, |id| {
+        let at = format!("{literal}'2026-01-01 00:00:0{id}'");
+        format!("({id}, {at}, {at})")
+    });
+    let column = column(engine, "c");
+    let (mut lies, mut holding, mut proven) = (Vec::new(), 0, 0);
+    for made in MadeQuery::all() {
+        let Some((query, view)) = made.sql(engine, &table) else {
+            continue;
+        };
+        let _view = view.map(|create| {
+            engine.exec(&create);
+            engine.view_made(format!("{table}_v"))
+        });
+        let said = s.catalog().column_nullable(&query, &column);
+        let nulls = engine.nulls_in(&query, "c");
+        let proof = said.expect("column_nullable").settle(|no| no).is_ok();
+        holding += usize::from(nulls > 0);
+        proven += usize::from(proof);
+        if proof && nulls > 0 {
+            lies.push(format!("{nulls} NULL: {query}"));
+        }
+    }
+    assert!(lies.is_empty(), "{} lies: {lies:#?}", lies.len());
+    assert!(
+        holding > 0 && proven > 0,
+        "{holding} hold NULL, {proven} proven"
+    );
+    println!("{engine:?}: {holding} queries hold NULL, {proven} are proven to hold none");
+}
+
+/// A column declared NOT NULL over rows the server does not hold to it is not proven: a PostgreSQL parent whose child dropped the constraint, an Oracle constraint enabled with NOVALIDATE. MySQL and SQL Server have no such table.
+fn proves_no_declaration_the_rows_escape(s: &mut Noted, engine: SqlEngine) {
+    let (columns, made): (_, &[&str]) = match engine {
+        SqlEngine::Pg => (
+            "id INT NOT NULL, c INT NOT NULL",
+            &[
+                "ALTER TABLE {n} INHERIT {t}",
+                "ALTER TABLE {n} ALTER COLUMN c DROP NOT NULL",
+            ],
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("id INT NOT NULL, c INT", &[]),
+        SqlEngine::Mysql | SqlEngine::Mssql => return,
+    };
+    let (table, _guard) = engine.create("escaped", columns);
+    let child = matches!(engine, SqlEngine::Pg).then(|| engine.create("escaped_child", columns));
+    let holder = child.as_ref().map_or(&table, |(name, _)| name);
+    let exec = |sql: &str| engine.exec(&sql.replace("{t}", &table).replace("{n}", holder));
+    made.iter().for_each(|sql| exec(sql));
+    engine.insert_rows(holder, "id, c", 1..=1, |id| format!("({id}, NULL)"));
+    if engine.folds_upper() {
+        exec("ALTER TABLE {t} MODIFY (c NOT NULL ENABLE NOVALIDATE)");
+    }
+    let query = format!("SELECT * FROM {table}");
+    let said = s.catalog().column_nullable(&query, &column(engine, "c"));
+    let nulls = engine.nulls_in(&query, "c");
+    assert_eq!(nulls, 1);
+    let proof = said.expect("column_nullable").settle(|no| no);
+    assert!(proof.is_err(), "{proof:?}");
 }
 
 /// `finer` names no column of `table`, and the one finer than a microsecond of a table that has it.
@@ -702,15 +784,7 @@ fn resolves_captured_names(s: &mut Noted, engine: SqlEngine, table: &str) {
         .catalog()
         .captured_relations(&[table.to_string(), absent])
         .unwrap();
-    let rests_on = match engine {
-        SqlEngine::Pg => said.evidence() == Evidence::Catalog,
-        #[cfg(feature = "oracle")]
-        SqlEngine::Oracle => said.evidence() == Evidence::Fact(Fact::UnquotedNamesFoldToUpperCase),
-        SqlEngine::Mysql => said.evidence() == Evidence::Asked(&[Question::RefuseARemovedCdcTable]),
-        SqlEngine::Mssql => said.evidence() == Evidence::Asked(&[Question::RefuseALostCdcPosition]),
-    };
-    assert!(rests_on, "{:?}", said.evidence());
-    assert_eq!(said.into_value(), want);
+    assert_eq!(said, want);
 }
 
 /// A filled column in lower case, with `=` and the value of the earlier rows when the server tells one.
@@ -1158,7 +1232,10 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             );
         }
         SourceMethod::ColumnNullable => {
-            assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
+            assert_eq!(
+                s.catalog().column_nullable("t", "_id").unwrap(),
+                nullability(None)
+            );
         }
         SourceMethod::FinerThanMicrosecondColumns => assert_eq!(
             s.catalog()
@@ -1198,7 +1275,7 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         ),
         SourceMethod::CapturedRelations => assert_eq!(
             s.catalog().captured_relations(&["t".to_string()]).unwrap(),
-            Proven::new(vec![], Evidence::Asked(&[Question::RefuseARemovedCdcTable]))
+            vec![]
         ),
         SourceMethod::SchemasOf => {
             let (name, quoted) = ("t".to_string(), false);

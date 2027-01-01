@@ -490,6 +490,11 @@ fn outer_name(query: &str, only: bool) -> Option<(Vec<NamePart>, &str)> {
 
 /// The one relation the outermost `FROM` of `query` reads, part by part (`schema`, `table`); `None` when there is no such `FROM`, or it reads a subquery, a function call, a join or a comma list.
 pub fn single_relation(query: &str, only: bool) -> Option<Vec<NamePart>> {
+    lone_relation(query, only).map(|(parts, _)| parts)
+}
+
+/// [`single_relation`] and the text after its alias.
+fn lone_relation(query: &str, only: bool) -> Option<(Vec<NamePart>, &str)> {
     let (parts, mut rest) = outer_name(query, only)?;
     if !ends_relation(rest) && !joins_another(rest) {
         if keyword_at(rest.as_bytes(), b"as") {
@@ -497,7 +502,24 @@ pub fn single_relation(query: &str, only: bool) -> Option<Vec<NamePart>> {
         }
         rest = skip_blank(name_part(rest)?.1);
     }
-    (!joins_another(rest)).then_some(parts)
+    (!joins_another(rest)).then_some((parts, rest))
+}
+
+/// Whether each row of `query` is a row of the one relation it reads, so a column holds there what it holds in the relation: one `SELECT` with no join, grouping or set operation, and no other clause than those named here.
+pub fn rows_of_one_relation(query: &str) -> bool {
+    const KEEPS: [&str; 7] = [
+        "where", "order", "limit", "offset", "fetch", "for", "option",
+    ];
+    const ADDS: [&str; 6] = ["group", "having", "union", "intersect", "except", "minus"];
+    let starts = |text: &str, kw: &&str| keyword_at(text.as_bytes(), kw.as_bytes());
+    let plain = |rest: &str| {
+        rest.trim_matches(|c: char| c.is_whitespace() || c == ';')
+            .is_empty()
+            || KEEPS.iter().any(|kw| starts(rest, kw))
+    };
+    starts(skip_blank(query), &"select")
+        && lone_relation(query, false).is_some_and(|(_, rest)| plain(rest))
+        && ADDS.iter().all(|kw| outer_keyword(query, kw).is_none())
 }
 
 /// The relation the outermost `FROM` of `query` names first, for a catalog probe of that table: `None` when a join or a comma list follows the name itself. What follows an alias is not read, so the driving table of `FROM t x CROSS APPLY f(x.id)` is still named.
@@ -1009,8 +1031,9 @@ mod tests {
         FoundRelation, NamePart, TableName, aggregate_sql, answers_of, bare_column_source,
         bounded_count_sql, comment_len, count_expr, find_from_keyword, first_relation,
         null_key_probe_sql, oracle_catalog_preds, outer_from_relation, outer_keyword,
-        relations_read, row_set, select_over, single_relation, skip_blank, split_select_list,
-        strip_prefix_ascii_ci, strip_select_star_from, strip_simple_projection_from,
+        relations_read, row_set, rows_of_one_relation, select_over, single_relation, skip_blank,
+        split_select_list, strip_prefix_ascii_ci, strip_select_star_from,
+        strip_simple_projection_from,
     };
 
     #[test]
@@ -1426,6 +1449,34 @@ mod tests {
     }
 
     /// The one relation a simple query reads, whatever stands around it; a comment is whitespace wherever it stands.
+    /// Only one plain `SELECT` over one relation keeps its rows; a join, a grouping, a set operation or any clause not named as keeping them does not.
+    #[test]
+    fn rows_of_one_relation_declines_what_can_add_a_null() {
+        for kept in [
+            "SELECT * FROM t",
+            " /* c */ select a, b AS c from s.t x ; ",
+            "SELECT DISTINCT a FROM t WHERE b IN (SELECT b FROM u GROUP BY b)",
+            "SELECT a FROM t AS x WHERE a > 1 ORDER BY a LIMIT 5",
+            "SELECT a FROM t ORDER BY a OFFSET 0 ROWS",
+        ] {
+            assert!(rows_of_one_relation(kept), "{kept}");
+        }
+        for made in [
+            "SELECT b.a FROM t x LEFT JOIN t b ON b.a = x.a",
+            "SELECT b.a FROM t x(a) RIGHT JOIN (VALUES (1)) v(c) ON true",
+            "SELECT y.a FROM t x OUTER APPLY f(x.a) y",
+            "SELECT a FROM t GROUP BY ROLLUP (a)",
+            "SELECT a FROM t WHERE a > 1 GROUP BY a WITH ROLLUP",
+            "SELECT a FROM t UNION ALL SELECT NULL",
+            "SELECT a FROM t WHERE a > 1 UNION ALL SELECT NULL",
+            "WITH c AS (SELECT b.a FROM t x LEFT JOIN t b ON true) SELECT a FROM c",
+            "SELECT a FROM (SELECT NULL AS a) x",
+            "SELECT 1",
+        ] {
+            assert!(!rows_of_one_relation(made), "{made}");
+        }
+    }
+
     #[test]
     fn single_relation_reads_one_table_and_declines_the_rest() {
         let rel = |q: &str| {

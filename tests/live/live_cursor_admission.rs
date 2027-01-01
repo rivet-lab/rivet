@@ -469,6 +469,62 @@ fn a_view_over_a_nullable_cursor_is_refused(engine: SqlEngine) {
     );
 }
 
+/// A query that makes NULL of a NOT NULL cursor column, sent as it is or read from a view, delivers every row while it holds none and is refused by code once it does; MySQL, whose description tells, refuses it from the start, and so may a view whose catalog does.
+fn a_null_the_query_makes_is_refused(engine: SqlEngine) {
+    let (c, d) = names(engine);
+    let mut at_once = Vec::new();
+    for [whole, viewed] in MadeQuery::one_for_each_null() {
+        let (table, _guard) = seeded(engine, timestamp(engine), "NOT NULL", false);
+        let (query, _) = whole.sql(engine, &table).expect("every engine reads it");
+        let (select, create) = viewed.sql(engine, &table).expect("every engine reads it");
+        engine.exec(&create.expect("a view"));
+        let _view = DropView(engine, format!("{table}_v"));
+        let rig = |query: &str| {
+            engine
+                .rig(&table)
+                .query(query)
+                .restage("incremental", &[&format!("cursor_column: {c}")])
+        };
+        let rigs = [(rig(&query), true), (rig(&select), false)];
+        for (rig, is_whole) in &rigs {
+            let out = rig.run();
+            if out.status.success() {
+                assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3], "{whole:?}");
+            } else {
+                assert_refused(&out, NULLABLE);
+                at_once.extend(is_whole.then_some(whole));
+            }
+        }
+        let ts = ts_literal(engine, Some(4));
+        engine.insert_rows(&table, "id, c, d", 4..=4, |id| {
+            format!("({id}, {ts}, {ts})")
+        });
+        for (rig, _) in &rigs {
+            refused_on_every_command(rig, NULLABLE, &format!("{whole:?} over {table}"));
+        }
+        if whole.from == QueryFrom::Left {
+            refusal_walks_out(
+                rig(&query),
+                NULLABLE,
+                "set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:`",
+                vec![
+                    format!("cursor_column: {c}"),
+                    format!("cursor_fallback_column: {d}"),
+                    "incremental_cursor_mode: coalesce".to_string(),
+                ],
+            );
+        }
+    }
+    let want = match engine {
+        SqlEngine::Mysql => MadeQuery::one_for_each_null()
+            .iter()
+            .map(|q| q[0])
+            .collect(),
+        _ => Vec::new(),
+    };
+    assert_eq!(at_once, want, "refused while the query holds no NULL");
+}
+
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_mysql_time_cursor_delivers_each_row_once_mysql() {
@@ -497,7 +553,7 @@ fn not_null_cursor_delivers_once_mssql() {
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn not_null_cursor_delivers_once_oracle() {
-    not_null_cursor_delivers_once(SqlEngine::Oracle, 2);
+    not_null_cursor_delivers_once(SqlEngine::Oracle, 3);
 }
 
 #[test]
@@ -727,6 +783,35 @@ fn nullable_cursor_is_refused_mssql() {
 fn nullable_cursor_is_refused_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     nullable_cursor_is_refused(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_null_the_query_makes_is_refused_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_null_the_query_makes_is_refused(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_null_the_query_makes_is_refused_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_null_the_query_makes_is_refused(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_null_the_query_makes_is_refused_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_null_the_query_makes_is_refused(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_null_the_query_makes_is_refused_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_null_the_query_makes_is_refused(sql(SourceType::Oracle))
 }
 
 #[test]

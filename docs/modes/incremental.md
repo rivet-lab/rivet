@@ -84,11 +84,17 @@ Run 2 (with cursor): SELECT * FROM (SELECT ... FROM orders) AS _rivet
 The cursor column must be:
 - Present in the SELECT clause
 - Monotonically increasing (new rows always have a larger value)
-- NOT NULL: a `cursor_column` that can hold NULL is refused at plan, `check`, `validate`, `doctor` and `run` with `RIVET_PLAN_CURSOR_NULLABLE` (exit 5), because the cursor delivers the NULL rows once and never again
+- NOT NULL: a `cursor_column` that can hold NULL in its table, or does in a row of the export's query, is refused at plan, `check`, `validate`, `doctor` and `run` with `RIVET_PLAN_CURSOR_NULLABLE` (exit 5), because the cursor delivers the NULL rows once and never again
 - Of a type the cursor can render (integer, decimal, text, date, timestamp, uuid): a boolean, time of day, binary, array or sub-microsecond-unit column is refused, by `doctor` too, with `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED` (exit 5)
 - Not a PostgreSQL date, timestamp or timestamptz declared `text` under `columns:`: its text order is not its order in time (a year above 9999, a BC date), so the cursor could skip rows; it is refused with `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED` (exit 5) at plan, `check`, `doctor` and `run`, and removing the column from `columns:` is the remedy
 
-Nullability and type are read from the server's description of the export query. A column the server cannot trace to a table column (an expression, a SQL Server or Oracle query over a join or a subquery) is not claimed NOT NULL or nullable; a PostgreSQL view column is followed through the view's definition to its base column. On SQL Server and Oracle a column is claimed nullable only when the query selects a table column as it is (`c`, `t.c`, `c AS x`, `*`) and the catalog of the one table the query reads says that column is nullable; an expression aliased to a nullable column's name (`COALESCE(c, d) AS c`) is not claimed, and a source that cannot be asked is warned about, not refused.
+The type is read from the server's description of the export query. Whether the cursor can be NULL is read from the catalog where it tells of the query's own rows:
+
+- A table, or a query that only filters, sorts or limits one (on PostgreSQL also through views that do no more): the column's NOT NULL in the table decides, and no row is read for it. A nullable column is refused.
+- MySQL: the description of the query decides; it tells of joins, unions, `ROLLUP` and expressions too.
+- Any other query on PostgreSQL, SQL Server and Oracle (a join, a union, a grouping, an expression, a view): Rivet looks for one row with a NULL cursor, on every `check`, `doctor`, `plan` and `run`. If there is one, the export is refused; if there is none, it runs, and the next run looks again. The search stops at the first NULL. Without one it reads what the query reads, so an index on the cursor column helps.
+
+A query whose cursor is NULL for some rows runs with `incremental_cursor_mode: coalesce`. A source that cannot be asked is warned about, not refused.
 
 ## Batch size and tuning
 

@@ -4,11 +4,13 @@ use arrow::datatypes::{DataType, TimeUnit};
 
 use std::path::Path;
 
+use crate::answer::{Answer, Evidence, No};
 use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::config::{Config, ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
 use crate::error::Result;
 use crate::plan::build;
 use crate::source::Source;
+use crate::source::catalog::HoldsNull;
 use crate::source::engine_interface::EngineInterface;
 use crate::types::{TypeMapping, parse_column_overrides};
 
@@ -30,34 +32,52 @@ pub fn cursor_renders(data_type: &DataType) -> bool {
     )
 }
 
-/// Why a cursor column cannot carry an incremental export.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CursorCause {
-    Nullable,
-    Type(String),
+/// Why the type of `mapping` cannot be the primary cursor, or `None` when it can.
+pub(crate) fn unrendered_type(mapping: &TypeMapping) -> Option<String> {
+    match mapping.arrow_type.as_ref() {
+        Some(t) if cursor_renders(t) => None,
+        Some(t) => Some(format!("lands as {t}, a type the cursor cannot render")),
+        None => Some("has no type the cursor can render".to_string()),
+    }
 }
 
-/// The cause `mapping` read as nullable `nullable` cannot be the primary cursor of `mode`, or `None` when it can.
-pub(crate) fn cursor_cause(
-    mapping: &TypeMapping,
-    nullable: Option<bool>,
-    mode: IncrementalCursorMode,
-) -> Option<CursorCause> {
-    match mapping.arrow_type.as_ref() {
-        Some(t) if cursor_renders(t) => {}
-        Some(t) => {
-            return Some(CursorCause::Type(format!(
-                "lands as {t}, a type the cursor cannot render"
-            )));
+/// Whether `column` of `query` holds no NULL: what the catalog proves, and the rows themselves, asked anew on each run, where it does not.
+fn free_of_null(
+    src: &mut dyn Source,
+    source_type: SourceType,
+    query: &str,
+    column: &str,
+) -> Result<Answer<(), HoldsNull>> {
+    let engine = crate::sql::dialect::SqlEngine::try_from(source_type)?;
+    src.catalog().column_nullable(query, column)?.or_ask(|_| {
+        if seeded!("cursor-null-unknown-read-as-not-null", true, false) {
+            return Ok(Answer::proven((), Evidence::Catalog));
         }
-        None => {
-            return Some(CursorCause::Type(
-                "has no type the cursor can render".to_string(),
-            ));
-        }
-    }
-    (nullable == Some(true) && mode == IncrementalCursorMode::SingleColumn)
-        .then_some(CursorCause::Nullable)
+        let held = src.query_scalar(&crate::sql::null_key_probe_sql(engine, column, query))?;
+        Ok(match held {
+            Some(_) => Answer::refuted(HoldsNull::Now),
+            None => Answer::proven((), Evidence::Rows),
+        })
+    })
+}
+
+/// The refusal of a cursor `column` that is not free of NULL.
+fn null_in_the_cursor(export: &str, column: &str, no: &No<HoldsNull>) -> anyhow::Error {
+    let found = match no {
+        No::Cause(HoldsNull::Declared) => "can hold NULL",
+        No::Cause(HoldsNull::Now) => "holds NULL in a row of the export's query",
+        No::NotKnown(_) => "may hold NULL, and the source does not tell",
+    };
+    crate::error::coded(
+        crate::error::codes::PLAN_CURSOR_NULLABLE,
+        format!(
+            "export '{export}': cursor_column '{column}' {found}; the first run delivers the rows \
+             whose cursor is NULL and no later run does, so a NULL-cursor row inserted afterwards is never \
+             delivered; nothing was read or written. Make the cursor column NOT NULL, or set \
+             `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` and run \
+             `rivet state reset -c <config> --export {export}` once"
+        ),
+    )
 }
 
 /// What the admission learned about a cursor column it did not refuse.
@@ -165,31 +185,26 @@ pub(crate) fn admission(
     };
     let types = engines(config.source.source_type).types();
     refuse_text_declared_temporal(src, types, export, query, column, &overrides)?;
-    let nullable = match src.catalog().column_nullable(query, column) {
-        Ok(n) => n,
-        Err(e) => return Ok(unverified(export, column, &e)),
-    };
-    match cursor_cause(mapping, nullable, export.incremental_cursor_mode)
-        .filter(|_| seeded!("cursor-column-admitted-at-plan", false, true))
-    {
-        None => Ok(Admission::Admitted),
-        Some(CursorCause::Nullable) => crate::rivet_bail!(
-            crate::error::codes::PLAN_CURSOR_NULLABLE,
-            "export '{}': cursor_column '{column}' can hold NULL; the first run delivers the rows \
-             whose cursor is NULL and no later run does, so a NULL-cursor row inserted afterwards is never \
-             delivered; nothing was read or written. Make the cursor column NOT NULL, or set \
-             `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` and run \
-             `rivet state reset -c <config> --export {}` once",
-            export.name,
-            export.name
-        ),
-        Some(CursorCause::Type(cause)) => crate::rivet_bail!(
+    if seeded!("cursor-column-admitted-at-plan", true, false) {
+        return Ok(Admission::Admitted);
+    }
+    if let Some(cause) = unrendered_type(mapping) {
+        crate::rivet_bail!(
             crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED,
             "export '{}': cursor_column '{column}' {cause}, so the cursor could never advance past it \
              and every run would re-read the whole table; nothing was read or written. Use an integer, \
              decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: chunked` or `mode: full`",
             export.name
-        ),
+        );
+    }
+    if export.incremental_cursor_mode == IncrementalCursorMode::Coalesce {
+        return Ok(Admission::Admitted);
+    }
+    match free_of_null(src, config.source.source_type, query, column) {
+        Ok(answer) => answer
+            .settle(|no| null_in_the_cursor(&export.name, column, &no))
+            .map(|_| Admission::Admitted),
+        Err(e) => Ok(unverified(export, column, &e)),
     }
 }
 
@@ -246,70 +261,34 @@ mod tests {
     use crate::config::{Config, IncrementalCursorMode, SourceType};
     use crate::error::Result;
     use crate::plan::cursor_admission::{
-        Admission, CursorCause, admission, admit_exports, admit_incremental_cursor, cursor_cause,
-        cursor_renders,
+        Admission, admission, admit_exports, admit_incremental_cursor, cursor_renders,
+        unrendered_type,
     };
     use crate::plan::test_support::engines;
     use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
     use crate::types::RivetType;
     use std::path::Path;
 
-    const MODES: [IncrementalCursorMode; 2] = [
-        IncrementalCursorMode::SingleColumn,
-        IncrementalCursorMode::Coalesce,
-    ];
-
-    /// A NOT NULL integer cursor is admitted in both modes, and an undescribed nullability is not claimed.
+    /// A type the cursor cannot render is refused with its cause, every other one is not.
     #[test]
-    fn a_not_null_or_undescribed_cursor_is_admitted() {
-        for mode in MODES {
-            for nullable in [Some(false), None] {
-                let got = cursor_cause(&mapping_of(RivetType::Int64), nullable, mode);
-                assert_eq!(got, None, "{mode:?} {nullable:?}");
-            }
-        }
-    }
-
-    /// A nullable cursor is refused in single-column mode and admitted under coalesce.
-    #[test]
-    fn a_nullable_cursor_is_refused_unless_coalesced() {
-        let m = mapping_of(RivetType::Int64);
-        let single = IncrementalCursorMode::SingleColumn;
-        assert_eq!(
-            cursor_cause(&m, Some(true), single),
-            Some(CursorCause::Nullable)
-        );
-        let coalesce = IncrementalCursorMode::Coalesce;
-        assert_eq!(cursor_cause(&m, Some(true), coalesce), None);
-    }
-
-    /// A type the cursor cannot render is refused with its cause in both modes, nullable or not.
-    #[test]
-    fn an_unrenderable_cursor_is_refused_with_its_cause() {
+    fn an_unrenderable_type_has_a_cause() {
         for rivet_type in rivet_type_samples() {
             let mapping = mapping_of(rivet_type.clone());
             let renders = mapping.arrow_type.as_ref().is_some_and(cursor_renders);
-            for mode in MODES {
-                let got = cursor_cause(&mapping, Some(false), mode);
-                assert_eq!(
-                    matches!(got, Some(CursorCause::Type(_))),
-                    !renders,
-                    "{rivet_type:?} {mode:?}"
-                );
-            }
+            assert_eq!(
+                unrendered_type(&mapping).is_none(),
+                renders,
+                "{rivet_type:?}"
+            );
         }
     }
 
     /// The exact cause named for a boolean.
     #[test]
     fn the_cause_names_the_landed_type() {
-        let single = IncrementalCursorMode::SingleColumn;
-        let got = cursor_cause(&mapping_of(RivetType::Bool), Some(false), single);
         assert_eq!(
-            got,
-            Some(CursorCause::Type(
-                "lands as Boolean, a type the cursor cannot render".to_string()
-            ))
+            unrendered_type(&mapping_of(RivetType::Bool)).as_deref(),
+            Some("lands as Boolean, a type the cursor cannot render")
         );
     }
 
@@ -320,12 +299,7 @@ mod tests {
             precision: 18,
             scale: 2,
         };
-        let got = cursor_cause(
-            &mapping_of(decimal),
-            Some(false),
-            IncrementalCursorMode::SingleColumn,
-        );
-        assert_eq!(got, None);
+        assert_eq!(unrendered_type(&mapping_of(decimal)), None);
     }
 
     use crate::plan::test_support::describing;
@@ -397,18 +371,52 @@ mod tests {
         );
     }
 
-    /// A NOT NULL integer cursor, a nullable one under coalesce and an undescribed one are admitted.
+    /// A cursor the catalog does not prove is looked up in the rows on every run: one NULL is refused with its code, none is admitted, and a lookup that fails leaves it unverified.
     #[test]
-    fn the_cursors_the_cursor_can_advance_past_are_admitted() {
+    fn a_cursor_the_catalog_does_not_prove_is_looked_up_in_the_rows() {
+        let config = config_of("postgres");
+        let single = IncrementalCursorMode::SingleColumn;
+        let holding = |held: Option<&'static str>| {
+            describing(RivetType::Int64, None).scalar_with(move |_| Ok(held.map(str::to_string)))
+        };
+        let mut none = holding(None);
+        for _ in 0..2 {
+            let got = verdict(&mut none, &config, single, "k").unwrap();
+            assert_eq!(got, Admission::Admitted);
+        }
+        let asked = "SELECT 1 FROM t WHERE \"k\" IS NULL LIMIT 1";
+        assert_eq!(none.seen_sql, [asked, asked]);
+
+        let got = verdict(&mut holding(Some("1")), &config, single, "k");
+        let text = format!("{:#}", got.as_ref().unwrap_err());
+        assert!(
+            text.contains("cursor_column 'k' holds NULL in a row"),
+            "{text}"
+        );
+        assert_eq!(
+            code(got),
+            Some(crate::error::codes::PLAN_CURSOR_NULLABLE.id)
+        );
+
+        let mut lost = describing(RivetType::Int64, None)
+            .scalar_with(|_| Err(anyhow::Error::msg("connection reset")));
+        let got = verdict(&mut lost, &config, single, "k").unwrap();
+        assert!(matches!(got, Admission::Unverified(w) if w.ends_with("connection reset")));
+    }
+
+    /// A proven cursor, and a nullable one under coalesce, are admitted with no look at the rows.
+    #[test]
+    fn a_proven_or_coalesced_cursor_is_admitted_unread() {
         let config = config_of("postgres");
         for (nullable, mode) in [
             (Some(false), IncrementalCursorMode::SingleColumn),
-            (None, IncrementalCursorMode::SingleColumn),
             (Some(true), IncrementalCursorMode::Coalesce),
+            (None, IncrementalCursorMode::Coalesce),
         ] {
             let mut probe = describing(RivetType::Int64, nullable);
             let got = verdict(&mut probe, &config, mode, "k").unwrap();
             assert_eq!(got, Admission::Admitted, "{nullable:?} {mode:?}");
+            assert!(probe.seen_sql.is_empty());
         }
     }
 

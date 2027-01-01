@@ -10,7 +10,7 @@ mod engine_types;
 mod init;
 mod interface;
 mod preflight;
-use crate::answer::{Evidence, Proven};
+use crate::answer::Answer;
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use crate::scalar::count_u64;
@@ -46,7 +46,9 @@ use crate::connect::postgres::{
 };
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{
+    Catalog, Declared, HoldsNull, column_named, declared_nullability, nullability,
+};
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
@@ -509,37 +511,47 @@ pub(crate) fn column_nullable_on(
     client: &mut Client,
     query: &str,
     column: &str,
-) -> Result<Option<bool>> {
-    nullable_through_views(client, query, column, 0)
+) -> Result<Answer<(), HoldsNull>> {
+    nullable_through_views(client, query, column, rows_of_the_relation(query), 0)
 }
 
 /// Views a column is followed through before it is left unclaimed.
 const VIEW_DEPTH: usize = 8;
 
-/// [`column_nullable_on`] after `depth` views: a view column is asked again of the view's own definition.
+/// [`column_nullable_on`] after `depth` views, `same_rows` when each read only the rows of the next: a view column is asked again of the view's own definition.
 fn nullable_through_views(
     client: &mut Client,
     query: &str,
     column: &str,
+    same_rows: bool,
     depth: usize,
-) -> Result<Option<bool>> {
+) -> Result<Answer<(), HoldsNull>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
     let stmt = prepare_fresh(client, &wrapped).pg()?;
-    let Some(col) = stmt.columns().iter().find(|c| c.name() == column) else {
-        return Ok(None);
+    let Some(col) = column_named(stmt.columns(), |c| c.name(), column) else {
+        return Ok(nullability(None));
     };
     let (Some(table), Some(attnum)) = (col.table_oid(), col.column_id()) else {
-        return Ok(None);
+        return Ok(nullability(None));
     };
     let sql = format!("{ATTRIBUTE_SQL} a.attrelid = $1 AND a.attnum = $2");
     let Some(row) = client.query_opt(&sql, &[&table, &attnum]).pg()? else {
-        return Ok(None);
+        return Ok(nullability(None));
     };
-    nullable_as_cataloged(client, (0..4).map(|i| row.get(i)).collect(), depth)
+    let attribute = (0..4).map(|i| row.get(i)).collect();
+    nullable_as_cataloged(client, attribute, same_rows, depth)
 }
 
-/// What the catalog holds of an attribute, as text: whether it is NOT NULL, the kind of its relation, its name, and the definition of a view.
-const ATTRIBUTE_SQL: &str = "SELECT a.attnotnull::pg_catalog.text, c.relkind::pg_catalog.text, \
+/// Whether each row of `query` is a row of the relation it names.
+fn rows_of_the_relation(query: &str) -> bool {
+    let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Postgres, query);
+    crate::sql::rows_of_one_relation(&read)
+}
+
+/// What the catalog holds of an attribute, as text: whether it is NOT NULL (nothing when it is declared and a table that inherits from this one, or a row older than the declaration, can hold NULL), the kind of its relation, its name, and the definition of a view.
+const ATTRIBUTE_SQL: &str = "SELECT CASE WHEN NOT a.attnotnull OR NOT (c.relkind = 'r' AND c.relhassubclass OR EXISTS (\
+     SELECT 1 FROM pg_constraint n WHERE n.conrelid = c.oid AND n.contype = 'n' \
+     AND NOT n.convalidated AND a.attnum = ANY (n.conkey))) THEN a.attnotnull::pg_catalog.text END, c.relkind::pg_catalog.text, \
      a.attname::pg_catalog.text, CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE";
 
@@ -553,48 +565,67 @@ fn attribute_named_sql(relation: &str, column: &str) -> String {
     )
 }
 
-/// Whether the attribute an answer of [`ATTRIBUTE_SQL`] tells of may hold NULL, a view column followed through the view's definition.
+/// Whether the attribute an answer of [`ATTRIBUTE_SQL`] tells of may hold NULL, a view column followed through the view's definition; a NOT NULL of it holds for the query only when `same_rows`.
 fn nullable_as_cataloged(
     client: &mut Client,
     attribute: Vec<Option<String>>,
+    same_rows: bool,
     depth: usize,
-) -> Result<Option<bool>> {
+) -> Result<Answer<(), HoldsNull>> {
     let Ok([Some(not_null), Some(kind), Some(name), definition]) =
         <[Option<String>; 4]>::try_from(attribute)
     else {
-        return Ok(None);
+        return Ok(nullability(None));
     };
     if seeded!(
         "cursor-nullability-claimed-without-the-table-catalog",
         true,
         matches!(kind.as_str(), "r" | "p")
     ) {
-        return Ok(Some(column_may_be_null(not_null == "true")));
+        let declared = Some(declared_of(&not_null));
+        return declared_nullability(declared, same_rows, || Ok(Some(true)));
     }
     let traced = seeded!(
         "cursor-nullability-not-traced-to-its-source-column",
         false,
         true
     );
-    let Some(sql) = view_to_follow(definition, traced, depth) else {
-        return Ok(None);
+    let Some(view) = view_to_follow(definition, traced, same_rows, depth) else {
+        return Ok(nullability(None));
     };
-    nullable_through_views(
-        client,
-        sql.trim_end().trim_end_matches(';'),
-        &name,
-        depth + 1,
-    )
+    nullable_through_views(client, &view.sql, &name, view.same_rows, view.depth)
 }
 
-/// Whether a base-table column with this `attnotnull` may hold NULL.
-fn column_may_be_null(attnotnull: bool) -> bool {
-    !attnotnull
+/// What a table whose `attnotnull`, as text, is `not_null` declares of the column.
+fn declared_of(not_null: &str) -> Declared {
+    Declared {
+        nullable: not_null != "true",
+        in_a_table: true,
+    }
 }
 
-/// The view definition to ask again, when tracing is on and the depth allows it.
-fn view_to_follow(definition: Option<String>, traced: bool, depth: usize) -> Option<String> {
-    definition.filter(|_| traced && depth < VIEW_DEPTH)
+/// A view's own query, asked after the `depth - 1` views before it; `same_rows` when each of them and this one reads only the rows of the next.
+#[derive(Debug, PartialEq)]
+struct FollowedView {
+    sql: String,
+    same_rows: bool,
+    depth: usize,
+}
+
+/// The view definition to ask again, when tracing is on and the `depth` already followed allows it.
+fn view_to_follow(
+    definition: Option<String>,
+    traced: bool,
+    same_rows: bool,
+    depth: usize,
+) -> Option<FollowedView> {
+    let definition = definition.filter(|_| traced && depth < VIEW_DEPTH)?;
+    let sql = definition.trim_end().trim_end_matches(';');
+    Some(FollowedView {
+        sql: sql.to_string(),
+        same_rows: same_rows && rows_of_the_relation(sql),
+        depth: depth + 1,
+    })
 }
 
 /// The primary-key column when the key is one column of an integer type.
@@ -987,12 +1018,12 @@ impl Catalog for PostgresSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>> {
         let Some(relation) = whole_relation(query) else {
             return self.within_limits(|client| column_nullable_on(client, query, column));
         };
         let attribute = self.text_row(&attribute_named_sql(&relation, column))?;
-        nullable_as_cataloged(&mut self.client, attribute, 0)
+        nullable_as_cataloged(&mut self.client, attribute, true, 0)
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -1051,17 +1082,16 @@ impl Catalog for PostgresSource {
     fn captured_relations(
         &mut self,
         captured: &[String],
-    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
         let exact = |name: String| crate::sql::NamePart { name, quoted: true };
         let mut names = table_names::TableNames::quiet_of(&mut self.client, captured);
-        let found = captured
+        captured
             .iter()
             .map(|cfg| {
                 let elected = names.of(&mut self.client, cfg)?.elected.clone();
                 Ok(elected.map(|(schema, table)| vec![exact(schema), exact(table)]))
             })
-            .collect::<Result<_>>()?;
-        Ok(Proven::new(found, Evidence::Catalog))
+            .collect()
     }
 
     fn schemas_of(
@@ -1877,8 +1907,10 @@ mod tests {
     /// A NOT NULL column cannot be null and a nullable one can.
     #[test]
     fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
-        assert!(!postgres::column_may_be_null(true));
-        assert!(postgres::column_may_be_null(false));
+        for (not_null, nullable) in [("true", false), ("false", true)] {
+            let declared = postgres::declared_of(not_null);
+            assert_eq!((declared.nullable, declared.in_a_table), (nullable, true));
+        }
     }
 
     /// The column of a whole relation is asked for by name, with a quote in either name doubled.
@@ -1904,15 +1936,24 @@ mod tests {
     /// A view definition is followed only while tracing is on and fewer than VIEW_DEPTH views were crossed.
     #[test]
     fn a_view_is_followed_only_while_traced_and_under_the_depth_bound() {
-        let def = || Some("SELECT 1".to_string());
-        assert_eq!(
-            postgres::view_to_follow(def(), true, 0).as_deref(),
-            Some("SELECT 1")
-        );
-        assert!(postgres::view_to_follow(def(), true, postgres::VIEW_DEPTH - 1).is_some());
-        assert!(postgres::view_to_follow(def(), true, postgres::VIEW_DEPTH).is_none());
-        assert!(postgres::view_to_follow(def(), false, 0).is_none());
-        assert!(postgres::view_to_follow(None, true, 0).is_none());
+        let follow = |sql: &str, traced, same_rows, depth| {
+            let view = postgres::view_to_follow(Some(sql.to_string()), traced, same_rows, depth);
+            view.map(|view| (view.sql, view.same_rows, view.depth))
+        };
+        let (plain, joined) = ("SELECT a FROM t", "SELECT a FROM t, u");
+        let last = postgres::VIEW_DEPTH - 1;
+        for (sql, same_rows, depth, still) in [
+            (plain, true, 0, true),
+            (plain, false, 0, false),
+            (joined, true, 2, false),
+            (plain, true, last, true),
+        ] {
+            let want = Some((sql.to_string(), still, depth + 1));
+            assert_eq!(follow(&format!("{sql};\n"), true, same_rows, depth), want);
+        }
+        assert_eq!(follow(plain, true, true, postgres::VIEW_DEPTH), None);
+        assert_eq!(follow(plain, false, true, 0), None);
+        assert_eq!(postgres::view_to_follow(None, true, true, 0), None);
     }
 
     /// Only a one-column primary key of an integer type is auto-resolved.

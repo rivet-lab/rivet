@@ -1,9 +1,18 @@
-use crate::answer::Proven;
+use crate::answer::{Answer, Evidence, Why};
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cursor_plan::IncrementalCursorPlan;
 use crate::sql::{FoundRelation, NamePart, TableName};
 use crate::types::{ColumnOverrides, TypeMapping};
+
+/// Why a column of a query is not free of NULL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldsNull {
+    /// It is declared so that it can hold NULL.
+    Declared,
+    /// A row of the query holds NULL in it now.
+    Now,
+}
 
 /// A column the source holds a value of in rows its log has no change for.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +66,65 @@ pub struct CapturedFacts {
     pub key: Option<Vec<String>>,
 }
 
+/// The answer of a server that tells of the rows of the query itself whether a column of them may hold NULL.
+pub fn nullability(nullable: Option<bool>) -> Answer<(), HoldsNull> {
+    match nullable {
+        Some(false) => Answer::proven((), Evidence::Catalog),
+        Some(true) => Answer::refuted(HoldsNull::Declared),
+        None => Answer::unknown(Why::NotSaid),
+    }
+}
+
+/// The first of `columns` whose name, told by `name_of`, is `name`.
+pub fn column_named<'a, C, S: AsRef<str>>(
+    columns: &'a [C],
+    name_of: impl Fn(&'a C) -> S,
+    name: &str,
+) -> Option<&'a C> {
+    columns.iter().find(|c| name_of(c).as_ref() == name)
+}
+
+/// What the catalog holds of the column of a relation a query names a column after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Declared {
+    pub nullable: bool,
+    /// The relation is a table, so the server holds its NOT NULL over every row.
+    pub in_a_table: bool,
+}
+
+impl Declared {
+    /// The declaration a catalog read returned as one text: `Y` or `N` for nullable, then `T` when the relation is a table.
+    pub fn read(answer: Option<&str>) -> Option<Self> {
+        let (nullable, relation) = answer?.split_at_checked(1)?;
+        Some(Self {
+            nullable: nullable == "Y",
+            in_a_table: relation == "T",
+        })
+    }
+}
+
+/// The answer of a catalog that holds `declared` of the column a query selects as it is, `same_rows` when the query returns only rows of that relation; a nullable column of any other query is one only if the description, asked by `described`, says so too.
+pub fn declared_nullability(
+    declared: Option<Declared>,
+    same_rows: bool,
+    described: impl FnOnce() -> Result<Option<bool>>,
+) -> Result<Answer<(), HoldsNull>> {
+    let Some(Declared {
+        nullable,
+        in_a_table,
+    }) = declared
+    else {
+        return Ok(nullability(None));
+    };
+    if in_a_table && same_rows {
+        return Ok(nullability(Some(nullable)));
+    }
+    Ok(nullability(match nullable {
+        true => described()?.filter(|described| *described),
+        false => None,
+    }))
+}
+
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
 pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
@@ -79,8 +147,8 @@ pub trait Catalog {
     /// The columns of `table` this account may read and the `SELECT` naming only them.
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>>;
 
-    /// Whether `column` of `query` may hold NULL, as the server describes the statement.
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>>;
+    /// Whether no row of `query` can hold NULL in `column`, as far as the catalog proves it of the rows of the query and not of a table under it.
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>>;
 
     /// The `datetime2` / `datetimeoffset` / `TIMESTAMP` columns of `table` the catalog declares finer than a microsecond.
     fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
@@ -105,11 +173,8 @@ pub trait Catalog {
     /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture tells a replaced one, answers with an empty list, and one whose log tells the alters gives marks without a number.
     fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
 
-    /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name proves an empty list by the question that refuses it.
-    fn captured_relations(
-        &mut self,
-        captured: &[String],
-    ) -> Result<Proven<Vec<Option<Vec<NamePart>>>>>;
+    /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.
+    fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
 
     /// The schema the server finds each name of `relations` (one part or two) in for this login and the number its catalog gives a table, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
     fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
@@ -172,10 +237,14 @@ pub(crate) mod scripted;
 
 #[cfg(test)]
 mod tests {
-    use crate::error::codes;
+    use crate::answer::{Answer, Evidence, Why};
+    use crate::error::{Result, codes};
     use crate::source::catalog::LastDescribed;
     use crate::source::catalog::scripted::ScriptedCatalog;
-    use crate::source::catalog::{Catalog, primary_key_of, primary_key_or_empty};
+    use crate::source::catalog::{
+        Catalog, Declared, HoldsNull, column_named, declared_nullability, primary_key_of,
+        primary_key_or_empty,
+    };
     use crate::sql::TableName;
     use crate::types::ColumnOverrides;
 
@@ -259,6 +328,55 @@ mod tests {
         assert_eq!(format!("{err:#}"), "connection reset");
     }
 
+    /// A table read as it is answers for the query; any other relation or query proves nothing, and refuses only what its description calls nullable too.
+    #[test]
+    fn only_a_table_read_as_it_is_proves_its_declaration() {
+        let of = |nullable, in_a_table| {
+            Some(Declared {
+                nullable,
+                in_a_table,
+            })
+        };
+        let unasked = || -> Result<Option<bool>> { panic!("described") };
+        let held = Answer::proven((), Evidence::Catalog);
+        let refuted = Answer::refuted(HoldsNull::Declared);
+        let unknown = Answer::unknown(Why::NotSaid);
+        let ask = |declared, same_rows| declared_nullability(declared, same_rows, unasked).unwrap();
+        assert_eq!(ask(of(false, true), true), held);
+        assert_eq!(ask(of(true, true), true), refuted);
+        for (declared, same_rows) in [
+            (of(false, true), false),
+            (of(false, false), true),
+            (None, true),
+        ] {
+            assert_eq!(
+                ask(declared, same_rows),
+                unknown,
+                "{declared:?} {same_rows}"
+            );
+        }
+        let columns = ["a", "b"];
+        assert_eq!(column_named(&columns, |c| *c, "b"), Some(&"b"));
+        assert_eq!(column_named(&columns, |c| *c, "B"), None);
+        assert_eq!(Declared::read(Some("NT")), of(false, true));
+        assert_eq!(Declared::read(Some("Y")), of(true, false));
+        assert_eq!(Declared::read(Some("")), None);
+        for (in_a_table, same_rows) in [(true, false), (false, true)] {
+            for (described, want) in [
+                (Some(true), &refuted),
+                (Some(false), &unknown),
+                (None, &unknown),
+            ] {
+                let got = declared_nullability(of(true, in_a_table), same_rows, || Ok(described));
+                assert_eq!(
+                    &got.unwrap(),
+                    want,
+                    "{in_a_table} {same_rows} {described:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn an_unset_scripted_catalog_answers_what_its_docstring_says() {
         let mut c = ScriptedCatalog::default();
@@ -274,7 +392,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(c.column_nullable("select 1", "a").unwrap(), None);
+        assert_eq!(
+            c.column_nullable("select 1", "a").unwrap(),
+            Answer::unknown(Why::NotSaid)
+        );
         assert!(
             c.finer_than_microsecond_columns(TableName::written("t"))
                 .unwrap()

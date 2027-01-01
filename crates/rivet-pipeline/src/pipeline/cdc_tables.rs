@@ -50,7 +50,7 @@ const TABLES_ASKED: usize = 24;
 
 /// The number the catalog gives the table each name of `captured` stands for now, in their order; empty for an engine whose log tells a replaced table.
 fn numbers_of(source: &mut dyn Source, captured: &[String]) -> Result<Vec<Option<String>>> {
-    let relations = source.catalog().captured_relations(captured)?.into_value();
+    let relations = source.catalog().captured_relations(captured)?;
     let named: Vec<_> = relations.iter().flatten().cloned().collect();
     let mut found = Vec::new();
     for asked in named.chunks(TABLES_ASKED) {

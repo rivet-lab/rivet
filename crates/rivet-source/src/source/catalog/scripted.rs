@@ -1,8 +1,8 @@
-use crate::answer::{Evidence, Proven, Question};
+use crate::answer::Answer;
 use crate::config::SourceType;
 use crate::source::catalog::{
-    CapturedFacts, CapturedTable, Catalog, ColumnMark, ColumnOverrides, Filled, ReadableColumns,
-    Result, TypeMapping,
+    CapturedFacts, CapturedTable, Catalog, ColumnMark, ColumnOverrides, Filled, HoldsNull,
+    ReadableColumns, Result, TypeMapping, nullability,
 };
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
@@ -28,7 +28,7 @@ struct Captured {
     facts: Scripted<Vec<Option<CapturedFacts>>>,
 }
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say; `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -244,9 +244,9 @@ impl Catalog for ScriptedCatalog {
         Ok(self.readable.answer.get(table.as_written()).cloned())
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
+    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Answer<(), HoldsNull>> {
         failure(&self.nullable.error)?;
-        Ok(self.nullable.answer)
+        Ok(nullability(self.nullable.answer))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -289,7 +289,7 @@ impl Catalog for ScriptedCatalog {
     fn captured_relations(
         &mut self,
         captured: &[String],
-    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
         let named = |c: &String| {
             Some(vec![crate::sql::NamePart {
                 name: c.clone(),
@@ -297,11 +297,8 @@ impl Catalog for ScriptedCatalog {
             }])
         };
         Ok(match self.captured.found {
-            true => Proven::new(captured.iter().map(named).collect(), Evidence::Catalog),
-            false => Proven::new(
-                Vec::new(),
-                Evidence::Asked(&[Question::RefuseARemovedCdcTable]),
-            ),
+            true => captured.iter().map(named).collect(),
+            false => Vec::new(),
         })
     }
 

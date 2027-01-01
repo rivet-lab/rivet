@@ -1,11 +1,13 @@
 //! What an engine answers about a user's object: proven with its evidence, refuted by a named cause, or not known (ADR-0047).
 
-use crate::enum_with_all;
-
-/// The answer to one question about an object; `P` is what a yes hands on and `C` the causes of a no, an enum of the question's own.
-#[must_use = "an answer that is not known is no permission: match all three arms"]
+/// The answer to one question about an object; `P` is what a yes hands on and `C` the causes of a no, an enum of the question's own. What it says is read only through [`Answer::settle`].
+#[must_use = "an answer nobody settles refuses nothing"]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer<P, C> {
+pub struct Answer<P, C>(Said<P, C>);
+
+/// The three things an answer can say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Said<P, C> {
     Proven(Proven<P>),
     Refuted(C),
     Unknown(Why),
@@ -26,47 +28,25 @@ pub enum Evidence {
     Catalog,
     /// The server was asked about the rows of this object.
     Rows,
-    /// Rivet puts these other questions to the same object, and one of them refuses it.
-    Asked(&'static [Question]),
-    /// It holds for every object of the engine.
-    Fact(Fact),
 }
 
-enum_with_all! {
-/// A question an [`Evidence::Asked`] may point at, named as the method that puts it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Question {
-    RefuseALostCdcPosition,
-    RefuseARemovedCdcTable,
-}
-}
-
-enum_with_all! {
-/// Something true of every object of an engine, so that no server is asked; each has a live test that shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fact {
-    /// The catalog keeps an unquoted name in upper case, so a written name spells its relation.
-    UnquotedNamesFoldToUpperCase,
-}
-}
-
-/// Why an engine cannot say.
+/// Why an engine cannot say; a question that failed is an `Err`, never this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Why {
-    /// The server was asked and does not say.
+    /// The server does not say, or what it says is not of this object.
     NotSaid,
-    /// The question itself failed, with the server's text.
-    Failed(String),
     /// The engine's table of cases has no row for this one, named here.
     NotListed(String),
 }
 
-impl<P> Proven<P> {
-    /// `value`, proven by `by`.
-    pub fn new(value: P, by: Evidence) -> Self {
-        Self { value, by }
-    }
+/// What stands against going on: the cause of a no, or that nobody knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum No<C> {
+    Cause(C),
+    NotKnown(Why),
+}
 
+impl<P> Proven<P> {
     /// What proves the value.
     pub fn evidence(&self) -> Evidence {
         self.by
@@ -79,32 +59,57 @@ impl<P> Proven<P> {
 }
 
 impl<P, C> Answer<P, C> {
-    /// `value`, proven by `by`.
+    /// Yes: `value`, proven by `by`.
     pub fn proven(value: P, by: Evidence) -> Self {
-        Self::Proven(Proven::new(value, by))
+        Self(Said::Proven(Proven { value, by }))
+    }
+
+    /// No, by `cause`.
+    pub fn refuted(cause: C) -> Self {
+        Self(Said::Refuted(cause))
+    }
+
+    /// Nobody can say, by `why`.
+    pub fn unknown(why: Why) -> Self {
+        Self(Said::Unknown(why))
     }
 
     /// This answer when it says yes or no, and the one `ask` gives, told why, when it is not known.
     pub fn or_ask<E>(self, ask: impl FnOnce(Why) -> Result<Self, E>) -> Result<Self, E> {
-        match self {
-            Self::Unknown(why) => ask(why),
-            known @ (Self::Proven(_) | Self::Refuted(_)) => Ok(known),
+        match self.0 {
+            Said::Unknown(why) => ask(why),
+            said @ (Said::Proven(_) | Said::Refuted(_)) => Ok(Self(said)),
+        }
+    }
+
+    /// The proof, or the error `refuse` makes of a no and of an answer nobody knows alike.
+    pub fn settle<E>(self, refuse: impl FnOnce(No<C>) -> E) -> Result<Proven<P>, E> {
+        match self.0 {
+            Said::Proven(proof) => Ok(proof),
+            Said::Refuted(cause) => Err(refuse(No::Cause(cause))),
+            Said::Unknown(why) => Err(refuse(No::NotKnown(why))),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::answer::{Answer, Evidence, Proven, Why};
+    use crate::answer::{Answer, Evidence, No, Why};
 
     type Told = Answer<u8, &'static str>;
 
-    /// A proof hands back the value and the evidence it was made with.
+    /// A yes settles to its value and its evidence; a no and an answer nobody knows both settle to the error.
     #[test]
-    fn a_proof_keeps_its_value_and_its_evidence() {
-        let proof = Proven::new(7, Evidence::Rows);
+    fn only_a_proof_settles_to_a_value() {
+        let proof = Told::proven(7, Evidence::Rows).settle(|no| no).unwrap();
         assert_eq!(proof.evidence(), Evidence::Rows);
         assert_eq!(proof.into_value(), 7);
+        assert_eq!(Told::refuted("off").settle(|no| no), Err(No::Cause("off")));
+        let why = Why::NotListed("a new kind".to_string());
+        assert_eq!(
+            Told::unknown(why.clone()).settle(|no| no),
+            Err(No::NotKnown(why))
+        );
     }
 
     /// Only an answer that is not known puts the second question, and its answer stands, a failure included.
@@ -113,15 +118,15 @@ mod tests {
         let never = |_| -> Result<Told, String> { panic!("asked again") };
         let yes = Told::proven(1, Evidence::Catalog);
         assert_eq!(yes.clone().or_ask(never), Ok(yes));
-        assert_eq!(Told::Refuted("no").or_ask(never), Ok(Told::Refuted("no")));
+        assert_eq!(Told::refuted("no").or_ask(never), Ok(Told::refuted("no")));
 
         let rows = Told::proven(2, Evidence::Rows);
-        let told = Told::Unknown(Why::NotSaid).or_ask(|why| {
+        let told = Told::unknown(Why::NotSaid).or_ask(|why| {
             assert_eq!(why, Why::NotSaid);
             Ok::<_, String>(rows.clone())
         });
         assert_eq!(told, Ok(rows));
-        let lost = Told::Unknown(Why::NotSaid).or_ask(|_| Err("gone"));
+        let lost = Told::unknown(Why::NotSaid).or_ask(|_| Err("gone"));
         assert_eq!(lost, Err("gone"));
     }
 }

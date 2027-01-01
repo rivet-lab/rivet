@@ -1,6 +1,6 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
-use crate::answer::{Evidence, Proven, Question};
+use crate::answer::Answer;
 use crate::error::codes;
 use crate::scalar::{to_i64, whole_i64};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
@@ -22,7 +22,7 @@ use crate::config::{MongoConfig, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
 use crate::secret::Secret;
 use crate::source::batch_controller::{AdaptiveBatchController, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, HoldsNull, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
 use crate::sql::TableName;
@@ -979,8 +979,8 @@ impl Catalog for MongoSource {
         column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
-        Ok(None)
+    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Answer<(), HoldsNull>> {
+        Ok(nullability(None))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -1026,11 +1026,8 @@ impl Catalog for MongoSource {
     fn captured_relations(
         &mut self,
         _captured: &[String],
-    ) -> Result<Proven<Vec<Option<Vec<crate::sql::NamePart>>>>> {
-        Ok(Proven::new(
-            Vec::new(),
-            Evidence::Asked(&[Question::RefuseARemovedCdcTable]),
-        ))
+    ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
+        Ok(Vec::new())
     }
 
     fn schemas_of(
