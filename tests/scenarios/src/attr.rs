@@ -8748,6 +8748,22 @@ define_scenarios! {
         codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
         body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined" }),
     };
+    SabotageRefusalSourceValueUnrepresentableForADocumentWithABrokenText => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable_for_a_document_with_a_broken_text",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MongoDB cell is a document with a string that is not UTF-8, at the top and inside a list, read whole, by pages and by ranges: refused twice by its field and by the `_id` of its document, and the view the text names and the corrected document each deliver; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_mongo.rs", test: "a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field" }),
+    };
+    SabotageRefusalSourceCdcCellUnsupportedForADocumentWithABrokenText => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_cell_unsupported_for_a_document_with_a_broken_text",
+        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The MongoDB cell is a captured document with a string that is not UTF-8: refused twice by its field and by the `_id` of its document, still refused once the document is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
+        body: Body::External(External { file: "tests/live/live_cdc_mongo.rs", test: "a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined" }),
+    };
     SabotageRefusalSourceValueUnrepresentablePastTheNanosecondRangeOfOneColumn => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

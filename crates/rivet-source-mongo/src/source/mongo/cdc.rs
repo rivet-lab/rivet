@@ -18,6 +18,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
 };
+use crate::source::mongo::broken_text::{Reader, readable};
 use crate::source::mongo::stored::StoredEvent;
 use crate::source::mongo::{DocumentText, MongoSession, id_to_string};
 use std::collections::HashMap;
@@ -165,14 +166,14 @@ struct IdWatch {
 impl IdWatch {
     /// Record the `_id` of `cse`, refused when a keyed collection already delivered another type; the first mix is warned of.
     fn admit(&mut self, cse: &StoredEvent) -> Result<()> {
+        let key = cse.key()?;
         id_types::admit_change(
             &mut self.delivered,
             &self.keyed_tables,
             cse.ns.as_ref().and_then(|n| n.coll.as_deref()),
-            cse.document_key.as_ref(),
+            key.as_ref(),
         )?;
-        let bracket = cse
-            .document_key
+        let bracket = key
             .as_ref()
             .and_then(|dk| dk.get("_id"))
             .and_then(mongo::id_bracket);
@@ -1133,7 +1134,7 @@ fn to_change_event(
         .unwrap_or_default();
 
     let id_str = cse
-        .document_key
+        .key()?
         .as_ref()
         .map(|dk| id_to_string(dk.get("_id")))
         .unwrap_or_default();
@@ -1147,7 +1148,7 @@ fn to_change_event(
         cse.full_document.as_ref()
     };
     let doc_val = match doc_source {
-        Some(d) => RivetValue::Bytes(text.render(d)?.into_bytes()),
+        Some(d) => RivetValue::Bytes(readable(d, Reader::Changes, text.render(d))?.into_bytes()),
         None => RivetValue::Null,
     };
 

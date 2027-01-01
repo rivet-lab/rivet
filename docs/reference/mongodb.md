@@ -443,6 +443,17 @@ paths:
 default. Choose `canonical` if a downstream f64 JSON parser will touch large
 integers.
 
+### A string that is not UTF-8
+
+MongoDB stores a string or a field name with any bytes, also bytes that are not valid
+UTF-8, and JSON cannot hold them. Rivet does not replace characters: the run stops with
+exit 5 and names the `_id` of the document and the path of the field.
+
+- **Batch:** `RIVET_SOURCE_VALUE_UNREPRESENTABLE`. Correct the document, or export a view
+  without the field: `db.createView("orders_readable", "orders", [{ $unset: "note" }])`.
+- **CDC:** `RIVET_SOURCE_CDC_CELL_UNSUPPORTED`. The oplog keeps the old document, so correct
+  it, then [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.
+
 ### Checking the text
 
 Every batch is compared with the texts it was built from before it is written: a

@@ -67,6 +67,25 @@ impl MongoTest {
         })
     }
 
+    /// Store `doc` in `name` with every `ZZ` of its bytes made two bytes no UTF-8 text holds.
+    pub fn store_broken(&self, name: &str, doc: Document) {
+        let command = doc! { "insert": name, "documents": [doc] };
+        let mut bytes = mongodb::bson::to_vec(&command).expect("mongo: the command's bytes");
+        for at in 1..bytes.len() {
+            if bytes[at - 1..=at] == *b"ZZ" {
+                bytes[at - 1..=at].copy_from_slice(b"\xc3\x28");
+            }
+        }
+        let command = mongodb::bson::RawDocumentBuf::from_bytes(bytes).expect("mongo: a command");
+        self.rt.block_on(async {
+            self.client
+                .database(&self.db)
+                .run_raw_command(command)
+                .await
+                .expect("mongo: store a broken text");
+        });
+    }
+
     /// The database this helper works in.
     pub fn name(&self) -> &str {
         &self.db

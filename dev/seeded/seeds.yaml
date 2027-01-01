@@ -11538,13 +11538,33 @@ seeds:
           - a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column
           - a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined
       postgres:
-        na: "a PostgreSQL server refuses a text that is not valid in the database encoding at the write"
+        na: "the switch is in the SQL Server reader; 2027-01-01: a text that is not UTF-8 in a SQL_ASCII database is still a failed query without its column, a follow-up; every other encoding refuses it at the write"
       mysql:
-        na: "a MySQL server refuses a text that is not valid in its column's character set at the write"
+        na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
       oracle:
         na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
       mongo:
-        na: "the switch is in the SQL Server reader; 2027-01-01: a BSON string that is not valid UTF-8 is still a failed query without its field, a follow-up"
+        na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: mongo-broken-text-unnamed
+    class: "a BSON string or field name that is not valid UTF-8 stops a batch export or a CDC stream as a failed query that names no document and no field, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 (batch) and exit 2 (CDC) with the driver's words `utf-8 encoding error`"
+    scope: source
+    switch: mongo-broken-text-unnamed
+    engines:
+      mongo:
+        cells:
+          - "lib:a_text_that_is_not_utf8_is_refused_by_its_field"
+          - a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field
+          - a_document_id_that_is_not_utf8_is_refused_by_name
+          - a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
+      mysql:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
+      mssql:
+        na: "the switch is in the MongoDB reader; the SQL Server reader has mssql-broken-text-unnamed"
+      oracle:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
   - name: ch-date-footer-guard-skips-dates
     class: "the ClickHouse load reads the footer statistics of a timestamp column only, so a Date32 column is never checked: 2300-01-01 is stored as 2299-12-31 silently, and a date before 1900-01-01 or after 2300-01-01 is refused by ClickHouse as RIVET_LOAD_WAREHOUSE_REJECTED instead of by rivet's coded range refusal"
     history: "owner-approved 2026-11-20 (DEFECT_CH_DATE_CLAMP); RED on main 2026-11-20 by the type matrix (PostgreSQL, MySQL, SQL Server DATE 2300-01-01 read back 2299-12-31) and by the offline footer cell"

@@ -714,3 +714,91 @@ fn mongo_wrong_password_fails_loud_and_writes_nothing() {
         .unwrap_or(0);
     assert_eq!(parts, 0, "nothing may be exported off a refused login");
 }
+
+/// A text that is not UTF-8 is refused by code, by its field and by the `_id` of its document, on a whole collection, on pages and on ranges; the view the text names delivers, and so does the corrected document.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field() {
+    use mongodb::bson::doc;
+    let _mongo = needs::<Mongo>();
+    let same = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    for (doc, place, unset) in [
+        (doc! { "_id": 7_i64, "v": "ZZ" }, "field `v` holds", "v"),
+        (
+            doc! { "_id": 7_i64, "a": [{ "b": "ZZ" }] },
+            "field `a.b` holds",
+            "a.b",
+        ),
+    ] {
+        let db = unique_name("mbadtext");
+        let _guard = MongoDbGuard {
+            port: PORT,
+            db: db.clone(),
+        };
+        let mongo = MongoTest::connect(PORT, &db);
+        mongo.seed_int_id("bench", 5);
+        mongo.store_broken("bench", doc);
+        let paged = batch(&db, "bench")
+            .mongo("page_size: 2")
+            .a_failed_run_may_leave(
+                &[
+                    Leftover::OrphanPart,
+                    Leftover::FileLog,
+                    Leftover::ObservedSchema,
+                    Leftover::ChunkCheckpoint,
+                ],
+                "the pages before the refused document were written",
+            );
+        assert_refused(&paged.run(), same);
+        assert_refused(&paged.export_line("parallel: 2").run(), same);
+        let mut rig = batch(&db, "bench");
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong("runs again as it is", Then::Refuses(same), |_| {}),
+                Remedy::new(
+                    &format!(
+                        "export a view without the field: `db.createView(\"bench_readable\", \"bench\", [{{ $unset: \"{unset}\" }}])`"
+                    ),
+                    Then::DeliversTheSource,
+                    |r| {
+                        let view = doc! { "create": "bench_readable", "viewOn": "bench", "pipeline": [{ "$unset": unset }] };
+                        mongo.run_command_on(&db, view).expect("the view");
+                        r.rebuilt(|rig| rig.repoint("bench_readable"));
+                    },
+                ),
+                Remedy::new("Correct the document at the source", Then::DeliversTheSource, |_| {
+                    mongo.delete_one("bench", 7);
+                    mongo.append_one("bench", 7_i64, "x");
+                }),
+            ],
+        );
+        assert!(said.contains(&format!("document _id=7: {place}")), "{said}");
+    }
+}
+
+/// An `_id` that is not UTF-8 is refused as the field it is, on a whole collection and on pages.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_document_id_that_is_not_utf8_is_refused_by_name() {
+    use mongodb::bson::doc;
+    let _mongo = needs::<Mongo>();
+    let same = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    let db = unique_name("mbadid");
+    let _guard = MongoDbGuard {
+        port: PORT,
+        db: db.clone(),
+    };
+    MongoTest::connect(PORT, &db).store_broken("bench", doc! { "_id": "ZZ" });
+    for rig in [
+        batch(&db, "bench"),
+        batch(&db, "bench").mongo("page_size: 2"),
+    ] {
+        let out = rig.run();
+        assert_refused(&out, same);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains("mongodb: field `_id` holds"), "{said}");
+    }
+}
