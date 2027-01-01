@@ -12,7 +12,8 @@ import shutil
 
 try:
     from .core import Ledger
-    from .engines import sql
+    from ..pytools import registry
+    from .engines import SQL_SOURCES, sql
     from .scenarios import (
         Scope, _declared_read, _duckdb_list, _export_local, _failed, _passed, _source_count_distinct,
     )
@@ -31,7 +32,7 @@ SPARSE = 20_000
 ROWS = DENSE + SPARSE
 PARALLEL = 4
 CHUNK = 1000
-TABLE = {"postgres": "public.keyset_skew", "mysql": "keyset_skew", "mssql": "dbo.keyset_skew", "oracle": "keyset_skew"}
+TABLE = {e: registry.qualified(e, "keyset_skew") for e in SQL_SOURCES}
 
 
 def _fixture(engine: str) -> list[str]:

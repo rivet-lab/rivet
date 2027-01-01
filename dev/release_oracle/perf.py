@@ -98,7 +98,7 @@ MIB = 1024 * 1024
 # What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
-    "postgres": 2, "mysql": 2, "mssql": 2, "mongo": 6, "oracle": 2,
+    **dict.fromkeys(SOURCE_ENGINES, 2), "mongo": 6,
 }  # ratchet-pin: end
 
 
@@ -250,19 +250,18 @@ LOSS_RATIO_CELL: dict[tuple[str, str], tuple[float, str]] = {
     ("mssql", "cdc-snapshot"): (10.0, "2026-12-05: its plan-cache reads span 34 to 320 on one binary (10 live runs, 9.4x), 5 of 100 pairings "
                                       "fall under 1/4; closes when the snapshot read has a counter that holds within 4x"),
 }
-COUNTERS: dict[str, Counter] = {
-    "postgres": Counter(lambda url: upstream_url(url), lambda url, own, user: _pg_counters(url),
+COUNTERS: dict[str, Counter] = {}
+COUNTERS["postgres"] = Counter(lambda url: upstream_url(url), lambda url, own, user: _pg_counters(url),
                         lambda before, after, reported: {k: after[k] - before[k] for k in after},
-                        HARM_GRADED["postgres"]),
-    "mysql": Counter(lambda url: url, lambda url, own, user: _mysql_counters(url),
-                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mysql"]),
-    "mongo": Counter(lambda url: url, lambda url, own, user: _mongo_counters(url),
-                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mongo"]),
-    "mssql": Counter(lambda url: upstream_url(url), lambda url, own, user: _mssql_reads(url, own), _mssql_delta,
-                     ("mssql_logical_reads",), frozenset({"mssql_logical_reads"}), ("mssql_logical_reads",)),
-    "oracle": Counter(lambda url: os.environ.get("RIVET_ORACLE_SYSTEM_URL", ""), lambda url, own, user: _oracle_reads(url, user),
-                      _oracle_delta, HARM_GRADED["oracle"], frozenset(ORACLE_METRICS), HARM_GRADED["oracle"], _login),
-}
+                        HARM_GRADED["postgres"])
+COUNTERS["mysql"] = Counter(lambda url: url, lambda url, own, user: _mysql_counters(url),
+                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mysql"])
+COUNTERS["mongo"] = Counter(lambda url: url, lambda url, own, user: _mongo_counters(url),
+                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mongo"])
+COUNTERS["mssql"] = Counter(lambda url: upstream_url(url), lambda url, own, user: _mssql_reads(url, own), _mssql_delta,
+                     ("mssql_logical_reads",), frozenset({"mssql_logical_reads"}), ("mssql_logical_reads",))
+COUNTERS["oracle"] = Counter(lambda url: os.environ.get("RIVET_ORACLE_SYSTEM_URL", ""), lambda url, own, user: _oracle_reads(url, user),
+                      _oracle_delta, HARM_GRADED["oracle"], frozenset(ORACLE_METRICS), HARM_GRADED["oracle"], _login)
 
 
 class Probe(NamedTuple):

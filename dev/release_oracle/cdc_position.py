@@ -113,7 +113,10 @@ class MssqlReader:
         return []
 
 
-READERS: dict[str, Reader] = {"postgres": PostgresReader(), "mysql": MysqlReader(), "mssql": MssqlReader()}
+READERS: dict[str, Reader] = {}
+READERS["postgres"] = PostgresReader()
+READERS["mysql"] = MysqlReader()
+READERS["mssql"] = MssqlReader()
 
 
 def position_findings(ora, spec: dict, new_events: str | None, order_sql: str, partial: list[str], readers: dict[str, Reader] = READERS) -> list[str]:

@@ -64,9 +64,11 @@ import sys
 import time
 from collections import Counter
 
+from ..pytools import registry
 from . import type_edges
 from . import type_legs
 from .cdc_position import READERS, MysqlReader, position_findings
+from .engines import SOURCES, SQL_SOURCES
 
 META = ("__op", "__pos", "__seq")
 
@@ -297,14 +299,7 @@ def ledger(engine: str, mode: str) -> tuple[dict, set[str]]:
 
 def pos_order(engine: str) -> str:
     """A text expression over `__pos` whose lexical order is the engine's change order."""
-    return {
-        "postgres": "lpad(split_part(json_extract_string(__pos, '$.lsn'), '/', 1), 8, '0') || "
-        "lpad(split_part(json_extract_string(__pos, '$.lsn'), '/', 2), 8, '0')",
-        "mysql": "lpad(regexp_extract(json_extract_string(__pos, '$.file'), '([0-9]+)$', 1), 12, '0') || "
-        "lpad(json_extract_string(__pos, '$.pos'), 20, '0')",
-        "mssql": "json_extract_string(__pos, '$.lsn')",
-        "oracle": "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')",
-    }.get(engine, "__pos")
+    return registry.spelled("position_key").get(engine, "__pos")
 
 
 def _qi(c: str) -> str:
@@ -655,7 +650,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
     engine, table, query = spec["engine"], spec.get("table") or "", spec.get("query")
     whole = re.fullmatch(r"\s*select\s+\*\s+from\s+([\w.]+)(\s+order\s+by\s+[\w\s,.]+)?\s*;?\s*", query or "", re.I)
     only: list[str] = []
-    if whole and engine in ("postgres", "mysql", "mssql", "oracle"):
+    if whole and engine in SQL_SOURCES:
         table, query = whole.group(1), None
     elif engine == "mysql" and (proj := plain_projection(query or "")):
         table, query, only = proj[0], None, proj[1]
@@ -3378,7 +3373,9 @@ def _anchor_self_test() -> None:
     """Where a stream anchors, and the keys a PostgreSQL slot's pending changes name."""
     import tempfile
 
-    for engine in ("mysql", "oracle", "mongo", "postgres"):
+    for engine in SOURCES:
+        if engine == "mssql":
+            continue
         assert anchor_action(engine, False, True) == "begin", f"{engine}: no slot/checkpoint yet, so this run anchors at its open"
     assert anchor_action("mssql", False, False) == "owe_all", "SQL Server with no checkpoint reads its whole capture instance"
     assert anchor_action("postgres", True, False) == "slot", "a slot found existing anchored before this run"
