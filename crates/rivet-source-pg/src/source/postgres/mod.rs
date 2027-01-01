@@ -1036,6 +1036,14 @@ impl Catalog for PostgresSource {
             .collect())
     }
 
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        self.filled_without_a_change(table, added, false)
+    }
+
     fn column_marks(
         &mut self,
         table: TableName<'_>,

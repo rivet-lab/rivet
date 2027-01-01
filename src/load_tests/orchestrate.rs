@@ -6647,6 +6647,10 @@ mod filled_columns_tests {
         plan.specs = crate::load_tests::driver::spec_ok();
         let runs = [said("id", "7"), said("gone", "1")];
         let none = Default::default();
+        plan.mode = LoadMode::Incremental;
+        let left_null = filled_specs(&plan, &runs, &none).unwrap();
+        assert_eq!(left_null[0].fill, None, "a warning, not a refusal");
+        plan.mode = LoadMode::Cdc;
         let err = filled_specs(&plan, &runs, &none).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED", 5);
         assert!(format!("{err:#}").contains("column(s) id were"), "{err:#}");

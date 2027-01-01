@@ -3,7 +3,7 @@
 pub use crate::destination::gcs::{GcsStore, Seen, StoreWriter};
 pub use crate::manifest::COMPACTED_PREFIX;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
-use anyhow::Result;
+use anyhow::{OrCode as _, Result};
 use std::sync::Arc;
 
 pub(crate) mod cdc;
@@ -1163,6 +1163,23 @@ pub fn adopt_full_load_table(a: &Append<'_>, rebuild: bool) -> Result<Option<u64
     Ok(Some(rows))
 }
 
+/// How many of `specs` the table lacks though the runs tell what its rows hold there: the append adds each with that value.
+fn told_of_the_older_rows(
+    loader: &dyn TargetLoader,
+    table: &str,
+    specs: &[TargetColumnSpec],
+) -> Result<u64> {
+    let told: Vec<&TargetColumnSpec> = specs.iter().filter(|s| s.fill.is_some()).collect();
+    if told.is_empty() {
+        return Ok(0);
+    }
+    let held = loader.column_names(table)?;
+    let lacks =
+        |s: &&&TargetColumnSpec| !held.iter().any(|h| loader.same_column(h, &s.column_name));
+    u64::try_from(told.iter().filter(lacks).count())
+        .or_code(&crate::error::codes::INTERNAL_LOAD_INVARIANT)
+}
+
 /// Whether `<table>` is a whole-table load this append may turn into its change log.
 pub fn adoptable(
     loader: &dyn TargetLoader,
@@ -1201,7 +1218,8 @@ pub fn adoptable(
         .filter(|c| !cdc::is_meta_column(c))
         .collect();
     let (total, matched) = loader.column_overlap(table, &names)?;
-    if total != matched || !u64::try_from(names.len()).is_ok_and(|n| matched == n) {
+    let told = told_of_the_older_rows(loader, table, specs)?;
+    if total != matched || u64::try_from(names.len()).ok() != matched.checked_add(told) {
         crate::rivet_bail!(
             crate::error::codes::LOAD_ADOPTION_COLUMN_MISMATCH,
             "cannot turn `{}` (a table from an earlier full load) into the change-log \

@@ -202,6 +202,14 @@ scenarios:
     oracle: { test: source_filled_without_a_change_oracle }
     mongo: { test: source_filled_without_a_change_mongo }
 
+  - id: source_held_by_older_rows
+    what: "the catalog's held_by_older_rows names the added columns a batch export's older rows hold a value of, each with that value when the server tells one for all of them, never a nullable one without a default (MongoDB: none)"
+    postgres: { test: source_held_by_older_rows_postgres }
+    mysql: { test: source_held_by_older_rows_mysql }
+    mssql: { test: source_held_by_older_rows_mssql }
+    oracle: { test: source_held_by_older_rows_oracle }
+    mongo: { test: source_held_by_older_rows_mongo }
+
   - id: source_column_marks
     what: "the catalog's column_marks numbers every column of a table so that a renamed one keeps its number and one added again under its name gets another, and tells a type change that wrote the rows anew by both its marks (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
     postgres: { test: source_column_marks_postgres }

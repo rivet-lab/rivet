@@ -1738,6 +1738,7 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let arrays: Vec<ArrayRef> = (0..5i64)
             .map(|k| crate::test_arrow::array_ref(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])))
@@ -1770,6 +1771,7 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let r = crate::plan::rollover::PartitionRollover {
             column: "created_at".into(),
@@ -2453,6 +2455,7 @@ mod tests {
             delivery: Delivery::Text(TextForm::IsoTimestampNanos),
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         for (native, year, ns, want) in [
             (
@@ -2514,6 +2517,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let events = [ChangeEvent {
             after: Some(vec![RivetValue::TimeNanos(5_100)]),
@@ -2568,6 +2572,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let cells = |rules: &value::CellRules, native: &str, dt: &DataType| {
             column_cells(&events, &col(native), (rules, dt, false), &[], None).expect("no refusal")
@@ -3415,6 +3420,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }]
     }
 
@@ -3433,6 +3439,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));
@@ -4197,6 +4204,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }
     }
 
@@ -5075,6 +5083,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));

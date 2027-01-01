@@ -394,6 +394,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::RefuseRead => refuses_the_read_it_cannot_carry(s, engine, table),
         SourceMethod::NativeColumnTypes => adds_native_types(s, way, table),
         SourceMethod::FilledWithoutAChange => names_what_the_server_fills(s, engine, table),
+        SourceMethod::HeldByOlderRows => names_what_the_older_rows_hold(s, engine, table),
         SourceMethod::ColumnMarks => marks_columns(s, engine, table),
         SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
         SourceMethod::SchemasOf => finds_schemas(s, way, table),
@@ -711,6 +712,53 @@ fn filled_text(filled: &Filled) -> String {
         Some(RivetValue::Bytes(b)) => format!("{column}={}", String::from_utf8_lossy(b)),
         Some(_) => format!("{column}=held"),
     }
+}
+
+/// A column added with a default over rows already there is named, one without never, also once the default is gone; PostgreSQL and SQL Server tell the value too, SQL Server only to a login that may read its own tables, MySQL and Oracle to none of the logins here.
+fn names_what_the_older_rows_hold(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let int = engine.int64();
+    let gone = unique_name("df_gone");
+    let (added, dropped) = match engine {
+        SqlEngine::Mssql => (
+            format!("ADD gone {int} NULL CONSTRAINT {gone} DEFAULT 7 WITH VALUES"),
+            format!("DROP CONSTRAINT {gone}"),
+        ),
+        SqlEngine::Pg | SqlEngine::Mysql => (
+            format!("ADD gone {int} DEFAULT 7"),
+            "ALTER COLUMN gone DROP DEFAULT".to_string(),
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (
+            format!("ADD gone {int} DEFAULT 7"),
+            "MODIFY gone DEFAULT NULL".to_string(),
+        ),
+    };
+    for change in [
+        format!("ADD plain {int}"),
+        format!("ADD dflt {int} DEFAULT 7 NOT NULL"),
+        added,
+        dropped,
+    ] {
+        engine.exec(&format!("ALTER TABLE {table} {change}"));
+    }
+    let held = |s: &mut Noted| -> Vec<String> {
+        let held = s.catalog().held_by_older_rows(
+            TableName::written(table),
+            &columns(engine, &["plain", "dflt", "gone"]),
+        );
+        held.unwrap().iter().map(filled_text).collect()
+    };
+    let (owner, reader): (&[&str], &[&str]) = match engine {
+        SqlEngine::Pg => (&["dflt=7", "gone=7"], &["dflt=7", "gone=7"]),
+        SqlEngine::Mssql => (&["dflt=7", "gone=7"], &["dflt"]),
+        SqlEngine::Mysql => (&["dflt", "gone"], &["dflt", "gone"]),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (&["dflt", "gone"], &["dflt", "gone"]),
+    };
+    assert_eq!(held(s), owner);
+    let login = engine.reader(table);
+    let mut limited = Noted::connect(ways(engine).source_type, login.url());
+    assert_eq!(held(&mut limited), reader, "a login that may only read");
 }
 
 /// Columns added over rows already there: each one the server fills without logging it is named, a nullable one without a default never; PostgreSQL tells the value too, MySQL and Oracle do not, since the logins here may not read it.
@@ -1174,6 +1222,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                 .native_column_types(TableName::written("t"))
                 .unwrap(),
             Vec::<(String, String)>::new()
+        ),
+        SourceMethod::HeldByOlderRows => assert_eq!(
+            s.catalog()
+                .held_by_older_rows(TableName::written("t"), &["document".to_string()])
+                .unwrap(),
+            vec![]
         ),
         SourceMethod::FilledWithoutAChange => assert_eq!(
             s.catalog()
@@ -2125,6 +2179,42 @@ fn source_filled_without_a_change_oracle() {
 fn source_filled_without_a_change_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::FilledWithoutAChange)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::HeldByOlderRows)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::HeldByOlderRows)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::HeldByOlderRows)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::HeldByOlderRows)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::HeldByOlderRows)
 }
 
 #[test]

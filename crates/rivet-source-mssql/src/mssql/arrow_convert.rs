@@ -411,7 +411,8 @@ pub(super) fn mssql_type_mappings(
             let wire = mssql_type_to_rivet(col, overrides)?;
             let rivet = resolve_catalog_type(wire.clone(), col.name(), overrides, hints, None);
             let native = format!("{:?}", col.column_type()).to_lowercase();
-            let source = SourceColumn::simple(col.name(), native.clone(), true);
+            let number = hints.and_then(|h| h.numbers.get(col.name()).copied());
+            let source = SourceColumn::simple(col.name(), native.clone(), true).numbered(number);
             let mapping = label_sql_variant(
                 label_clr_udt(TypeMapping::from_source(&source, rivet), col, overrides),
                 col,
@@ -463,6 +464,8 @@ pub(super) struct CatalogHints {
     pub fine_timestamps: HashSet<String>,
     /// The `time` columns declared finer than a microsecond (the bare `time` is scale 7).
     pub fine_times: HashSet<String>,
+    /// The `column_id` of each column of the table.
+    pub numbers: HashMap<String, i64>,
     /// The server described the statement, so these are not the facts of a table alone.
     pub from_statement: bool,
     /// Every question for these facts was answered.
@@ -493,6 +496,7 @@ impl CatalogHints {
                 .collect(),
             fine_timestamps: names(named(&[SQL_DATETIME2, SQL_DATETIMEOFFSET], true)),
             fine_times: names(named(&[SQL_TIME], true)),
+            numbers: HashMap::new(),
             from_statement: true,
             complete: true,
         }

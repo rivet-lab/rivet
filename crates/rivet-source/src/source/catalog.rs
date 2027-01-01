@@ -101,6 +101,10 @@ pub trait Catalog {
         under_grants: bool,
     ) -> Result<Vec<Filled>>;
 
+    /// The columns among `added` of `table` that rows older than the column may hold a value of (a default, an identity, a generated value), each with the one value the server keeps for all of them; asked for an export that reads no row twice.
+    fn held_by_older_rows(&mut self, table: TableName<'_>, added: &[String])
+    -> Result<Vec<Filled>>;
+
     /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture tells a replaced one, answers with an empty list, and one whose log tells the alters gives marks without a number.
     fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
 

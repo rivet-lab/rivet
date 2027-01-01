@@ -50,6 +50,9 @@ pub struct TypeMapping {
     /// The type a probe of an earlier rivet named for this column where it could not know better, kept so that its baseline is not read as a change.
     #[serde(skip)]
     pub once_probed_as: Option<DataType>,
+    /// The number the source's catalog gives the column for as long as it lives.
+    #[serde(skip)]
+    pub number: Option<i64>,
 }
 
 impl TypeMapping {
@@ -69,6 +72,7 @@ impl TypeMapping {
             delivery: Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: source.number,
         };
         if interval {
             seeded!(
