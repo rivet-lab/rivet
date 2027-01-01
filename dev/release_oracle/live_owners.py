@@ -7,15 +7,18 @@ import tempfile
 from enum import Enum
 from pathlib import Path
 
+from dev.pytools.engine_keys import source_keys
+from dev.pytools.harness_census import engines
+
 ROOT = Path(__file__).resolve().parents[2]
 
+#: Each source engine of the product with the words that name it in a test's name.
+SOURCE_WORDS = {e: [w for w, key in engines().items() if key == e] for e in source_keys()}
 #: What in a live module's text says it exercises an owner (case-insensitive); a module naming none belongs to every owner.
 MODULE_MARKERS = {
+    **{e: e for e in SOURCE_WORDS},
     "postgres": r"\bpg_|Rig::pg|SqlEngine::Pg\b|POSTGRES_|postgres",
-    "mysql": r"mysql",
     "mssql": r"mssql|sqlserver|sql server",
-    "oracle": r"oracle",
-    "mongo": r"mongo",
     "bigquery": r"bigquery|BqLive|\bbq_",
     "snowflake": r"snowflake|SfLive",
     "clickhouse": r"clickhouse",
@@ -26,8 +29,7 @@ MODULE_MARKERS = {
 }
 #: Owners of one kind: a test whose NAME names only others of the changed owner's kind cannot reach the change.
 KINDS = (
-    {"postgres": "pg|postgres|postgresql", "mysql": "mysql", "mssql": "mssql|sqlserver|sql_server",
-     "oracle": "oracle", "mongo": "mongo|mongodb"},
+    {**{e: "|".join(words) for e, words in SOURCE_WORDS.items()}, "mssql": "mssql|sqlserver|sql_server"},
     {"bigquery": "bigquery|bq", "snowflake": "snowflake|sf", "clickhouse": "clickhouse|ch"},
     {"azure": "azure", "gcs": "gcs", "s3": "s3"},
 )

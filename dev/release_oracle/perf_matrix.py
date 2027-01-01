@@ -52,15 +52,18 @@ _HARM_ORACLE = Gap("the harm fixture (harm_probe) has no Oracle seed, so one exp
                    "_harm_seed gains the Oracle arm and the cell runs (0.34.1)")
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
 
+#: The cells the gate does not measure; every other (stage, source engine) pair runs.
+UNMEASURED: dict[tuple[str, str], Gap | NotApplicable] = {
+    ("batch", "oracle"): _BATCH_ORACLE,
+    ("batch", "mongo"): _BATCH_MONGO,
+    ("batch-conns", "oracle"): _CONNS_BATCH,
+    ("batch-conns", "mongo"): _CONNS_BATCH,
+    ("cdc-spill", "oracle"): _NO_BUFFER,
+    ("cdc-spill", "mongo"): _NO_BUFFER,
+    ("harm", "oracle"): _HARM_ORACLE,
+}
 PERF_MATRIX: dict[str, dict[str, Cell]] = {
-    "batch": {"postgres": None, "mysql": None, "mssql": None, "oracle": _BATCH_ORACLE, "mongo": _BATCH_MONGO},
-    "batch-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": _CONNS_BATCH, "mongo": _CONNS_BATCH},
-    "cdc": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-spill": {"postgres": None, "mysql": None, "mssql": None, "oracle": _NO_BUFFER, "mongo": _NO_BUFFER},
-    "cdc-resume": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-snapshot": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "cdc-conns": {"postgres": None, "mysql": None, "mssql": None, "oracle": None, "mongo": None},
-    "harm": {"postgres": None, "mysql": None, "mssql": None, "oracle": _HARM_ORACLE, "mongo": None},
+    stage: {e: UNMEASURED.get((stage, e)) for e in SOURCE_ENGINES} for group in GROUPS.values() for stage in group
 }
 
 CDC_URL_VARS = {"oracle": "RIVET_UPG_ORACLE_CDC_URL"}

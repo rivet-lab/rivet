@@ -47,6 +47,14 @@ dialects:
     varchar64: VARCHAR(64)
     position_key: "lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',1)),8,'0') || lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',2)),8,'0')"
     retention: slot_lag_bytes
+    decimal18_4: NUMERIC(18,4)
+    widen_column: "ALTER TABLE {t} ALTER COLUMN {c} TYPE BIGINT"
+    stamp: TIMESTAMPTZ
+    plain_stamp: TIMESTAMP
+    json_text: TEXT
+    float4: REAL|FLOAT4
+    float8: DOUBLE PRECISION|FLOAT8
+    harm_graded: [pg_tup_returned, pg_tup_fetched, pg_temp_files]
   mysql:
     cdc_service: mysql-cdc
     golden: {table: orders, pk: id, cursor: updated_at}
@@ -59,6 +67,14 @@ dialects:
     varchar64: VARCHAR(64)
     position_key: "lpad(regexp_extract(json_extract_string(__pos,'$.file'),'(\\d+)$',1),12,'0') || lpad(json_extract_string(__pos,'$.pos'),20,'0')"
     retention: binlog_bytes
+    decimal18_4: DECIMAL(18,4)
+    widen_column: "ALTER TABLE {t} MODIFY {c} BIGINT"
+    stamp: DATETIME(6)
+    plain_stamp: DATETIME
+    json_text: TEXT
+    float4: 'FLOAT(\(\d+,\d+\))?( UNSIGNED)?'
+    float8: 'DOUBLE(\(\d+,\d+\))?( UNSIGNED)?'
+    harm_graded: [mysql_innodb_rows_read, mysql_handler_read_rnd_next, mysql_created_tmp_disk_tables]
   mssql:
     cdc_service: mssql-cdc
     golden: {table: dbo.users, pk: id, cursor: updated_at}
@@ -71,14 +87,32 @@ dialects:
     varchar64: NVARCHAR(64)
     position_key: "json_extract_string(__pos,'$.lsn')"
     retention: change_table_rows
+    decimal18_4: DECIMAL(18,4)
+    widen_column: "ALTER TABLE dbo.{t} ALTER COLUMN {c} BIGINT"
+    stamp: DATETIME2
+    plain_stamp: DATETIME2
+    json_text: NVARCHAR(MAX)
+    float4: REAL
+    float8: 'FLOAT(\(\d+\))?'
+    harm_graded: [mssql_logical_reads, mssql_worktables_created, mssql_workfiles_created]
   oracle:
     default_schema: '@user@'
+    position_key: "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')"
+    decimal18_4: NUMBER(18,4)
+    widen_column: "ALTER TABLE {t} MODIFY ({c} NUMBER(18))"
+    stamp: TIMESTAMP
+    plain_stamp: TIMESTAMP
+    json_text: VARCHAR2(400)
+    float4: BINARY_FLOAT
+    float8: BINARY_DOUBLE
+    harm_graded: [oracle_logical_reads, oracle_rows_processed]
   mongo:
     cdc_service: mongo-rs
     golden: {table: orders, pk: _id, cursor: null}
     default_schema: ''
     position_key: "__pos::VARCHAR"
     retention: oplog_window_s
+    harm_graded: [mongo_docs_scanned, mongo_keys_scanned]
 
 seeded_token: rivet_seeded
 

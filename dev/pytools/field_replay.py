@@ -112,7 +112,7 @@ from pathlib import Path
 from .shell import Fail, have, main as shell_main, mysql_client, run, tcp_open
 
 MYSQL = os.environ.get("RIVET_FIELD_MYSQL_URL", "mysql://rivet:rivet@127.0.0.1:3306/rivet")
-MYSQL_CONTAINER = os.environ.get("RIVET_FIELD_MYSQL_CONTAINER", "rivet-mysql-1")
+MYSQL_CONTAINER = os.environ.get("RIVET_FIELD_CONTAINER", "rivet-mysql-1")
 WORK = Path(os.environ.get("RIVET_FIELD_WORKDIR", "/tmp/rivet-field-replay"))
 POOL_SLOTS = "5"
 
@@ -634,7 +634,7 @@ def preflight(old_raw: str, new_raw: str) -> tuple[Path, Path]:
         names = run(["docker", "ps", "--format", "{{.Names}}"], timeout=60).stdout.split()
         if MYSQL_CONTAINER not in names:
             problems.append(f"container {MYSQL_CONTAINER} is not running "
-                            f"(docker compose up -d mysql; or set RIVET_FIELD_MYSQL_CONTAINER)")
+                            f"(docker compose up -d mysql; or set RIVET_FIELD_CONTAINER)")
         else:
             # Up is not ready: a MySQL still recovering accepts `docker exec` and
             # answers nothing, which used to surface as an empty prior-globals
@@ -672,7 +672,7 @@ def preflight(old_raw: str, new_raw: str) -> tuple[Path, Path]:
 def _usage() -> str:
     return ("usage: python3 -m dev.pytools.field_replay <old-binary> <new-binary>\n"
             "         python3 -m dev.pytools.field_replay --self-test\n"
-            "  env: RIVET_FIELD_MYSQL_URL / RIVET_FIELD_MYSQL_CONTAINER /\n"
+            "  env: RIVET_FIELD_MYSQL_URL / RIVET_FIELD_CONTAINER /\n"
             "       RIVET_FIELD_WORKDIR / RIVET_FIELD_LOCK / RIVET_FIELD_TIMEOUT")
 
 

@@ -8,7 +8,10 @@ use crate::source::oracle::OracleSource;
 use crate::source::oracle::cdc::cell::ColKind;
 use crate::source::oracle::cdc::query::{rows, scalar};
 use crate::source::oracle::ddl::RowMove;
-use crate::source::oracle::{KEYS_SQL, TextRows, columns_of_kind, rows_about};
+use crate::source::oracle::{
+    KEYS_SQL, NAMED_OR_CURRENT_SCHEMA, TextRows, captured_relation, columns_of_kind,
+    owner_and_table, rows_about,
+};
 use oracledb::Connection;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -94,10 +97,15 @@ pub struct CatalogColumn {
 pub fn catalog_columns_sql(owner_pred: &str, table_pred: &str) -> String {
     format!(
         "SELECT owner, table_name, column_name, data_type, identity_column, \
-                virtual_column FROM all_tab_cols \
+                virtual_column, char_length, char_used FROM all_tab_cols \
           WHERE owner = {owner_pred} AND table_name = {table_pred} AND hidden_column = 'NO' \
           ORDER BY column_id"
     )
+}
+
+/// [`catalog_columns_sql`] of `:own.:tab`, for [`rows_about`]; one text for both sessions of a run, so the server parses it once.
+pub(crate) fn bound_columns_sql() -> String {
+    catalog_columns_sql(NAMED_OR_CURRENT_SCHEMA, ":tab")
 }
 
 /// The server's major version, which decides whether LogMiner mines a table with an identity column.
@@ -195,7 +203,7 @@ pub(crate) fn refuse_unmineable_by(
     refuse_unmineable_rows(&rows, major).map(|_| ())
 }
 
-/// The catalog row `(owner, table, column, type, identity, virtual)` as a [`CatalogColumn`].
+/// The catalog row `(owner, table, column, type, identity, virtual, ..)` as a [`CatalogColumn`].
 pub fn catalog_column(r: &[Option<String>]) -> CatalogColumn {
     let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
     CatalogColumn {
@@ -292,10 +300,13 @@ pub(super) fn resolve_tables(
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Result<Vec<Captured>> {
     let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
+    let columns_sql = bound_columns_sql();
     let mut out = Vec::new();
     for cfg in configured {
-        let (owner, table) = crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
-        let cols = rows(conn, &catalog_columns_sql(&owner, &table))?;
+        let cols = match owner_and_table(&captured_relation(cfg)) {
+            Some((owner, table)) => rows_about(conn, &columns_sql, owner.as_deref(), &table)?,
+            None => Vec::new(),
+        };
         let (o, t, catalog) = catalog_of(cfg, &cols, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(
             catalog

@@ -69,6 +69,7 @@ from pathlib import Path
 
 from . import blessed_path, cdc, gcp, readiness, scenarios
 from ..pytools import registry
+from .engines import SOURCES
 from .core import (
     Ledger, SkipCause,
     ROOT,
@@ -91,9 +92,6 @@ def _bucket(store: str) -> str:
 #: The golden seed's tables, smallest first so a failure surfaces cheaply.
 TABLES = ("users", "orders")
 
-#: Per-engine URL templates come from the gate's own matrix; only the stand's
-#: ports live here.
-STAND_PORT = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "mongo": 27017}
 
 
 @dataclass
@@ -1697,7 +1695,7 @@ def verify_flag_surface(led: Ledger) -> None:
 
 #: What `--schema` means per engine. MySQL has no schema layer, so the flag
 #: names the DATABASE; Mongo has neither and takes no `--schema` at all.
-INIT_SCHEMA = {"postgres": "public", "mssql": "dbo", "mysql": "rivet"}
+INIT_SCHEMA = {e: schema or "rivet" for e, schema in registry.spelled("default_schema").items() if e not in ("oracle", "mongo")}
 
 
 def _qualified(cell: Cell) -> str:
@@ -1751,12 +1749,7 @@ def _resolve_init(cell: Cell) -> list[str]:
 #: setup helpers rather than re-declared: `cdc._cdc_postgres` creates
 #: `orc_cdc_probe`, and a second name here would route the export at a table
 #: the fixture never made.
-_CDC_TABLE = {
-    "postgres": "orc_cdc_probe",
-    "mysql": "orc_cdc_probe",
-    "mssql": "dbo.orc_cdc_probe",
-    "mongo": "orc_cdc_probe",
-}
+_CDC_TABLE = {**dict.fromkeys(registry.cdc_services(), "orc_cdc_probe"), "mssql": "dbo.orc_cdc_probe"}
 
 
 # ── proving the chain can go red ─────────────────────────────────────────────
@@ -1889,7 +1882,7 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
 
     ap = argparse.ArgumentParser(prog="blessed_flow")
-    ap.add_argument("--engines", default="postgres,mysql,mssql,mongo,oracle")
+    ap.add_argument("--engines", default=",".join(SOURCES))
     ap.add_argument("--rerun-failed", action="store_true",
                     help=f"only the cells marked fail in {VERDICTS}")
     ap.add_argument("--state-url", default=os.environ.get("RIVET_GATE_STATE_URL", ""))

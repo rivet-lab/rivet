@@ -801,15 +801,9 @@ def source_query(engine: str, url: str, query: str) -> str:
 
 def _source_count_distinct(engine: str, url: str, table: str, id_col: str) -> str:
     """`"<count> <distinct>"` from the source engine's own client; empty when no container serves `url`."""
-    concat = f"SELECT CONCAT(count(*),' ',count(DISTINCT {id_col})) FROM {table}"
-    query = {
-        "postgres": f"SELECT count(*)||' '||count(DISTINCT {id_col}) FROM {table}",
-        "mysql": concat,
-        "mssql": concat,
-        "oracle": f"SELECT count(*)||' '||count(DISTINCT {id_col}) FROM {table}",
-        "mongo": f"db.{table}.countDocuments({{}})+' '+db.{table}.distinct('_id').length",
-    }.get(engine)
-    return source_query(engine, url, query) if query else ""
+    if engine == "mongo":
+        return source_query(engine, url, f"db.{table}.countDocuments({{}})+' '+db.{table}.distinct('_id').length")
+    return source_query(engine, url, f"SELECT CONCAT(CONCAT(count(*),' '),count(DISTINCT {id_col})) FROM {table}")
 
 
 def mongo_shell(container: str) -> str:
@@ -1994,59 +1988,65 @@ def _replica_down(led: Ledger, label: str, what: str, hint: str, port: int = 0) 
 
 
 # Replica topologies beyond the MySQL re-logging replica: (row, ports, test, how to start).
-REPLICA_CELLS = (
-    ("mysql-no-relog", (3308, 3310),
-     "cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing",
-     "docker compose --profile replica up -d mysql-primary mysql-replica-nolog"),
-    ("postgres-standby", (5436, 5437),
-     "pg_cdc_streams_changes_from_a_standby_in_continuous_mode",
-     "python3 -m dev.pytools.cdc_stand standby"),
-    ("postgres-standby-snapshot", (5436, 5437),
-     "an_initial_snapshot_stream_runs_continuously_from_a_standby",
-     "python3 -m dev.pytools.cdc_stand standby"),
-    ("mssql-secondary", (1440, 1441),
-     "mssql_cdc_reads_changes_from_a_readable_secondary",
-     "docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary && dev/mssql-ag/setup.sh"),
-    ("mongo-secondary", (27022, 27023),
-     "mongo_cdc_streams_changes_from_a_secondary",
-     "docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"),
-    # SQL Server's checkpoint carries the database identity: refused on another server's
-    # database or after a restore, followed across an availability-group failover.
-    ("mssql-foreign-checkpoint", (1434, 1440),
-     "mssql_checkpoint_from_another_database_is_refused",
-     "docker compose --profile cdc --profile replica up -d mssql-cdc mssql-ag-primary && dev/mssql-ag/setup.sh"),
-    ("mssql-restored-checkpoint", (1434,),
-     "mssql_checkpoint_on_a_database_restored_from_backup_is_refused",
-     "docker compose --profile cdc up -d mssql-cdc"),
-    ("mssql-failover-checkpoint", (1440, 1441),
-     "mssql_checkpoint_follows_a_failover_to_the_secondary",
-     "docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary && dev/mssql-ag/setup.sh"),
-    # MySQL's checkpoint carries the server identity: a switch from the replica to another
-    # cluster member is refused, never resumed at the old server's binlog coordinates.
-    ("mysql-failover-refused", (3308, 3309),
-     "a_failover_to_another_cluster_member_is_refused_not_resumed_at_foreign_coordinates",
-     "docker compose --profile replica up -d mysql-primary mysql-replica"),
-    # Strict known defect: following that failover by GTID is not implemented. The row passes
-    # while the run is refused and fails ("did not panic") the day rivet follows it.
-    ("mysql-failover-follow-known-defect", (3308, 3309),
-     "cdc_follows_a_failover_to_another_cluster_member_by_gtid",
-     "docker compose --profile replica up -d mysql-primary mysql-replica"),
+REPLICA_CELLS: list[tuple[str, tuple[int, ...], str, str]] = []
+
+
+def _topology(hint: str, ports: tuple[int, ...], *cells: tuple[str, str]) -> None:
+    """Enter the (row, test) cells of one replica stand: its ports and how to start it."""
+    REPLICA_CELLS.extend((label, ports, test, hint) for label, test in cells)
+
+
+_topology(
+    "docker compose --profile replica up -d mysql-primary mysql-replica-nolog",
+    (3308, 3310),
+    ("mysql-no-relog", "cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing"),
+)
+_topology(
+    "python3 -m dev.pytools.cdc_stand standby",
+    (5436, 5437),
+    ("postgres-standby", "pg_cdc_streams_changes_from_a_standby_in_continuous_mode"),
+    ("postgres-standby-snapshot", "an_initial_snapshot_stream_runs_continuously_from_a_standby"),
     # PostgreSQL: the slot lives on the server, so the standby has none. With a checkpoint
     # that is refused; without one the gap is lost (an oracle-graded known defect); following
     # the failover is a strict known defect.
-    ("postgres-failover-refused", (5436, 5437),
-     "a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot",
-     "python3 -m dev.pytools.cdc_stand standby"),
-    ("postgres-failover-no-checkpoint-known-defect", (5436, 5437),
-     "a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch",
-     "python3 -m dev.pytools.cdc_stand standby"),
-    ("postgres-failover-follow-known-defect", (5436, 5437),
-     "pg_cdc_follows_a_failover_to_the_standby",
-     "python3 -m dev.pytools.cdc_stand standby"),
+    ("postgres-failover-refused", "a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot"),
+    ("postgres-failover-no-checkpoint-known-defect", "a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch"),
+    ("postgres-failover-follow-known-defect", "pg_cdc_follows_a_failover_to_the_standby"),
+)
+_topology(
+    "docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary && dev/mssql-ag/setup.sh",
+    (1440, 1441),
+    ("mssql-secondary", "mssql_cdc_reads_changes_from_a_readable_secondary"),
+    ("mssql-failover-checkpoint", "mssql_checkpoint_follows_a_failover_to_the_secondary"),
+)
+_topology(
+    "docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b",
+    (27022, 27023),
+    ("mongo-secondary", "mongo_cdc_streams_changes_from_a_secondary"),
     # MongoDB: the resume token lives in the shared oplog, so the stream follows.
-    ("mongo-failover-follows", (27022, 27023),
-     "mongo_cdc_follows_a_failover_to_another_replica_set_member",
-     "docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"),
+    ("mongo-failover-follows", "mongo_cdc_follows_a_failover_to_another_replica_set_member"),
+)
+_topology(
+    "docker compose --profile cdc --profile replica up -d mssql-cdc mssql-ag-primary && dev/mssql-ag/setup.sh",
+    (1434, 1440),
+    # SQL Server's checkpoint carries the database identity: refused on another server's
+    # database or after a restore, followed across an availability-group failover.
+    ("mssql-foreign-checkpoint", "mssql_checkpoint_from_another_database_is_refused"),
+)
+_topology(
+    "docker compose --profile cdc up -d mssql-cdc",
+    (1434,),
+    ("mssql-restored-checkpoint", "mssql_checkpoint_on_a_database_restored_from_backup_is_refused"),
+)
+_topology(
+    "docker compose --profile replica up -d mysql-primary mysql-replica",
+    (3308, 3309),
+    # MySQL's checkpoint carries the server identity: a switch from the replica to another
+    # cluster member is refused, never resumed at the old server's binlog coordinates.
+    ("mysql-failover-refused", "a_failover_to_another_cluster_member_is_refused_not_resumed_at_foreign_coordinates"),
+    # Strict known defect: following that failover by GTID is not implemented. The row passes
+    # while the run is refused and fails ("did not panic") the day rivet follows it.
+    ("mysql-failover-follow-known-defect", "cdc_follows_a_failover_to_another_cluster_member_by_gtid"),
 )
 
 

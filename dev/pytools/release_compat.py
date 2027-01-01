@@ -56,16 +56,14 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Sequence
 
-from . import shell
+from . import registry, shell
+from .engine_keys import source_keys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALLOW_FILE = REPO_ROOT / "dev" / "release_compat_allow.txt"
 
 PG = "postgres://rivet:rivet@127.0.0.1:5432/rivet"
-MY = "mysql://rivet:rivet@127.0.0.1:3306/rivet"
 MYC = "mysql://rivet:rivet@127.0.0.1:3307/rivet"
-MS = "sqlserver://sa:Passw0rd!@127.0.0.1:1433/rivet"
-MG = "mongodb://127.0.0.1:27017/rivet"
 
 
 # ── allowlist ────────────────────────────────────────────────────────────────
@@ -176,7 +174,8 @@ def corpus() -> dict[str, str]:
     that samples one runner cannot see it.
     """
     cases: dict[str, str] = {}
-    for eng, url in [("postgres", PG), ("mysql", MY), ("mssql", MS), ("mongo", MG)]:
+    for eng in source_keys():
+        url = registry.url_of(registry.stand_entries()[eng])
         cases[f"full/{eng}"] = _cfg(eng, url, "    mode: full\n    format: parquet\n")
         cases[f"incremental/{eng}"] = _cfg(
             eng, url, "    mode: incremental\n    cursor_column: updated_at\n    format: parquet\n"
@@ -190,7 +189,8 @@ def corpus() -> dict[str, str]:
         cases[f"timewindow/{eng}"] = _cfg(
             eng, url, "    mode: time_window\n    cursor_column: created_at\n    window_days: 7\n    format: parquet\n"
         )
-    for eng, url in [("postgres", PG), ("mysql", MYC), ("mssql", MS), ("mongo", MG)]:
+    for eng in source_keys():
+        url = MYC if eng == "mysql" else registry.url_of(registry.stand_entries()[eng])
         base = "    mode: cdc\n    format: parquet\n"
         cases[f"cdc-ckpt/{eng}"] = _cfg(eng, url, base + "    cdc:\n      checkpoint: /tmp/ck\n")
         cases[f"cdc-nockpt/{eng}"] = _cfg(eng, url, base)
