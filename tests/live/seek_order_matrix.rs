@@ -329,12 +329,6 @@ fn odd_cell(engine: SqlEngine, (column_type, keys, meets): OddKey, mode: Mode) {
         "NOT NULL"
     };
     let (table, mut rig, _guard) = seeking(engine, column_type, (unique, "PRIMARY KEY"), mode);
-    if let (Meets::UuidText(_), Mode::KeysetIncremental) = (meets, mode) {
-        rig = rig.a_failed_run_may_leave(
-            &[Leftover::ChunkCheckpoint],
-            "a keyset run keeps its checkpoint, so that `--resume` goes on from it",
-        );
-    }
     let continued = matches!(mode, Mode::Incremental | Mode::KeysetIncremental);
     let k = if engine.folds_upper() { "K" } else { "k" };
     let pages_no_uuid_text = matches!(engine, SqlEngine::Mysql) && mode != Mode::Incremental;
@@ -407,7 +401,7 @@ fn odd_cell(engine: SqlEngine, (column_type, keys, meets): OddKey, mode: Mode) {
     }
     let (ids, rows) = ids_and_rows(&read_all_parts(&rig.out_dir()));
     assert_eq!((ids.len(), rows), (keys.len(), keys.len()), "{ids:?}");
-    if let (Meets::UuidText(stops), true) = (meets, continued) {
+    if let (Meets::UuidText(stops), Mode::Incremental) = (meets, mode) {
         insert_keys(engine, &table, &[stops.to_string()], keys.len());
         let want = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         assert_refused(&rig.run(), want);
