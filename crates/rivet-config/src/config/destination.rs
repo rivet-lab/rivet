@@ -465,6 +465,12 @@ mod tests {
             ("{export}", by_month, "items", "orders__2026-01"),
             ("x-{date}", by_month, "y-2026-01-02", "orders__2026-01"),
             ("{partition}", by_month, "e=2026-01", "orders__2026-01"),
+            (
+                "{partition}/out",
+                by_month,
+                "d=2026-01/out-old",
+                "orders__2026-01",
+            ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let orders = orders(more);
