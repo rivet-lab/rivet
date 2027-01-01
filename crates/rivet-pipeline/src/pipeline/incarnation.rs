@@ -499,11 +499,15 @@ mod tests {
     fn a_table_the_source_knows_again_keeps_its_number() {
         let mut plan = sql_plan(crate::config::SourceType::Mysql, keyset(true, true));
         plan.base_query = "SELECT * FROM t".into();
-        for (told, kept) in [
-            (Answer::proven((), Evidence::Log), true),
-            (Answer::refuted(Replaced::Logged), false),
-            (Answer::unknown(Why::NotLogged), true),
-            (Answer::unknown(Why::LogUnread("no grant".into())), true),
+        for (what, told, kept) in [
+            ("altered", Answer::proven((), Evidence::Log), true),
+            ("replaced", Answer::refuted(Replaced::Logged), false),
+            ("unlogged", Answer::unknown(Why::NotLogged), true),
+            (
+                "unread",
+                Answer::unknown(Why::LogUnread("no grant".into())),
+                true,
+            ),
         ] {
             let state = after_a_run_over(&plan, "shop\u{1e}1");
             let now = ScriptedCatalog::default().schemas(&["shop\u{1e}2"]);
@@ -511,14 +515,14 @@ mod tests {
             let bound = bound_to_schemas(&plan, &mut src, &state).unwrap().unwrap();
             let table = &bound.found_tables[0];
             let number = if kept { "1" } else { "2" };
-            assert_eq!(table.number.as_deref(), Some(number), "{told:?}");
-            assert_eq!(table.sighting().unwrap().number, "2", "{told:?}");
+            assert_eq!(table.number.as_deref(), Some(number), "{what}");
+            assert_eq!(table.sighting().unwrap().number, "2", "{what}");
             let claimed = state.progress().claim(bound.progress_key());
-            assert_eq!(claimed.is_ok(), kept, "{told:?}");
+            assert_eq!(claimed.is_ok(), kept, "{what}");
             drop(claimed);
             let stored = state.progress().tables_read(&bound.progress_key()).unwrap();
             let last = if kept { "2" } else { "1" };
-            assert_eq!(stored[0].sighting().unwrap().number, last, "{told:?}");
+            assert_eq!(stored[0].sighting().unwrap().number, last, "{what}");
         }
     }
 

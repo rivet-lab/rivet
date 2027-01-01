@@ -483,11 +483,11 @@ mod tests {
         let by_the_stream = Answer::refuted(Replaced::Logged);
         let unread = Answer::unknown(Why::LogUnread("purged".into()));
         let unlogged = Answer::unknown(Why::NotLogged);
-        for (told, goes_on) in [
-            (same, true),
-            (by_the_stream, true),
-            (unread, true),
-            (unlogged, false),
+        for (what, told, goes_on) in [
+            ("the same", same, true),
+            ("left to the stream", by_the_stream, true),
+            ("unread", unread, true),
+            ("unlogged", unlogged, false),
         ] {
             let s = stream("mysql", "{ checkpoint: ./ck }");
             let export = &s.0.exports[0];
@@ -513,7 +513,7 @@ mod tests {
             };
             if goes_on {
                 read(false).unwrap();
-                assert_eq!(read(true).unwrap(), None, "{told:?}");
+                assert_eq!(read(true).unwrap(), None, "{what}");
                 let numbers = [Some("9"), Some("2")];
                 let catalog = ScriptedCatalog::default().numbers(&numbers);
                 let mut source = ScriptedSource::over(catalog.same(told.clone()));

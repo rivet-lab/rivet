@@ -5063,7 +5063,7 @@ seeds:
       postgres:
         cells: [incremental_table_dropped_and_created_again_postgres]
       mysql:
-        na: "the MySQL catalog shows a login no number of a table that survives an ALTER, so nothing there is compared"
+        cells: [incremental_table_dropped_and_created_again_mysql]
       mssql:
         cells: [incremental_table_dropped_and_created_again_mssql]
       mongo:
@@ -7769,6 +7769,40 @@ seeds:
       mongo:
         switch: mongo-cdc-rename-onto-a-capture-read-on
         cells: [a_replaced_cdc_table_is_refused_by_code_mongo]
+
+  - name: mysql-cdc-table-changed-past-the-log-read-on
+    class: "a CDC stream reads on after its table was created again with the log turned off: no statement and no row change tells it, so the old table's rows stay live and the rows the new one held are never delivered, exit 0"
+    history: "2027-01-01 - reproduced on 0.35.0 with `sql_log_bin = 0` on MySQL 8.0 and 8.4; this seed reads on"
+    scope: source
+    engines:
+      mysql:
+        switch: cdc-replaced-table-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_mysql]
+      postgres:
+        na: "the catalog's number of the table is compared whatever was logged, graded by cdc-replaced-table-read-on"
+      mssql:
+        na: "the capture instance follows the old table object whatever was logged"
+      oracle:
+        na: "the catalog's number of the table is compared whatever was logged, graded by cdc-replaced-table-read-on"
+      mongo:
+        na: "a member writes every drop and rename to the oplog the stream reads"
+
+  - name: mysql-altered-table-not-known-again
+    class: "the statement of the binary log that explains why a table was written down anew is not read, so an ALTER, an index or OPTIMIZE looks like a table created again and stops a healthy CDC stream"
+    history: "2027-01-01 - written with the refusal of a MySQL table created again; this seed explains no alter"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-altered-table-not-known-again
+        cells: ["lib:an_altered_table_is_the_same_table", a_replaced_cdc_table_is_refused_by_code_mysql]
+      postgres:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mssql:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      oracle:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mongo:
+        na: "the UUID of a collection outlives every collMod, so no statement is read to explain one"
 
   - name: cdc-sql-mode-not-read
     class: "the statement reader lexes a binlog statement in the default sql_mode whatever the QUERY event was logged under: under NO_BACKSLASH_ESCAPES a literal ending in a backslash, and under ANSI_QUOTES a double-quoted name ending in one, hide a following RENAME COLUMN or a name, so the rename is delivered with exit 0 and the column's later changes are lost"

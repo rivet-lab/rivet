@@ -205,9 +205,9 @@ pub mod sql {
     pub use crate::sql::{
         FoundRelation, NamePart, Sighting, TableName, aggregate_sql, alias, answers_of,
         bare_column_source, bind_marker, bounded_count_sql, count_expr, derived, first_relation,
-        first_rows, null_key_probe_sql, oracle_catalog_name, oracle_catalog_preds,
-        outer_from_relation, page_limit, quote_ident, relations_read, row_at, row_estimate_sql,
-        row_set, rows_of_one_relation, select_over, shared_text, single_relation,
+        first_rows, null_key_probe_sql, null_row_probe_sql, oracle_catalog_name,
+        oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, relations_read, row_at,
+        row_estimate_sql, row_set, rows_of_one_relation, select_over, shared_text, single_relation,
         strip_select_star_from, strip_simple_projection_from, table_from_simple_query,
     };
     pub mod dialect {

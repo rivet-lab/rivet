@@ -1481,7 +1481,7 @@ and the message ends with the [re-baseline](cdc-failure-modes.md#the-shape-of-ev
 
 | Engine | How it is noticed | What reads on |
 |---|---|---|
-| MySQL | the `RENAME TABLE`, `ALTER TABLE ... RENAME` or `DROP TABLE` in the binlog | the cut-over of gh-ost (`_t_gho`) and pt-online-schema-change (`_t_new`, with up to ten leading underscores): one `RENAME TABLE` that takes `t` away and gives its name to the copy in the same database |
+| MySQL | the `RENAME TABLE`, `ALTER TABLE ... RENAME` or `DROP TABLE` in the binlog; with the log turned off (`sql_log_bin = 0`), the time the table was last altered (`CREATE_TIME`) differs from the last run's and the log holds no statement that did it | a table altered with the log turned off, after `rivet state accept`; the cut-over of gh-ost (`_t_gho`) and pt-online-schema-change (`_t_new`, with up to ten leading underscores): one `RENAME TABLE` that takes `t` away and gives its name to the copy in the same database |
 | MongoDB | the `rename` or `drop` event in the change stream | nothing |
 | PostgreSQL | the table's `oid` differs from the one the last run recorded in the state DB | the table after `rivet state accept`, on a `test_decoding` slot; nothing on a `pgoutput` slot |
 | Oracle | the table's `OBJECT_ID` differs from the one the last run recorded in the state DB, or the redo log holds the `DROP TABLE`, `RENAME` or `ALTER TABLE ... RENAME TO` | nothing: LogMiner names an old change by the table's name of today, so the changes of the two tables cannot be told apart |

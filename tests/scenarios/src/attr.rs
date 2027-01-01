@@ -6377,7 +6377,7 @@ define_scenarios! {
     ContractCdcTableReplacedCode => {
         matrix: OperatorContract,
         id: "cdc_table_replaced_code",
-        what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing",
+        what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source, on MySQL also when it was done with the log turned off, where `rivet state accept` keeps a stream whose table was only altered; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing",
         codes: &[codes::CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7828,7 +7828,7 @@ define_scenarios! {
     TransitionIncrementalTableCreatedAgain => {
         matrix: ModeTransition,
         id: "incremental_table_dropped_and_created_again",
-        what: "MT8 — the source table is dropped and created again under its name, with the rows it held and three more: another stream, told by the number the catalog gives a table, refused twice by `run` and once by `check` and `plan`; `state accept` continues from the cursor, `state reset` and an export of its own deliver the table in full; on MySQL, whose catalog shows a login no such number, the run continues from the cursor",
+        what: "MT8 — the source table is dropped and created again under its name, with the rows it held and three more: another stream, told by the number the catalog gives a table, refused twice by `run` and once by `check` and `plan`; `state accept` continues from the cursor, `state reset` and an export of its own deliver the table in full; on MySQL the binary log tells it, and a login that may not read the log is warned and continues from the cursor",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -7840,7 +7840,7 @@ define_scenarios! {
     TransitionInterruptedRunTableCreatedAgain => {
         matrix: ModeTransition,
         id: "interrupted_run_table_dropped_and_created_again",
-        what: "an interrupted range-chunk run resumed after its table was dropped and created again: refused twice (RIVET_STATE_RUN_SHAPE_CHANGED), `state reset-chunks` starts a full pass; on MySQL, whose catalog shows a login no number of a table, the resume finishes the run",
+        what: "an interrupted range-chunk run resumed after its table was dropped and created again: refused twice (RIVET_STATE_RUN_SHAPE_CHANGED), `state reset-chunks` starts a full pass",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody {

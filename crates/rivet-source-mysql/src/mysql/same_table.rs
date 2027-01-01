@@ -302,10 +302,12 @@ impl Followed {
     /// What the statements read say of the name.
     fn verdict(&self) -> Answer<(), Replaced> {
         match &self.lives {
-            Some(name) if self.of.is(name) => match self.altered {
-                true => Answer::proven((), Evidence::Log),
-                false => Answer::unknown(Why::NotLogged),
-            },
+            Some(name) if self.of.is(name) => {
+                match seeded!("mysql-altered-table-not-known-again", false, self.altered) {
+                    true => Answer::proven((), Evidence::Log),
+                    false => Answer::unknown(Why::NotLogged),
+                }
+            }
             _ => Answer::refuted(Replaced::Logged),
         }
     }
@@ -330,7 +332,7 @@ fn rebuilt(toks: &[Tok<'_>]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use crate::answer::{Answer, Evidence, Why};
+    use crate::answer::{Evidence, No, Why};
     use crate::mysql::column_alters::Watched;
     use crate::mysql::same_table::{Followed, LogPlace, answered};
     use crate::mysql::statement::SqlMode;
@@ -338,7 +340,7 @@ mod tests {
     use crate::sql::{NamePart, Sighting};
 
     /// What the statements, run in the database `d`, say of the table `d.t`.
-    fn told(statements: &[&str], folds: bool) -> Answer<(), Replaced> {
+    fn told(statements: &[&str], folds: bool) -> Result<Evidence, No<Replaced>> {
         let mut followed = Followed::new(Watched {
             schema: "d".into(),
             table: "t".into(),
@@ -347,7 +349,8 @@ mod tests {
         for sql in statements {
             followed.read(sql, "d", SqlMode::default());
         }
-        followed.verdict()
+        let told = followed.verdict().settle(|no| no);
+        told.map(|same| same.evidence())
     }
 
     /// Every statement that moves the time of a table and leaves it the same table explains the move.
@@ -366,7 +369,7 @@ mod tests {
             &["RENAME TABLE t TO _t_del, _t_gho TO t", "DROP TABLE _t_del"],
             &["RENAME TABLE `d`.`t` TO `d`.`_t_old`, `d`.`_t_new` TO `d`.`t`"],
         ] {
-            let same = Answer::proven((), Evidence::Log);
+            let same = Ok(Evidence::Log);
             assert_eq!(told(statements, false), same, "{statements:?}");
         }
     }
@@ -386,7 +389,7 @@ mod tests {
                 "CREATE TABLE t (id INT)",
             ],
         ] {
-            let other = Answer::refuted(Replaced::Logged);
+            let other = Err(No::Cause(Replaced::Logged));
             assert_eq!(told(statements, false), other, "{statements:?}");
         }
     }
@@ -401,16 +404,16 @@ mod tests {
             &["TRUNCATE TABLE t", "ANALYZE TABLE t", "DROP TRIGGER t"],
             &["ALTER TABLE T ADD w INT", "DROP TABLE T"],
         ] {
-            let nothing = Answer::unknown(Why::NotLogged);
+            let nothing = Err(No::NotKnown(Why::NotLogged));
             assert_eq!(told(statements, false), nothing, "{statements:?}");
         }
         assert_eq!(
             told(&["ALTER TABLE D.T ADD w INT"], true),
-            Answer::proven((), Evidence::Log)
+            Ok(Evidence::Log)
         );
         assert_eq!(
             told(&["DROP TABLE T"], true),
-            Answer::refuted(Replaced::Logged)
+            Err(No::Cause(Replaced::Logged))
         );
     }
 
@@ -437,7 +440,8 @@ mod tests {
         let stored = place.stored().unwrap();
         assert_eq!(LogPlace::read(&stored), Some(place));
         let same = asked(&seen("1", Some(&stored)), &seen("1", None)).unwrap();
-        assert_eq!(same, Answer::proven((), Evidence::Catalog));
+        let same = same.settle(|no| no).map(|same| same.evidence());
+        assert_eq!(same, Ok(Evidence::Catalog));
         for log in [None, Some("not a place")] {
             let told = asked(&seen("1", log), &seen("2", None)).unwrap();
             let told = told.settle(|no| format!("{no:?}")).unwrap_err();

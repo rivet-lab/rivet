@@ -262,7 +262,7 @@ pub(crate) mod scripted;
 
 #[cfg(test)]
 mod tests {
-    use crate::answer::{Answer, Evidence, Why};
+    use crate::answer::{Answer, Evidence, No, Why};
     use crate::error::{Result, codes};
     use crate::source::catalog::LastDescribed;
     use crate::source::catalog::scripted::ScriptedCatalog;
@@ -363,11 +363,14 @@ mod tests {
             })
         };
         let unasked = || -> Result<Option<bool>> { panic!("described") };
-        let held = Answer::proven((), Evidence::Catalog);
-        let refuted = Answer::refuted(HoldsNull::Declared);
-        let unknown = Answer::unknown(Why::NotSaid);
-        let ask = |declared, same_rows| declared_nullability(declared, same_rows, unasked).unwrap();
-        assert_eq!(ask(of(false, true), true), held);
+        let read = |told: Result<Answer<(), HoldsNull>>| {
+            let settled = told.unwrap().settle(|no| no);
+            settled.map(|held| held.evidence())
+        };
+        let refuted = Err(No::Cause(HoldsNull::Declared));
+        let unknown = Err(No::NotKnown(Why::NotSaid));
+        let ask = |declared, same_rows| read(declared_nullability(declared, same_rows, unasked));
+        assert_eq!(ask(of(false, true), true), Ok(Evidence::Catalog));
         assert_eq!(ask(of(true, true), true), refuted);
         for (declared, same_rows) in [
             (of(false, true), false),
@@ -393,11 +396,7 @@ mod tests {
                 (None, &unknown),
             ] {
                 let got = declared_nullability(of(true, in_a_table), same_rows, || Ok(described));
-                assert_eq!(
-                    &got.unwrap(),
-                    want,
-                    "{in_a_table} {same_rows} {described:?}"
-                );
+                assert_eq!(&read(got), want, "{in_a_table} {same_rows} {described:?}");
             }
         }
     }
@@ -417,10 +416,8 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(
-            c.column_nullable("select 1", "a").unwrap(),
-            Answer::unknown(Why::NotSaid)
-        );
+        let said = c.column_nullable("select 1", "a").unwrap();
+        assert_eq!(said.settle(|no| no), Err(No::NotKnown(Why::NotSaid)));
         assert!(
             c.finer_than_microsecond_columns(TableName::written("t"))
                 .unwrap()

@@ -517,7 +517,7 @@ scenarios:
     mongo: { test: a_cdc_truncate_is_refused_by_code_mongo }
 
   - id: cdc_table_replaced_code
-    what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing"
+    what: "another table under a captured name (swapped in by a rename, or created after the old one was dropped) is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source, on MySQL also when it was done with the log turned off, where `rivet state accept` keeps a stream whose table was only altered; SQL Server's capture instance follows the renamed table, so the stream is refused as RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH (exit 1) and reads nothing"
     code: [RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH]
     postgres: { test: a_replaced_cdc_table_is_refused_by_code_postgres }
     mysql: { test: a_replaced_cdc_table_is_refused_by_code_mysql }

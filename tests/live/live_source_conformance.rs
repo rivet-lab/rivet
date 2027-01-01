@@ -21,7 +21,7 @@ use rivet::source::cursor_plan::IncrementalCursorPlan;
 use rivet::source::{BatchSink, Described, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
-use rivet_core::facade::answer::{Answer, Evidence};
+use rivet_core::facade::answer::{Answer, Evidence, No};
 use rivet_core::facade::error::{Result, error_code};
 use rivet_core::facade::sql::{FoundRelation, NamePart, Sighting, TableName};
 use rivet_scenarios::source_method::SourceMethod;
@@ -655,7 +655,8 @@ fn tells_nullable_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
         ("no_such_column", None),
     ] {
         let said = s.catalog().column_nullable(&probe, &column(engine, name));
-        assert_eq!(said.unwrap(), nullability(want), "{name}");
+        let (said, want) = (said.unwrap(), nullability(want));
+        assert_eq!(said.settle(|no| no), want.settle(|no| no), "{name}");
     }
 }
 
@@ -981,6 +982,11 @@ fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
     assert_eq!(said, want);
 }
 
+/// What `told` proves the same table by, or why it does not.
+fn same_by(told: Answer<(), Replaced>) -> std::result::Result<Evidence, No<Replaced>> {
+    told.settle(|no| no).map(|same| same.evidence())
+}
+
 /// A table altered since is the same table, and one created again under its name is another; a MySQL login that may not read the log tells neither.
 fn tells_the_same_table(s: &mut Noted, engine: SqlEngine, table: &str) {
     let name = [NamePart {
@@ -1005,10 +1011,10 @@ fn tells_the_same_table(s: &mut Noted, engine: SqlEngine, table: &str) {
         SqlEngine::Oracle => (Evidence::Catalog, Replaced::Renumbered),
     };
     let told = s.same_table(&name, &was, &altered).unwrap();
-    assert_eq!(told, Answer::proven((), kept));
+    assert_eq!(same_by(told), Ok(kept));
     if matches!(engine, SqlEngine::Mysql) {
         let told = s.same_table(&name, &unread, &altered).unwrap();
-        let why = told.settle(|no| format!("{no:?}")).unwrap_err();
+        let why = told.settle(|no| format!("{no:?}")).err().expect("unread");
         assert!(why.contains("LogUnread") && why.contains("GRANT"), "{why}");
     }
     engine.exec(&format!("DROP TABLE {table}"));
@@ -1016,7 +1022,7 @@ fn tells_the_same_table(s: &mut Noted, engine: SqlEngine, table: &str) {
     let created = see(s);
     for before in [&was, &altered] {
         let told = s.same_table(&name, before, &created).unwrap();
-        assert_eq!(told, Answer::refuted(another));
+        assert_eq!(same_by(told), Err(No::Cause(another)));
     }
 }
 
@@ -1292,10 +1298,8 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             );
         }
         SourceMethod::ColumnNullable => {
-            assert_eq!(
-                s.catalog().column_nullable("t", "_id").unwrap(),
-                nullability(None)
-            );
+            let said = s.catalog().column_nullable("t", "_id").unwrap();
+            assert_eq!(said.settle(|no| no), nullability(None).settle(|no| no));
         }
         SourceMethod::FinerThanMicrosecondColumns => assert_eq!(
             s.catalog()
@@ -1348,8 +1352,8 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                 log: None,
             };
             let mut told = |now: &str| s.same_table(&[], &seen("1"), &seen(now)).unwrap();
-            assert_eq!(told("1"), Answer::proven((), Evidence::Catalog));
-            assert_eq!(told("2"), Answer::refuted(Replaced::Renumbered));
+            assert_eq!(same_by(told("1")), Ok(Evidence::Catalog));
+            assert_eq!(same_by(told("2")), Err(No::Cause(Replaced::Renumbered)));
         }
         SourceMethod::CapturedFacts => {
             let told = s.catalog().captured_facts(&[whole("t")]).unwrap();

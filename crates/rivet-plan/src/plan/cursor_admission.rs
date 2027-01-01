@@ -4,7 +4,7 @@ use arrow::datatypes::{DataType, TimeUnit};
 
 use std::path::Path;
 
-use crate::answer::{Answer, Evidence, No};
+use crate::answer::{Answer, Evidence, No, Why};
 use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::config::{Config, ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
 use crate::error::Result;
@@ -41,41 +41,80 @@ pub(crate) fn unrendered_type(mapping: &TypeMapping) -> Option<String> {
     }
 }
 
-/// Whether `column` of `query` holds no NULL: what the catalog proves, and the rows themselves, asked anew on each run, where it does not.
+/// Whether some of the cursor columns of each row of the export's `query` hold a value: what the catalog proves, and the rows themselves, asked anew on each run within `seconds`, where it does not. A single nullable cursor is refused as declared; of a pair only the rows tell.
 fn free_of_null(
     src: &mut dyn Source,
     source_type: SourceType,
     query: &str,
-    column: &str,
+    cursor: &Cursor<'_>,
+    seconds: u64,
 ) -> Result<Answer<(), HoldsNull>> {
     let engine = crate::sql::dialect::SqlEngine::try_from(source_type)?;
-    src.catalog().column_nullable(query, column)?.or_ask(|_| {
+    let last = cursor.fallback.unwrap_or(cursor.column);
+    let told = src.catalog().column_nullable(query, last)?;
+    let told = match (cursor.fallback, told.clone().settle(|no| no)) {
+        (Some(_), Err(No::Cause(_))) => Answer::unknown(Why::NotSaid),
+        _ => told,
+    };
+    told.or_ask(|_| {
         if seeded!("cursor-null-unknown-read-as-not-null", true, false) {
             return Ok(Answer::proven((), Evidence::Catalog));
         }
-        let held = src.query_scalar(&crate::sql::null_key_probe_sql(engine, column, query))?;
-        Ok(match held {
+        let columns: Vec<&str> = std::iter::once(cursor.column)
+            .chain(cursor.fallback)
+            .collect();
+        let probe = crate::sql::null_row_probe_sql(engine, &columns, query);
+        Ok(match src.query_scalar_within(&probe, seconds)? {
             Some(_) => Answer::refuted(HoldsNull::Now),
             None => Answer::proven((), Evidence::Rows),
         })
     })
 }
 
-/// The refusal of a cursor `column` that is not free of NULL.
-fn null_in_the_cursor(export: &str, column: &str, no: &No<HoldsNull>) -> anyhow::Error {
-    let found = match no {
-        No::Cause(HoldsNull::Declared) => "can hold NULL",
-        No::Cause(HoldsNull::Now) => "holds NULL in a row of the export's query",
-        No::NotKnown(_) => "may hold NULL, and the source does not tell",
+/// The columns an export's cursor is read from: `COALESCE(column, fallback)` when there is a fallback.
+struct Cursor<'a> {
+    column: &'a str,
+    fallback: Option<&'a str>,
+}
+
+/// The refusal of a `cursor` that is not free of NULL.
+fn null_in_the_cursor(export: &str, cursor: &Cursor<'_>, no: &No<HoldsNull>) -> anyhow::Error {
+    let column = cursor.column;
+    let found = match (no, cursor.fallback) {
+        (No::Cause(HoldsNull::Declared), _) => "can hold NULL".to_string(),
+        (No::Cause(HoldsNull::Now), None) => {
+            "holds NULL in a row of the export's query".to_string()
+        }
+        (No::Cause(HoldsNull::Now), Some(fallback)) => {
+            format!(
+                "and cursor_fallback_column '{fallback}' are both NULL in a row of the export's query"
+            )
+        }
+        (No::NotKnown(_), _) => "may hold NULL, and the source does not tell".to_string(),
+    };
+    let leave_out = match no {
+        No::Cause(HoldsNull::Now) => format!(
+            "To leave such rows out for as long as they have no cursor, read `SELECT * FROM (<query>) q \
+             WHERE {} IS NOT NULL` and, after an earlier run, run `rivet state accept -c <config> --export \
+             {export}` once. To deliver them, ",
+            match cursor.fallback {
+                Some(fallback) => format!("COALESCE({column}, {fallback})"),
+                None => column.to_string(),
+            }
+        ),
+        No::Cause(HoldsNull::Declared) | No::NotKnown(_) => {
+            "Make the cursor column NOT NULL, or ".to_string()
+        }
     };
     crate::error::coded(
         crate::error::codes::PLAN_CURSOR_NULLABLE,
         format!(
             "export '{export}': cursor_column '{column}' {found}; the first run delivers the rows \
-             whose cursor is NULL and no later run does, so a NULL-cursor row inserted afterwards is never \
-             delivered; nothing was read or written. Make the cursor column NOT NULL, or set \
-             `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` and run \
-             `rivet state reset -c <config> --export {export}` once"
+             whose cursor is NULL and no later run does, so a NULL-cursor row inserted afterwards is not \
+             delivered while it has none; nothing was read or written. {leave_out}set \
+             `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` that grows \
+             together with the cursor (two times, not a time and an id) and run `rivet state reset -c \
+             <config> --export {export}` once, which delivers every row again"
         ),
     )
 }
@@ -197,12 +236,17 @@ pub(crate) fn admission(
             export.name
         );
     }
-    if export.incremental_cursor_mode == IncrementalCursorMode::Coalesce {
-        return Ok(Admission::Admitted);
-    }
-    match free_of_null(src, config.source.source_type, query, column) {
+    let cursor = Cursor {
+        column,
+        fallback: (export.incremental_cursor_mode == IncrementalCursorMode::Coalesce)
+            .then_some(export.cursor_fallback_column.as_deref())
+            .flatten(),
+    };
+    let tuning = build::batch_tuning(config, config.source.tuning_of(export).as_ref());
+    let seconds = tuning.probe_limits().statement_timeout_s;
+    match free_of_null(src, config.source.source_type, query, &cursor, seconds) {
         Ok(answer) => answer
-            .settle(|no| null_in_the_cursor(&export.name, column, &no))
+            .settle(|no| null_in_the_cursor(&export.name, &cursor, &no))
             .map(|_| Admission::Admitted),
         Err(e) => Ok(unverified(export, column, &e)),
     }
@@ -322,6 +366,8 @@ mod tests {
     ) -> Result<Admission> {
         let mut export = config.exports[0].clone();
         export.incremental_cursor_mode = mode;
+        export.cursor_fallback_column =
+            (mode == IncrementalCursorMode::Coalesce).then(|| "d".to_string());
         admission(
             Some(probe),
             engines,
@@ -386,6 +432,7 @@ mod tests {
         }
         let asked = "SELECT 1 FROM t WHERE \"k\" IS NULL LIMIT 1";
         assert_eq!(none.seen_sql, [asked, asked]);
+        assert_eq!(none.seen_timeouts, [Some(300), Some(300)]);
 
         let got = verdict(&mut holding(Some("1")), &config, single, "k");
         let text = format!("{:#}", got.as_ref().unwrap_err());
@@ -404,19 +451,40 @@ mod tests {
         assert!(matches!(got, Admission::Unverified(w) if w.ends_with("connection reset")));
     }
 
-    /// A proven cursor, and a nullable one under coalesce, are admitted with no look at the rows.
+    /// A cursor whose last column the catalog proves is admitted with no look at the rows.
     #[test]
-    fn a_proven_or_coalesced_cursor_is_admitted_unread() {
+    fn a_proven_cursor_is_admitted_unread() {
         let config = config_of("postgres");
-        for (nullable, mode) in [
-            (Some(false), IncrementalCursorMode::SingleColumn),
-            (Some(true), IncrementalCursorMode::Coalesce),
-            (None, IncrementalCursorMode::Coalesce),
+        for mode in [
+            IncrementalCursorMode::SingleColumn,
+            IncrementalCursorMode::Coalesce,
         ] {
-            let mut probe = describing(RivetType::Int64, nullable);
+            let mut probe = describing(RivetType::Int64, Some(false));
             let got = verdict(&mut probe, &config, mode, "k").unwrap();
-            assert_eq!(got, Admission::Admitted, "{nullable:?} {mode:?}");
+            assert_eq!(got, Admission::Admitted, "{mode:?}");
             assert!(probe.seen_sql.is_empty());
+        }
+    }
+
+    /// Under `coalesce` a fallback that is not proven is refused only while a row holds NULL in both columns.
+    #[test]
+    fn a_coalesced_cursor_is_refused_while_both_columns_are_null() {
+        let config = config_of("postgres");
+        let coalesce = IncrementalCursorMode::Coalesce;
+        for nullable in [Some(true), None] {
+            for held in [None, Some("1")] {
+                let mut probe = describing(RivetType::Int64, nullable)
+                    .scalar_with(move |_| Ok(held.map(str::to_string)));
+                let got = verdict(&mut probe, &config, coalesce, "k");
+                let asked = "SELECT 1 FROM t WHERE \"k\" IS NULL AND \"d\" IS NULL LIMIT 1";
+                assert_eq!(probe.seen_sql, [asked]);
+                assert_eq!(got.is_err(), held.is_some(), "{nullable:?} {held:?}");
+                if let Err(e) = got {
+                    let text = format!("{e:#}");
+                    assert!(text.contains("'k' and cursor_fallback_column 'd' are both NULL"));
+                    assert!(text.contains("WHERE COALESCE(k, d) IS NOT NULL"), "{text}");
+                }
+            }
         }
     }
 

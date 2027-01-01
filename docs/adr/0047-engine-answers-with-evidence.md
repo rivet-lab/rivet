@@ -36,7 +36,9 @@ An incremental export never delivers a row whose cursor becomes NULL after the f
 | MySQL | the description of the query says NOT NULL | it says nullable | the query has no such column |
 | MongoDB | never asked: it has no cursor column | | |
 
-Where it is not known, `or_ask` looks for one row with a NULL cursor, on every `check`, `doctor`, `plan` and `run`. A source that cannot be asked leaves the warning "was not checked", as before this ADR.
+Where it is not known, `or_ask` looks for one row with a NULL cursor, on every `check`, `doctor`, `plan` and `run`, within the export's statement timeout. A source that cannot be asked, or does not answer in time, leaves the warning "was not checked", as before this ADR.
+
+Under `incremental_cursor_mode: coalesce` the question is put to the fallback column. Where the catalog does not prove it, the rows are asked for one with NULL in both columns, and only such a row refuses: a fallback that is merely declared nullable does not.
 
 ### How the next steps fit
 
@@ -62,6 +64,6 @@ A step that refuses what an earlier release accepted lists each such refusal in 
 ## Consequences
 
 - **What the types do not catch.** An engine may be sure and wrong, and an engine crate can write `Evidence::Catalog` without asking the catalog. Only the test of EA10 finds these.
-- **What a caller can still do.** Seven ways around an answer compile: proving a made-up value with `Answer::proven`, doing so in `or_ask`, `.map(drop)` on a result, `.is_ok()` on it, `.ok()` on the answer or after `settle`, and a `refuse` whose error the caller then ignores. `let _ =` compiles and `clippy::let_underscore_must_use` refuses it in the product crates. Each is visible as such in a review, and none is the plain way to write the code. Where a yes leads to an action, the action takes the proven value as its argument, and then there is no way around it.
-- **Cost.** A second question costs a query on each run where the first has no answer. Over one million PostgreSQL rows the search for a NULL took under 1 ms with an index, 50 to 60 ms on an expression and about 170 ms over a `LEFT JOIN`. A table read as it is costs Oracle one more read of its catalog and the other engines nothing.
+- **What a caller can still do.** `Answer` has no `==` and no `{:?}`, so it can be neither compared nor printed. These ways around it compile: proving a made-up value with `Answer::proven`, doing so in `or_ask`, `.map(drop)` on a result, `.is_ok()` on it, `.ok()` on the answer or after `settle`, and a `refuse` whose error the caller then ignores, or that treats `NotKnown` as fine. `let _ =` compiles and `clippy::let_underscore_must_use` refuses it in the product crates. Each is visible as such in a review, and none is the plain way to write the code. Where a yes leads to an action, the action takes the proven value as its argument, and then there is no way around it.
+- **Cost.** A second question costs a query on each run where the first has no answer. Over one million PostgreSQL rows the search for a NULL took under 1 ms with an index, 50 to 60 ms on an expression and about 170 ms over a `LEFT JOIN`; over a grouped `LEFT JOIN` of two million rows it took 3.2 s, because the server groups before it can look. The search is bounded by the export's statement timeout. A table read as it is costs Oracle one more read of its catalog and the other engines nothing.
 - **Signatures change question by question.** A question moves on all its engines in one PR, and no question has an old and a new form side by side.
