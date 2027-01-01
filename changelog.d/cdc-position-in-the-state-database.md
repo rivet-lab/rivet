@@ -4,8 +4,9 @@
   of one stream could disagree. **Now** the position is one row of the state database (SQLite or
   PostgreSQL) on all five sources, and no file is written. `cdc.checkpoint` is optional, also for
   `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. A changed export
-  name, destination or source address finds the position the stream had before. `rivet state reset`
-  clears it. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
+  name, destination or source address finds the position the stream had before, and a run after a changed
+  destination warns that the changes delivered before stay in the old place. `rivet state reset`
+  clears it. A position that stands before the one kept is never written over it, on any source. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
   every stream ran once. **Check one thing:** the state database must outlive the run. A pod whose

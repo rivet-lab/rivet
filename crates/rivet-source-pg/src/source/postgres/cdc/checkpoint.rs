@@ -348,7 +348,7 @@ mod tests {
             Ok(self.0.borrow().clone())
         }
 
-        fn save(&self, position: &Position) -> crate::error::Result<()> {
+        fn write(&self, position: &Position) -> crate::error::Result<()> {
             *self.0.borrow_mut() = Some(position.clone());
             self.1.set(self.1.get() + 1);
             Ok(())
@@ -405,10 +405,15 @@ mod tests {
         );
     }
 
-    /// The open records where the slot stands, behind or ahead of the record it finds, and writes nothing where they agree; a slot the run found is not asked for again.
+    /// The open records where the slot stands unless the record it finds is there or past it: a run stopped between the record and the slot delivered what is between them; a slot the run found is not asked for again.
     #[test]
     fn an_opened_stream_records_where_its_slot_stands() {
-        for (own, writes) in [(None, 1), (Some("0/20"), 0), (Some("0/30"), 1)] {
+        for (own, kept, writes) in [
+            (None, "0/20", 1),
+            (Some("0/10"), "0/20", 1),
+            (Some("0/20"), "0/20", 0),
+            (Some("0/30"), "0/30", 0),
+        ] {
             let found = FoundSlot {
                 plugin: SlotPlugin::Pgoutput,
                 confirmed: Some("0/20".to_string()),
@@ -417,7 +422,7 @@ mod tests {
                 let position = Recorded::holding(own);
                 let mut client = client_at(on_the_server);
                 settle_the_position(&mut client, "s", resumed, Some(&position)).unwrap();
-                assert_eq!(*position.0.borrow(), Some(confirmed_at("0/20")), "{own:?}");
+                assert_eq!(*position.0.borrow(), Some(confirmed_at(kept)), "{own:?}");
                 assert_eq!(position.1.get(), writes, "{own:?}");
             }
         }

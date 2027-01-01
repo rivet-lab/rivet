@@ -291,7 +291,7 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
         })
     }
 
-    fn save(&self, position: &Position) -> Result<()> {
+    fn write(&self, position: &Position) -> Result<()> {
         let state = self.keeper()?;
         let text = position.json().to_string();
         state
@@ -382,7 +382,7 @@ mod tests {
     }
 
     fn at(n: i64) -> Position {
-        Position::new(serde_json::json!({ "at": n }))
+        Position::new(serde_json::json!({ "lsn": format!("0/{n}") }))
     }
 
     /// Both state backends this process reaches, each with a folder of its own.
@@ -407,11 +407,15 @@ mod tests {
                 p.settle().unwrap();
                 p.save(&at(1)).unwrap();
                 p.save(&at(2)).unwrap();
+                p.save(&at(1)).unwrap();
                 assert_eq!(p.load().unwrap(), Some(at(2)), "{engine}");
                 assert_eq!(p.place(), "export o in the state DB");
                 p.forget_the_anchor().unwrap();
                 assert_eq!(p.load().unwrap(), None);
                 assert!(!p.is_unknown().unwrap(), "it was told to start over");
+                p.save(&at(1)).unwrap();
+                assert_eq!(p.load().unwrap(), Some(at(1)), "a new start may be earlier");
+                p.start_over().unwrap();
             }
             let names = std::fs::read_dir(dir).unwrap();
             let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
@@ -459,7 +463,7 @@ mod tests {
     #[test]
     fn the_file_of_0_35_decides_over_the_row_it_wrote_beside_it() {
         each_backend(|state, dir| {
-            for with_file in [true, false] {
+            for with_file in [false, true] {
                 let export = if with_file { "both" } else { "row" };
                 let p = position(dir, Of { export, ..O }, state);
                 p.save(&at(1)).unwrap();
@@ -537,10 +541,10 @@ mod tests {
             let anew = edited().read_anew(true);
             anew.settle().unwrap();
             assert_eq!(anew.load().unwrap(), None);
-            for (engine, want) in [(PINNED, None), ("mysql", Some(at(3)))] {
+            for (engine, want) in [(PINNED, None), ("mysql", Some(at(9)))] {
                 let own = || position(dir, Of { engine, ..O }, state);
-                own().save(&at(3)).unwrap();
-                assert_eq!(own().load().unwrap(), Some(at(3)), "{engine}");
+                own().save(&at(9)).unwrap();
+                assert_eq!(own().load().unwrap(), Some(at(9)), "{engine}");
                 assert_eq!(own().read_anew(true).load().unwrap(), want, "{engine}");
             }
         });
@@ -616,7 +620,8 @@ mod tests {
             let p = position(dir, O, state);
             std::fs::write(dir.join("o.ckpt"), "{not json").unwrap();
             let in_file = p.load().unwrap_err();
-            p.save(&at(1)).unwrap();
+            p.save(&at(1)).unwrap_err();
+            p.start_over().unwrap();
             state.exec_for_test(&format!(
                 "UPDATE cdc_position SET position = '{{not json' WHERE source LIKE '%{}%'",
                 host(dir, "h")

@@ -10,7 +10,7 @@ pub mod console {
 pub mod change_order {
     pub use crate::change_order::{
         Dialect, Key, MONGO, MYSQL, ORACLE, POSTGRES, Row, SQL_SERVER, Val, binlog_ordinal,
-        clickhouse_legacy_refusal, clickhouse_version_expr, key,
+        clickhouse_legacy_refusal, clickhouse_version_expr, key, stands_before,
     };
 }
 pub mod durable {

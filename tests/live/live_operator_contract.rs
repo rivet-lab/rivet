@@ -2786,6 +2786,7 @@ fn cdc_command_is_refused_an_export_checkpoint(mut s: CdcScenario) {
     s.settle();
     let ckpt = s.rig.checkpoint();
     position::back_to_a_file(&ckpt);
+    s.rig.config_path();
     let held = position::kept(&ckpt).expect("a kept position");
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
     for _ in 0..2 {

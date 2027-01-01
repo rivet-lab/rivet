@@ -4072,7 +4072,7 @@ seeds:
     engines:
       postgres:
         switch: log-end-read-before-the-peek-lowers-the-release-target
-        cells: [a_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on_postgres, "lib:the_end_of_the_log_is_released_once_after_the_last_commit"]
+        cells: [a_cdc_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on, "lib:the_end_of_the_log_is_released_once_after_the_last_commit"]
       mysql:
         na: "the position saved is that of the last commit taken; the log's end is read once, at the open, and only when it is in a later file than the last commit (frontier)"
       mssql:
@@ -4081,6 +4081,48 @@ seeds:
         na: "the token of the end of the stream comes with the batch the server answers, never from a question asked before the read"
       oracle:
         na: "the frontier pinned at the open becomes the position only when it is past the cursor (frontier_is_due); nothing read later replaces it"
+
+  - name: a-kept-cdc-position-goes-back
+    class: "a CDC run saves a position that stands before the one it kept in the same log, so the next run reads delivered changes again or is refused over its own slot"
+    history: "0.35.0: the older end of the log was saved over the last commit (PostgreSQL); nothing in the store refused it on any engine"
+    scope: source
+    engines:
+      postgres:
+        switch: a-kept-cdc-position-goes-back
+        cells: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"]
+      mysql:
+        switch: a-kept-cdc-position-goes-back
+        cells: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"]
+      mssql:
+        switch: a-kept-cdc-position-goes-back
+        cells: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"]
+      mongo:
+        switch: a-kept-cdc-position-goes-back
+        cells: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"]
+      oracle:
+        switch: a-kept-cdc-position-goes-back
+        cells: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"]
+
+  - name: cdc-frontier-passes-an-undelivered-change
+    class: "a drained CDC stream saves the end of the log as its position though a change it handed out was not taken to the end of its transaction, so the change is never delivered"
+    history: "review of the saved positions, 2027-01-01: the drain counted only commits not acknowledged"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-frontier-passes-an-undelivered-change
+        cells: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"]
+      mysql:
+        switch: cdc-frontier-passes-an-undelivered-change
+        cells: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"]
+      mssql:
+        switch: cdc-frontier-passes-an-undelivered-change
+        cells: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"]
+      mongo:
+        switch: cdc-frontier-passes-an-undelivered-change
+        cells: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"]
+      oracle:
+        switch: cdc-frontier-passes-an-undelivered-change
+        cells: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"]
 
   - name: bounded-standby-refused-after-the-baseline
     class: the pre-baseline prerequisite check asks without the run's drain mode, so a refusal that depends on it comes after the anchor and the baseline

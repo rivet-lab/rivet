@@ -5,14 +5,33 @@ use std::sync::{Arc, Mutex};
 
 use crate::error::Result;
 use crate::source::cdc::Position;
+use rivet_core::facade::change_order::stands_before;
 
 /// The one place a change stream reads its position from and writes it to.
 pub trait PositionStore {
     /// The position the stream goes on from, `None` on a first run.
     fn load(&self) -> Result<Option<Position>>;
 
-    /// Keep `position`, so that it is read back whatever stops this process or this machine next.
-    fn save(&self, position: &Position) -> Result<()>;
+    /// Keep `position` unless the one kept stands past it in the same log: a position never goes back.
+    fn save(&self, position: &Position) -> Result<()> {
+        let goes_back = |kept: Position| stands_before(position.json(), kept.json());
+        if seeded!(
+            "a-kept-cdc-position-goes-back",
+            false,
+            self.load()?.is_some_and(goes_back)
+        ) {
+            log::debug!(
+                "cdc: {} already stands past {}",
+                self.place(),
+                position.json()
+            );
+            return Ok(());
+        }
+        self.write(position)
+    }
+
+    /// Write `position` over the one kept, so that it is read back whatever stops this process or this machine next; [`PositionStore::save`] is its only caller outside a store.
+    fn write(&self, position: &Position) -> Result<()>;
 
     /// The place, as a message names it.
     fn place(&self) -> String;
@@ -27,7 +46,7 @@ impl PositionStore for CheckpointFile {
         Position::load(&self.0)
     }
 
-    fn save(&self, position: &Position) -> Result<()> {
+    fn write(&self, position: &Position) -> Result<()> {
         position.save(&self.0)
     }
 
@@ -62,8 +81,8 @@ impl PositionStore for KeptPosition {
         self.store().load()
     }
 
-    fn save(&self, position: &Position) -> Result<()> {
-        self.store().save(position)
+    fn write(&self, position: &Position) -> Result<()> {
+        self.store().write(position)
     }
 
     fn place(&self) -> String {
@@ -97,5 +116,47 @@ mod tests {
             format!("{kept:?}"),
             format!("KeptPosition({})", file.display())
         );
+    }
+
+    /// On every engine a store keeps the later of two positions of one log, and takes an earlier place of another log.
+    #[test]
+    fn a_kept_position_never_goes_back() {
+        use serde_json::json;
+        for (kept, back, on) in [
+            (
+                json!({"lsn": "0/20"}),
+                json!({"lsn": "0/1F"}),
+                json!({"lsn": "0/21"}),
+            ),
+            (
+                json!({"lsn": "0000002a000001f80003"}),
+                json!({"lsn": "00000029000001f80003"}),
+                json!({"lsn": "0000002b000001f80003"}),
+            ),
+            (
+                json!({"file": "b.000002", "pos": 4, "server_uuid": "u"}),
+                json!({"file": "b.000001", "pos": 9, "server_uuid": "u"}),
+                json!({"file": "b.000001", "pos": 9, "server_uuid": "v"}),
+            ),
+            (
+                json!({"low_water": "9", "commit_scn": "100", "resetlogs_change": "1"}),
+                json!({"low_water": "9", "commit_scn": "99", "resetlogs_change": "1"}),
+                json!({"low_water": "9", "commit_scn": "99", "resetlogs_change": "2"}),
+            ),
+            (
+                json!({"_data": "8265", "ct": 7, "ord": 1}),
+                json!({"_data": "8264", "ct": 8, "ord": 0}),
+                json!({"_data": "8266"}),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = KeptPosition::in_file(dir.path().join("c.ckpt"));
+            let [kept, back, on] = [kept, back, on].map(Position::new);
+            store.save(&kept).unwrap();
+            store.save(&back).unwrap();
+            assert_eq!(store.load().unwrap(), Some(kept));
+            store.save(&on).unwrap();
+            assert_eq!(store.load().unwrap(), Some(on));
+        }
     }
 }

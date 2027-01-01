@@ -8550,7 +8550,7 @@ fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo() {
 /// A commit between the question for the end of the log and the peek stands past that end: the run keeps the commit, and the next one goes on from it.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on_postgres() {
+fn a_cdc_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on() {
     let _driven = Driven::stack(SourceType::Postgres);
     needs_stream::<()>(SourceType::Postgres);
     let mut scn = CdcScenario::seeded(SourceType::Postgres, "log_end", 0, &|rig, _| rig);

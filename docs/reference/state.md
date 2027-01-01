@@ -142,6 +142,8 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   change, when no other config still reads that one. After a changed destination the run warns that the
   changes delivered before stay in the old place: move those files too, or take a new baseline. On PostgreSQL that is what a missing slot is
   refused by, so a failover to a server without the slot stops instead of losing the changes between.
+- **Never back.** A position that stands before the one kept, in the same log, is not written: the later
+  one stays. This holds for the file of `rivet cdc` too. After `rivet state reset` any place is new.
 - **A position that is gone.** When the state shows that the stream ran before and the position is not
   there, the run is refused, `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), and reads nothing. Put the
   state back, [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream, or accept the

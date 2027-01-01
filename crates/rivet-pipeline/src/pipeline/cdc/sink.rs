@@ -2030,6 +2030,7 @@ mod tests {
         let ck = ck_dir.path().join("ck.json");
         let frontier = Position::new(serde_json::json!({ "lsn": "FF" }));
         let run = |events: Vec<ChangeEvent>, max_events: Option<usize>| {
+            drop(std::fs::remove_file(&ck));
             let mut s = FrontierStream(
                 FakeStream {
                     events: VecDeque::from(events),
