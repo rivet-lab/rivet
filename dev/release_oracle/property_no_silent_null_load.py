@@ -693,21 +693,26 @@ class Matrix:
                 self.splits.setdefault(key, set()).update(codes)
 
     def unit(self, u: Unit) -> None:
-        """Observe one unit at the extract and at every target."""
+        """Observe one unit at the extract, then at every target at once; the first target that could not be graded, in target order, is raised once all have ended."""
         got = self.extract(u, u.ids, [BISECT_RUNS])
         with self.lock:
             for i, g in got.items():
                 self.obs[(u.chunk.table, u.col.name, i, "duck")] = g
-        deliverable = tuple(i for i in u.ids if got[i].refused is None)
-        for t in (t for t in self.targets if not u.col.declared or t.name == "bigquery"):
-            have = {i: got[i] for i in u.ids if got[i].refused is not None}
-            if deliverable:
-                have |= self.load(t, u, deliverable, [BISECT_RUNS])
-            with self.lock:
-                for i, g in have.items():
-                    self.obs[(u.chunk.table, u.col.name, i, t.name)] = g
-            if t.split:
-                self.split(t, u, have)
+        targets = [t for t in self.targets if not u.col.declared or t.name == "bigquery"]
+        with cf.ThreadPoolExecutor(max(1, len(targets))) as ex:
+            for done in [ex.submit(self.at_target, t, u, got) for t in targets]:
+                done.result()
+
+    def at_target(self, t: Target, u: Unit, got: dict[int, Got]) -> None:
+        """Load what the extract of a unit delivered into `t` and keep what every id reads as there."""
+        have = {i: g for i, g in got.items() if g.refused is not None}
+        if deliverable := tuple(i for i in u.ids if got[i].refused is None):
+            have |= self.load(t, u, deliverable, [BISECT_RUNS])
+        with self.lock:
+            for i, g in have.items():
+                self.obs[(u.chunk.table, u.col.name, i, t.name)] = g
+        if t.split:
+            self.split(t, u, have)
 
     def stored(self, chunks: list[Chunk]) -> tuple[list[Result], list[dict]]:
         """The stored-cursor rows at BigQuery, over the first column declared json."""
@@ -876,6 +881,7 @@ def verify_no_silent_null_load_cloud(led: Ledger, parallel: int = 1) -> None:
 def self_test() -> None:
     """Grade the grader: the targets come from the product, a refusal is read from its code, a value from the reader that holds it."""
     self_test_lanes()
+    self_test_targets_at_once()
     assert "clickhouse" in load_targets(), load_targets()
     assert ch_projection("Nullable(FixedString(16))", "c") == ("base64Encode(`c`)", True) and ch_projection("Array(Nullable(String))", "c")[1] and ch_projection("Array(Int32)", "c") == ("`c`", False)
     assert _json_of("BYTES", '"AQI="') == b"\x01\x02" and _json_of("NUMERIC", "1.50") == Decimal("1.50") and _json_of("INT64", '"7"') == 7
@@ -1049,6 +1055,34 @@ def self_test_lanes() -> None:
         assert peak[0] == parallel, (peak[0], parallel)
         assert [c.engine for c in led.cells] == engines and [c.engine for c in led.cells if c.status == "FAIL"] == [engines[1]], [(c.engine, c.status) for c in led.cells]
         assert sorted(n for n, _ in led._spans) == sorted(f"{CLOUD_SCENARIO} {e}" for e in engines), led._spans
+
+
+def self_test_targets_at_once() -> None:
+    """A unit meets its targets at once, keeps what each one read, and raises the first failure in target order after every target ended."""
+    from unittest import mock
+
+    col = Column("c001", "INT", "Int64", "int", None, ("1",), (te.Edge("1"),), te.Edge("NULL"))
+    unit = Unit(Chunk("pm_tm0", (col,)), col, (1, 2), False)
+    for broken in ((), ("bigquery",), ("snowflake", "bigquery")):
+        m = Matrix("mssql", "u", Path("/nonexistent"), CLOUD_TARGETS)
+        together = threading.Barrier(len(m.targets))
+
+        def load(t: Target, _u: Unit, ids: tuple[int, ...], _budget: list[int]) -> dict[int, Got]:
+            together.wait(30)
+            if t.name in broken:
+                raise Unreachable(t.name)
+            return {i: Got(f"{t.name}{i}") for i in ids}
+
+        with mock.patch.object(m, "extract", lambda u, ids, budget: {1: Got(1), 2: Got(refused=te.Verdict(te.REFUSE, code="RIVET_X", stage=te.EXTRACT))}), \
+                mock.patch.object(m, "load", load), mock.patch.object(m, "split", lambda *_: None):
+            try:
+                m.unit(unit)
+                raised = ""
+            except Unreachable as e:
+                raised = str(e)
+        assert raised == next((t for t in CLOUD_TARGETS if t in broken), ""), (broken, raised)
+        for t in set(CLOUD_TARGETS) - set(broken):
+            assert m.obs[("pm_tm0", "c001", 1, t)].value == f"{t}1" and m.obs[("pm_tm0", "c001", 2, t)].refused.code == "RIVET_X", (t, m.obs)
 
 
 def self_test_declared_cells(jcol: Column, kcol: Column) -> None:

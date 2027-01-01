@@ -60,6 +60,7 @@ from unittest import mock
 
 from ..pytools import registry
 from . import readiness, stand_health
+from .cloud_replay import Player
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
 from .red_axes import SourceEngine
 from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_recorded
@@ -71,8 +72,6 @@ SCEN = "upgrade_from_field_state"
 COMPATIBILITY_FLOOR = "0.27.0"
 REPO = "rivet-lab/rivet"
 GCS = "http://127.0.0.1:4443"
-#: Why a stream cell off the cloud grades no config row.
-CONFIG_IN_CLOUD = "the config names BigQuery, so the stage `upgrade from a field state cloud` grades it"
 BUCKET = "rivet-field-state"
 ROWS, STEP = 2000, 150
 KILL_ROWS, PAGE = 60_000, 500
@@ -671,15 +670,17 @@ def _tag(olds: list[tuple[str, Path]]) -> str:
     return olds[0][0].replace(".", "") if len(olds) == 1 else "lad"
 
 
-def config_row(led: Ledger, row: tuple, name: str, e, ver: str, old: Path, unasked: str = "", this: Callable[[str], Proc] | None = None) -> None:
-    """This build's `check` and `plan` (by `this`, which settles a unit refusal) over the config the old release ran, against the old release's own answers; `unasked` says why the warehouse its `load:` block names is not there."""
-    if unasked:
-        return led.skipped(*row, f"{name} config: {unasked}, so the dataset `rivet check` asks for was not created", "no bigquery", cause=SkipCause.ENV)
+def config_row(led: Ledger, row: tuple, name: str, e, ver: str, old: Path, this: Callable[[str], Proc] | None = None, asked: Callable[[int], str] = lambda _: "",
+               log: list | None = None) -> None:
+    """This build's `check` and `plan` (by `this`, which settles a unit refusal) over the config the old release ran, against the old release's own answers; `asked` says what is wrong with the questions this build asked the warehouse, those of its `log` from the given place on ("" = nothing)."""
     was = {v: e.rivet(old, v, "-c", "c.yaml") for v in ("check", "plan")}
+    since = len(log or [])
     now = {v: (this or (lambda v: e.rivet(rivet_bin(), v, "-c", "c.yaml")))(v) for v in ("check", "plan")}
     why = next((now[v].why for v in ("check", "plan") if not now[v].ok and was[v].ok), "")
     bad = config_finding({v: (p.ok, checked_exports(p)) for v, p in was.items()}, {v: (p.ok, checked_exports(p)) for v, p in now.items()},
                          why, backfill_recipes((e.dir / "c.yaml").read_text()))
+    if not bad and (wrong := asked(since)):
+        bad = "config probe", wrong
     if bad:
         return led.failed(*row, f"{name} config: {bad[0]} — {bad[1]}", bad[0])
     led.passed(*row, f"{name} config: this build checks and plans the v{ver} config as v{ver} does "
@@ -830,16 +831,16 @@ def until_in_time(attempt: Callable[[bool], bool | None], tries: int = KILL_TRIE
 
 
 def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
-                how: str, state_url: str, cloud: bool = False) -> None:
+                how: str, state_url: str) -> None:
     """One stream cell, begun again on fresh tables when the kill came after the old run had declared its parts: at-least-once then delivers them twice, which says nothing about this build."""
-    until_in_time(lambda last: _stream_attempt(led, olds, root, engine, url, baseline, how, state_url, cloud, last))
+    until_in_time(lambda last: _stream_attempt(led, olds, root, engine, url, baseline, how, state_url, last))
 
 
 def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: str, url: str, baseline: str,
-                    how: str, state_url: str, cloud: bool, last: bool) -> bool | None:
+                    how: str, state_url: str, last: bool) -> bool | None:
     """The client's CDC shape with one run killed, then this build twice; `how`: "" (the bucket as run), "cleaned" (emptied as a `cleanup_source` load leaves it) or "killed-baseline".
 
-    `cloud` grades the config row alone, whose `check` asks BigQuery for the dataset; without it that row is left to the cloud stage. True: the kill came too late and nothing was graded, unless this is the `last` attempt or a cloud cell."""
+    The BigQuery its config names is a stand-in that holds the one dataset `check` asks for. True: the kill came too late and nothing was graded, unless this is the `last` attempt."""
     from .duck import Oracle as Duck
     from .scenarios import _manifest_declared_parts, pull_prefix, store_up
     from .upgrade import _Env
@@ -859,22 +860,22 @@ def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engin
     src = CDC_LOAD_ENGINES[engine][0](url, None, tag)
     tables = [src.name(k) for k in range(STREAM_TABLES)]
     big, pfx = tables[-1], f"field/{tag}"
-    down, place = _warehouse_down("bigquery")[0] if cloud else CONFIG_IN_CLOUD, None
+    place = _bq_place(tag, BUCKET, create=False)
 
     def fail(kind: str, why: str) -> None:
         led.failed(*row, f"{name}: {kind} — {why}", kind)
 
     try:
-        with src:
+        with src, dataset_stand_in(*place[:2]) as warehouse:
             for t in tables:
                 if not (src.create(t) and src.apply(t, [("ins", i, i, "2026-01-01 10:00:00") for i in range(1, SEED + 1)])):
                     return fail("setup", f"could not create and seed {t}")
             if kill == "baseline" and not src.sql(["SET SESSION cte_max_recursion_depth = 1000000"] * (engine == "mysql")
                                                   + [BULK[engine].format(t=big, lo=1001, hi=1000 + BIG)]):
                 return fail("setup", f"could not fill {big}")
-            place = _bq_place(tag, BUCKET, create=not down)
             e = _Env(olds[0][1], root, engine, src.rivet_url, tag, "cdc", state_url, select=("--include", *tables),
-                     extra=(*src.init_args, *place[2]), env=src.env)
+                     extra=(*src.init_args, *place[2]),
+                     env={**src.env, "RIVET_BQ_API_ENDPOINT": warehouse.url, "RIVET_BQ_ACCESS_TOKEN": "stand-in"})
             cfg = e.dir / "c.yaml"
             if lacks(led, row, name, olds[0][0], (engine, "source"), e.init):
                 return
@@ -957,18 +958,14 @@ def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engin
                         return fail("setup", f"the kill missed: v{olds[-1][0]} ended with exit {p.returncode}: {p.why}")
                 owed = _touched(cycle)
                 _settled(pfx)
-                if not (last or cloud) and _manifests(pulled()) - seen:
+                if not last and _manifests(pulled()) - seen:
                     led.ok(f"{name}: the kill came after v{olds[-1][0]} had declared its parts; the cell begins again")
                     return True
             ver0, wrote = state_facts(state)
             ckpt = sorted(str(f.relative_to(e.dir)) for f in e.dir.rglob("*.ckpt"))
             loads = re.search(r"(?m)^load:", cfg.read_text()) is not None
-            if cloud or not loads:
-                config_row(led, row, name, e, *olds[-1], unasked=down if loads else "", this=this)
-            else:
-                led.skipped(*row, f"{name} config: {CONFIG_IN_CLOUD}", "cloud stage", cause=SkipCause.DESIGN)
-            if cloud:
-                return
+            config_row(led, row, name, e, *olds[-1], this=this, log=warehouse.log,
+                       asked=lambda since: dataset_probe_problem(warehouse, *place[:2], loads, since))
             said: list[str] = []
             for n in (1, 2):
                 if n == 2:
@@ -1024,10 +1021,25 @@ def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engin
         for t in tables:
             src.drop(t)
         _forget(pfx)
-        if place and not down:
-            from . import gcp
 
-            gcp.bq_delete_dataset(*place[:2])
+
+def _dataset_get(proj: str, db: str) -> str:
+    """The one request `rivet check` may send: `datasets.get` of the dataset its config names."""
+    return f"GET /bigquery/v2/projects/{proj}/datasets/{db}"
+
+
+def dataset_stand_in(proj: str, db: str) -> Player:
+    """A loopback BigQuery that holds the dataset `proj`.`db` and answers nothing else."""
+    method, path = _dataset_get(proj, db).split(" ")
+    return Player([{"method": method, "path": path, "status": 200, "reply": '{"location": "US"}',
+                    "reply_headers": {"Content-Type": "application/json"}}], {})
+
+
+def dataset_probe_problem(warehouse: Player, proj: str, db: str, loads: bool, since: int = 0) -> str:
+    """Why what the stand-in was asked from request `since` on is not `datasets.get` of the config's dataset alone ("" = it is, or a config with no `load:` asked nothing)."""
+    asked = {warehouse.default_key(e["method"], e["path"]) for e in warehouse.log[since:]}
+    want = {_dataset_get(proj, db)} if loads else set()
+    return "" if asked == want else f"the warehouse was asked {sorted(asked) or 'nothing'}, not {sorted(want) or 'nothing'}"
 
 
 def _bq_place(tag: str, bucket: str, create: bool = True) -> tuple[str, str, tuple[str, ...]]:
@@ -1362,7 +1374,7 @@ def cells(releases: list[tuple[str, Path]], root: Path, states: list[str], cloud
                     out.append((server_of(url), f"field[{_who(olds)}][{engine}/{shape.name}/{'pg-state' if st else 'sqlite'}]",
                                 lambda led, o=olds, e=engine, u=url, s=shape, st=st: batch_cell(
                                     led, o, prev if len(o) > 1 else None, root, e, u, s, st)))
-    for engine, (_, envs, _) in CDC_LOAD_ENGINES.items():
+    for engine, (_, envs, _) in () if cloud else CDC_LOAD_ENGINES.items():
         if not all(os.environ.get(v) for v in envs):
             out.append((None, f"field[{engine}/stream]", lambda led, e=engine, envs=envs: led.skipped(
                 e, "-", SCEN, "-", f"field[{e}/stream]: no {' / '.join(envs)}", "no url", cause=SkipCause.ENV)))
@@ -1378,7 +1390,7 @@ def cells(releases: list[tuple[str, Path]], root: Path, states: list[str], cloud
                     label = f"stream-{baseline}{'/' + how if how else ''}"
                     out.append((server_of(url), f"field[{_who(olds)}][{engine}/{label}/{'pg-state' if st else 'sqlite'}]",
                                 lambda led, o=olds, e=engine, u=url, b=baseline, h=how, st=st: stream_cell(
-                                    led, o, root, e, u, b, h, st, cloud)))
+                                    led, o, root, e, u, b, h, st)))
     mysql_cdc = os.environ.get("RIVET_CDC_MYSQL_URL", "")
     for target in ("bigquery",) if cloud else ("clickhouse",):
         for what, cell in (("contract", contract_cell), ("empty-at-baseline", empty_table_cell)):
@@ -1675,9 +1687,6 @@ def _self_test() -> None:
         rec = _Rows()
         assert lacks(rec, r, "n", ver, key, p) == (want is not None) and [k for k, _ in rec.got] == [want][:want is not None], (ver, rec.got)
     assert not lacks(_Rows(), r, "n", "0.1.0", ("postgres", "source"), no_ora)
-    rec = _Rows()
-    config_row(rec, r, "n", None, "0.1.0", Path("old"), unasked="no BQ_ORACLE_PROJECT")
-    assert [k for k, _ in rec.got] == ["skip"], f"a config row whose warehouse is not there is not a skip: {rec.got}"
     with tempfile.TemporaryDirectory() as tmp:
         cfgp = Path(tmp) / "c.yaml"
         cfgp.write_text("exports:\n- name: s_0\n")
@@ -1700,6 +1709,22 @@ def _self_test() -> None:
         rec = _Rows()
         config_row(rec, r, "n", _Cfg(), "0.1.0", Path("old"), this=settled)
         assert [k for k, _ in rec.got] == ["pass"] and "created_at" in cfgp.read_text(), f"a settled unit refusal grades the config row: {rec.got}"
+        rec = _Rows()
+        config_row(rec, r, "n", _Cfg(), "0.1.0", Path("old"), this=settled, asked=lambda since: f"asked nothing after {since}", log=[1, 2])
+        assert [k for k, _ in rec.got] == ["fail"] and "asked nothing after 2" in rec.got[0][1], f"a warehouse asked the wrong question is a red row: {rec.got}"
+    with dataset_stand_in("p", "d") as stand:
+        def ask(path: str) -> int:
+            try:
+                with urllib.request.urlopen(f"{stand.url}{path}", timeout=10) as answer:
+                    return answer.status
+            except urllib.error.HTTPError as err:
+                return err.code
+
+        assert dataset_probe_problem(stand, "p", "d", loads=False) == "" and "asked nothing" in dataset_probe_problem(stand, "p", "d", loads=True)
+        assert ask("/bigquery/v2/projects/p/datasets/d?prettyPrint=false") == 200 and dataset_probe_problem(stand, "p", "d", loads=True) == ""
+        assert "asked nothing" in dataset_probe_problem(stand, "p", "d", loads=True, since=1), "the old release's question counts as this build's"
+        assert dataset_probe_problem(stand, "p", "d", loads=False) and dataset_probe_problem(stand, "p", "other", loads=True)
+        assert ask("/bigquery/v2/projects/p/datasets/other") != 200 and dataset_probe_problem(stand, "p", "d", loads=True), "a second question is not named"
     rel = [(v, Path(v)) for v in ("0.29.0", "0.30.0", "0.31.0")]
     assert [v for v, _ in having(rel, key)] == ["0.30.0", "0.31.0"] and having(rel, ("postgres", "source")) == rel
     assert [v for v, _ in having(rel, key, ("oracle", "stream"))] == ["0.31.0"]
@@ -1710,9 +1735,8 @@ def _self_test() -> None:
     with mock.patch.dict(os.environ, urls):
         here, there = ([n for _, n, _ in cells([("0.1.0", Path("a")), ("0.2.0", Path("b"))], Path(tempfile.gettempdir()), [""], cloud)] for cloud in (False, True))
     assert all(n.startswith("field[") for n in here + there)
-    streams = {n for n in here if "/stream-" in n}
-    both = {n for n in set(here) & set(there) if not n.startswith("field[ladder]")}
-    assert streams and both == streams, "only a stream cell runs in both stages, its config row in the cloud one"
+    both = set(here) & set(there)
+    assert {n for n in here if "/stream-" in n} and not both, f"a cell runs in both halves: {sorted(both)}"
     assert not [n for n in here if "bigquery" in n or n.endswith("[load]")] and {n for n in there if "bigquery" in n} and {n for n in there if n.endswith("[load]")}, "a cell that needs the cloud is in the hosted stage"
     _fetch_self_test()
     _pinned_self_test()
