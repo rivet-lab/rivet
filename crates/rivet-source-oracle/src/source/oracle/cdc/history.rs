@@ -301,7 +301,7 @@ fn history_sql(t: &Captured, columns: &str, beside: (&str, &str), of: &str) -> S
     )
 }
 
-/// The query for the `columns` of the versions of the rows of `t` with the `rowids` bound after the commits. Each row is read with its whole block: asked for a ROWID alone, the server gives no history of a deleted row whose place in the block is free again.
+/// The query for the `columns` of the versions of the rows of `t` with the `rowids` bound after the commits. The blocks of the rows are read once each, whole: asked for a ROWID alone, the server gives no history of a deleted row whose place in the block is free again.
 fn rows_sql(t: &Captured, rowids: usize, columns: &[Column]) -> String {
     let columns: String = columns
         .iter()
@@ -312,13 +312,15 @@ fn rows_sql(t: &Captured, rowids: usize, columns: &[Column]) -> String {
         .map(|i| format!("SELECT :{} RIVET$ROW FROM DUAL", i + 3))
         .collect();
     let rows = format!(
-        ", (SELECT /*+ NO_MERGE */ RIVET$ROW, \
-         CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'AAA') RIVET$FIRST, \
-         CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'H//') RIVET$LAST FROM ({})) R",
+        ", (SELECT /*+ NO_MERGE */ CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'AAA') RIVET$FIRST, \
+         CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'H//') RIVET$LAST, \
+         LISTAGG(SUBSTR(RIVET$ROW, 16), ',') WITHIN GROUP (ORDER BY RIVET$ROW) RIVET$SLOTS \
+         FROM ({}) GROUP BY SUBSTR(RIVET$ROW, 1, 15)) R",
         binds.join(" UNION ")
     );
     let hint = "/*+ LEADING(R) USE_NL(V) ROWID(V) */ ";
-    let of = "V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST AND ROWIDTOCHAR(V.ROWID) = RIVET$ROW";
+    let of = "V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST \
+              AND INSTR(RIVET$SLOTS, SUBSTR(ROWIDTOCHAR(V.ROWID), 16)) > 0";
     history_sql(t, &columns, (hint, &rows), of)
 }
 
@@ -1543,11 +1545,13 @@ mod tests {
              CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN \"B\" END, \
              CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN DECODE(DBMS_LOB.GETLENGTH(\"B\"), 0, '0') END \
              FROM \"O\".\"T\" VERSIONS BETWEEN SCN TO_NUMBER(:1) - 1 AND TO_NUMBER(:2) V, \
-             (SELECT /*+ NO_MERGE */ RIVET$ROW, \
-             CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'AAA') RIVET$FIRST, \
-             CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'H//') RIVET$LAST \
-             FROM (SELECT :3 RIVET$ROW FROM DUAL UNION SELECT :4 RIVET$ROW FROM DUAL)) R \
-             WHERE V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST AND ROWIDTOCHAR(V.ROWID) = RIVET$ROW \
+             (SELECT /*+ NO_MERGE */ CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'AAA') RIVET$FIRST, \
+             CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'H//') RIVET$LAST, \
+             LISTAGG(SUBSTR(RIVET$ROW, 16), ',') WITHIN GROUP (ORDER BY RIVET$ROW) RIVET$SLOTS \
+             FROM (SELECT :3 RIVET$ROW FROM DUAL UNION SELECT :4 RIVET$ROW FROM DUAL) \
+             GROUP BY SUBSTR(RIVET$ROW, 1, 15)) R \
+             WHERE V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST \
+             AND INSTR(RIVET$SLOTS, SUBSTR(ROWIDTOCHAR(V.ROWID), 16)) > 0 \
              ORDER BY VERSIONS_STARTSCN NULLS FIRST"
         );
         assert_eq!(

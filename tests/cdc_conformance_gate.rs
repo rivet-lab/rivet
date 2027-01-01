@@ -975,8 +975,10 @@ fn oracle_class_census_is_pinned() {
 // 145 -> 208 (2026-12-31): a generated cell counts by the body it calls, and the bodies of the per-engine CDC cells read the parts with DuckDB.
 // 208 -> 209 (2026-12-31): the SQL Server cell of a capture job that has not scanned yet reads the parts with DuckDB.
 // 209 -> 211 (2027-01-01): main and the 0.36 branch together, the two cells of main above beside the generated ones.
-// 2027-01-01: +7 independent - the Oracle cells over values read from the row history (types, outcomes, unnamed rows, a long transaction, three refusals), each with its changes counted through DuckDB.
-const PIN_INDEPENDENT: usize = 218; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 211 -> 212 (2027-01-01): the MongoDB cell of an event over 16 MB counts the whole documents with DuckDB.
+// 212 -> 213 (2027-01-01): the MongoDB cell of a checkpoint on an event of a collection no longer captured counts the changes with DuckDB.
+// 2027-01-01: +9 independent - the Oracle cells over values read from the row history (types, outcomes, unnamed rows, misnamed rows, a long transaction, four refusals), each with its changes counted through DuckDB.
+const PIN_INDEPENDENT: usize = 222; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

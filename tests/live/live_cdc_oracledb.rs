@@ -1708,10 +1708,10 @@ fn oracle_cdc_a_change_the_log_names_by_a_lost_or_partial_row_is_delivered() {
     let long = "RPAD('x', 4000, 'x')";
     let clob = format!("TO_CLOB({long}) || {long}");
     let json = format!("JSON('[\"' || TO_CLOB({long}) || RPAD('y', 1000, 'y') || '\"]')");
-    for (kind, value, width, op) in [
-        ("CLOB", clob.as_str(), 9, "update"),
-        ("CLOB", "NULL", 900, "delete"),
-        ("JSON", json.as_str(), 3000, "insert"),
+    for (kind, value, width, op, changes) in [
+        ("CLOB", clob.as_str(), 9, "update", 60),
+        ("CLOB", "NULL", 900, "delete", 90),
+        ("JSON", json.as_str(), 3000, "insert", 30),
     ] {
         let s = graded(
             "ora_misnamed",
@@ -1744,8 +1744,7 @@ fn oracle_cdc_a_change_the_log_names_by_a_lost_or_partial_row_is_delivered() {
         for sql in steps {
             ora_exec(&sql);
         }
-        s.rig.run_ok();
-        let told = read_cdc_changes(&s.rig.out_dir());
+        let told = changes_and_assert_complete(&s.rig, changes, "each row by each statement");
         let mut ids: Vec<i64> = told.iter().filter(|c| c.op == op).map(|c| c.id).collect();
         ids.sort_unstable();
         assert_eq!(ids, (1..=30).collect::<Vec<_>>(), "{kind}, {op}");
