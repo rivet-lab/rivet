@@ -31,12 +31,12 @@ pub mod error {
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
         Driver, ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, NO_DRIVER,
-        PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
-        absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
-        coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
-        failed_connect_of, findings, is_config_fault, named_code, recoded, registered_code,
-        representative_failure_idx, rule_of, states_code, store_connect_failure,
-        values_unread_note, worst_typed_failure_idx,
+        PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout,
+        StatementNotDescribed, Surface, absent_object, best_effort, classify_exit, code_of, coded,
+        coded_driver, coded_flat, coded_from, coded_io, coded_over, codes_markdown,
+        connect_failure, error_code, failed_connect_of, findings, is_config_fault, named_code,
+        recoded, registered_code, representative_failure_idx, rule_of, states_code,
+        store_connect_failure, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};

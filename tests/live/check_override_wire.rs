@@ -605,6 +605,56 @@ fn a_mysql_null_literal_read_in_chunks_is_admitted_by_check_and_delivered() {
     }
 }
 
+/// SQL Server takes some statements only as they are: a full run sends them so, and `check` and `plan` answer for the same statement; a run that wraps its query refuses them, and so do both.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_plan_and_run_give_one_answer_to_a_statement_no_derived_table_takes() {
+    let _mssql = needs::<Mssql>();
+    let table = seed_mssql_numeric_table(3);
+    let t = table.name();
+    let answers = |sql: &str, lines: &[&str], exit: i32, rows: usize, says: &str| {
+        let out = tempfile::tempdir().unwrap();
+        let mut rig = Rig::mssql_batch(t)
+            .query(sql)
+            .mode(if lines.is_empty() { "full" } else { "chunked" })
+            .dest_path(out.path().to_path_buf());
+        for line in lines {
+            rig = rig.export_line(line);
+        }
+        for command in ["check", "plan", "run"] {
+            let o = rig.cli(&[command, "--export", t]);
+            let said = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(o.status.code(), Some(exit), "{command} `{sql}`: {said}");
+            if command != "run" || exit != 0 {
+                assert!(said.contains(says), "{command} `{sql}`: {said}");
+            }
+        }
+        assert_eq!(total_parquet_rows(out.path()), rows, "`{sql}`");
+    };
+    let procedure = format!("EXEC sp_executesql N'SELECT id, amount FROM {t}'");
+    answers(&procedure, &[], 0, 3, "");
+    answers(&format!("SELECT id FROM {t} ORDER BY id"), &[], 0, 3, "");
+    answers(
+        &format!("WITH x AS (SELECT id FROM {t}) SELECT id FROM x"),
+        &[],
+        0,
+        3,
+        "",
+    );
+    let staged = format!("SELECT id INTO #z FROM {t}; SELECT id FROM #z");
+    answers(
+        &staged,
+        &[],
+        0,
+        3,
+        "the columns are known only when the query runs",
+    );
+    let silent = format!("SELECT id INTO #z FROM {t}");
+    answers(&silent, &[], 1, 0, "returns no result set");
+    let chunked = ["chunk_column: id", "chunk_size: 2"];
+    answers(&procedure, &chunked, 1, 0, "RIVET_SOURCE_QUERY_FAILED");
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_still_accepts_a_csv_decimal128_export_and_a_declared_cidr_postgres() {

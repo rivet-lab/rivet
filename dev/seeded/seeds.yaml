@@ -11582,6 +11582,24 @@ seeds:
       mongo:
         na: "a document store has no literal column"
 
+  - name: mssql-check-describes-a-derived-table
+    class: "`check` and `plan` ask about a query as a derived table where the run sends the query itself, so a statement only the run can send is refused before it"
+    history: "2027-01-01 - `query: \"EXEC proc\"` was refused by `check` and `plan` and delivered by `run`, through 0.35.0; the same for a query with WITH, ORDER BY, OPTION or DECLARE"
+    scope: source
+    switch: mssql-check-describes-a-derived-table
+    engines:
+      postgres:
+        na: "the seeded code describes a SQL Server statement"
+      mysql:
+        na: "the seeded code describes a SQL Server statement; MySQL has mysql-check-describes-a-derived-table"
+      mssql:
+        cells:
+          - check_plan_and_run_give_one_answer_to_a_statement_no_derived_table_takes
+      oracle:
+        na: "the seeded code describes a SQL Server statement"
+      mongo:
+        na: "a document store takes no statement"
+
   - name: check-skips-the-missing-bucket
     class: "`check` and `plan` say good over a bucket that does not exist, and `run` refuses"
     history: "2026-12-25 - found while the code table of `check_equals_run` was written, main 42de317"

@@ -6,7 +6,7 @@ pub mod source {
         source_answered, source_dial_failed,
     };
     pub use crate::config::url::url_tls;
-    pub use crate::error::StatementDurationTimeout;
+    pub use crate::error::{StatementDurationTimeout, StatementNotDescribed};
     pub use crate::source::server_rows::ServerRows;
     pub use crate::source::{
         BatchSink, CursorEdge, Described, ExportRequest, Finer, Judge, KeySampler,

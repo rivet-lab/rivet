@@ -66,11 +66,9 @@ fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> R
     };
     let base_query = base_query.as_str();
 
-    let probe = format!("SELECT TOP 0 1 AS _ok FROM ({base_query}) AS _rivet_probe");
-    if let Some(fail) = conn
-        .query_scalar(&probe)
-        .err()
-        .and_then(|e| mssql_schema_verdict(e, export))
+    let told = conn.told_of_statement(base_query).ok();
+    if told == Some(crate::mssql::StatementTold::Refused)
+        && let Some(fail) = mssql_schema_verdict(conn.refusal_of_statement(base_query), export)
     {
         return Err(fail);
     }

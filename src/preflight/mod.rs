@@ -199,9 +199,13 @@ fn refuse_source_decided_exports(
                 kept,
             )?;
         }
-        let units =
-            type_report::load_units(config, export, &column_overrides, config_dir, params, kept)?;
-        captured.push((*export, units));
+        match type_report::load_units(config, export, &column_overrides, config_dir, params, kept) {
+            Ok(units) => captured.push((*export, units)),
+            Err(e) if e.is::<crate::error::StatementNotDescribed>() => {
+                log::debug!("export '{}': no load shape to check: {e}", export.name);
+            }
+            Err(e) => return Err(e),
+        }
     }
     type_report::refuse_unloadable_shape(config, captured, admit_load)
 }

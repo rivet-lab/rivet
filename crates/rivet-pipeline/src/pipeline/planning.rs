@@ -158,6 +158,12 @@ fn refuse_unless_the_source_was_away(err: anyhow::Error) -> Result<()> {
     if seeded!("check-skips-the-refused-query", true, away) {
         return Ok(());
     }
+    if err.is::<crate::error::StatementNotDescribed>() {
+        log::warn!(
+            "{err}. Its types, its `columns:` and its `load:` are checked when the run starts"
+        );
+        return Ok(());
+    }
     Err(crate::source::code_read_failure(err))
 }
 

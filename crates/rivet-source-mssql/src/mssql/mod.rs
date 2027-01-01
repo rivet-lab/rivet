@@ -779,37 +779,8 @@ impl Catalog for MssqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
-        let overrides = column_overrides.clone();
-        self.answer_within(self.statement_timeout_s, async |client| {
-            let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
-                crate::error::coded_driver(
-                    crate::error::codes::SOURCE_QUERY_FAILED,
-                    &MSSQL,
-                    "mssql: type-probe query failed",
-                    e,
-                )
-            })?;
-            let columns = stream
-                .columns()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: type-probe metadata failed",
-                        e,
-                    )
-                })?
-                .map(<[_]>::to_vec)
-                .unwrap_or_default();
-            crate::error::best_effort(
-                "mssql: reading a type probe to its end",
-                stream.into_first_result().await,
-            );
-            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
-        })
+        self.mappings_of_empty(&wrapped, query, column_overrides)
     }
 
     fn statement_mappings(
@@ -817,7 +788,22 @@ impl Catalog for MssqlSource {
         query: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
-        self.type_mappings(query, column_overrides)
+        let told = seeded!(
+            "mssql-check-describes-a-derived-table",
+            None,
+            self.told_of_statement(query).ok()
+        );
+        match told {
+            Some(StatementTold::Columns(columns)) => {
+                self.mappings_of_empty(&typed_empty_sql(&columns), query, column_overrides)
+            }
+            Some(StatementTold::NoResultSet) => Err(no_result_set()),
+            Some(StatementTold::UnknownUntilItRuns(why)) => {
+                Err(crate::source::StatementNotDescribed::new(format!("SQL Server: {why}")).into())
+            }
+            Some(StatementTold::Refused) => Err(self.refusal_of_statement(query)),
+            None => self.type_mappings(query, column_overrides),
+        }
     }
 
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
@@ -912,6 +898,78 @@ impl Catalog for MssqlSource {
 }
 
 impl MssqlSource {
+    /// The mappings of the columns `probe` returns, a read of no rows with the columns of `query`.
+    fn mappings_of_empty(
+        &mut self,
+        probe: &str,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        let catalog_hints = self.mssql_catalog_hints_opt(query);
+        let overrides = column_overrides.clone();
+        self.answer_within(self.statement_timeout_s, async |client| {
+            let mut stream = client.query(probe, &[]).await.map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
+                    "mssql: type-probe query failed",
+                    e,
+                )
+            })?;
+            let columns = stream
+                .columns()
+                .await
+                .map_err(|e| {
+                    crate::error::coded_driver(
+                        crate::error::codes::SOURCE_QUERY_FAILED,
+                        &MSSQL,
+                        "mssql: type-probe metadata failed",
+                        e,
+                    )
+                })?
+                .map(<[_]>::to_vec)
+                .unwrap_or_default();
+            crate::error::best_effort(
+                "mssql: reading a type probe to its end",
+                stream.into_first_result().await,
+            );
+            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
+        })
+    }
+
+    /// What the server says of the first result of the statement `query`; it analyses the statement and runs nothing.
+    pub(crate) fn told_of_statement(&mut self, query: &str) -> Result<StatementTold> {
+        let sql = format!(
+            "SELECT name, system_type_name, is_nullable, error_number, error_message \
+             FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) ORDER BY column_ordinal",
+            query.replace('\'', "''")
+        );
+        self.answer_within(self.statement_timeout_s, async |client| {
+            let answer = client
+                .query(sql.as_str(), &[])
+                .await
+                .map_err(query_failed)?;
+            let rows = answer.into_first_result().await.map_err(query_failed)?;
+            Ok(StatementTold::of(&rows))
+        })
+    }
+
+    /// The error the server meets over the statement `query` as it analyses it, which a run of it ends with.
+    pub(crate) fn refusal_of_statement(&mut self, query: &str) -> anyhow::Error {
+        let describe = format!(
+            "EXEC sp_describe_first_result_set @tsql = N'{}'",
+            query.replace('\'', "''")
+        );
+        let asked = self.answer_within(self.statement_timeout_s, async |client| {
+            let answer = client
+                .query(describe.as_str(), &[])
+                .await
+                .map_err(query_failed)?;
+            answer.into_first_result().await.map_err(query_failed)
+        });
+        asked.err().unwrap_or_else(no_result_set)
+    }
+
     /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
     fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
         let describe = format!(
@@ -1436,7 +1494,10 @@ fn rows_into(
         Some(Err(e)) => return RowsEnd::Answered(Some(Err(e))),
         None => return RowsEnd::Answered(None),
     };
-    if let Some(columns) = columns {
+    let Some(columns) = columns else {
+        return RowsEnd::Answered(Some(Err(no_result_set())));
+    };
+    {
         let told = seeded!(
             "mssql-columns-judged-inside-the-runtime",
             rt.block_on(async { read.describe(columns) }),
@@ -1462,6 +1523,116 @@ fn rows_into(
         }
         read.finish()
     })))
+}
+
+/// The refusal of a statement that returns no result set.
+fn no_result_set() -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_QUERY_FAILED,
+        "mssql: the query returns no result set, so there are no columns to export",
+    )
+}
+
+/// One column of a described statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StatementColumn {
+    name: String,
+    /// The type as SQL writes it, empty for a CLR type.
+    held: String,
+    nullable: bool,
+}
+
+/// What SQL Server says of a statement it was asked to describe.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StatementTold {
+    /// The columns of its first result.
+    Columns(Vec<StatementColumn>),
+    /// It returns no result set.
+    NoResultSet,
+    /// It may run, and the server cannot tell its columns before; the server's reason.
+    UnknownUntilItRuns(String),
+    /// The server would refuse it.
+    Refused,
+}
+
+impl StatementTold {
+    /// The answer in the `rows` of a description: columns, or the errors that took their place.
+    fn of(rows: &[tiberius::Row]) -> Self {
+        let text = |row: &tiberius::Row, at: usize| {
+            let held = row.try_get::<&str, _>(at).ok().flatten();
+            held.unwrap_or_default().to_string()
+        };
+        let errors: Vec<(i32, String)> = rows
+            .iter()
+            .filter_map(|row| Some((row.try_get(3).ok()??, text(row, 4))))
+            .collect();
+        if !errors.is_empty() {
+            return Self::of_errors(&errors);
+        }
+        if rows.is_empty() {
+            return Self::NoResultSet;
+        }
+        let column = |row| StatementColumn {
+            name: text(row, 0),
+            held: text(row, 1),
+            nullable: row.try_get(2).ok().flatten().unwrap_or(true),
+        };
+        Self::Columns(rows.iter().map(column).collect())
+    }
+
+    /// The answer in the `errors` of a description: one that is no more than a limit of the analysis leaves the statement to the run.
+    fn of_errors(errors: &[(i32, String)]) -> Self {
+        match errors {
+            [(code, why)] if columns_unknown_until_it_runs(*code) => {
+                Self::UnknownUntilItRuns(why.clone())
+            }
+            _ => Self::Refused,
+        }
+    }
+}
+
+/// Whether error `code` of a description means a statement the server runs and cannot analyse: conflicting results, dynamic SQL, CLR or extended code, recursion, a temporary table.
+fn columns_unknown_until_it_runs(code: i32) -> bool {
+    (11502..=11528).contains(&code)
+}
+
+/// The types whose column says on the wire whether it may hold NULL.
+const TELLS_NULLABLE: [&str; 11] = [
+    "bit",
+    "tinyint",
+    "smallint",
+    "int",
+    "bigint",
+    "real",
+    "float",
+    "money",
+    "smallmoney",
+    "datetime",
+    "smalldatetime",
+];
+
+/// A read of no rows whose columns have the names and types of `columns`; a CLR type, which has no system name, is told by any other one.
+fn typed_empty_sql(columns: &[StatementColumn]) -> String {
+    let cells: Vec<String> = columns
+        .iter()
+        .map(|column| {
+            let held = match column.held.as_str() {
+                "" => "sys.geometry",
+                held => held,
+            };
+            let null = format!("CAST(NULL AS {held})");
+            let cell = if !column.nullable && TELLS_NULLABLE.contains(&held) {
+                format!("ISNULL({null}, 0)")
+            } else {
+                null
+            };
+            match column.name.as_str() {
+                "" => cell,
+                name => format!("{cell} AS {}", bracketed([name])),
+            }
+        })
+        .collect();
+    format!("SELECT {} WHERE 1 = 0", cells.join(", "))
 }
 
 /// The refusal of a query the server did not take.
@@ -2501,9 +2672,10 @@ mod tests {
 #[cfg(test)]
 mod key_probe_sql_tests {
     use crate::mssql::{
-        describe_error_sql, describe_refusal, finer_than_microsecond_in_query_sql,
-        finer_than_microsecond_sql, finer_time_sql, keyset_keys_sql, object_id, row_count_sql,
-        schemas_of_sql, single_int_pk_sql, split_char31,
+        StatementColumn, StatementTold, describe_error_sql, describe_refusal,
+        finer_than_microsecond_in_query_sql, finer_than_microsecond_sql, finer_time_sql,
+        keyset_keys_sql, object_id, row_count_sql, schemas_of_sql, single_int_pk_sql, split_char31,
+        typed_empty_sql,
     };
 
     /// A catalog list splits on its separator and drops empty members.
@@ -2556,6 +2728,51 @@ mod key_probe_sql_tests {
         let sql = describe_error_sql("SELECT 'a' AS x");
         assert!(sql.contains("N'SELECT ''a'' AS x'"), "{sql}");
         assert!(sql.contains("WHERE error_number IS NOT NULL"), "{sql}");
+    }
+
+    /// A description's error that is a limit of the analysis leaves the statement to the run; every other one is the server's refusal.
+    #[test]
+    fn a_description_error_is_a_refusal_unless_the_server_only_cannot_tell() {
+        let told = |codes: &[i32]| {
+            let errors: Vec<_> = codes.iter().map(|c| (*c, format!("why {c}"))).collect();
+            StatementTold::of_errors(&errors)
+        };
+        for limit in [11502, 11509, 11513, 11526, 11528] {
+            let unknown = StatementTold::UnknownUntilItRuns(format!("why {limit}"));
+            assert_eq!(told(&[limit]), unknown);
+        }
+        for refused in [
+            &[11501][..],
+            &[11529],
+            &[207],
+            &[207, 11501],
+            &[2812, 11529],
+        ] {
+            assert_eq!(told(refused), StatementTold::Refused, "{refused:?}");
+        }
+    }
+
+    /// The stand-in read keeps each column's name, type and NOT NULL, and names a CLR column, which has no system type.
+    #[test]
+    fn a_described_statement_is_typed_by_a_read_of_no_rows() {
+        let column = |name: &str, held: &str, nullable| StatementColumn {
+            name: name.into(),
+            held: held.into(),
+            nullable,
+        };
+        let sql = typed_empty_sql(&[
+            column("id", "int", false),
+            column("a]b", "int", true),
+            column("price", "decimal(10,2)", false),
+            column("shape", "", true),
+            column("", "nvarchar(max)", true),
+        ]);
+        assert_eq!(
+            sql,
+            "SELECT ISNULL(CAST(NULL AS int), 0) AS [id], CAST(NULL AS int) AS [a]]b], \
+             CAST(NULL AS decimal(10,2)) AS [price], CAST(NULL AS sys.geometry) AS [shape], \
+             CAST(NULL AS nvarchar(max)) WHERE 1 = 0"
+        );
     }
 
     /// A describe error row is refused by code with the server's message; no row passes.
