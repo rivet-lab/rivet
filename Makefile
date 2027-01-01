@@ -395,7 +395,7 @@ property-cloud-legs:  ## Cloud legs of the property matrices (BigQuery, Snowflak
 
 .PHONY: property-no-secret-in-output
 property-no-secret-in-output:  ## Credential-sink property matrix: every command x engine x credential slot x path, graded on every byte a run leaves; one verdict line per cell.
-	cargo build --bin rivet
+	cargo build --bin rivet --bin rivet-mcp
 	$(LIVE) $(PY) -m dev.release_oracle.property_no_secret_in_output --bin target/debug/rivet
 
 .PHONY: property-no-debris-after-stop
