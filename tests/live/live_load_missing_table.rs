@@ -109,11 +109,17 @@ impl Served {
 
     /// A change stream of `kind` with its baseline, in a cell that runs on `N` too.
     pub(crate) fn stream_export<N: Needs>(kind: SourceType) -> Option<Served> {
+        Served::stream_export_beside::<N>(kind, "")
+    }
+
+    /// [`Served::stream_export`] over a SQL table with the column definitions `more` after `(id, v)`.
+    pub(crate) fn stream_export_beside<N: Needs>(kind: SourceType, more: &str) -> Option<Served> {
         WarehouseKind::ClickHouse.needs_stream::<N>(kind);
         ensure_gcs_bucket(BUCKET);
         let w = Warehouse::of(WarehouseKind::ClickHouse, "gonetab")?;
         let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
-        let scn = CdcScenario::seeded(kind, "gonetab", ROUND, &shape);
+        let scn = CdcScenario::seeded_beside(kind, "gonetab", ROUND, more, &shape);
+        scn.settle();
         let table = scn.table.clone();
         let mut served = Served::of_feed(w, Feed::Stream(scn), table, None);
         served.last = ROUND;
@@ -167,7 +173,7 @@ impl Served {
     }
 
     /// Add one round of rows at the source.
-    fn add_a_round(&mut self) {
+    pub(crate) fn add_a_round(&mut self) {
         let rows = match self.paged && self.last == 0 {
             true => 1,
             false => ROUND,
@@ -236,7 +242,7 @@ impl Served {
     }
 
     /// The `(id, v)` pairs of a change stream's source, sorted.
-    fn source_pairs(&mut self) -> Vec<(i64, i64)> {
+    pub(crate) fn source_pairs(&mut self) -> Vec<(i64, i64)> {
         match &mut self.feed {
             Feed::Stream(scn) => scn.id_v_pairs(),
             Feed::Batch(..) | Feed::Resume(..) => panic!("a change stream"),
@@ -244,7 +250,7 @@ impl Served {
     }
 
     /// The live `(id, v)` pairs the database `db` serves from a change stream, sorted, a pair served twice standing twice.
-    fn pairs_served_by(&self, db: &str) -> Vec<(i64, i64)> {
+    pub(crate) fn pairs_served_by(&self, db: &str) -> Vec<(i64, i64)> {
         let Feed::Stream(scn) = &self.feed else {
             panic!("a change stream");
         };
@@ -429,14 +435,14 @@ pub(crate) fn key_of(e: SqlEngine) -> &'static str {
 }
 
 /// Every object of the ClickHouse database `db` with its identity and rows.
-fn objects_of(db: &str) -> Vec<serde_json::Value> {
+pub(crate) fn objects_of(db: &str) -> Vec<serde_json::Value> {
     clickhouse_run_sql_json(&format!(
         "SELECT name, toString(uuid) AS id, total_rows FROM system.tables WHERE database = '{db}' ORDER BY name"
     ))
 }
 
 /// Every table and view of the ClickHouse database `db`.
-fn tables_of(db: &str) -> Vec<String> {
+pub(crate) fn tables_of(db: &str) -> Vec<String> {
     clickhouse_run_sql_json(&format!(
         "SELECT name FROM system.tables WHERE database = '{db}' ORDER BY name"
     ))

@@ -59,6 +59,8 @@ pub(crate) struct Opts<'a> {
     pub key: Option<&'a str>,
     /// The collection that holds the documents as they were before they changed under the run.
     pub documents_were: Option<&'a str>,
+    /// The columns whose type changed between the runs of this export.
+    pub retyped: &'a [String],
     /// What the caller declared a failed run may leave (refusal.rs).
     pub leaves: &'a [Leftover],
     /// The pinned release binary this invocation ran, when it is not this tree's build.
@@ -1083,6 +1085,7 @@ impl Case {
             "query": query,
             "mode": if s(e, "mode") == Some("cdc") { "cdc" } else { "batch" },
             "documents_were": opts.documents_were,
+            "retyped": opts.retyped,
             "key": opts.key.into_iter().collect::<Vec<_>>(),
             "overrides": overrides,
             "cursor_expr": cursor_expr,

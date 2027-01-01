@@ -1751,13 +1751,18 @@ def grade(spec: dict) -> dict:
         try:
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+            held = without(ora, src, spec.get("retyped") or [])
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT {held} FROM {src}{window_clause(spec)}")
         except Exception as e:  # noqa: BLE001 — a CDC pin run can precede the table it captures
             if not (cdc and not changes and not snaps and absent(e)):
                 raise
             raise Unreachable(f"CDC: an empty stream over a table the source cannot read yet ({str(e)[:120]})") from e
         src = "source_rows"
         key = spec.get("key") or key
+        if spec.get("retyped"):
+            extra += one_typed(ora, spec["retyped"], declared_parts(out_dir, graded) + snaps + [
+                p for d in others for p in declared_parts(d["dir"], d["manifests"])])
+            partial.append(f"column(s) {spec['retyped']} changed type between runs of this export: every other column is graded")
         dst: str | None = None
         if cdc:
             if not key:
@@ -1890,6 +1895,39 @@ def grade(spec: dict) -> dict:
     if partial:
         out["partial"] = "; ".join(partial)
     return out
+
+
+def without(ora, rel: str, columns: list[str]) -> str:
+    """The select list of `rel` with `columns` left out, in any case."""
+    lost = {c.lower() for c in columns}
+    gone = [_qi(c) for c, _ in _columns(ora, rel) if c.lower() in lost] if lost else []
+    return f"* EXCLUDE ({', '.join(gone)})" if gone else "*"
+
+
+def one_typed(ora, columns: list[str], parts: list[str]) -> list[str]:
+    """A finding per column of `columns` that `parts` all hold under one type: a column declared retyped whose files never changed."""
+    held = {c.lower(): set() for c in columns}
+    for part in parts:
+        for name, t in _columns(ora, _parts(ora, [part])):
+            held.get(name.lower(), set()).add(t)
+    return [f"RETYPED: `{c}` is declared retyped, the parts hold {sorted(types) or 'no such column'}" for c, types in held.items() if len(types) < 2]
+
+
+def _retyped_self_test() -> None:
+    """A retyped column is left out of the source in any case, and one the parts hold under one type is a finding."""
+    import tempfile
+
+    with _Mem() as ora, tempfile.TemporaryDirectory() as d:
+        parts = []
+        for i, value in enumerate(("'AB'::BLOB", "'AB'")):
+            parts.append(os.path.join(d, f"{i}.parquet"))
+            ora.db.sql(f"COPY (SELECT 1 AS id, {value} AS \"W\") TO '{parts[-1]}' (FORMAT parquet)")
+        both = _parts(ora, [parts[0]])
+        assert without(ora, both, ["w"]) == '* EXCLUDE ("W")' and without(ora, both, ["x"]) == without(ora, both, []) == "*"
+        assert one_typed(ora, ["w"], parts) == []
+        assert [f.split(",")[0] for f in one_typed(ora, ["w", "id", "gone"], parts)] == [
+            "RETYPED: `id` is declared retyped", "RETYPED: `gone` is declared retyped"]
+        assert len(one_typed(ora, ["w"], parts[:1])) == 1
 
 
 def settle_findings(ora, rel: str, cursor: str, column: str, delivered: str, this_run: str, spec: dict) -> list[str]:
@@ -2724,6 +2762,7 @@ def _self_test() -> None:
     _mysql_text_decimal_self_test()
     _mysql_source_text_decimal_self_test()
     _numeric_cursor_bound_self_test()
+    _retyped_self_test()
     print("rig_oracle self-test ok")
 
 

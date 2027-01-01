@@ -347,6 +347,17 @@ impl SqlEngine {
         }
     }
 
+    /// A column type of bytes, and `AB` as its literal.
+    pub fn bytes(self) -> (&'static str, &'static str) {
+        match self {
+            SqlEngine::Pg => ("BYTEA", "'AB'"),
+            SqlEngine::Mysql => ("VARBINARY(9)", "'AB'"),
+            SqlEngine::Mssql => ("VARBINARY(9)", "0x4142"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => ("RAW(9)", "HEXTORAW('4142')"),
+        }
+    }
+
     /// The 64-bit integer column type.
     pub fn int64(self) -> &'static str {
         match self {
