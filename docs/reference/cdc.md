@@ -1074,7 +1074,8 @@ Verified cross-engine on a CDC part: **DuckDB** reads `json` natively, **ClickHo
 as `String` (`JSONExtract*` parses it), **BigQuery** as `BYTES` (`PARSE_JSON` after
 `SAFE_CONVERT_BYTES_TO_STRING`); integers keep their width (`INT32`/`INT64`) and
 timestamps their microseconds. The JSON text round-trips losslessly in all three — the
-type that auto-detects differs, the data does not.
+type that auto-detects differs, the data does not. A native BigQuery `JSON` or Snowflake `VARIANT`
+made from it may [round a long number](../type-mapping.md#long-numbers-inside-json).
 
 **Part naming.** Parts are run-stamped — `cdc-<run_id>-000000.parquet` — so a
 scheduler re-running into the same prefix **appends** each cycle's parts alongside

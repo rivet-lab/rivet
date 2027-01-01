@@ -428,8 +428,8 @@ downstream depends on the JSON mode and the reader:
 as IEEE-754 **doubles** (most JavaScript-based tools) will round it. Two safe
 paths:
 
-- Target **Snowflake** or **BigQuery** — their `PARSE_JSON` parses JSON integers
-  as exact `NUMBER` (up to 38 digits), **not** doubles. Verified round-trip:
+- Target **Snowflake** or **BigQuery** — their `PARSE_JSON` keeps every 64-bit JSON
+  integer exact, **not** as a double. Verified round-trip:
   `9007199254740993` survives relaxed → Parquet → `PARSE_JSON` → `INTEGER`.
 - Or set `json: canonical` — `$numberLong` is a string, lossless for any reader.
 
