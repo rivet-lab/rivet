@@ -355,10 +355,18 @@ impl Spelled<'_> {
     }
 }
 
-/// Whether every value of a column declared `from` is the same after the server altered it to `to`: a type that only got wider.
+/// Whether `has` holds all of `had` in the same order: a SET spells its members in the order of its type.
+fn in_order(had: &[String], has: &[String]) -> bool {
+    let mut has = has.iter();
+    had.iter().all(|label| has.any(|h| h == label))
+}
+
+/// Whether every value of a column declared `from` is the same after the server altered it to `to`, in place or by a copy of the table: a type that only got wider.
 pub(super) fn keeps_values(from: &str, to: &str) -> bool {
     let (from, to) = (spelled(from), spelled(to));
     let wider = |at: usize| from.arg(at) <= to.arg(at);
+    let whole = |t: &Spelled<'_>| t.arg(0).checked_sub(t.arg(1));
+    let more_digits = wider(1) && whole(&from) <= whole(&to);
     if let (Some(a), Some(b)) = (from.int_bytes(), to.int_bytes()) {
         return match (from.unsigned, to.unsigned) {
             (true, false) => a < b,
@@ -370,10 +378,7 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
         return a <= b && text == to_text;
     }
     match (&*from.base, &*to.base) {
-        ("decimal", "decimal") => {
-            let whole = |t: &Spelled<'_>| t.arg(0).checked_sub(t.arg(1));
-            wider(1) && whole(&from) <= whole(&to) && (from.unsigned || !to.unsigned)
-        }
+        ("decimal", "decimal") => more_digits && (from.unsigned || !to.unsigned),
         ("char" | "varchar", "varchar") | ("char", "char") | ("varbinary", "varbinary") => wider(0),
         ("bit", "bit") | ("time", "time") => wider(0),
         ("datetime", "datetime") | ("timestamp", "timestamp") => wider(0),
@@ -387,11 +392,17 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
         ("enum", "enum") | ("set", "set") => {
             let labels = |t: &Spelled<'_>| parse_enum_labels(t.text);
             match (labels(&from), labels(&to)) {
-                (Ok(from), Ok(to)) => from.iter().all(|label| to.contains(label)),
+                (Ok(had), Ok(has)) if from.base == "set" => in_order(&had, &has),
+                (Ok(had), Ok(has)) => had.iter().all(|label| has.contains(label)),
                 _ => false,
             }
         }
-        (a, b) => a == b && ["date", "year", "json", "float", "double"].contains(&a),
+        ("float", "float") | ("double", "double") => {
+            let digits = |t: &Spelled<'_>| t.args.len() > 1;
+            let digits_cut = digits(&to) && !(digits(&from) && more_digits);
+            !digits_cut && (from.unsigned || !to.unsigned)
+        }
+        (a, b) => a == b && ["date", "year", "json"].contains(&a),
     }
 }
 
@@ -576,6 +587,13 @@ mod tests {
             ("time", "time(3)"),
             ("enum('a','b')", "enum('b','c','a')"),
             ("set('a')", "set('a','b')"),
+            ("set('a','c')", "set('a','b','c')"),
+            ("double(5,1)", "double"),
+            ("double(5,1)", "double(5,1)"),
+            ("double(10,2)", "double(12,2)"),
+            ("float(10,2)", "float(12,4)"),
+            ("float unsigned", "float"),
+            ("float", "float(10)"),
             ("json", "json"),
             ("double", "double"),
         ] {
@@ -604,6 +622,11 @@ mod tests {
             ("time(3)", "time"),
             ("enum('a','b')", "enum('a')"),
             ("enum('a')", "set('a')"),
+            ("set('a','b')", "set('b','a')"),
+            ("double", "double(5,1)"),
+            ("float(10,2)", "float(5,1)"),
+            ("double(10,2)", "double(10,4)"),
+            ("float", "float unsigned"),
             ("double", "float"),
             ("date", "datetime"),
         ] {
