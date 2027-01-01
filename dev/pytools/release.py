@@ -771,14 +771,14 @@ def self_test() -> int:
         ([rec(), rec(verdict="NOT RELEASABLE")], "says NOT RELEASABLE"),
         (["not json", rec()], None),
         ([rec(verdict="NOT RELEASABLE"), rec(), rec(gate="release-oracle", verdict="NOT RELEASABLE")], None),
-        ([rec(skipped_env=[["load", "mongo", "gcs"]])], "no excuse in skip_allow.py: load/mongo/gcs"),
-        ([rec(skipped_env=[["load", "mongo", "gcs"], ["x", "pg", "-"]])], "skipped 2 cell(s)"),
+        ([rec(skipped_env=[["load", "postgres", "gcs"]])], "no excuse in skip_allow.py: load/postgres/gcs"),
+        ([rec(skipped_env=[["load", "postgres", "gcs"], ["x", "pg", "-"]])], "skipped 2 cell(s)"),
         ([rec(skipped_env=[["fixture", "postgres", "-"]])], None),
         ([rec(skipped_env=[["fixture", "pg", "-"]])], "no excuse in skip_allow.py: fixture/pg/-"),
         ([rec(skipped_env=[["expired", "postgres", "-"]])], "no excuse in skip_allow.py: expired/postgres/-"),
         ([rec(skipped_env=None)], "no skipped_env list"),
         ([rec(skipped_env=[["a", "b"]])], "no skipped_env list"),
-        ([rec(skipped_env="load/mongo/gcs")], "no skipped_env list"),
+        ([rec(skipped_env="load/postgres/gcs")], "no skipped_env list"),
         ([rec(skipped_env=[["a", "b", 3]])], "no skipped_env list"),
     ]
     from dev.release_oracle import skip_allow

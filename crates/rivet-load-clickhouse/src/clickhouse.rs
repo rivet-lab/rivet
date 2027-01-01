@@ -19,7 +19,7 @@ use crate::clickhouse::ddl::{
     table_engine, unsafe_column,
 };
 use crate::clickhouse::parts::{
-    Part, PartRead, PartRole, checked_parts, pull_source, pullable, refuse_unholdable_temporals,
+    Part, PartRead, PartRole, checked_parts, open_checked, pull_source, pullable,
 };
 use crate::clickhouse::server::{Repeat, Server, parse_pair};
 use crate::clickhouse::types::{DEFAULT, column_type, default_clause};
@@ -169,7 +169,7 @@ impl ClickhouseLoader {
             .sum()
     }
 
-    /// Insert one part into `target`, its row count; a pushed part's own footer is checked again.
+    /// Insert one part into `target`, its row count; a pushed part is the one that was checked.
     fn insert_one(
         &self,
         target: &str,
@@ -202,22 +202,17 @@ impl ClickhouseLoader {
                     pull_source(nc, crate::load::scheme_of(uri), bucket, key, None)
                 ),
             },
-            None => {
-                let meta = crate::load::partition_budget::read_footer(self.store()?, key)
-                    .with_context(|| format!("reading {uri} for the ClickHouse load"))?;
-                refuse_unholdable_temporals(&meta, uri)?;
-                match read {
-                    Some(r) => format!(
-                        "{} FORMAT Parquet",
-                        r.insert_sql(
-                            target,
-                            &format!("input({})", literal(&r.structure(part))),
-                            part
-                        )
-                    ),
-                    None => format!("INSERT INTO {target} FORMAT Parquet"),
-                }
-            }
+            None => match read {
+                Some(r) => format!(
+                    "{} FORMAT Parquet",
+                    r.insert_sql(
+                        target,
+                        &format!("input({})", literal(&r.structure(part))),
+                        part
+                    )
+                ),
+                None => format!("INSERT INTO {target} FORMAT Parquet"),
+            },
         };
         let params = [
             ("query", query.as_str()),
@@ -228,7 +223,7 @@ impl ClickhouseLoader {
         match pull {
             Some(_) => self.server.post(&params, bytes::Bytes::new(), repeat),
             None => {
-                let open = || self.store()?.stream(key);
+                let open = || open_checked(self.store()?, key, uri, part);
                 self.server.post_stream(&params, open, repeat)
             }
         }

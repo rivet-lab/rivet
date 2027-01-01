@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ..pytools import registry
 from . import gcp
 from . import property_no_silent_null as nsn
 from . import type_edges as te
@@ -22,7 +23,7 @@ OUT_OF_RANGE = "refuse:RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE@load"
 COMMANDS = (("check",), ("check", "--strict"), ("doctor",), ("plan",), ("run",))
 DRIFTS = (("destination", "RIVET_STATE_CURSOR_DESTINATION_MISMATCH"), ("column", "RIVET_STATE_CURSOR_OWNER_MISMATCH"))
 JSON_TEXTS = ["'{\"a\": [1, 2.5, null], \"b\": {\"c\": \"x\"}}'", "'[1, 2, 3]'", "'\"a string\"'", "'12.5'", "'true'", "'{}'", "'[]'"]
-JSON_NATIVE = {"postgres": "TEXT", "mysql": "TEXT", "mssql": "NVARCHAR(MAX)", "oracle": "VARCHAR2(400)"}
+JSON_NATIVE = registry.spelled("json_text")
 NEVER_JSON = {"INET": "'10.0.0.1'", "CIDR": "'10.0.0.0/8'", "POINT": "'(1,2)'", "INT4RANGE": "'[1,5)'", "TSVECTOR": "'a b'"}
 
 

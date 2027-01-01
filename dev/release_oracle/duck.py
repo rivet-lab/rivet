@@ -24,6 +24,7 @@ import time
 
 import duckdb
 
+from ..pytools.engine_keys import source_keys
 from .core import OracleUnavailable
 
 #: The env vars the release gate already uses (dev/release-oracle/matrix.yaml).
@@ -121,15 +122,14 @@ class Oracle:
         bigquery: bool = False,
         bq_dataset: str | None = None,
         bq_project: str | None = None,
-        mysql: str | None = None,
-        postgres: str | None = None,
-        mssql: str | None = None,
-        mongo: str | None = None,
         gcs: bool = False,
         snowflake: dict | None = None,
         state: str | None = None,
         config: dict | None = None,
+        **sources: str | None,
     ) -> None:
+        if unknown := sources.keys() - set(source_keys()):
+            raise TypeError(f"no source engine is called {sorted(unknown)}")
         self.db = duckdb.connect(config=config or {})
         self.project: str | None = None
         if gcs:
@@ -140,16 +140,16 @@ class Oracle:
             ).stdout.strip()
             self.db.sql("INSTALL httpfs; LOAD httpfs;")
             self.db.sql(f"CREATE SECRET gcs_adc (TYPE gcs, BEARER_TOKEN '{token}')")
-        if mssql:
+        if mssql := sources.get("mssql"):
             self.db.sql("INSTALL mssql FROM community; LOAD mssql;")
             self.db.sql(f"ATTACH '{mssql}' AS ms (TYPE mssql, READ_ONLY)")
-        if mongo:
+        if mongo := sources.get("mongo"):
             self.db.sql("INSTALL mongo FROM community; LOAD mongo;")
             self.db.sql(f"ATTACH '{mongo}' AS mg (TYPE mongo, READ_ONLY)")
-        if mysql:
+        if mysql := sources.get("mysql"):
             self.db.sql("INSTALL mysql; LOAD mysql;")
             self.db.sql(f"ATTACH '{mysql}' AS my (TYPE mysql, READ_ONLY)")
-        if postgres:
+        if postgres := sources.get("postgres"):
             self.db.sql("INSTALL postgres; LOAD postgres;")
             quoted = postgres.replace("'", "''")
             self.db.sql(f"ATTACH '{quoted}' AS pg (TYPE postgres, READ_ONLY)")

@@ -208,7 +208,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(name), file).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = partition_budget::read_footer(&store, name).unwrap();
+        let meta = partition_budget::read_footer(&store, name).unwrap().0;
         head_positions(&store, name, &meta).unwrap()
     }
 
