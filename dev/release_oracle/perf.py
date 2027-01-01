@@ -99,11 +99,18 @@ REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
 MIB = 1024 * 1024
-# What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
+# What a bounded CDC run needs: one metadata connection plus the change stream, and on MySQL
+# one that asks for the charset of a table with a binary column. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
-    **dict.fromkeys(SOURCE_ENGINES, 2), "mongo": 6,
+    **dict.fromkeys(SOURCE_ENGINES, 2), "mysql": 3, "mongo": 6,
 }  # ratchet-pin: end
+# A batch run needs one metadata connection plus the data read; the chunk planner probes on the first.
+BATCH_CONN_CEILING = {  # ratchet-pin: batch-connection-ceiling (review 2027-02-01) sum
+    "full": 2, "chunked": 2,
+}  # ratchet-pin: end
+# The MongoDB driver opens two monitoring connections beside the one that reads.
+CONNS_PER_SESSION = {"mongo": 3}
 
 
 @dataclass(frozen=True)
@@ -847,24 +854,24 @@ class _CountingProxy:
         self._srv.close()
 
 
-def conns_verdict(engine: str, prev: int, cur: int) -> list[str]:
+def conns_verdict(ceiling: int, prev: int, cur: int) -> list[str]:
     """How `cur` connections per run broke the ceiling or the previous release (empty = none)."""
     worse = []
-    if cur > CONN_CEILING[engine]:
-        worse.append(f"{cur} connections > ceiling {CONN_CEILING[engine]}")
+    if cur > ceiling:
+        worse.append(f"{cur} connections > ceiling {ceiling}")
     if cur > prev:
         worse.append(f"{cur} connections > {prev} for the previous release")
     return worse
 
 
-def _grade_conns(led: Ledger, engine: str, label: str, p: int | None, c: int | None) -> None:
-    """Record one connection count: under the engine's ceiling and never above the previous release."""
+def _grade_conns(led: Ledger, engine: str, label: str, ceiling: int, p: int | None, c: int | None) -> None:
+    """Record one connection count: under `ceiling` and never above the previous release."""
     if p is None or c is None:
         led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: a run failed or "
                    f"captured nothing (prev={p}, this={c})", "run failed")
         return
-    worse = conns_verdict(engine, p, c)
-    shown = f"connections this/prev {c}/{p}, ceiling {CONN_CEILING[engine]}"
+    worse = conns_verdict(ceiling, p, c)
+    shown = f"connections this/prev {c}/{p}, ceiling {ceiling}"
     if worse:
         led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {'; '.join(worse)}", shown)
     else:
@@ -883,7 +890,7 @@ def _conns(led: Ledger, prev: Path) -> None:
             except RuntimeError as why:
                 print(f"perf[{engine}/cdc-conns]: {why}", file=sys.stderr)
                 counted.append(None)
-        _grade_conns(led, engine, "cdc-conns", *counted)
+        _grade_conns(led, engine, "cdc-conns", CONN_CEILING[engine], *counted)
 
 
 def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: str, mode: str,
@@ -914,7 +921,7 @@ def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
     for label in perf_matrix.GROUPS["batch-conns"]:
         mode = MODE[label.removeprefix("batch-conns-")]
         for engine, url in _cells(led, label):
-            _grade_conns(led, engine, label, _batch_conns_side(prev, prev, root, engine, url, mode, "prev"),
+            _grade_conns(led, engine, label, BATCH_CONN_CEILING[mode] * CONNS_PER_SESSION.get(engine, 1), _batch_conns_side(prev, prev, root, engine, url, mode, "prev"),
                          _batch_conns_side(rivet_bin(), prev, root, engine, url, mode, "cur"))
 
 

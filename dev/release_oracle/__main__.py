@@ -1950,8 +1950,8 @@ def _self_test() -> int:
     # cdc-conns: the ceiling holds even when the previous release was worse, and one
     # connection more than the previous release is a regression under the ceiling too.
     from .perf import conns_verdict
-    assert conns_verdict("postgres", 5, 2) == [] and conns_verdict("postgres", 2, 3)
-    assert conns_verdict("mongo", 3, 4) and conns_verdict("mongo", 6, 6) == []
+    assert conns_verdict(2, 5, 2) == [] and conns_verdict(2, 2, 3) and conns_verdict(2, 3, 3)
+    assert conns_verdict(6, 3, 4) and conns_verdict(6, 6, 6) == []
     # cdc-conns-tables: a kept extra connection passes, one per table does not, whatever the previous total.
     from .perf_conns import growth_verdict
     assert growth_verdict((2, 2), (3, 3)) == [] and growth_verdict((2, 11), (3, 12)) == []
