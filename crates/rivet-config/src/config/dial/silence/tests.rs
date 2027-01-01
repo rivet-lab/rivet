@@ -165,13 +165,15 @@ fn the_address_names_the_server_without_the_login() {
 }
 
 mod stream {
+    use crate::config::dial::silence::Server;
     use crate::config::dial::silence::stream::Watched;
     use crate::config::dial::silence::tests::{
-        NEVER, Ordering, TcpStream, connected, is_gone, mute, server, slow,
+        NEVER, PATIENCE, connected, is_gone, mute, server, slow,
     };
-    use crate::config::dial::silence::{PATIENCE, Server};
     use std::io::{Read, Write};
+    use std::net::TcpStream;
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -289,12 +291,14 @@ mod stream {
 mod socket {
     use crate::config::dial::silence::socket::{watch, watch_connections_to};
     use crate::config::dial::silence::tests::{
-        AtomicU32, NEVER, Ordering, TcpStream, connected, is_gone, mute, server, slow,
+        NEVER, PATIENCE, connected, is_gone, mute, server, slow,
     };
-    use crate::config::dial::silence::{PATIENCE, Patience, Server};
+    use crate::config::dial::silence::{Patience, Server};
     use std::io::{Read, Write};
+    use std::net::TcpStream;
     use std::os::fd::AsRawFd as _;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     /// What a blocking read of `tcp` ends with, within [`NEVER`].
