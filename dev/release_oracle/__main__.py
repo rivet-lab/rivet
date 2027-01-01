@@ -77,7 +77,6 @@ from . import (
     cloud_legs,
     partner_shape,
     perf,
-    perf_table,
     prebuilt,
     properties,
     property_no_secret_in_output,
@@ -794,9 +793,12 @@ def _skip_cause_self_test() -> None:
     fold_ends = {a.store: date.fromisoformat(a.expires) for a in skip_allow.EXCUSES if a.scenario == "fix_cells" and a.store in skip_allow.FOLD_CELLS}
     assert set(fold_ends) == set(skip_allow.FOLD_CELLS), "every fold cell has its own excuse"
     assert all(skip_allow.excused("fix_cells", "all", c, fold_ends[c] + timedelta(days=1)) is None for c in skip_allow.FOLD_CELLS), "an excuse ends on its day"
-    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("no_silent_null_load_cloud", "postgress", "-") is None, \
+    scale = [skip_allow.excused(regression._S_SCENARIO, e, regression._S_STORE, date(2026, 11, 14)) for e in SOURCES if e != "oracle"]
+    assert all(scale), "the scale-memory env skip the island records on every engine is excused today"
+    assert skip_allow.excused(regression._S_SCENARIO, "oracle", regression._S_STORE, date(2026, 11, 14)) is None, "the excuse names the four engines the stage loops"
+    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("memory", "postgress", "-") is None, \
         "no excuse names another cell or a misspelled engine"
-    assert skip_allow.excused("no_silent_null_load_cloud", "postgres", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    assert skip_allow.excused("memory", "postgres", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
     for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):
@@ -1171,7 +1173,6 @@ def _stages_self_test() -> None:
     property_no_silent_null_cdc.self_test()
     property_no_silent_null_load.self_test()
     type_legs.self_test()
-    perf_table.self_test()
     property_no_silent_null_matrix_only.self_test()
     cloud_legs.self_test()
     bigquery.self_test()
@@ -1328,8 +1329,8 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
     island, measured_names = island_keys(table), {st.name for st in island_stages(table)}
     per_run = {st.name for st in selected_stages(parse_args([]), table)}
     assert measured_names and not measured_names & per_run, "the island is the measured stages and the per-run gate runs none of them"
-    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/full]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
-                 "field replay: x", "release regression: x"):
+    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
+                 "field replay: x", "release regression: x", "scale[mysql]: x"):
         assert kr.lane_of(owed, island) == kr.ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
     assert kr.lane_of("flat-rss[mysql/cdc]: x", island) == kr.GATE, "a peak of memory is graded by the per-run gate"
     for k in kr.KNOWN_RED:
@@ -1943,13 +1944,16 @@ def _self_test() -> int:
     assert perf_matrix.problems(perf_matrix.PERF_MATRIX, SOURCE_ENGINES[:-1]), "an engine the gate does not name is a problem"
     seen = Ledger(colour=False)
     seen._buf = []
-    with mock.patch.dict(os.environ, {perf_matrix.url_var("full", "postgres"): "postgresql://h"}):
-        assert list(_cells(seen, "full")) == [("postgres", "postgresql://h")]
+    with mock.patch.dict(os.environ, {perf_matrix.url_var("batch", "postgres"): "postgresql://h"}):
+        assert list(_cells(seen, "batch")) == [("postgres", "postgresql://h")]
     skipped = {c.engine: c for c in seen.cells if c.status is Status.SKIP}
     assert set(skipped) == set(SOURCE_ENGINES) - {"postgres"} and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
-    assert not any(skip_allow.excused(*perf_matrix.key(stage)[:1], e, perf_matrix.key(stage)[1]) for stage in perf_matrix.PERF_MATRIX for e in SOURCE_ENGINES), "an unset URL is not excused on any cell"
+    assert all(skip_allow.excused(SCEN, e, "batch") for e in ("oracle", "mongo")), "a gap carries a dated excuse"
+    assert not skip_allow.excused(SCEN, "mysql", "batch"), "an unset URL is not excused"
+    assert skip_allow.excused("harm_regression", "oracle", "local"), "the harm stage's Oracle gap carries a dated excuse"
+    assert not skip_allow.excused("harm_regression", "mongo", "local"), "a measured harm cell is not excused"
     assert perf_matrix.key("harm") == ("harm_regression", "local") and perf_matrix.key("cdc") == (SCEN, "cdc")
-    assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "a full export has no declared N/A"
+    assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "batch has no declared N/A"
     dropped = Ledger(colour=False)
     dropped._buf = []
     assert list(_cells(dropped, "cdc-spill", without_mongo)) == [] and any(c.status is Status.NA for c in dropped.cells)
@@ -2250,7 +2254,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--island", action="store_true",
         help="run ONLY the measured stages (the ones holding the whole machine: release regression, perf, source harm, "
-             "previous-release differential, field symptom replay, flat RSS) and record a `release-oracle-island` "
+             "previous-release differential, field symptom replay, scale memory, flat RSS) and record a `release-oracle-island` "
              "verdict line; every other run leaves them out. A tag needs this record green for the same commit "
              "(`make release-oracle-island`).")
     ap.add_argument(
@@ -2604,6 +2608,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
         measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
+        measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         serial("flat rss", lambda led: guarantees.verify_flat_rss(led)),
         serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
         serial("operator walk", lambda led: operator_walk.verify_operator_walk(led), *operator_walk.SERVERS),

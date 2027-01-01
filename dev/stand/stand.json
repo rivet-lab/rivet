@@ -34,8 +34,7 @@
         "files": [
           "seeds/postgres.sql",
           "seeds/generated/postgres.sql",
-          "seeds/wide_rows/postgres.sql",
-          "seeds/perf/postgres.sql"
+          "seeds/wide_rows/postgres.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -200,8 +199,7 @@
         "files": [
           "seeds/mysql.sql",
           "seeds/generated/mysql.sql",
-          "seeds/wide_rows/mysql.sql",
-          "seeds/perf/mysql.sql"
+          "seeds/wide_rows/mysql.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -243,8 +241,7 @@
         "files": [
           "seeds/mssql.sql",
           "seeds/generated/mssql.sql",
-          "seeds/wide_rows/mssql.sql",
-          "seeds/perf/mssql.sql"
+          "seeds/wide_rows/mssql.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -285,8 +282,7 @@
       "seed": {
         "files": [
           "seeds/oracle.sql",
-          "seeds/generated/oracle.sql",
-          "seeds/perf/oracle.sql"
+          "seeds/generated/oracle.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -1072,8 +1068,7 @@
       "seed": {
         "files": [
           "seeds/mongo.js",
-          "seeds/wide_rows/mongo.js",
-          "seeds/perf/mongo.js"
+          "seeds/wide_rows/mongo.js"
         ],
         "read_back": "rows",
         "loaded_by": "init",

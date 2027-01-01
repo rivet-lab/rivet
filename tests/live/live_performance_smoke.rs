@@ -20,28 +20,79 @@ use crate::common::*;
 /// down CI over time.
 const BUDGET: Duration = Duration::from_secs(30);
 
-/// The stand's performance table (`dev/release_oracle/perf_table.py`); a test reads its first ids.
-const TABLE: &str = "rivet_perf";
+/// RAII cleanup guard for the wide test table.
+struct WideTableCleanup(String);
+impl Drop for WideTableCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut c) = postgres::Client::connect(POSTGRES_URL, postgres::NoTls) {
+            let _ = c.execute(&format!("DROP TABLE IF EXISTS {}", self.0), &[]);
+        }
+    }
+}
+
+/// Seed a Postgres table with `row_count` rows of a wide-ish shape.
+fn seed_wide_table(row_count: i64) -> (String, WideTableCleanup) {
+    let name = unique_name("qa9");
+    let mut c = pg_connect();
+    c.batch_execute(&format!(
+        "CREATE TABLE {name} (
+            id BIGINT PRIMARY KEY,
+            name TEXT NOT NULL,
+            amount NUMERIC(12,2) NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            payload TEXT NOT NULL
+        );"
+    ))
+    .unwrap();
+
+    // Chunked inserts to avoid one gigantic SQL statement.  1_000 rows per
+    // INSERT is a safe MTU for most Postgres configurations.
+    let mut remaining = row_count;
+    let mut base: i64 = 0;
+    while remaining > 0 {
+        let batch = remaining.min(1_000);
+        let mut sql = format!("INSERT INTO {name} (id, name, amount, payload) VALUES ");
+        for i in 0..batch {
+            if i > 0 {
+                sql.push_str(", ");
+            }
+            let id = base + i;
+            // lpad(id::text, 200, '0') produces a unique 200-char string per row,
+            // preventing Parquet dictionary encoding from collapsing all payloads.
+            // repeat('x', 200) caused the split test to produce < 64KB total.
+            sql.push_str(&format!(
+                "({id}, 'name_{id}', {:.2}, lpad({id}::text, 200, '0'))",
+                f64_of(id) * 0.1
+            ));
+        }
+        c.batch_execute(&sql).unwrap();
+        base += batch;
+        remaining -= batch;
+    }
+
+    (name.clone(), WideTableCleanup(name))
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn task_9_1_moderate_dataset_exports_within_time_budget() {
     let _pg = needs::<Postgres>();
 
-    // 5_000 rows × 512B of text ≈ 2.5 MiB of source data.  Large enough to
+    // 5_000 rows × 200B payload ≈ 1 MiB of source data.  Large enough to
     // exercise multiple internal batches but small enough to stay under
     // the 30s CI budget with a wide safety margin.
     const ROWS: i64 = 5_000;
+    let (table, _guard) = seed_wide_table(ROWS);
 
     let export_name = unique_name("qa91_moderate");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&export_name)
         .query(&format!(
-            "SELECT id, c_text_short, c_decimal, c_tstz, c_text_long FROM {TABLE} WHERE id <= {ROWS}"
+            "SELECT id, name, amount, created_at, payload FROM {table}"
         ))
         .export_line("compression: zstd")
         .export_line("columns:")
-        .export_line("  c_decimal: \"decimal(18,4)\"")
+        .export_line("  amount: \"decimal(12,2)\"")
         .export_line("tuning: {batch_size: 500}")
         .dest_path(out.path().to_path_buf());
 
@@ -82,17 +133,16 @@ fn task_9_1_split_by_size_produces_multiple_files_and_no_row_loss() {
     let _pg = needs::<Postgres>();
 
     const ROWS: i64 = 3_000;
+    let (table, _guard) = seed_wide_table(ROWS);
 
     let export_name = unique_name("qa91_split");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&export_name)
-        .query(&format!(
-            "SELECT id, c_text_short, c_decimal, c_text_long FROM {TABLE} WHERE id <= {ROWS}"
-        ))
+        .query(&format!("SELECT id, name, amount, payload FROM {table}"))
         .export_line("compression: none # deterministic size -> deterministic split count")
         .export_line("max_file_size: 64KB")
         .export_line("columns:")
-        .export_line("  c_decimal: \"decimal(18,4)\"")
+        .export_line("  amount: \"decimal(12,2)\"")
         // Small row groups so Parquet flushes to disk during the run:
         // bytes_written() only counts completed row groups, not the in-progress one.
         .export_line("parquet:")
@@ -137,13 +187,12 @@ fn task_9_2_chunked_parallelism_exports_all_rows_without_duplicates() {
     let _pg = needs::<Postgres>();
 
     const ROWS: i64 = 200;
+    let (table, _guard) = seed_wide_table(ROWS);
 
     let export_name = unique_name("qa92_par");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&export_name)
-        .query(&format!(
-            "SELECT id, c_text_short FROM {TABLE} WHERE id <= {ROWS}"
-        ))
+        .query(&format!("SELECT id, name FROM {table}"))
         .mode("chunked")
         .export_line("chunk_column: id")
         .export_line("chunk_size: 30")
@@ -162,10 +211,30 @@ fn task_9_2_chunked_parallelism_exports_all_rows_without_duplicates() {
     );
     assert!(elapsed < BUDGET);
 
-    // Every id across all parts, read by DuckDB — must equal exactly 1..=ROWS.
-    let mut ids = duckdb_dir_parquet_ids(out.path());
+    // Enumerate ids across all parts — must equal exactly 0..ROWS.
+    use arrow::array::{Array, AsArray};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let mut ids = Vec::new();
+    for p in files_with_extension(out.path(), "parquet") {
+        let bytes = std::fs::read(&p).unwrap();
+        let reader = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
+            .unwrap()
+            .build()
+            .unwrap();
+        for batch in reader {
+            let batch = batch.unwrap();
+            let col = batch.column_by_name("id").expect("id column");
+            if let Some(a) = col.as_primitive_opt::<arrow::datatypes::Int64Type>() {
+                for i in 0..a.len() {
+                    if !a.is_null(i) {
+                        ids.push(a.value(i));
+                    }
+                }
+            }
+        }
+    }
     ids.sort_unstable();
-    let expected: Vec<i64> = (1..=ROWS).collect();
+    let expected: Vec<i64> = (0..ROWS).collect();
     assert_eq!(
         ids, expected,
         "parallel chunked must export each id exactly once"

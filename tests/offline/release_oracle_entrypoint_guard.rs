@@ -357,7 +357,7 @@ pub(crate) fn strip_python_comments(src: &str) -> String {
 /// RED-proven by putting either call back to `run(`: SIGKILL runs no `__exit__`,
 /// no signal handler and no `atexit`, so a timed-out gate leaves `rivet-mysql-1`
 /// at `internal_tmp_mem_storage_engine=MEMORY / tmp_table_size=16384` for every
-/// later test on the machine.
+/// later test on the machine, and leaves an `ab_src_<pid>` table per run.
 #[test]
 fn the_prev_release_child_harnesses_are_launched_through_the_sigint_first_runner() {
     let raw = fs::read_to_string(format!("{}/dev/release_oracle/regression.py", root()))
@@ -386,7 +386,7 @@ fn the_prev_release_child_harnesses_are_launched_through_the_sigint_first_runner
             "the {module} child harness is launched with something other than \
              `_run_interruptible` — `core.run`'s timeout is `subprocess.run(timeout=…)`, which \
              is SIGKILL, and this child owns cleanup on a SHARED stand (server-wide MySQL \
-             globals) that no SIGKILLed process can run"
+             globals / a seeded fixture table) that no SIGKILLed process can run"
         );
     }
 
