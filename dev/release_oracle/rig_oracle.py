@@ -645,6 +645,44 @@ def _mssql_query_projection(query: str, native: dict, col_renders: dict) -> tupl
     return f"SELECT {cols} FROM ({query.rstrip().rstrip(';')}) AS rivet_q", drawn
 
 
+def told_apart(names: list[str]) -> list[str]:
+    """`names` as DuckDB reads them from a file: a name held before, in any case, gets `_1`, `_2` and so on."""
+    seen: dict[str, int] = {}
+    out = []
+    for name in names:
+        n = seen[name.lower()] = seen.get(name.lower(), -1) + 1
+        out.append(f"{name}_{n}" if n else name)
+    return out
+
+
+def _query_told_apart(spec: dict, parts: list[str]) -> str | None:
+    """The spec's PostgreSQL query with the names DuckDB gives the columns of `parts`, when two of them share one: the scanner takes no result with a name twice."""
+    import pyarrow.parquet as pq
+
+    query = spec.get("query")
+    if not query or spec["engine"] != "postgres" or not parts:
+        return query
+    names = pq.read_schema(parts[0]).names
+    told = told_apart(names)
+    return query if told == names else f"SELECT * FROM ({query.strip().rstrip(';')}) AS told({', '.join(_qi(n) for n in told)})"
+
+
+def mssql_batch(query: str) -> str | None:
+    """`query` without its last semicolon when it is no single SELECT: a procedure call or several statements, of which the scanner reads none or one result."""
+    query = query.strip().rstrip(";")
+    return query if re.match(r"exec(ute)?\b", query, re.I) or ";" in query else None
+
+
+def _mssql_batch_source(ora, batch: str) -> str | None:
+    """A read of every result set of `batch`, which the server gathers in one table of the columns it describes; `None` when it describes none."""
+    described = f"SELECT name, system_type_name FROM sys.dm_exec_describe_first_result_set(N{_lit(batch)}, NULL, 0) WHERE name IS NOT NULL ORDER BY column_ordinal"
+    cols = ora.rows(f"SELECT * FROM mssql_scan('ms', {_lit(described)})")
+    if not cols:
+        return None
+    held = ", ".join(f"[{n.replace(']', ']]')}] {t}" for n, t in cols)
+    return f"SET NOCOUNT ON; DECLARE @held TABLE ({held}); INSERT @held EXEC (N{_lit(batch)}); SELECT * FROM @held"
+
+
 def _mssql_query_native(ora, query: str) -> dict:
     """The declared type of each named column of a SQL Server query result, in the ledger's spelling."""
     described = (
@@ -794,6 +832,8 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         return f"mysql_query('my', {_lit(f'SELECT {cols} FROM `{schema or db}`.`{leaf}`')})", key, native
     if engine == "mssql":
         if query:
+            if (batch := mssql_batch(query)) and (gathered := _mssql_batch_source(ora, batch)):
+                return f"mssql_scan('ms', {_lit(gathered)})", [], native
             q_native = _mssql_query_native(ora, query)
             if projected := _mssql_query_projection(query, q_native, _mssql_column_renders(q_native, renders, spec.get("overrides") or {})):
                 return f"mssql_scan('ms', {_lit(projected[0])})", [], projected[1]
@@ -1777,6 +1817,8 @@ def grade(spec: dict) -> dict:
             # `rivet cdc` without `--output` prints its changes: every line this stream printed, kept by the harness.
             changes = [spec["ndjson"]] if os.path.isfile(spec["ndjson"]) and os.path.getsize(spec["ndjson"]) else []
         try:
+            if fmt == "parquet" and not cdc:
+                spec = {**spec, "query": _query_told_apart(spec, declared_parts(out_dir, graded))}
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
             held = without(ora, src, spec.get("retyped") or [])
@@ -2928,6 +2970,8 @@ def _projected_key_self_test() -> None:
         return "src", ["id", "part"], {}
 
     with mock.patch(f"{__name__}._source", source):
+        assert told_apart(["id", "v", "V", "v"]) == ["id", "v", "V_1", "v_2"]
+        assert [mssql_batch(q) for q in ("EXEC p 1;", "SELECT 1 AS a; SELECT 2 AS a", "SELECT 1 AS a;", "WITH x AS (SELECT 1 AS a) SELECT a FROM x")] == ["EXEC p 1", "SELECT 1 AS a; SELECT 2 AS a", None, None]
         keyed = [projected_key(None, {"engine": e, "query": q, "table": None}, {}) for e, q in (("postgres", pg), ("mssql", ms))]
         assert keyed == [["id", "part"]] * 2 and asked == ["t", "dbo.t"], f"the table's key: {keyed} of {asked}"
         for q in ('SELECT "id", "v" FROM "t"', pg + " WHERE id > 1", 'SELECT "id" AS "part", "id" FROM "t"', 'SELECT "id", "part" FROM "t", "u"',

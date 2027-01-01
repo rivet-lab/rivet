@@ -618,7 +618,6 @@ fn check_plan_and_run_give_one_answer_to_a_statement_no_derived_table_takes() {
             let mut rig = Rig::mssql_batch(t)
                 .query(sql)
                 .mode(if lines.is_empty() { "full" } else { "chunked" })
-                .no_oracle("the oracle reads the query as a derived table, which SQL Server refuses for these statements; the cell counts the delivered rows itself")
                 .dest_path(out.path().to_path_buf());
             for line in lines {
                 rig = rig.export_line(line);
@@ -675,7 +674,6 @@ fn a_later_result_set_is_delivered_or_refused_and_check_says_it_read_the_first()
         let rig = Rig::mssql_batch(&name)
             .query(&format!("{first} {later}"))
             .mode("full")
-            .no_oracle("the oracle reads the query as a derived table, which SQL Server refuses for two statements; the cell counts the delivered rows itself")
             .dest_path(out.path().to_path_buf());
         let checked = rig.cli(&["check", "--export", &name]);
         let said = String::from_utf8_lossy(&checked.stderr);

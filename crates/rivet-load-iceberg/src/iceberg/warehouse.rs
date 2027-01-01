@@ -80,6 +80,12 @@ impl Warehouse for Iceberg {
         None
     }
 
+    fn case_twins(&self) -> crate::load::target::CaseTwins {
+        crate::load::target::CaseTwins::HeldNotRead(
+            "DuckDB reads NULL for the first and its value for the second; Spark names either only with `spark.sql.caseSensitive=true`",
+        )
+    }
+
     fn dedups_within_a_partition_only(&self) -> bool {
         false
     }

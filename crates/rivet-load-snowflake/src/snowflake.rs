@@ -1069,6 +1069,10 @@ impl crate::load::target::Warehouse for Snowflake {
         None
     }
 
+    fn case_twins(&self) -> crate::load::target::CaseTwins {
+        crate::load::target::CaseTwins::OneColumn
+    }
+
     fn dedups_within_a_partition_only(&self) -> bool {
         false
     }

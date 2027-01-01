@@ -299,6 +299,8 @@ impl LoadPlan {
             crate::rivet_bail!(crate::error::codes::LOAD_LOOKALIKE_COLUMN, "{why}");
         }
         crate::load::admit_table_name(&self.table)?;
+        crate::load::admit_column_names(&self.table, &self.specs)?;
+        self.refuse_case_twins()?;
         if seeded!(
             "reserved-column-checked-on-the-unpinned-plan-only",
             false,
@@ -313,6 +315,49 @@ impl LoadPlan {
             &self.pk,
             &self.landings,
         )
+    }
+
+    /// The first two columns whose names differ only by letter case.
+    fn case_twins(&self) -> Option<(&str, &str)> {
+        let mut seen = std::collections::HashMap::new();
+        self.specs.iter().find_map(|s| {
+            let name = s.column_name.as_str();
+            let twin = seen.insert(name.to_lowercase(), name)?;
+            Some((twin, name))
+        })
+    }
+
+    /// Refuses two columns a warehouse that ignores letter case takes for one.
+    fn refuse_case_twins(&self) -> Result<()> {
+        let warehouse = self.targets.warehouse_of(&self.load.target);
+        if let (Some((a, b)), target::CaseTwins::OneColumn) =
+            (self.case_twins(), warehouse.case_twins())
+            && seeded!("load-admits-case-twins-as-two-columns", false, true)
+        {
+            crate::rivet_bail!(
+                crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
+                "cannot load `{}`: columns `{a}` and `{b}` differ only by letter case, and {} takes \
+                 them for one — give one of them another name in the export's `query:`",
+                self.table,
+                warehouse.label()
+            );
+        }
+        Ok(())
+    }
+
+    /// Warns of two columns the table holds and some of its readers mix up.
+    fn warn_of_case_twins(&self) {
+        let warehouse = self.targets.warehouse_of(&self.load.target);
+        if let (Some((a, b)), target::CaseTwins::HeldNotRead(readers)) =
+            (self.case_twins(), warehouse.case_twins())
+        {
+            log::warn!(
+                "export '{}': columns `{a}` and `{b}` differ only by letter case. The table holds both, \
+                 but not every reader of {} tells them apart: {readers}. Give one of them another name in `query:`",
+                self.export_name,
+                warehouse.label()
+            );
+        }
     }
 
     /// Refuses a source column named like one rivet owns in a delta load's changelog and base tables.
@@ -811,7 +856,7 @@ pub fn admit_load_shape(
         .iter()
         .try_for_each(|plan| {
             plan.refused()?;
-            crate::load::admit_column_names(&plan.table, &plan.specs)?;
+            plan.warn_of_case_twins();
             crate::load::admit_column_types(&plan.table, &plan.specs)
         })
 }
