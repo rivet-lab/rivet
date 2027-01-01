@@ -182,7 +182,7 @@ impl DueRun {
     }
 }
 
-/// What the runs of one export on one source delivered.
+/// The run history of one export, as `due_runs` reads it.
 pub struct History<'a> {
     pub(super) store: &'a StateStore,
     pub(super) scope: RunScope<'a>,
@@ -234,6 +234,17 @@ impl History<'_> {
             ],
         )?;
         Ok(())
+    }
+
+    /// The names the newest baselines of the change stream were exported under.
+    pub fn baseline_exports(&self) -> Result<Vec<String>> {
+        self.store.db.query(
+            "SELECT DISTINCT r.export_name FROM cdc_snapshot s \
+             JOIN run_status r ON r.run_id = s.run_id \
+             WHERE s.export_name = ?1 AND r.export_name <> ?1",
+            &[self.scope.export.into()],
+            |r| r.text(0),
+        )
     }
 
     /// The baselines of the change stream.
@@ -616,6 +627,9 @@ mod tests {
         taken("a", "2027-01-01T00:00:00Z", "b1", "file:///out/a/snapshot");
         taken("b", "2027-01-04T00:00:00Z", "b2", "file:///out/b/snapshot");
         assert_eq!(files(&s), ["r1:a", "r2:a", "r3:a", "r4:a", "r4:b"]);
+        let legs = |export| s.history(RunScope::new(export, SOURCE)).baseline_exports();
+        assert_eq!(legs("orders").unwrap(), ["leg"]);
+        assert_eq!(legs("leg").unwrap(), Vec::<String>::new());
     }
 
     /// The units of a split are one read of the whole: they replace the run before them and the units of an earlier split, and a later whole run replaces them.

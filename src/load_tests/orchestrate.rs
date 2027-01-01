@@ -6,12 +6,11 @@ use rivet_load::facade::load::orchestrate::*;
 mod load_ledger_tests {
     use crate::load_tests::orchestrate::live_only_decisions;
     use rivet_load::facade::load::orchestrate::{
-        IncrementalReport, LedgerSignal, LegLedger, LoadCtx, LoadJob, RebaselineAction,
-        aggregate_load_failures, build_missing_base, cdc_ok_line, cdc_work, execute_load,
-        failures_of, full_leg, hand_off_state, holds_whole_table_pass, load_incremental_job,
-        load_one_cdc_base, open_state, ownership_after_leg, rebaseline_action, rebaseline_refusal,
-        rebaseline_shape, rebuild_note, reconnect, require_pk, resolve_run_id, take_table_lease,
-        up_to_date_line,
+        IncrementalReport, Ledger, LegLedger, LoadCtx, LoadJob, aggregate_load_failures,
+        build_missing_base, cdc_ok_line, cdc_work, execute_load, failures_of, full_leg,
+        holds_whole_table_pass, load_incremental_job, load_one_cdc_base, open_state,
+        ownership_after_leg, rebaseline_refusal, rebaseline_shape, rebuild_note, require_pk,
+        resolve_run_id, take_table_lease, up_to_date_line,
     };
 
     use crate::error::Result;
@@ -25,30 +24,33 @@ mod load_ledger_tests {
     fn the_shared_pool_helpers_keep_state_leases_and_failures() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("rivet.yaml");
-        let state = open_state(cfg.to_str().unwrap(), "stateless").expect("a writable dir opens");
+        let state = open_state(cfg.to_str().unwrap()).expect("a writable dir opens");
 
-        let lease = take_table_lease(Some(&state), &"p.d.orders".into()).unwrap();
+        let lease = take_table_lease(&state, &"p.d.orders".into()).unwrap();
         assert!(lease.is_held(), "the first taker holds the table");
-        let Err(busy) = take_table_lease(Some(&state), &"p.d.orders".into()) else {
+        let Err(busy) = take_table_lease(&state, &"p.d.orders".into()) else {
             panic!("a held table must refuse a second taker");
         };
         assert!(format!("{busy:#}").contains("p.d.orders"), "{busy:#}");
         drop(lease);
-        assert!(
-            take_table_lease(None, &"p.d.orders".into())
-                .unwrap()
-                .is_held()
-        );
 
-        let (state_ref, had) = hand_off_state(Some(state), None, 1);
-        assert!(had && state_ref.is_some());
-        assert!(matches!(
-            reconnect(state_ref.as_ref(), "drain"),
-            Some(Some(_))
-        ));
-        assert!(matches!(reconnect(None, "drain"), Some(None)));
-        let (none_ref, none_had) = hand_off_state(None, None, 1);
-        assert!(!none_had && none_ref.is_none());
+        let ledger = Ledger::handed_off(state, None, 1);
+        assert_eq!(ledger.workers, 1);
+        assert!(ledger.reopen("load").is_some());
+        let lost = |ledger: &Ledger| {
+            let e = ledger.no_outcome("load", "orders");
+            (crate::error::classify_exit(&e), format!("{e:#}"))
+        };
+        assert_eq!(lost(&ledger).0, 6, "a worker that had its store panicked");
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        assert!(ledger.reopen("load").is_none());
+        let (exit, said) = lost(&ledger);
+        assert_eq!(exit, 1, "a directory that is gone is no retry: {said}");
+        assert!(said.contains("Nothing was written"), "{said}");
+        let Err(unopened) = open_state(cfg.to_str().unwrap()) else {
+            panic!("a state that cannot be opened must stop the command");
+        };
+        assert!(format!("{unopened:#}").contains("nothing was written"));
 
         let failed = failures_of(vec![
             Ok(()),
@@ -85,6 +87,7 @@ mod load_ledger_tests {
             rename_warnings: Vec::new(),
             refusal: None,
             landings: Vec::new(),
+            declares_types: true,
             export_name: "c1".into(),
             unit: None,
             table: "content_items".into(),
@@ -163,22 +166,6 @@ mod load_ledger_tests {
             &["gs://b/exports/base/snapshot/cdc-000000.parquet".into()],
             "gs://b/exports/base/snapshot"
         ));
-        use LedgerSignal::*;
-        use RebaselineAction::*;
-        assert_eq!(LedgerSignal::classify(true, true), Errored, "errored wins");
-        assert_eq!(LedgerSignal::classify(false, true), Available);
-        assert_eq!(LedgerSignal::classify(false, false), AbsentByDesign);
-        assert_eq!(rebaseline_action(true, Available), Refuse);
-        assert_eq!(
-            rebaseline_action(true, Errored),
-            Refuse,
-            "a ledger BLIP must fail safe — note-and-proceed appended a doomed \
-             baseline and cleanup then deleted the evidence (round-9)"
-        );
-        assert_eq!(rebaseline_action(true, AbsentByDesign), WarnStateless);
-        for l in [Available, Errored, AbsentByDesign] {
-            assert_eq!(rebaseline_action(false, l), Proceed);
-        }
         let msg = rebaseline_refusal("p.d.t", &crate::bigquery::BigQuery);
         assert!(msg.contains("TRUNCATE TABLE `p.d.t__changes`"));
         let sf = rebaseline_refusal("d.s.t", &crate::snowflake::Snowflake);
@@ -198,7 +185,7 @@ mod load_ledger_tests {
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
             source_prefix: "gs://b/p/",
-            state: Some(state),
+            state,
             load_id,
             export_name: "orders",
             target: TARGET.into(),
@@ -294,7 +281,7 @@ mod load_ledger_tests {
     ) -> LoadJob<'a> {
         LoadJob {
             plan,
-            state: Some(state),
+            state,
             load_id: "L1",
             allow_source_drift: false,
             mode: load::plan::LoadMode::Cdc,
@@ -329,6 +316,7 @@ mod load_ledger_tests {
             rename_warnings: Vec::new(),
             refusal: None,
             landings: Vec::new(),
+            declares_types: true,
             export_name: "orders".into(),
             unit: None,
             table: table.into(),
@@ -1046,22 +1034,19 @@ mod load_ledger_tests {
             at("r-old", "orders", "2026-08-21T00:00:00Z"),
             at("r-new", "orders", "2026-08-21T01:00:00Z"),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &two)), ["r-new"]);
+        assert_eq!(ids(&bucket_writers(&state, &two)), ["r-new"]);
         let tie = [
             at("r-a", "orders", "2026-08-21T00:00:00Z"),
             at("r-b", "orders", "2026-08-21T00:00:00Z"),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &tie)), ["r-a", "r-b"]);
+        assert_eq!(ids(&bucket_writers(&state, &tie)), ["r-a", "r-b"]);
         let families = [
             at("r-a", "orders", "2026-08-21T00:00:00Z"),
             at("r-b", "items", "2026-08-21T01:00:00Z"),
         ];
-        assert_eq!(
-            ids(&bucket_writers(Some(&state), &families)),
-            ["r-a", "r-b"]
-        );
+        assert_eq!(ids(&bucket_writers(&state, &families)), ["r-a", "r-b"]);
         finished_row(&state, "r-new");
-        assert!(bucket_writers(Some(&state), &two).is_empty());
+        assert!(bucket_writers(&state, &two).is_empty());
         state
             .runs()
             .begin_run_under_lease(
@@ -1073,7 +1058,7 @@ mod load_ledger_tests {
             )
             .unwrap();
         assert!(
-            bucket_writers(Some(&state), &two).is_empty(),
+            bucket_writers(&state, &two).is_empty(),
             "a running row is the ledger's to report, not the bucket's"
         );
     }
@@ -1093,7 +1078,7 @@ mod load_ledger_tests {
             ),
             listed("r-mark", "batch", "orders", "2026-08-21T01:00:00Z", Running),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &batch)), ["r-mark"]);
+        assert_eq!(ids(&bucket_writers(&state, &batch)), ["r-mark"]);
         let cdc = [listed(
             "r-cdc",
             "cdc",
@@ -1101,9 +1086,10 @@ mod load_ledger_tests {
             "2026-08-21T00:00:00Z",
             Success,
         )];
-        assert!(
-            bucket_writers(None, &cdc).is_empty(),
-            "a stateless load has no ledger to ask and keeps its documented degradation"
+        assert_eq!(
+            ids(&bucket_writers(&state, &cdc)),
+            ["r-cdc"],
+            "no ledger row says it ended"
         );
         let marker = [listed(
             "r-cdc",
@@ -1112,11 +1098,7 @@ mod load_ledger_tests {
             "2026-08-21T00:00:00Z",
             Running,
         )];
-        assert_eq!(ids(&bucket_writers(Some(&state), &marker)), ["r-cdc"]);
-        assert_eq!(
-            bucket_writers(None, &marker),
-            load::reconcile::active_running_run_ids(&marker)
-        );
+        assert_eq!(ids(&bucket_writers(&state, &marker)), ["r-cdc"]);
     }
 
     /// The statuses the ledger holds for `target`, newest first.
@@ -1157,7 +1139,7 @@ mod load_ledger_tests {
                     .map(|e| (crate::error::classify_exit(e), crate::error::error_code(e))),
                 writes: writes.borrow().clone(),
                 ledger: statuses(state, target),
-                next: ownership_of(Some(state), &target.into(), "load"),
+                next: ownership_of(state, &target.into(), "load"),
             }
         }
 
@@ -1652,7 +1634,7 @@ mod load_ledger_tests {
             loaded_leg(&state, "db.left_out", "r-base", "keyset", 0);
             delivered_before(&state, &plan, "db.left_out", "r-0", "cdc", buffered_rows);
             let fake = crate::load_tests::fake_loader(0).with_kind("left_out__changes", buffer);
-            build_missing_base(&plan, Some(&state), &fake).unwrap();
+            build_missing_base(&plan, &state, &fake).unwrap();
             built.push(!fake.writes().borrow().is_empty());
         }
         assert_eq!(built, [true, true, false]);
@@ -1676,7 +1658,7 @@ mod load_ledger_tests {
                 .with_kind("emptied__changes", changes)
                 .holding("emptied", rows)
                 .holding("emptied__changes", changed);
-            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs).unwrap()
         };
         let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
         let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
@@ -1821,6 +1803,16 @@ mod load_ledger_tests {
         live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
     }
 
+    /// The staged run `run` wrote no row.
+    fn stage_no_row(dir: &tempfile::TempDir, run: &str) {
+        let at = format!("p/manifest-{run}.json");
+        let held = std::fs::read(dir.path().join(&at)).unwrap();
+        let mut m: crate::manifest::RunManifest = serde_json::from_slice(&held).unwrap();
+        (m.row_count, m.part_count) = (0, 0);
+        m.parts.clear();
+        live_only_decisions::write_at(dir, &at, &serde_json::to_vec(&m).unwrap());
+    }
+
     /// The two cycles of a stream over a table loaded under `loaded` that holds `rows` in its table and its log, with `runs` staged oldest first.
     fn cycles_after_a_key_change(
         plan: impl FnOnce(&tempfile::TempDir) -> load::plan::LoadPlan,
@@ -1855,6 +1847,421 @@ mod load_ledger_tests {
             }
         };
         vec![one("L1"), one("L2")]
+    }
+
+    /// Record that run `run` of `plan` wrote a column `v` of `source_type` as `v_type`, or nothing when `v` is `None`.
+    fn typed(
+        state: &StateStore,
+        plan: &load::plan::LoadPlan,
+        run: &str,
+        v: Option<(&str, &str, crate::types::RivetType)>,
+    ) {
+        let Some((name, source_type, rivet_type)) = v else {
+            return;
+        };
+        let column = crate::state::LoadSpecColumn {
+            finer_than_microsecond: false,
+            name: name.into(),
+            source_type: source_type.into(),
+            fidelity: if rivet_type == crate::types::RivetType::String {
+                crate::types::TypeFidelity::LogicalString
+            } else {
+                crate::types::TypeFidelity::Exact
+            },
+            rivet_type,
+            nullable: true,
+            warnings: Vec::new(),
+        };
+        state
+            .load_specs()
+            .record_load_spec(&plan.export_name, None, "", &[column], None, run)
+            .unwrap();
+    }
+
+    /// One column as a run recorded it: its name, source type and type, or `None` for a run that recorded none.
+    type Typed = Option<(&'static str, &'static str, crate::types::RivetType)>;
+
+    /// A plan of `mode` and `layout` over `table`, pinned to the run `pinned`.
+    fn retyped_plan(
+        dir: &tempfile::TempDir,
+        table: &str,
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        pinned: &str,
+    ) -> load::plan::LoadPlan {
+        let mut plan = plan_of(dir, table, mode, layout);
+        plan.pinned_run = Some((pinned.into(), "listing".into()));
+        plan
+    }
+
+    /// The two cycles of a load of `runs`, staged oldest first and pinned to the newest, over `table` last loaded as `loaded` that holds `rows` in its table and its log.
+    fn cycles_after_a_type_change(
+        table: &str,
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        loaded: Typed,
+        rows: [u64; 2],
+        runs: &[Typed],
+    ) -> Vec<Cycle> {
+        cycles_after_runs_some_empty(table, (mode, layout), (loaded, rows), runs, &[])
+    }
+
+    /// [`cycles_after_a_type_change`] where the runs `empty` names by their place wrote no row.
+    fn cycles_after_runs_some_empty(
+        table: &str,
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        (loaded, rows): (Typed, [u64; 2]),
+        runs: &[Typed],
+        empty: &[usize],
+    ) -> Vec<Cycle> {
+        use load::ObjectKind::{Table, View};
+        use load::plan::LoadMode;
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = retyped_plan(&dir, table, (mode, layout), &format!("r-{}", runs.len()));
+        delivered_before(&state, &plan, &format!("db.{table}"), "r-0", "full", 6);
+        typed(&state, &plan, "r-0", loaded);
+        for (i, v) in runs.iter().enumerate() {
+            let run = format!("r-{}", i + 1);
+            let at = u32::try_from(i).unwrap();
+            stage_ended(&dir, &run, mode.ledger_str(), at, None);
+            if empty.contains(&i) {
+                stage_no_row(&dir, &run);
+            }
+            typed(&state, &plan, &run, v.clone());
+        }
+        let base = mode == LoadMode::Cdc && plan.layout.compacts();
+        let served = match base || mode == LoadMode::Full {
+            true => Table,
+            false => View,
+        };
+        let one = |id: &str| {
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind(table, served)
+                .with_kind(&format!("{table}__changes"), Table)
+                .holding(table, rows[0])
+                .holding(&format!("{table}__changes"), rows[1]);
+            match base {
+                true => cdc_base_cycle(&dir, &state, &plan, id, fake),
+                false => cycle(&dir, &state, &plan, id, fake),
+            }
+        };
+        vec![one("L1"), one("L2")]
+    }
+
+    /// The column `v` read from `source_type` as `of`.
+    fn v(source_type: &'static str, of: crate::types::RivetType) -> Typed {
+        Some(("v", source_type, of))
+    }
+
+    /// Waiting runs that wrote one column under types that do not read equal, and a loaded run whose intervals, bytes or UUIDs are text now, stop the load on every cycle with both types named and nothing written.
+    #[test]
+    fn a_changed_column_type_stops_a_load_on_every_cycle() {
+        const TABLE: &str = "type_stop";
+        use crate::types::RivetType::{Binary, Date, Int32, Int64, Interval, Text, Uuid};
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        use load::plan::LoadMode::{Cdc, Incremental};
+        let (int, big) = (v("int4", Int32), v("int8", Int64));
+        let (day, text) = (v("date", Date), v("text", Text));
+        let span = v("interval", Interval);
+        let mut wrong = Vec::new();
+        for (mode, layout) in [
+            (Incremental, LogAndView),
+            (Cdc, LogAndView),
+            (Cdc, BaseAndBuffer),
+        ] {
+            for (why, loaded, rows, runs, said) in [
+                (
+                    "between two waiting runs",
+                    None,
+                    [0, 0],
+                    &[day.clone(), text.clone()][..],
+                    "run r-1 wrote column `v` as date (date), now it is text (text)",
+                ),
+                (
+                    "a run between two of the newest type",
+                    None,
+                    [0, 0],
+                    &[big.clone(), day.clone(), big.clone()][..],
+                    "run r-2 wrote column `v` as date (date), now it is int64 (int8)",
+                ),
+                (
+                    "a narrower number",
+                    None,
+                    [0, 0],
+                    &[big.clone(), int.clone()][..],
+                    "run r-1 wrote column `v` as int64 (int8), now it is int32 (int4)",
+                ),
+            ] {
+                for seen in cycles_after_a_type_change(TABLE, (mode, layout), loaded, rows, runs) {
+                    wrong.extend(not_stopped(&seen, said).map(|w| format!("{mode:?} {why}: {w}")));
+                }
+            }
+        }
+        for (was, held) in [
+            (
+                span,
+                "the table holds column `v` loaded as interval (interval), now it is text (text)",
+            ),
+            (
+                v("bytea", Binary),
+                "the table holds column `v` loaded as binary (bytea), now it is text (text)",
+            ),
+            (
+                v("uuid", Uuid),
+                "the table holds column `v` loaded as uuid (uuid), now it is text (text)",
+            ),
+        ] {
+            for (layout, rows) in [(LogAndView, [3, 3]), (BaseAndBuffer, [3, 0])] {
+                let (way, runs) = ((Cdc, layout), [text.clone()]);
+                for seen in cycles_after_a_type_change(TABLE, way, was.clone(), rows, &runs) {
+                    wrong.extend(
+                        not_stopped(&seen, held).map(|w| format!("{layout:?} loaded: {w}")),
+                    );
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// Why `seen` is not the coded stop that says `said` and writes nothing.
+    fn not_stopped(seen: &Cycle, said: &str) -> Option<String> {
+        let coded = seen.exit == Some((5, Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")));
+        let told = seen.refusal.as_ref().is_some_and(|r| r.contains(said));
+        let kept = seen.typed && seen.writes.is_empty() && seen.ledger[0] == "refused";
+        (!(coded && told && kept)).then(|| format!("{seen:?}"))
+    }
+
+    /// Types that read equal, a run that recorded no columns or wrote no row, a column another run lacks, a table that holds no older row, a loaded number in a column of another width, and a full export are no stop.
+    #[test]
+    fn a_load_of_types_that_read_equal_is_not_stopped() {
+        const TABLE: &str = "type_equal";
+        use crate::types::RivetType::{Date, Int32, Int64, Interval, Json, Text};
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        use load::plan::LoadMode::{Cdc, Full, Incremental};
+        let (int, big) = (v("int4", Int32), v("int8", Int64));
+        let (day, text) = (v("date", Date), v("text", Text));
+        let other = Some(("w", "date", Date));
+        let span = v("interval", Interval);
+        let document = v("document", Json);
+        let stopped = |cycles: Vec<Cycle>| {
+            let code = |c: &Cycle| c.exit.and_then(|(_, code)| code);
+            assert!(
+                cycles
+                    .iter()
+                    .all(|c| code(c) != Some("RIVET_LOAD_TABLE_BUSY"))
+            );
+            cycles
+                .iter()
+                .any(|c| code(c) == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED"))
+        };
+        for (mode, layout) in [
+            (Incremental, LogAndView),
+            (Cdc, LogAndView),
+            (Cdc, BaseAndBuffer),
+        ] {
+            for (why, loaded, rows, runs) in [
+                (
+                    "a wider number",
+                    None,
+                    [0, 0],
+                    &[int.clone(), big.clone()][..],
+                ),
+                ("no record", None, [0, 0], &[None, text.clone()][..]),
+                ("no newest record", None, [0, 0], &[day.clone(), None][..]),
+                (
+                    "another column",
+                    None,
+                    [0, 0],
+                    &[other.clone(), text.clone()][..],
+                ),
+                ("emptied tables", span.clone(), [0, 0], &[text.clone()][..]),
+                ("nothing new", span.clone(), [3, 3], &[][..]),
+                (
+                    "a loaded number that is text now",
+                    int.clone(),
+                    [3, 3],
+                    &[text.clone()][..],
+                ),
+                ("a narrower number", big.clone(), [3, 3], &[int.clone()][..]),
+                (
+                    "a document that is text in the next run",
+                    None,
+                    [0, 0],
+                    &[document.clone(), text.clone()][..],
+                ),
+                (
+                    "a loaded document that is text now",
+                    document.clone(),
+                    [3, 3],
+                    &[text.clone()][..],
+                ),
+            ] {
+                let seen = cycles_after_a_type_change(TABLE, (mode, layout), loaded, rows, runs);
+                assert!(!stopped(seen), "{mode:?} {layout:?} {why}");
+            }
+        }
+        let left_log = (span.clone(), [3, 3], &[text.clone()][..]);
+        let runs = [day, text];
+        let after_a_baseline = [None, runs[0].clone(), runs[1].clone()];
+        for (runs, empty, want) in [
+            (&runs[..], &[0][..], false),
+            (&runs[..], &[1][..], true),
+            (&after_a_baseline[..], &[1][..], true),
+            (&after_a_baseline[..], &[][..], true),
+            (&after_a_baseline[..], &[0, 1][..], false),
+        ] {
+            let mode = (Cdc, LogAndView);
+            let seen = cycles_after_runs_some_empty(TABLE, mode, (None, [0, 0]), runs, empty);
+            let of = runs.len();
+            assert_eq!(stopped(seen), want, "runs {empty:?} of {of} wrote no row");
+        }
+        for (loaded, rows, runs) in [(None, [3, 0], &runs[..]), left_log] {
+            let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), loaded, rows, runs);
+            assert!(!stopped(seen), "a full export loads its newest run alone");
+        }
+    }
+
+    /// A column the last load did not have is compared with the newest load that had it, while a table of the warehouse still has the column or the warehouse does not say.
+    #[test]
+    fn a_column_added_again_is_compared_with_the_last_load_that_had_it() {
+        use crate::types::RivetType::{Date, Interval, Text};
+        const TABLE: &str = "type_again";
+        let stopped = |held: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let mode = load::plan::LoadMode::Cdc;
+            let plan = retyped_plan(&dir, TABLE, (mode, layout), "r-3");
+            let target = format!("db.{TABLE}");
+            for (run, of) in [
+                ("r-1", v("interval", Interval)),
+                ("r-2", Some(("w", "date", Date))),
+            ] {
+                delivered_before(&state, &plan, &target, run, "cdc", 6);
+                typed(&state, &plan, run, of);
+            }
+            stage_ended(&dir, "r-3", mode.ledger_str(), 0, None);
+            typed(&state, &plan, "r-3", v("text", Text));
+            let log = format!("{TABLE}__changes");
+            let mut fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, load::ObjectKind::View)
+                .with_kind(&log, load::ObjectKind::Table)
+                .holding(&log, 3);
+            if let Some(name) = held {
+                let column = load::renamed::HeldColumn {
+                    name: name.into(),
+                    lays_out: false,
+                };
+                fake = fake.with_columns(&log, vec![column]);
+            }
+            let (_, code) = cycle(&dir, &state, &plan, "L", fake).exit.unzip();
+            code.flatten() == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")
+        };
+        assert!(stopped(Some("v")), "the log still has it");
+        assert!(stopped(None), "the warehouse does not say");
+        assert!(!stopped(Some("w")), "the tables were made without it");
+    }
+
+    /// Text of another source type stops a load, waiting or loaded, where the source declares its types, and not where the type is what the values of the moment tell.
+    #[test]
+    fn a_source_type_no_source_declared_stops_no_load() {
+        use crate::types::RivetType::String;
+        const TABLE: &str = "type_told";
+        let stopped = |declares: bool, loaded: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (mode, layout) = (load::plan::LoadMode::Cdc, load::plan::CdcLayout::LogAndView);
+            let mut plan = retyped_plan(&dir, TABLE, (mode, layout), "r-2");
+            plan.declares_types = declares;
+            match loaded {
+                true => delivered_before(&state, &plan, &format!("db.{TABLE}"), "r-1", "cdc", 6),
+                false => stage_ended(&dir, "r-1", mode.ledger_str(), 0, None),
+            }
+            stage_ended(&dir, "r-2", mode.ledger_str(), 1, None);
+            typed(&state, &plan, "r-1", v("mixed", String));
+            typed(&state, &plan, "r-2", v("number", String));
+            let log = format!("{TABLE}__changes");
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, load::ObjectKind::View)
+                .with_kind(&log, load::ObjectKind::Table)
+                .holding(&log, 3);
+            let (_, code) = cycle(&dir, &state, &plan, "L", fake).exit.unzip();
+            code.flatten() == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")
+        };
+        for loaded in [false, true] {
+            assert!(stopped(true, loaded), "declared, loaded: {loaded}");
+            assert!(!stopped(false, loaded), "told by values, loaded: {loaded}");
+        }
+    }
+
+    /// A column the source renamed is followed by its type: the same one is no stop, another one is told under the new name, loaded or waiting.
+    #[test]
+    fn a_renamed_column_is_compared_under_its_new_name() {
+        use crate::types::RivetType::{self, Date, Interval, Text};
+        let seen = |loaded: Option<RivetType>, waiting: RivetType, now: RivetType| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let plan = retyped_plan(
+                &dir,
+                "type_renamed",
+                (load::plan::LoadMode::Cdc, layout),
+                "r-2",
+            );
+            delivered_before(&state, &plan, "db.type_renamed", "r-0", "full", 6);
+            typed(&state, &plan, "r-0", loaded.map(|t| ("v", "s", t)));
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            typed(&state, &plan, "r-1", Some(("v", "s", waiting)));
+            stage_ended(&dir, "r-2", "cdc", 2, Some(("v", "w")));
+            typed(&state, &plan, "r-2", Some(("w", "s", now)));
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("type_renamed", load::ObjectKind::View)
+                .with_kind("type_renamed__changes", load::ObjectKind::Table)
+                .holding("type_renamed__changes", 3);
+            let said = cycle(&dir, &state, &plan, "L1", fake).refusal;
+            said.unwrap_or_default()
+        };
+        assert!(!seen(Some(Text), Text, Text).contains("wrote column"));
+        let waiting = seen(None, Date, Text);
+        assert!(
+            waiting.contains("run r-1 wrote column `w` as date (s), now it is text (s)"),
+            "{waiting}"
+        );
+        let held = seen(Some(Interval), Text, Text);
+        assert!(
+            held.contains("the table holds column `w` loaded as interval (s), now it is text (s)"),
+            "{held}"
+        );
+    }
+
+    /// The way on names the tables to drop and, per mode, what delivers the whole table again.
+    #[test]
+    fn the_stop_over_a_changed_type_names_the_way_on_of_each_mode() {
+        use crate::types::RivetType::{Date, Text};
+        use load::plan::LoadMode::{Cdc, Incremental};
+        let runs = [v("date", Date), v("text", Text)];
+        for (mode, again) in [
+            (
+                Incremental,
+                "set a new `destination.prefix` for this export, not one inside the old prefix, then run `rivet state reset",
+            ),
+            (
+                Cdc,
+                "give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, then set a new `destination.prefix`",
+            ),
+        ] {
+            let layout = load::plan::CdcLayout::LogAndView;
+            let cycles =
+                cycles_after_a_type_change("type_way_on", (mode, layout), None, [0, 0], &runs);
+            let said = cycles[0].refusal.clone().unwrap_or_default();
+            assert!(said.contains(again), "{said}");
+            assert!(said.contains("Nothing was written"), "{said}");
+            assert!(
+                said.contains(
+                    "drop `db.type_way_on__changes` and `db.type_way_on` where they exist"
+                ),
+                "{said}"
+            );
+        }
     }
 
     /// A CDC plan of `layout` for the table `rekeyed`.
@@ -2022,20 +2429,19 @@ mod load_ledger_tests {
                 (crate::error::classify_exit(&e), format!("{e:#}"))
             })
         };
-        assert_eq!(refused(&plan, Some(&state)), None, "nothing loaded yet");
+        assert_eq!(refused(&plan, &state), None, "nothing loaded yet");
         delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
         keyed(&state, &plan, "r-0", Some(&["id"]));
-        assert_eq!(refused(&plan, Some(&state)), None, "the loaded key");
+        assert_eq!(refused(&plan, &state), None, "the loaded key");
         plan.pk = vec!["id".into(), "code".into()];
-        assert_eq!(refused(&plan, None), None, "no state");
-        let (exit, said) = refused(&plan, Some(&state)).expect("another key");
+        let (exit, said) = refused(&plan, &state).expect("another key");
         assert_eq!(exit, 5);
         assert!(
             said.contains("under the key (id), and the newest run recorded (id, code)"),
             "{said}"
         );
         plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
-        assert_eq!(refused(&plan, Some(&state)), None, "a declared key");
+        assert_eq!(refused(&plan, &state), None, "a declared key");
     }
 
     /// The first pass or baseline that delivers the table again, a table that is there, and earlier runs still staged beside the new one are all loaded.
@@ -2831,7 +3237,7 @@ mod load_ledger_tests {
                 err.as_ref().map(|e| format!("{e:#}")).unwrap_or_default(),
                 writes.borrow().clone(),
                 statuses(&state, target)[0].clone(),
-                ownership_of(Some(&state), &target.into(), "load"),
+                ownership_of(&state, &target.into(), "load"),
             )
         };
         let buffered = crate::load_tests::fake_loader(1)
@@ -2925,7 +3331,7 @@ mod load_ledger_tests {
         );
         let left = (
             statuses(&state, target),
-            ownership_of(Some(&state), &target.into(), "load"),
+            ownership_of(&state, &target.into(), "load"),
         );
         let second = cycle(
             &dir,
@@ -3043,25 +3449,6 @@ mod load_ledger_tests {
         );
     }
 
-    #[test]
-    fn record_is_a_noop_without_a_state_store() {
-        let c = LoadCtx {
-            source_ident: String::new(),
-            active_at_fetch: None,
-            marker_active: Default::default(),
-            state: None,
-            load_id: "L1",
-            export_name: "orders",
-            target: TARGET.into(),
-            warehouse: "bigquery",
-            mode: load::plan::LoadMode::Full,
-            source_prefix: "gs://b/p/",
-        };
-        c.record_success(&["r1".into()], 3);
-        c.record_skip();
-        c.record_failed(&["r2".into()]);
-    }
-
     /// Make `run` the prefix's committed run the way an extract's commit leaves it: its part, its run copy, `manifest.json` and `_SUCCESS`.
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
         std::fs::create_dir_all(prefix).unwrap();
@@ -3156,6 +3543,19 @@ mod load_ledger_tests {
         );
     }
 
+    /// A state whose ledger says each run of `ids` ended.
+    fn state_of_ended(ids: &[&str]) -> StateStore {
+        let state = StateStore::open_in_memory().unwrap();
+        for id in ids {
+            let runs = state.runs();
+            runs.begin_run(id, "orders", "gs://b/p/", "2026-08-21T00:00:00Z")
+                .unwrap();
+            runs.finish_run(id, "success", "2026-08-21T00:01:00Z")
+                .unwrap();
+        }
+        state
+    }
+
     /// `cleanup_source` over `runs` (each `(id, part)`) with `writing` excluded, the way a load's cleanup runs it.
     fn clean_prefix(dir: &tempfile::TempDir, runs: &[(&str, &str)], writing: &[&str]) -> bool {
         let mut plan = cdc_plan(dir, "orders_cleanup_neighbours");
@@ -3172,7 +3572,9 @@ mod load_ledger_tests {
             })
             .collect();
         let writing = writing.iter().map(|w| w.to_string()).collect();
-        let (cleanup, _lease) = cleanup_target_leased(&plan, &store, None, &census, Some(&writing));
+        let state = state_of_ended(&["r1", "r2"]);
+        let (cleanup, _lease) =
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&writing));
         load::staging::maybe_cleanup(cleanup.as_ref().map(|(s, c)| (*s, c)))
     }
 
@@ -3647,8 +4049,9 @@ mod load_ledger_tests {
             "p/manifest-r1.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
+        let state = state_of_ended(&["r1"]);
         let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         std::fs::write(prefix.join("manifest.json"), b"not json").unwrap();
         assert!(load::staging::maybe_cleanup(
             cleanup.as_ref().map(|(s, c)| (*s, c))
@@ -3689,38 +4092,13 @@ mod load_ledger_tests {
             "p/manifest.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
+        let state = state_of_ended(&["r1"]);
         let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         assert!(load::staging::maybe_cleanup(
             cleanup.as_ref().map(|(s, c)| (*s, c))
         ));
         assert_eq!(left_in(&prefix), Vec::<String>::new());
-    }
-
-    /// The stateless path closes the same window: a run that commits after the keys were planned keeps its pair.
-    #[test]
-    fn a_stateless_cleanup_keeps_a_pair_committed_after_the_plan() {
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = dir.path().join("p");
-        commit_run(&prefix, "r1", "a.parquet");
-        let mut plan = cdc_plan(&dir, "orders_cleanup_stateless");
-        plan.load.cleanup_source = true;
-        let store = crate::destination::gcs::GcsStore::open_fs(dir.path().to_str().unwrap())
-            .expect("an fs store");
-        let census = vec![(
-            "p/manifest-r1.json".to_string(),
-            crate::load_tests::run_manifest("r1", "a.parquet"),
-        )];
-        let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
-        commit_run(&prefix, "r2", "b.parquet");
-        assert!(load::staging::maybe_cleanup(
-            cleanup.as_ref().map(|(s, c)| (*s, c))
-        ));
-        assert_eq!(
-            left_in(&prefix),
-            ["_SUCCESS", "b.parquet", "manifest-r2.json", "manifest.json"]
-        );
     }
 }
 
@@ -3825,25 +4203,25 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let table = "db.unnamed_lease";
         let on = |server: &str| crate::state::TargetTable::new(server, table);
-        let busy = |server: &str| take_table_lease(Some(&state), &on(server)).is_err();
-        let held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        let busy = |server: &str| take_table_lease(&state, &on(server)).is_err();
+        let held = take_table_lease(&state, &on("ch-a")).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, false));
         drop(held);
         ctx_for(&state, "L1", table).record_success(&["r1".into()], 1);
-        let held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        let held = take_table_lease(&state, &on("ch-a")).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, true));
         drop(held);
         let mut named = ctx_for(&state, "L2", table);
         named.target = on("ch-a");
         named.record_success(&["r1".into()], 1);
-        let _held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        let _held = take_table_lease(&state, &on("ch-a")).unwrap();
         assert!(!busy("ch-b"), "every row names its server now");
     }
 
     /// A `LoadCtx` over an arbitrary target — the sibling helper in the other test module is pinned to one table, and the ownership question is per-table.
     fn ctx_for<'a>(state: &'a StateStore, load_id: &'a str, target: &'a str) -> LoadCtx<'a> {
         LoadCtx {
-            state: Some(state),
+            state,
             load_id,
             export_name: "orders",
             target: target.into(),
@@ -3913,7 +4291,7 @@ mod live_only_decisions {
             prepare_load(
                 &store,
                 &plan,
-                Some(state),
+                state,
                 &target.into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -3925,7 +4303,7 @@ mod live_only_decisions {
         assert_eq!(ownership(&state), load::Ownership::Foreign);
 
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-1",
             export_name: "orders",
             target: target.into(),
@@ -3969,7 +4347,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-marker",
             export_name: "orders",
             target: target.into(),
@@ -4157,8 +4535,8 @@ mod live_only_decisions {
         }
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.busy_{}", std::process::id());
-        let _held = take_table_lease(Some(&state), &key.as_str().into()).unwrap();
-        let Err(busy) = take_table_lease(Some(&state), &key.as_str().into()) else {
+        let _held = take_table_lease(&state, &key.as_str().into()).unwrap();
+        let Err(busy) = take_table_lease(&state, &key.as_str().into()) else {
             panic!("a held table refuses a second taker");
         };
         assert_eq!(code(busy), (Some("RIVET_LOAD_TABLE_BUSY"), 2));
@@ -4199,12 +4577,12 @@ mod live_only_decisions {
             &serde_json::to_vec(&good).unwrap(),
         );
         let state = StateStore::open_in_memory().unwrap();
-        state.exec_for_test("DROP TABLE loaded_source_run");
+        state.exec_for_test("ALTER TABLE loaded_source_run DROP COLUMN source_ident");
         let plan = plan_at(LoadMode::Full, prefix);
         let err = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -4256,7 +4634,7 @@ mod live_only_decisions {
             let err = prepare_load(
                 &store,
                 &plan_at(mode, prefix),
-                Some(&state),
+                &state,
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -4307,7 +4685,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-0",
             export_name: "orders",
             target: target.into(),
@@ -4324,13 +4702,158 @@ mod live_only_decisions {
         let prepared = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &target.into(),
             false,
             &crate::load::result::JobJournal::default(),
         )
         .expect("a live run's marker is not another source");
         assert!(prepared.is_some(), "run-1 is unloaded and must be selected");
+    }
+
+    /// Record `run` of `export` as delivered to `uri` with the one part `file`, and no object in any bucket.
+    fn delivered(state: &StateStore, run: &str, export: &str, uri: &str, file: &str) {
+        let at = "2027-01-01T00:00:00Z";
+        state.runs().begin_run(run, export, uri, at).unwrap();
+        state.runs().record_run_source(run, "").unwrap();
+        state.runs().finish_run(run, "success", at).unwrap();
+        state
+            .parts()
+            .record_file(crate::state::FilePart {
+                run_id: run,
+                export_name: export,
+                file_name: file,
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
+    }
+
+    /// The code and text a load of `gs://b/base` in `mode` over an empty bucket stops with, or `None` when it goes on.
+    fn stop_over_an_empty_bucket(state: &StateStore, mode: LoadMode) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let err = prepare_load(
+            &fs_store(&dir),
+            &plan_at(mode, "gs://b/base"),
+            state,
+            &"p.d.orders".into(),
+            false,
+            &crate::load::result::JobJournal::default(),
+        )
+        .err()?;
+        crate::error::assert_coded(&err, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+        Some(format!("{err:#}"))
+    }
+
+    const MODES: [LoadMode; 3] = [LoadMode::Full, LoadMode::Incremental, LoadMode::Cdc];
+
+    /// A run the state holds as delivered under the prefix and not loaded stops the load when its manifest is gone, and the text leads out by mode.
+    #[test]
+    fn a_vanished_run_the_state_holds_stops_the_load() {
+        for (uri, file, lost) in [
+            ("gs://b/base", "part.parquet", true),
+            ("gs://b/base/", "part.parquet", true),
+            ("gs://b/base/2027-01-01", "part.parquet", true),
+            ("gs://b", "base/part.parquet", true),
+            ("gs://b", "base2/part.parquet", false),
+            ("gs://b/base2", "part.parquet", false),
+        ] {
+            for mode in MODES {
+                let state = StateStore::open_in_memory().unwrap();
+                delivered(&state, "run-1", "orders", uri, file);
+                let said = stop_over_an_empty_bucket(&state, mode);
+                assert_eq!(said.is_some(), lost, "{mode:?} {uri} {file}: {said:?}");
+                let Some(said) = said else { continue };
+                let named = said.contains("run-1") && said.contains("gs://b/base");
+                assert!(named && said.contains("no row was written"), "{said}");
+                assert_eq!(
+                    said.contains("--export orders --resume"),
+                    mode == LoadMode::Incremental,
+                    "{mode:?}: {said}"
+                );
+            }
+        }
+    }
+
+    /// Runs a load took, runs of another export and an empty state stop no load over an empty bucket; more lost runs than are named are counted.
+    #[test]
+    fn only_an_unloaded_run_of_the_export_stops_the_load() {
+        for mode in MODES {
+            let state = StateStore::open_in_memory().unwrap();
+            assert_eq!(stop_over_an_empty_bucket(&state, mode), None);
+            delivered(&state, "other", "items", "gs://b/base", "part.parquet");
+            assert_eq!(stop_over_an_empty_bucket(&state, mode), None);
+        }
+        let state = StateStore::open_in_memory().unwrap();
+        for n in 1..=7 {
+            let (run, file) = (format!("run-{n}"), "1.parquet");
+            delivered(&state, &run, "orders", "gs://b/base", file);
+            state
+                .metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: "orders".into(),
+                    run_id: run,
+                    status: "success".into(),
+                    mode: Some("cdc".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let said = stop_over_an_empty_bucket(&state, LoadMode::Cdc).unwrap();
+        assert!(
+            said.contains("7 finished run(s)") && said.contains(" and 2 more"),
+            "{said}"
+        );
+    }
+
+    /// The baseline of a change stream, exported under its own name, stops the stream's load when it is gone.
+    #[test]
+    fn a_vanished_baseline_stops_the_load_of_its_stream() {
+        let state = StateStore::open_in_memory().unwrap();
+        let uri = "gs://b/base/snapshot";
+        delivered(&state, "run-1", "orders-baseline", uri, "part.parquet");
+        assert_eq!(stop_over_an_empty_bucket(&state, LoadMode::Cdc), None);
+        state
+            .baselines()
+            .mark_snapshot_done("orders", "orders", uri, "run-1")
+            .unwrap();
+        let said = stop_over_an_empty_bucket(&state, LoadMode::Cdc).unwrap();
+        assert!(said.contains("run-1"), "{said}");
+        assert_eq!(
+            stop_over_an_empty_bucket(&state, LoadMode::Incremental),
+            None
+        );
+    }
+
+    /// A state that cannot say which runs are due refuses the load instead of passing over one.
+    #[test]
+    fn a_load_is_refused_when_the_due_runs_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        state.exec_for_test("DROP TABLE file_log");
+        for mode in MODES {
+            let err = prepare_load(
+                &fs_store(&dir),
+                &plan_at(mode, "gs://b/base"),
+                &state,
+                &"p.d.orders".into(),
+                false,
+                &crate::load::result::JobJournal::default(),
+            )
+            .err()
+            .expect("a refusal");
+            let said = format!("{err:#}");
+            assert!(
+                said.contains("which finished runs of `orders` are not loaded"),
+                "{said}"
+            );
+            assert!(err.is::<crate::load::Refused>(), "{mode:?}: no write began");
+        }
     }
 
     /// A resolved plan, so a test can vary the ONE field it is about.
@@ -4420,7 +4943,7 @@ mod live_only_decisions {
             prepare_load(
                 &fs_store(&dir),
                 &plan,
-                None,
+                &StateStore::open_in_memory().unwrap(),
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -4856,7 +5379,7 @@ mod live_only_decisions {
         let inputs = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -4879,7 +5402,7 @@ mod live_only_decisions {
             .unwrap();
 
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-1",
             export_name: "orders",
             target: "proj.ds.orders".into(),
@@ -4954,14 +5477,10 @@ mod live_only_decisions {
     /// The ledger's three answers, each decisive.
     #[test]
     fn ledger_says_active_is_conservative_on_error_and_silent_when_absent() {
+        assert!(!ledger_says_active(Ok(false)));
+        assert!(ledger_says_active(Ok(true)));
         assert!(
-            !ledger_says_active(None),
-            "no state store to ask: the manifest signal decides alone"
-        );
-        assert!(!ledger_says_active(Some(Ok(false))));
-        assert!(ledger_says_active(Some(Ok(true))));
-        assert!(
-            ledger_says_active(Some(Err(test_anyhow!("state db unreachable")))),
+            ledger_says_active(Err(test_anyhow!("state db unreachable"))),
             "a ledger the load cannot read must not license a delete"
         );
     }
@@ -4976,7 +5495,7 @@ mod live_only_decisions {
         );
         assert!(
             prefix_is_active(false, true),
-            "the marker alone is enough — a stateless load has no ledger to read"
+            "the marker alone is enough — another state's run is not in this ledger"
         );
         assert!(prefix_is_active(true, true));
     }
@@ -4989,15 +5508,14 @@ mod live_only_decisions {
         write_at(&dir, "base/part-000000.parquet", b"rows");
         let prefix = "gs://b/base";
 
-        assert!(!prefix_has_active_run(&store, prefix, None));
         let idle = StateStore::open_in_memory().unwrap();
-        assert!(!prefix_has_active_run(&store, prefix, Some(&idle)));
+        assert!(!prefix_has_active_run(&store, prefix, &idle));
 
         let live = state_with_active_run(prefix);
-        assert!(prefix_has_active_run(&store, prefix, Some(&live)));
+        assert!(prefix_has_active_run(&store, prefix, &live));
 
         assert!(
-            prefix_has_active_run(&store, "not-a-gs-uri", Some(&idle)),
+            prefix_has_active_run(&store, "not-a-gs-uri", &idle),
             "an unreadable prefix must count as active: a delete needs proof, not silence"
         );
     }
@@ -5028,11 +5546,11 @@ mod live_only_decisions {
                 b"rows",
             );
             assert!(
-                prefix_has_active_run(&fs_store(&dir), &child, Some(state)),
+                prefix_has_active_run(&fs_store(&dir), &child, state),
                 "cleanup must refuse the child {child:?} of a live run on {base:?}"
             );
             assert!(
-                !prefix_has_active_run(&fs_store(&dir), &twin_child, Some(state)),
+                !prefix_has_active_run(&fs_store(&dir), &twin_child, state),
                 "the look-alike {twin_child:?} is not under the live run's {base:?}"
             );
             if !seg.contains('\\') {
@@ -5041,11 +5559,7 @@ mod live_only_decisions {
                     &format!("{tag}_{i}/{seg}/orders/part-000000.parquet"),
                     b"rows",
                 );
-                maybe_gc_orphans(
-                    &fs_store(&dir),
-                    &plan_at(LoadMode::Full, &child),
-                    Some(state),
-                );
+                maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, &child), state);
                 assert!(
                     dir.path()
                         .join(format!("{tag}_{i}/{seg}/orders/part-000000.parquet"))
@@ -5055,7 +5569,7 @@ mod live_only_decisions {
                 maybe_gc_orphans(
                     &fs_store(&dir),
                     &plan_at(LoadMode::Full, &twin_child),
-                    Some(state),
+                    state,
                 );
                 assert!(
                     !dir.path()
@@ -5112,20 +5626,20 @@ mod live_only_decisions {
 
         let mut plan = plan_at(LoadMode::Full, prefix);
         assert!(
-            cleanup_target(&plan, &store, Some(&idle)).is_none(),
+            cleanup_target(&plan, &store, &idle).is_none(),
             "cleanup_source is off — nothing may be deleted"
         );
 
         plan.load.cleanup_source = true;
         assert_eq!(
-            cleanup_target(&plan, &store, Some(&idle)).map(|(_, p)| p),
+            cleanup_target(&plan, &store, &idle).map(|(_, p)| p),
             Some(prefix),
             "asked for, and idle: the staged prefix is the delete target"
         );
 
         let live = state_with_active_run(prefix);
         assert!(
-            cleanup_target(&plan, &store, Some(&live)).is_none(),
+            cleanup_target(&plan, &store, &live).is_none(),
             "a run is writing here — the recursive delete must be refused"
         );
     }
@@ -5141,7 +5655,7 @@ mod live_only_decisions {
         plan.load.cleanup_source = true;
 
         let (target, lease) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert_eq!(target.map(|(_, c)| c.keys), Some(Vec::new()));
         assert!(
             lease.is_some(),
@@ -5149,7 +5663,7 @@ mod live_only_decisions {
         );
 
         let (blocked, no_lease) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert!(
             blocked.is_none() && no_lease.is_none(),
             "a prefix another rivet holds must not be wiped: {:?}",
@@ -5158,17 +5672,12 @@ mod live_only_decisions {
 
         drop(lease);
         let (again, _) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert_eq!(
             again.map(|(_, c)| c.keys),
             Some(Vec::new()),
             "the lease is released with its holder — the next load cleans up normally"
         );
-
-        let (stateless, none) =
-            cleanup_target_leased(&plan, &store, None, &[], Some(&Default::default()));
-        assert_eq!(stateless.map(|(_, c)| c.keys), Some(Vec::new()));
-        assert!(none.is_none());
     }
 
     #[test]
@@ -5212,13 +5721,12 @@ mod live_only_decisions {
     }
 
     #[test]
-    fn a_stateful_load_that_cannot_tell_who_is_writing_deletes_nothing() {
+    fn a_load_that_cannot_tell_who_is_writing_deletes_nothing() {
         let markers: std::collections::HashSet<String> = ["m".to_string()].into();
-        assert_eq!(still_writing(&None, &markers, true), None);
-        assert_eq!(still_writing(&None, &markers, false), Some(markers.clone()));
+        assert_eq!(still_writing(&None, &markers), None);
         let at_fetch = Some(["a".to_string()].into());
         assert_eq!(
-            still_writing(&at_fetch, &markers, true),
+            still_writing(&at_fetch, &markers),
             Some(["a".to_string(), "m".to_string()].into()),
             "the ledger's writers and the bucket's markers both spare a run"
         );
@@ -5233,11 +5741,7 @@ mod live_only_decisions {
         let dir = tempfile::tempdir().unwrap();
         write_at(&dir, orphan, b"rows");
         let live = state_with_active_run(prefix);
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&live),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &live);
         assert!(
             dir.path().join(orphan).exists(),
             "an unmanifested part under a LIVE run must survive gc — deleting it loses data \
@@ -5245,11 +5749,7 @@ mod live_only_decisions {
         );
 
         let idle = StateStore::open_in_memory().unwrap();
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&idle),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &idle);
         assert!(
             !dir.path().join(orphan).exists(),
             "with no run active, an unmanifested part is crash debris and must be collected"
@@ -5286,14 +5786,10 @@ mod live_only_decisions {
         let foreign = StateStore::open_in_memory().unwrap();
 
         assert!(
-            prefix_has_active_run(&fs_store(&dir), prefix, Some(&foreign)),
+            prefix_has_active_run(&fs_store(&dir), prefix, &foreign),
             "a CDC run with a manifest and no ledger row may still be writing: the prefix gate must say so"
         );
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(
             dir.path().join(orphan).exists(),
             "gc must spare an unmanifested part beside a CDC run no ledger row accounts for"
@@ -5313,16 +5809,8 @@ mod live_only_decisions {
             .runs()
             .finish_run("cdc-rolling", "success", "2026-08-21T00:05:00Z")
             .unwrap();
-        assert!(!prefix_has_active_run(
-            &fs_store(&dir),
-            prefix,
-            Some(&foreign)
-        ));
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        assert!(!prefix_has_active_run(&fs_store(&dir), prefix, &foreign));
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(
             !dir.path().join(orphan).exists(),
             "with the run's terminal ledger row, the part is crash debris and is collected"
@@ -5343,16 +5831,8 @@ mod live_only_decisions {
         );
         write_at(&dir, orphan, b"rows");
         let foreign = StateStore::open_in_memory().unwrap();
-        assert!(!prefix_has_active_run(
-            &fs_store(&dir),
-            prefix,
-            Some(&foreign)
-        ));
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        assert!(!prefix_has_active_run(&fs_store(&dir), prefix, &foreign));
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(!dir.path().join(orphan).exists());
     }
 
@@ -5368,12 +5848,11 @@ mod live_only_decisions {
         let keyed =
             crate::load::reconcile::fetch_manifests_keyed(&fs_store(&dir), "gs://b/base").unwrap();
         let state = StateStore::open_in_memory().unwrap();
-        let mut got: Vec<String> = crate::load::staging::bucket_writers(Some(&state), &keyed)
+        let mut got: Vec<String> = crate::load::staging::bucket_writers(&state, &keyed)
             .into_iter()
             .collect();
         got.sort();
         assert_eq!(got, ["bad-time", "new", "other", "tie-a", "tie-b"]);
-        assert!(crate::load::staging::bucket_writers(None, &keyed).is_empty());
     }
 
     #[test]
@@ -5397,11 +5876,7 @@ mod live_only_decisions {
             .finish_run("run-dead", "failed", "2026-08-21T01:00:00Z")
             .unwrap();
 
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&state),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &state);
 
         assert!(
             !dir.path().join(key).exists(),

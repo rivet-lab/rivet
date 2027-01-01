@@ -632,7 +632,7 @@ impl StateStore {
         Schemas { store: self }
     }
 
-    /// What the runs of `scope` delivered.
+    /// The run history of the export `scope` names.
     pub fn history<'a>(&'a self, scope: RunScope<'a>) -> History<'a> {
         History { store: self, scope }
     }

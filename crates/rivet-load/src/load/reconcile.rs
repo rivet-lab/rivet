@@ -149,7 +149,7 @@ fn missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<M
 const MISSING_SHOWN: usize = 8;
 
 /// How an export loaded in `mode` delivers again what a lost part held.
-fn lost_part_remedy(mode: LoadMode) -> &'static str {
+pub(crate) fn lost_part_remedy(mode: LoadMode) -> &'static str {
     match mode {
         LoadMode::Full => "run `rivet run` again, then load",
         LoadMode::Incremental => {

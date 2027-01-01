@@ -456,6 +456,14 @@ scenarios:
     mssql: { test: incremental_login_picks_another_schema_mssql }
     oracle: { test: incremental_login_picks_another_schema_oracle }
 
+  - id: incremental_database_differs_only_in_case
+    what: "MT8 — only the letter case of the database in the source URL changes, over a view of the same name: where the server holds two such databases (PostgreSQL, MySQL) the other one is another stream, refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH), and the source restored, `state reset` and `state accept` each deliver; on the SQL Server of the stand and on Oracle it is the same database, so the run continues from the cursor"
+    needs: [mode_incremental]
+    postgres: { test: incremental_database_differs_only_in_case_postgres }
+    mysql: { test: incremental_database_differs_only_in_case_mysql }
+    mssql: { test: incremental_database_differs_only_in_case_mssql }
+    oracle: { test: incremental_database_differs_only_in_case_oracle }
+
   - id: interrupted_run_login_picks_another_schema
     what: "an interrupted range-chunk run resumed after only the login of the source URL changed, where that login finds the bare table name in another schema: refused twice (RIVET_STATE_RUN_SHAPE_CHANGED), the first login finishes the run and `state reset-chunks` starts a full pass; on MySQL the database is in the URL, so the resume finishes the run"
     needs: [mode_chunked]

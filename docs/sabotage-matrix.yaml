@@ -1233,6 +1233,24 @@ scenarios:
     oracle: { test: a_changed_source_key_stops_a_stream_load_oracle }
     mongo: { test: a_changed_source_key_stops_a_stream_load_mongo }
 
+  - id: refusal_load_column_type_changed__incremental
+    what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of an incremental export that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run and a reset under the old prefix leave the refusal, and with the tables dropped a new `destination.prefix`, `rivet state reset`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers"
+    code: [RIVET_LOAD_COLUMN_TYPE_CHANGED]
+    needs: [mode_incremental]
+    postgres: { test: a_changed_column_type_stops_an_incremental_load_postgres }
+    mysql: { test: a_changed_column_type_stops_an_incremental_load_mysql }
+    mssql: { test: a_changed_column_type_stops_an_incremental_load_mssql }
+    oracle: { test: a_changed_column_type_stops_an_incremental_load_oracle }
+
+  - id: refusal_load_column_type_changed__cdc
+    what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare"
+    code: [RIVET_LOAD_COLUMN_TYPE_CHANGED]
+    needs: [mode_cdc, mode_time_window, cdc_load_clickhouse]
+    postgres: { test: a_changed_column_type_stops_a_stream_load_postgres }
+    mysql: { test: a_changed_column_type_stops_a_stream_load_mysql }
+    mssql: { test: a_changed_column_type_stops_a_stream_load_mssql }
+    oracle: { test: a_changed_column_type_stops_a_stream_load_oracle }
+
   - id: refusal_load_cdc_position_unorderable
     what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it"
     code: [RIVET_LOAD_CDC_POSITION_UNORDERABLE]
@@ -1466,6 +1484,11 @@ scenarios:
     what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"
     varies: none
     cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
+
+  - id: takeaway_postgres_state_of_a_load
+    what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows"
+    varies: none
+    cell: { test: a_load_that_loses_its_state_writes_nothing }
 
   - id: hostile_key_with_a_nul_in_the_state
     what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state"

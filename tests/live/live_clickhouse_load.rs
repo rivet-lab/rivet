@@ -744,7 +744,7 @@ fn a_full_load_of_an_emptied_source_empties_the_clickhouse_table() {
     );
 }
 
-/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts, and after a run's prefix was deleted before its load.
+/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts, and a run whose prefix was deleted before its load is refused.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
@@ -783,11 +783,12 @@ fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
     assert_eq!(parts(), 1, "the next run stages one part");
     rig.empty_fake_gcs_destination();
     assert_eq!(rig.fake_gcs_destination_names(), Vec::<String>::new());
-    load(&rig);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
+    assert_refused(&out, Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5));
     assert_eq!(
         held(),
         source,
-        "a load of a run whose staged files are gone writes nothing"
+        "a load of a run whose staged files are gone refuses and writes nothing"
     );
 }
 
@@ -5871,15 +5872,16 @@ fn a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resum
     mixed_id_checkpoint_records_types(PK_DEFAULT);
 }
 
-/// The body of the cell above for a `load:` block spelling its `pk` as `pk_clause`.
+/// The body of the cell above for a `load:` block spelling its `pk` as `pk_clause`; the collection is empty at the first run, and again later, when it tells no type.
 fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idckpt");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
     m.create_empty_collection("t");
-    m.append_one("t", 1i32, "int-1");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, pk_clause).cdc("initial: snapshot");
+    rig.run_ok();
+    m.append_one("t", 1i32, "int-1");
     rig.run_ok();
     m.append_one("t", 2i32, "int-2");
     rig.run_ok();
@@ -5892,6 +5894,14 @@ fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     rig.run_ok();
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+    (1..=3).for_each(|id| m.delete_one("t", id));
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+    m.append_one("t", 4i32, "int-4");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), ["int-4"]);
     edit_checkpoint(&rig, |v| {
         assert_eq!(v["idt"], serde_json::json!({ "t": [0] }), "{v}");
         v["idt"] = serde_json::json!({ "t": [0, 2] });
