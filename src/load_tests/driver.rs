@@ -229,7 +229,7 @@ pub(crate) struct Held {
 /// What the load asked of the fake.
 #[derive(Default)]
 struct Seen {
-    rows_at_asked: RefCell<Vec<String>>,
+    rows_at_asked: Journal,
     materialized: RefCell<Vec<String>>,
     appended: RefCell<Vec<String>>,
     over_held: RefCell<Vec<Option<i64>>>,
@@ -336,6 +336,11 @@ impl FakeLoader {
     /// The shared record of every call that changed the warehouse.
     pub(crate) fn writes(&self) -> Journal {
         self.seen.writes.clone()
+    }
+
+    /// The shared record of every row the warehouse was asked for.
+    pub(crate) fn rows_asked(&self) -> Journal {
+        self.seen.rows_at_asked.clone()
     }
 
     fn wrote(&self, what: String) {

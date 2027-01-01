@@ -1696,6 +1696,77 @@ mod load_ledger_tests {
         }
     }
 
+    /// A load keeps the last row of its newest run that brought rows, a baseline of a stream left out, and the next load asks the warehouse for it; a full load keeps none.
+    #[test]
+    fn a_load_keeps_its_newest_row_and_the_next_one_asks_for_it() {
+        use load::ObjectKind::{Table, View};
+        use load::plan::{CdcLayout, LoadMode};
+        let part = |ids: &[i64], at: &[&str]| {
+            let ids = crate::test_arrow::array_ref(arrow::array::Int64Array::from(ids.to_vec()));
+            let at = crate::test_arrow::array_ref(arrow::array::StringArray::from(at.to_vec()));
+            let batch =
+                arrow::record_batch::RecordBatch::try_from_iter([("id", ids), ("__pos", at)]);
+            let (batch, mut buf) = (batch.unwrap(), Vec::new());
+            let mut w =
+                parquet::arrow::ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+            w.write(&batch).unwrap();
+            w.close().unwrap();
+            buf
+        };
+        for (mode, asked) in [
+            (LoadMode::Incremental, vec!["rowed__changes id=7"]),
+            (LoadMode::Cdc, vec!["rowed__changes __pos=p7"]),
+            (LoadMode::Full, vec![]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = plan_of(&dir, "rowed", mode, CdcLayout::LogAndView);
+            let own = mode.ledger_str();
+            let mut runs = vec![
+                ("r-2", own, 2, part(&[3, 7], &["p3", "p7"])),
+                ("r-1", own, 1, part(&[1, 9], &["p1", "p9"])),
+                ("r-3", own, 3, part(&[], &[])),
+            ];
+            if mode == LoadMode::Cdc {
+                runs.push(("r-4", "full", 4, part(&[8], &["p8"])));
+            }
+            for (run, mode, at, bytes) in runs {
+                finished_row(&state, run);
+                stage_ended(&dir, run, mode, at, None);
+                let name = format!("p/manifest-{run}.json");
+                let held = std::fs::read(dir.path().join(&name)).unwrap();
+                let mut m: crate::manifest::RunManifest = serde_json::from_slice(&held).unwrap();
+                m.started_at = format!("2026-08-21T00:{at:02}:00Z");
+                m.parts[0].size_bytes = u64::try_from(bytes.len()).unwrap();
+                live_only_decisions::write_at(&dir, &name, &serde_json::to_vec(&m).unwrap());
+                live_only_decisions::write_at(&dir, &format!("p/part-{run}.parquet"), &bytes);
+                if run == "r-3" {
+                    stage_no_row(&dir, run);
+                }
+            }
+            let load = |fake: crate::load_tests::FakeLoader| {
+                let seen = fake.rows_asked();
+                let mut job = cdc_job(&dir, &state, &plan);
+                job.mode = mode;
+                job.loader = Box::new(fake);
+                let out = execute_load(
+                    job,
+                    |_| {},
+                    |_, _, _, _: &mut LegLedger<'_>| Ok((5, ())),
+                    |_, (), _| {},
+                );
+                (out.unwrap().is_some(), seen.take())
+            };
+            let (first, none) = load(crate::load_tests::fake_loader(0));
+            assert!(first && none.is_empty(), "{mode:?}: {none:?}");
+            let fake = crate::load_tests::fake_loader(0)
+                .with_kind("rowed", View)
+                .with_kind("rowed__changes", Table)
+                .holding("rowed__changes", 5);
+            assert_eq!(load(fake).1, asked, "{mode:?}");
+        }
+    }
+
     /// A table that lost the newest row of the last load is told of in both modes, naming the table, the row and the way on; nothing is said when a table of the load holds the row, was not touched, when the runs bring the whole table, and once another load began to write.
     #[test]
     fn only_a_table_without_the_last_loads_newest_row_is_told_of() {
