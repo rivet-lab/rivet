@@ -4,6 +4,7 @@ use crate::common::need::*;
 use crate::common::position;
 use crate::common::*;
 use crate::live_cdc_axis::delivered;
+use crate::live_sabotage::not_sqlite_state;
 use rivet::config::SourceType;
 use std::path::{Path, PathBuf};
 
@@ -182,71 +183,61 @@ fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing(kind: SourceTyp
     });
 }
 
-/// Lose the whole state of `rig`: the SQLite files beside its config, or the tables of its own database `own`.
-fn lose_the_state(rig: &Rig, own: Option<&ScratchStateDb>) {
-    if let Some(own) = own {
-        let gone = own
-            .client()
-            .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
-        return gone.expect("empty the state's database");
-    }
-    let state = rig.config_path().with_file_name(".rivet_state.db");
-    for end in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(beside(&state, end));
-    }
-}
-
-/// With the whole state gone the manifests say the stream was read: a changes-only stream stops until it is told to start over, and PostgreSQL goes on from its slot.
+/// With the whole state gone, its files or its database, the manifests say the stream was read: a changes-only stream stops until it is told to start over, and PostgreSQL goes on from its slot.
 fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
-    let beside_the_config = state_url_under_test().is_none().then_some(None);
-    let own = Some(ScratchStateDb::new("cdcgone"));
-    for own in beside_the_config.into_iter().chain([own]) {
-        a_stream_goes_on_without(kind, own.as_ref());
-    }
-}
-
-/// The stream of `kind` whose state, the database `own` or the files beside its config, is lost between two runs.
-fn a_stream_goes_on_without(kind: SourceType, own: Option<&ScratchStateDb>) {
-    let mut scn = naming_a_file(kind, "pos_state_gone", own.map(ScratchStateDb::url));
-    scn.rig.rebuilt(|rig| {
-        rig.export_named("a_stream_not_named_like_its_table")
-            .no_oracle("the gap is accepted below, and the ids are read there")
-    });
-    scn.rig.run_ok();
-    deliver(&mut scn, 1);
-    lose_the_state(&scn.rig, own);
-    scn.insert(2);
-    scn.settle();
-    let out = scn.rig.out_dir();
-    if kind == SourceType::Postgres {
+    let [first, empty] = ["cdcgone", "cdcnew"].map(ScratchStateDb::new);
+    for own in [false, true] {
+        if !own && not_sqlite_state("the file of a SQLite state") {
+            continue;
+        }
+        let mut scn = naming_a_file(kind, "pos_state_gone", own.then(|| first.url()));
+        scn.rig.rebuilt(|rig| {
+            rig.export_named("a_stream_not_named_like_its_table")
+                .no_oracle("the gap is accepted below, and the ids are read there")
+        });
         scn.rig.run_ok();
-        assert_eq!(delivered(kind, &out), [1, 2], "the slot held it");
-        return;
+        deliver(&mut scn, 1);
+        if own {
+            scn.rig.rebuilt(|rig| rig.on_state(empty.url()));
+        } else {
+            let state = scn.rig.config_path().with_file_name(".rivet_state.db");
+            for end in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(beside(&state, end));
+            }
+        }
+        scn.insert(2);
+        scn.settle();
+        let out = scn.rig.out_dir();
+        if kind == SourceType::Postgres {
+            scn.rig.run_ok();
+            assert_eq!(delivered(kind, &out), [1, 2], "the slot held it");
+            continue;
+        }
+        for _ in 0..2 {
+            let want = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
+            assert_refused(&scn.rig.run(), want);
+            assert_eq!(delivered(kind, &out), [1]);
+        }
+        let reset = scn
+            .rig
+            .cli(&["state", "reset", "--export", scn.rig.export_name()]);
+        assert!(
+            reset.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reset.stderr)
+        );
+        scn.rig.run_ok();
+        deliver(&mut scn, 3);
+        let after = if kind == SourceType::Mssql {
+            vec![1, 1, 2, 3]
+        } else {
+            vec![1, 3]
+        };
+        let mut ids = delivered(kind, &out);
+        ids.sort_unstable();
+        assert_eq!(ids, after, "what starts over starts where its server says");
     }
-    for _ in 0..2 {
-        let want = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
-        assert_refused(&scn.rig.run(), want);
-        assert_eq!(delivered(kind, &out), [1]);
-    }
-    let reset = scn
-        .rig
-        .cli(&["state", "reset", "--export", scn.rig.export_name()]);
-    assert!(
-        reset.status.success(),
-        "{}",
-        String::from_utf8_lossy(&reset.stderr)
-    );
-    scn.rig.run_ok();
-    deliver(&mut scn, 3);
-    let after = if kind == SourceType::Mssql {
-        vec![1, 1, 2, 3]
-    } else {
-        vec![1, 3]
-    };
-    let mut ids = delivered(kind, &out);
-    ids.sort_unstable();
-    assert_eq!(ids, after, "what starts over starts where its server says");
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix

@@ -340,6 +340,8 @@ fn every_cdc_engine_covers_every_conformance_case() {
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_golden.rs")).unwrap());
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_oracle.rs")).unwrap());
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_mbt.rs")).unwrap());
+    let position = fs::read_to_string(root.join("tests/live/live_cdc_position.rs")).unwrap();
+    let axis = axis + &position;
     mysql_pg.push_str(&parity);
     mysql_pg.push_str(&axis);
     let mssql =
@@ -970,7 +972,8 @@ fn oracle_class_census_is_pinned() {
 // 145 -> 208 (2026-12-31): a generated cell counts by the body it calls, and the bodies of the per-engine CDC cells read the parts with DuckDB.
 // 208 -> 209 (2026-12-31): the SQL Server cell of a capture job that has not scanned yet reads the parts with DuckDB.
 // 209 -> 211 (2027-01-01): main and the 0.36 branch together, the two cells of main above beside the generated ones.
-const PIN_INDEPENDENT: usize = 211; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 211 -> 237 (2027-01-01): the cells of the position a state keeps, one body per case on five engines, read the delivered ids with DuckDB.
+const PIN_INDEPENDENT: usize = 237; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -1057,7 +1060,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 118 -> 116 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body.
 // 115 -> 114 (2026-12-25): the crash points of a stream are swept by the cdc-axis cells on every engine, not by a hand test on MySQL.
 // 114 -> 107 (2026-12-31): the per-engine CDC cells are generated and run through shared bodies.
-const PIN_PRESENCE: usize = 107; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 107 -> 106 (2027-01-01): a failed store of the position is a cell of every engine that reads the delivered ids, not a hand cell of MySQL.
+const PIN_PRESENCE: usize = 106; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely
@@ -1392,10 +1396,8 @@ fn every_live_cdc_test_asserts_an_outcome() {
                 // a setup WRITE (`write_checkpoint(.., &rig.checkpoint())`),
                 // so a test could satisfy the gate without reading anything
                 // back (r2 bughunt find).
-                || chunk.contains("fs::read(rig.checkpoint())")
-                || chunk.contains("read_to_string(rig.checkpoint())")
-                || chunk.contains("fs::read(&ckpt")
-                || chunk.contains("read_to_string(&ckpt");
+                || chunk.contains("position::kept(")
+                || chunk.contains("position::kept_json(");
             if runs_capture && !asserts_outcome {
                 naked.push(format!("{file}::{name}"));
             }

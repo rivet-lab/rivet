@@ -786,7 +786,8 @@ fn a_text_slot_of_the_previous_release_is_moved_with_every_change_once() {
     last += 1;
     write(&mut c, last);
     rig.run_ok();
-    let mut ids = ids_of(&read_all_parts(&rig.out_dir()));
+    let kind = rivet::config::SourceType::Postgres;
+    let mut ids = crate::live_cdc_axis::delivered(kind, &rig.out_dir());
     ids.sort_unstable();
     assert_eq!(ids, (1..=last).collect::<Vec<i64>>());
 }

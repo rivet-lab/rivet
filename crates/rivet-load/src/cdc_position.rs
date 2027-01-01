@@ -549,18 +549,16 @@ mod tests {
                 own().save(&at(9)).unwrap();
                 assert_eq!(own().load().unwrap(), Some(at(9)), "{engine}");
                 assert_eq!(own().read_anew(true).load().unwrap(), want, "{engine}");
-                let file = format!("{engine}.ckpt");
-                std::fs::create_dir(dir.join(&file)).unwrap();
+                let _ = std::fs::create_dir(dir.join("o.ckpt"));
                 let first = Of {
                     engine,
-                    file: &file,
                     export: "first",
                     ..O
                 };
                 let blocked = position(dir, first, state).read_anew(true);
                 let said = |e: anyhow::Error| format!("{e:#}");
                 let asked = said(blocked.load().unwrap_err());
-                assert!(asked.contains(&file), "{engine}: {asked}");
+                assert!(asked.contains("o.ckpt"), "{engine}: {asked}");
                 assert_eq!(said(blocked.settle().unwrap_err()), asked, "{engine}");
             }
         });
