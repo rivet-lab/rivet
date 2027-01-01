@@ -3141,7 +3141,7 @@ def _mongo_document_self_test() -> None:
     """A MongoDB document is graded whole: every value, BSON type and key order rivet's relaxed and canonical forms show passes, any other delivery is a difference."""
     import datetime
 
-    from bson import Binary, Decimal128, MaxKey, ObjectId, Regex, Timestamp, json_util
+    from bson import Binary, Code, Decimal128, MaxKey, MinKey, ObjectId, Regex, Timestamp, json_util
     from bson.datetime_ms import DatetimeMS
     from bson.int64 import Int64
 
@@ -3179,8 +3179,8 @@ def _mongo_document_self_test() -> None:
     assert diff(good[:2] + [("zzy", good[2][1])] + good[3:]) == (1, 1), "an `_id` column that does not show the document's `_id`"
     from .value_diff import mongo_id_type
 
-    ids = [1, 1.5, Decimal128("1"), "1", True, oid, Binary(b"1"), None, {"a": 1}, whole["t"], DatetimeMS(-1), Timestamp(7, 1), Regex("^x"), MaxKey()]
-    want = ["number"] * 3 + ["string", "bool", "objectId", "binData", "null", "object", "date", "date", "timestamp", "regex", "other"]
+    ids = [1, 1.5, Decimal128("1"), "1", True, oid, Binary(b"1"), None, {"a": 1}, whole["t"], DatetimeMS(-1), Timestamp(7, 1), Regex("^x"), MinKey(), MaxKey(), Code("f")]
+    want = ["number"] * 3 + ["string", "bool", "objectId", "binData", "null", "object", "date", "date", "timestamp", "regex", "minKey", "maxKey", "other"]
     assert [mongo_id_type(v) for v in ids] == want
     pair = ([1, "1"], [mongo_form({"_id": 1}), mongo_form({"_id": "1"})])
     with _Mem() as ora:
