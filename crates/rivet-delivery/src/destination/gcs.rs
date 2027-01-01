@@ -459,16 +459,18 @@ fn unless_gone<T>(r: opendal::Result<T>) -> Result<Option<T>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::DestinationConfig;
+    use crate::config::{DestinationConfig, DestinationType};
     use crate::destination::cloud::CloudBackend;
     use crate::destination::gcs::local_put;
-    use crate::destination::gcs::{GcsBackend, GcsStore, dir_boundary, operator_for, push_within};
+    use crate::destination::gcs::{
+        GcsBackend, GcsStore, STREAM_HEAD, dir_boundary, operator_for, push_within,
+    };
+    use crate::scalar::to_u64;
     use std::sync::Arc;
 
     /// The load store opens the destination's own backend, not GCS for every export.
     #[test]
     fn the_load_store_opens_each_destinations_own_backend() {
-        use crate::config::DestinationType;
         let dest = |t: DestinationType, extra: DestinationConfig| DestinationConfig {
             destination_type: t,
             bucket: Some("b".into()),
