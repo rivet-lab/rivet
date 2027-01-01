@@ -1784,6 +1784,16 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
+    /// Record `key` as the source key run `run` of `plan` read under, of a table with the columns `id`, `code` and `tag`.
+    fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
+        let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let columns = ["id", "code", "tag"].map(|name| recorded(name, "text"));
+        state
+            .load_specs()
+            .record_load_spec(&plan.export_name, None, "", &columns, key.as_deref(), run)
+            .unwrap();
+    }
+
     /// A text column `name` of the source type `native` as a run records it.
     fn recorded(name: &str, native: &str) -> crate::state::LoadSpecColumn {
         crate::state::LoadSpecColumn {
@@ -1795,16 +1805,6 @@ mod load_ledger_tests {
             nullable: false,
             warnings: Vec::new(),
         }
-    }
-
-    /// Record `key` as the source key run `run` of `plan` read under, of a table with the columns `id`, `code` and `tag`.
-    fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
-        let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
-        let columns = ["id", "code", "tag"].map(|name| recorded(name, "text"));
-        state
-            .load_specs()
-            .record_load_spec(&plan.export_name, None, "", &columns, key.as_deref(), run)
-            .unwrap();
     }
 
     /// Stage run `run` of `mode`, ended in minute `at`, which renamed `renamed` when given.
