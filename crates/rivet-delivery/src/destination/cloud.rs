@@ -500,8 +500,8 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
 mod tests {
     use crate::destination::cloud;
     use crate::destination::cloud::{
-        AtomicI64, CloudDestination, OneShotReservation, Ordering, normalize_prefix, take_from,
-        upload_room,
+        AtomicI64, CloudDestination, OneShotReservation, Ordering, PIECE_BYTES, normalize_prefix,
+        take_from, upload_room,
     };
     use crate::destination::gcs;
     /// The first retry of a request to a host that does not resolve leads with the host and the setting to correct; any other names the store's error.
@@ -753,9 +753,9 @@ mod tests {
         completed: usize,
     }
 
-    /// One request of an upload in pieces: each piece takes the store 100 ms, and the second one is refused once.
-    fn answer_piece(stream: &mut std::net::TcpStream, seen: &std::sync::Mutex<Pieces>) {
-        use std::io::{BufRead, Read, Write};
+    /// The target of the next request on `stream`, in lower case, and its body.
+    fn next_request(stream: &std::net::TcpStream) -> (String, Vec<u8>) {
+        use std::io::{BufRead, Read};
         let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
         let mut head = Vec::<String>::new();
         loop {
@@ -773,6 +773,13 @@ mod tests {
         let mut body = vec![0; size];
         reader.read_exact(&mut body).unwrap();
         let target = head[0].split_whitespace().nth(1).unwrap().to_string();
+        (target, body)
+    }
+
+    /// One request of an upload in pieces: each piece takes the store 100 ms, and the second one is refused once.
+    fn answer_piece(stream: &mut std::net::TcpStream, seen: &std::sync::Mutex<Pieces>) {
+        use std::io::Write;
+        let (target, body) = next_request(stream);
         let number = target
             .split_once("partnumber=")
             .map(|(_, n)| n.split('&').next().unwrap().parse::<usize>().unwrap());
@@ -841,6 +848,41 @@ mod tests {
             let free = dest.room.streams.load(Ordering::Relaxed);
             assert_eq!(free, i64::try_from(budget_mb << 19).unwrap());
         }
+    }
+
+    /// A store with no smallest piece of its own still gets a part in pieces of `PIECE_BYTES`, not in the small reads of the file.
+    #[test]
+    fn a_store_with_no_smallest_piece_gets_whole_pieces() {
+        use crate::destination::{Destination, azure::AzureBackend};
+        use std::io::Write;
+        let piece = usize::try_from(PIECE_BYTES).unwrap();
+        let part = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(part.path(), vec![7; 2 * piece + 9]).unwrap();
+        crate::host_env::set("RIVET_TEST_AZURE_PIECES_KEY", "a2V5");
+        let listener = crate::test_stub::bind();
+        let config = DestinationConfig {
+            destination_type: DestinationType::Azure,
+            allow_anonymous: false,
+            account_name: Some("rivet".into()),
+            account_key_env: Some("RIVET_TEST_AZURE_PIECES_KEY".into()),
+            endpoint: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..gcs_cfg(Some(0))
+        };
+        let (sizes, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (target, body) = next_request(&stream);
+                if target.contains("blockid=") {
+                    sizes.send(body.len()).unwrap();
+                }
+                let answer = "HTTP/1.1 201 X\r\nETag: \"e\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let dest = CloudDestination::<AzureBackend>::new_with_retries(&config, 0).unwrap();
+        dest.write(part.path(), "k").unwrap();
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), [piece, piece, 9]);
     }
 
     /// The retry interceptor must COUNT every transient retry it absorbs.
