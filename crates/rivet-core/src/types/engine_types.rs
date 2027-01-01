@@ -16,6 +16,9 @@ pub trait EngineTypes: Sync {
     /// The names of the native types this engine delivers by default, as a mapping reports them; empty for an engine with no typed column.
     fn native_types(&self) -> Vec<String>;
 
+    /// Whether the source declares a type for each column; where it does not, a source type is what the values of the moment tell.
+    fn declares_types(&self) -> bool;
+
     /// The common kinds a column the change stream captures is read as; every kind of the engine unless its stream refuses some column types.
     fn cdc_common_kinds(&self) -> Vec<CommonKind>;
 
@@ -71,6 +74,10 @@ impl EngineTypes for UnreadTypes {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         Vec::new()
+    }
+
+    fn declares_types(&self) -> bool {
+        true
     }
 
     fn native_types(&self) -> Vec<String> {

@@ -17,6 +17,10 @@ impl EngineTypes for MysqlEngine {
         arrow_convert::common_kinds()
     }
 
+    fn declares_types(&self) -> bool {
+        true
+    }
+
     fn native_types(&self) -> Vec<String> {
         arrow_convert::native_types()
     }

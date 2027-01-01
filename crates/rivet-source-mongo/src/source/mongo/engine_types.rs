@@ -16,6 +16,10 @@ impl EngineTypes for MongoEngine {
         Vec::new()
     }
 
+    fn declares_types(&self) -> bool {
+        false
+    }
+
     fn native_types(&self) -> Vec<String> {
         vec![]
     }

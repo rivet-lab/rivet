@@ -405,6 +405,16 @@ def in_run_order(root: str, manifests: list[str]) -> list[str]:
     return sorted(manifests, key=lambda n: (str(_load(root, n).get("finished_at") or ""), n))
 
 
+def superseded(others: list[dict], snap_dir: str, snapshots: list[str]) -> list[dict]:
+    """The stream's other destinations without what finished before the newest snapshot `snap_dir` holds: that snapshot delivers the whole table again."""
+    since = max((str(_load(snap_dir, n).get("finished_at") or "") for n in snapshots), default="")
+
+    def later(root: str, manifests: list[str]) -> list[str]:
+        return [n for n in manifests if str(_load(root, n).get("finished_at") or "") >= since]
+
+    return [{**d, "manifests": later(d["dir"], d["manifests"]), "snapshot_manifests": later(d["snapshot_dir"], d["snapshot_manifests"])} for d in others]
+
+
 def manifest_facts(root: str, manifests: list[str]) -> tuple[list[str], int]:
     """(run ids, summed `row_count`) of the named Success manifests under `root`."""
     ids, rows = [], 0
@@ -1746,7 +1756,7 @@ def grade(spec: dict) -> dict:
         notes.append(f"a `--resume` skipped an export a prior run completed: graded the {len(standing)} manifest(s) that run left")
     graded = in_run_order(out_dir, spec["manifests"])
     snaps = declared_parts(snap_dir, spec["snapshot_manifests"])
-    others = spec.get("stream_dirs") or []
+    others = superseded(spec.get("stream_dirs") or [], snap_dir, spec["snapshot_manifests"])
     snaps += [p for d in others for p in declared_parts(d["snapshot_dir"], d["snapshot_manifests"])]
     new_parts = declared_parts(out_dir, spec["new_manifests"]) + declared_parts(snap_dir, spec["new_snapshot_manifests"])
     run_ids, manifest_rows = manifest_facts(out_dir, spec["new_manifests"])
@@ -1951,6 +1961,19 @@ def _retyped_self_test() -> None:
         assert [f.split(",")[0] for f in one_typed(["w", "id", "gone"], parts)] == [
             "RETYPED: `id` is declared retyped", "RETYPED: `gone` is declared retyped"]
         assert len(one_typed(["w"], parts[:1])) == 1
+
+
+def _superseded_self_test() -> None:
+    """A snapshot in this destination replaces what an earlier destination of the stream finished before it; what finished later, and every delivery when this one holds no snapshot, still counts."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        for name, at in (("before", "2026-11-10T00:01:00Z"), ("here", "2026-11-10T00:02:00Z"), ("after", "2026-11-10T00:03:00Z")):
+            with open(os.path.join(d, name), "w") as fh:
+                json.dump({"finished_at": at}, fh)
+        other = [{"dir": d, "manifests": ["before", "after"], "snapshot_dir": d, "snapshot_manifests": ["before"]}]
+        assert superseded(other, d, ["here"]) == [{"dir": d, "manifests": ["after"], "snapshot_dir": d, "snapshot_manifests": []}]
+        assert superseded(other, d, []) == other
 
 
 def settle_findings(ora, rel: str, cursor: str, column: str, delivered: str, this_run: str, spec: dict) -> list[str]:
@@ -2230,6 +2253,8 @@ def grade_load(spec: dict) -> dict:
             else:
                 ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS SELECT * FROM {rel}")
         except Exception as e:  # noqa: BLE001 — a table that requires a partition filter is read with an all-partitions one
+            if not_text(e):
+                return {"failures": [f"WAREHOUSE {target} `{fq}`: VALUES: a text column holds bytes that are no text ({str(e)[:160]})"], "notes": notes}
             m = re.search(r"filter over column\(s\) '([^']+)'", str(e))
             if storage_schema_lags(e) and not buffered:
                 # The Storage API still serves the schema before an ALTER; a query job reads the table as it is now.
@@ -2356,6 +2381,11 @@ def storage_schema_lags(e: BaseException) -> bool:
     return "read session" in str(e) and "do not exist in the table schema" in str(e)
 
 
+def not_text(e: BaseException) -> bool:
+    """True when DuckDB read a text column of the warehouse table that holds bytes no UTF-8 text has."""
+    return "Invalid unicode" in str(e) or "Invalid string encoding" in str(e)
+
+
 def transient(e: BaseException) -> bool:
     """True for a failure that says nothing about the data: a deadlock victim or a dropped transport."""
     from .duck import transient as transport_down
@@ -2474,6 +2504,8 @@ def _self_test() -> None:
     assert storage_schema_lags(RuntimeError("Binder Error: Error while creating read session: Permanent error, with a last "
                                             "message of request failed: The following selected fields do not exist in the table schema: w"))
     assert not storage_schema_lags(RuntimeError("Binder Error: Referenced column \"w\" not found"))
+    assert not_text(RuntimeError("Invalid Input Error: Invalid unicode (byte sequence mismatch) detected in segment statistics update"))
+    assert not_text(RuntimeError('Invalid Input Error: Invalid string encoding found in Parquet file "x"')) and not not_text(RuntimeError("Invalid Input Error: x"))
     assert not transient(RuntimeError("CURL error [22]=HTTP response code said error"))
     cancelled = RuntimeError("Binder Error: Error while creating read session: Permanent error, with a last message of CANCELLED")
     assert transient(cancelled) and not storage_schema_lags(cancelled), "a dropped BigQuery read session is transport"
@@ -2759,6 +2791,7 @@ def _self_test() -> None:
     assert canon(oracle_ds_iso(one_day)) != canon("PT93784.000005S"), "a day is not folded into seconds"
     _ns_self_test()
     _anchor_self_test()
+    _superseded_self_test()
     _position_self_test()
     _compare_self_test()
     _layout_self_test()

@@ -570,6 +570,10 @@ mod tests {
             Vec::new()
         }
 
+        fn declares_types(&self) -> bool {
+            true
+        }
+
         fn native_types(&self) -> Vec<String> {
             Vec::new()
         }
@@ -643,6 +647,10 @@ mod tests {
 
         fn common_kinds(&self) -> Vec<CommonKind> {
             Vec::new()
+        }
+
+        fn declares_types(&self) -> bool {
+            true
         }
 
         fn native_types(&self) -> Vec<String> {

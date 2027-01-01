@@ -43,10 +43,11 @@ impl Again {
         }
         self.files.borrow_mut().clear();
         into_a_new_prefix(rig);
-        match self.resets {
-            true => rig.rebuilt(|r| r.retyped(&[])),
-            false => rig.rebuilt(|r| r.declare_columns("")),
-        }
+        let undeclared = |r: Rig| match self.resets {
+            true => r,
+            false => r.declare_columns(""),
+        };
+        rig.rebuilt(|r| undeclared(r).retyped(&[]));
         self.reset_and_run(rig);
     }
 }
@@ -93,11 +94,7 @@ fn a_retyped_column_stops_the_load(
     for (step, column) in BYTES.iter().enumerate() {
         retype(&mut s, step);
         round(&mut s);
-        let retyped = match again.resets {
-            true => vec![*column],
-            false => BYTES[..=step].to_vec(),
-        };
-        s.export_rig_mut().rebuilt(|r| r.retyped(&retyped));
+        s.export_rig_mut().rebuilt(|r| r.retyped(&[*column]));
         again.run(s.export_rig());
         let held = objects_of(&db);
         assert_eq!(held.is_empty(), step == 0, "{held:?}");
@@ -139,11 +136,7 @@ fn a_retyped_column_stops_the_load(
     again.deliver(s.export_rig_mut());
     retype(&mut s, BYTES.len());
     round(&mut s);
-    let retyped = match again.resets {
-        true => vec![number],
-        false => vec![BYTES[0], BYTES[1], number],
-    };
-    s.export_rig_mut().rebuilt(|r| r.retyped(&retyped));
+    s.export_rig_mut().rebuilt(|r| r.retyped(&[number]));
     again.run(s.export_rig());
     s.w.load(s.export_rig());
     serves_the_source(&mut s, &db, number, "an integer under both its types");
@@ -212,18 +205,21 @@ fn told_columns(e: SqlEngine) -> Vec<String> {
     (0..e.told_as_text().len()).map(named).collect()
 }
 
-/// Bytes, UUIDs, times and intervals of `kind` become text at the source, between two runs that wait for one load into `into` and after a load: refused with the warehouse as it was, whether or not it would take the text beside them, and the whole table delivered again reads as the source's text.
+/// Bytes, UUIDs, times and intervals of `kind` become text at the source, between two runs that wait for one load into `into` (the last of them alone first: a warehouse that refuses another one by itself would hide it) and after a load: refused with the warehouse as it was, whether or not it would take the text beside them, and the whole table delivered again reads as the source's text.
 fn columns_turned_text_stop_the_load(kind: SourceType, into: ExportTarget) {
     let into = WarehouseKind::from(into);
     into.needs_source::<()>(kind);
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
         panic!("{kind:?} has no column to retype");
     };
-    let types = e.told_as_text();
-    let columns = told_columns(e);
-    let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let all = e.told_as_text();
+    let told = told_columns(e);
     let key = if e.folds_upper() { "ID" } else { "id" };
-    for (loaded, wrote) in [(false, "wrote column"), (true, "holds column")] {
+    let (waits, holds) = ((false, "wrote column"), (true, "holds column"));
+    for (from, (loaded, wrote)) in [(all.len() - 1, waits), (0, waits), (0, holds)] {
+        let types = &all[from..];
+        let columns = &told[..types.len()];
+        let names: Vec<&str> = columns.iter().map(String::as_str).collect();
         let Some(mut w) = Warehouse::of(into, "turned") else {
             return;
         };
@@ -262,7 +258,7 @@ fn columns_turned_text_stop_the_load(kind: SourceType, into: ExportTarget) {
         rig.run_ok();
         let held = w.fingerprint(&rig, &table);
         let said = rig.refuses_twice_then(&["load"], &envs, CHANGED, vec![]);
-        for column in &columns {
+        for column in columns {
             let told = format!("{wrote} `{column}`");
             assert!(said.contains(&told), "{told}: {}", &*said);
         }
@@ -274,7 +270,7 @@ fn columns_turned_text_stop_the_load(kind: SourceType, into: ExportTarget) {
         assert!(reset.status.success(), "state reset: {reset:?}");
         rig.run_ok();
         w.load(&rig);
-        for (column, (_, _, text)) in columns.iter().zip(&types) {
+        for (column, (_, _, text)) in columns.iter().zip(types) {
             let want: Vec<_> = (1..=5).map(|id| (id, Some(text.to_string()))).collect();
             assert_eq!(
                 w.landed_texts(&rig, &table, key, column),

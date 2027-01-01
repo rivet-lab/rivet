@@ -60,7 +60,9 @@ impl TableLoads<'_> {
         let load_id = ledger_load_id(self.run_id, "load", &plan.table);
         let drift = plan.load.allow_source_drift;
         let say = |line: String| args.report.say(&line);
-        let pinned = pin_plan_to_its_run(plan, state, self.cfg, "load")?;
+        let mut pinned = pin_plan_to_its_run(plan, state, self.cfg, "load")?;
+        let engine = (args.engines)(self.cfg.source.source_type);
+        pinned.declares_types = engine.types().declares_types();
         let plan = &pinned;
         let run = TableRun {
             plan,

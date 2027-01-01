@@ -246,9 +246,7 @@ impl Warehouse {
         match self.kind {
             WarehouseKind::DuckDb => panic!("the local destination has no load"),
             WarehouseKind::Iceberg => {
-                let held = rig.out_dir();
-                std::fs::remove_dir_all(&held).expect("the table's directory");
-                let fresh = held.with_file_name(unique_name("again"));
+                let fresh = rig.out_dir().with_file_name(unique_name("again"));
                 return rig.rebuilt(|r| r.dest_path(fresh));
             }
             WarehouseKind::ClickHouse => {

@@ -1,10 +1,12 @@
 //! The stop for a load that would put one column's values of two types into one table as if they were of one.
 
+use std::collections::BTreeSet;
+
 use crate::error::Result;
 use crate::load::key_change::keeps_older_rows;
 use crate::load::missing_tables::remedy;
 use crate::load::plan::{LoadMode, LoadPlan};
-use crate::load::renamed::Renames;
+use crate::load::renamed::{Renames, oldest_first};
 use crate::load::{TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
 use crate::state::{LoadSpecColumn, StateStore, TargetTable};
@@ -85,7 +87,21 @@ fn refusal(fqtn: &str, plan: &LoadPlan, changes: &[Retyped]) -> String {
     )
 }
 
-/// Refuse to build one table from values of two types: of the `runs` to load, and of the last loaded one where the warehouse holds its rows, whether or not its own types would take both.
+/// Whether a table of `plan` still has `column`, which the last load did not name; so it is taken where the warehouse does not list its columns.
+fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Result<bool> {
+    let Some(control) = loader.renames() else {
+        return Ok(true);
+    };
+    for table in control.tables_with_rows(&plan.table) {
+        let held = control.held_columns(&table)?;
+        if held.iter().any(|h| control.same_column(&h.name, column)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Refuse to build one table from values of two types: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
     state: Option<&StateStore>,
@@ -110,25 +126,38 @@ pub(crate) fn refuse_retyped_columns(
     let Some(now) = columns_of(pinned)? else {
         return Ok(());
     };
+    let observed = |was: &LoadSpecColumn, now: &LoadSpecColumn| {
+        !plan.declares_types && was.rivet_type == now.rivet_type
+    };
+    let reads_equal =
+        |was: &LoadSpecColumn, now: &LoadSpecColumn| observed(was, now) || was.reads_equal_as(now);
     let mut changes = Vec::new();
-    for (_, run) in runs.iter().filter(|(_, m)| m.run_id != *pinned) {
-        let older = columns_of(&run.run_id)?.unwrap_or_default();
-        changes.extend(retyped(
-            Some(&run.run_id),
-            &older,
-            &now,
-            LoadSpecColumn::reads_equal_as,
-        ));
-    }
-    let loaded = before_write(specs.last_loaded_columns(&plan.export_name, unit, target))?;
-    if let Some(loaded) = loaded {
-        let loaded = renamed(loaded, |name| renames.name_of_loaded(name));
-        let held = retyped(None, &loaded, &now, |was, now| {
-            was.is_kind_of(now) || was.reads_equal_as(now)
-        });
-        if !held.is_empty() && before_write(keeps_older_rows(plan, loader, runs))? {
-            changes.extend(held);
+    let mut wrote = false;
+    for (_, run) in before_write(oldest_first(runs))? {
+        wrote |= run.row_count > 0;
+        let Some(older) = columns_of(&run.run_id)? else {
+            continue;
+        };
+        if std::mem::take(&mut wrote) && run.run_id != *pinned {
+            changes.extend(retyped(Some(&run.run_id), &older, &now, reads_equal));
         }
+    }
+    let mut held = Vec::new();
+    let mut compared = BTreeSet::new();
+    let loaded = before_write(specs.loaded_columns(&plan.export_name, unit, target))?;
+    for (older_loads, columns) in loaded.into_iter().enumerate() {
+        let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
+        columns.retain(|c| compared.insert(c.name.clone()));
+        for change in retyped(None, &columns, &now, |was, now| {
+            was.is_kind_of(now) || reads_equal(was, now)
+        }) {
+            if older_loads == 0 || before_write(still_held(plan, loader, &change.column))? {
+                held.push(change);
+            }
+        }
+    }
+    if !held.is_empty() && before_write(keeps_older_rows(plan, loader, runs))? {
+        changes.extend(held);
     }
     match changes.is_empty() {
         true => Ok(()),
