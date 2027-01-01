@@ -553,6 +553,23 @@ mod tests {
         assert_eq!(t.read(1009, &list, false), CellRead::BrokenText);
     }
 
+    /// The texts of the last batch are forgotten before the next one is printed, and no cell to print asks nothing.
+    #[test]
+    fn printing_no_cell_forgets_the_last_texts_and_asks_nothing() {
+        let (url, queries) = crate::connect::postgres::wire_recorder::recording_server();
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let mut t = WireTypes::default();
+        let list = array(&[1], 25, &[Some(b"\xe9")]);
+        t.rendered.insert((1009, list.clone()), b"{\xe9}".to_vec());
+        t.render(&mut client, Vec::new()).unwrap();
+        assert_eq!(t.read(1009, &list, false), CellRead::NeedsServer(1009));
+        drop(client);
+        assert_eq!(
+            crate::connect::postgres::wire_recorder::sent(queries),
+            Vec::<String>::new()
+        );
+    }
+
     /// The server prints a list of a column declared text again, and a vector never.
     #[test]
     fn a_vector_is_not_printed_again_for_a_declared_text_column() {
