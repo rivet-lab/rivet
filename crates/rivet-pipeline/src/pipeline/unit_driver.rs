@@ -443,15 +443,14 @@ pub(crate) struct ReadPage {
     sink: ExportSink,
 }
 
-/// Read one seek page through `src` and write its parts to `dest` named by `part_base`.
-pub(crate) fn drive_page(
-    src: &mut dyn Source,
+/// Write the parts of a page that was `read` to `dest` named by `part_base`; an empty or a failed page writes none.
+pub(crate) fn seal_page(
+    read: Result<Option<ReadPage>>,
     plan: &ResolvedRunPlan,
-    spec: PageSpec<'_>,
     dest: &dyn Destination,
     part_base: &str,
 ) -> PageRead {
-    match read_page(src, plan, spec) {
+    match read {
         Ok(Some(read)) => read.seal(plan, dest, part_base),
         Ok(None) => (Vec::new(), Ok(None)),
         Err(e) => (Vec::new(), Err(e)),
@@ -972,6 +971,17 @@ mod tests {
         }
     }
 
+    /// Read one seek page through `src` and write its parts to `dest` named by `part_base`.
+    fn drive_page(
+        src: &mut dyn Source,
+        plan: &ResolvedRunPlan,
+        spec: PageSpec<'_>,
+        dest: &dyn Destination,
+        part_base: &str,
+    ) -> PageRead {
+        seal_page(read_page(src, plan, spec), plan, dest, part_base)
+    }
+
     /// The phases, in table order, one three-row run of `plan` reaches through the dispatch and the job's cursor commit; the dispatch's error where it cannot run on the held source.
     fn traced(plan: &mut ResolvedRunPlan) -> std::result::Result<Vec<UnitPhase>, String> {
         let engines = crate::pipeline::TEST_ENGINES;
@@ -983,11 +993,12 @@ mod tests {
             .claim(plan.progress_key())
             .map_err(|e| e.to_string())?;
         let mut summary = RunSummary::new(plan);
+        let mut src: Box<dyn Source> = Box::new(streaming(3));
         let _ = reached::take();
         single::run_export(
             single::Reader {
                 engines,
-                src: &mut streaming(3),
+                src: &mut src,
                 types: TypesFrom::Question,
             },
             &state,

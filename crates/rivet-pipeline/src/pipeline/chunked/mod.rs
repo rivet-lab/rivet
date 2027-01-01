@@ -1,6 +1,6 @@
 //! **Layer: Execution** (with bounded persistence writes)
 
-mod attempt;
+pub(in crate::pipeline) mod attempt;
 mod detect;
 mod exec;
 pub(crate) mod math;

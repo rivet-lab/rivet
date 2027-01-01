@@ -1,12 +1,13 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Background thread that polls RSS while an export runs, so `peak_rss_mb` holds in-process highs.
 pub struct RssPeakSampler {
     peak: Arc<AtomicUsize>,
-    stop: Arc<AtomicBool>,
+    /// Dropped to end the sampler at once; nothing is ever sent.
+    running: Option<mpsc::Sender<()>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -14,30 +15,32 @@ impl RssPeakSampler {
     /// Spawns a sampler every `interval_ms`; `seed_mb` is folded into the peak.
     pub fn start(seed_mb: usize, interval_ms: u64) -> Self {
         let peak = Arc::new(AtomicUsize::new(seed_mb));
-        let stop = Arc::new(AtomicBool::new(false));
+        let (running, ended) = mpsc::channel::<()>();
         let peak_c = Arc::clone(&peak);
-        let stop_c = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
             .name("rivet-rss-peak".into())
             .spawn(move || {
-                while !stop_c.load(Ordering::Relaxed) {
-                    let r = get_rss_mb();
-                    peak_c.fetch_max(r, Ordering::Relaxed);
-                    std::thread::sleep(Duration::from_millis(interval_ms));
+                let interval = Duration::from_millis(interval_ms);
+                let sample = || peak_c.fetch_max(get_rss_mb(), Ordering::Relaxed);
+                sample();
+                while let Err(mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(interval) {
+                    sample();
                 }
-                let r = get_rss_mb();
-                peak_c.fetch_max(r, Ordering::Relaxed);
             })
             .map_err(|e| {
                 log::warn!("the memory sampler did not start ({e}): the reported peak misses the highs inside the run");
             })
             .ok();
-        Self { peak, stop, handle }
+        Self {
+            peak,
+            running: Some(running),
+            handle,
+        }
     }
 
     /// Stops sampling and returns the highest RSS (MB) seen, including a final read.
     pub fn stop(mut self) -> usize {
-        self.stop.store(true, Ordering::Relaxed);
+        drop(self.running.take());
         if let Some(h) = self.handle.take() {
             crate::workers::join_helper("memory sampler", h);
         }
@@ -177,6 +180,16 @@ mod tests {
         let sampler = RssPeakSampler::start(high_seed, 50);
         let peak = sampler.stop();
         assert!(peak >= high_seed);
+    }
+
+    /// Stopping wakes a sampler in the middle of its pause instead of waiting the pause out.
+    #[test]
+    fn a_stopped_sampler_does_not_wait_out_its_interval() {
+        let asked = std::time::Instant::now();
+        let sampler = RssPeakSampler::start(1, 60_000);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        sampler.stop();
+        assert!(asked.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]

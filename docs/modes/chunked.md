@@ -31,7 +31,7 @@ Four ways to slice the table. They differ in how chunk boundaries are computed; 
 |---|---|
 | `parallel: N` | Up to `N` chunks execute concurrently (separate DB connections). Default `1`. `rivet init` scaffolds a row-scaled value (≤500 K → 1, <5 M → 2, ≥5 M → 4) |
 | `chunk_checkpoint: true` | Per-chunk row in state DB → after a crash, the next run (plain or `--resume`) skips completed chunks |
-| `chunk_max_attempts: 3` | **Requires `chunk_checkpoint: true`.** Total attempt budget per chunk (first attempt + retries): `3` means each failed chunk is retried up to 2 times before the run bails. The budget is stored on the checkpoint run and enforced when a chunk task is claimed, so without `chunk_checkpoint` it has no effect — the non-checkpointed runners have no per-chunk retry and a failed chunk fails the run. Defaults to `tuning.max_retries + 1` |
+| `chunk_max_attempts: 3` | **Requires `chunk_checkpoint: true`.** Total attempt budget per chunk (first attempt + retries): `3` means each failed chunk is retried up to 2 times before the run bails. The budget is stored on the checkpoint run and enforced when a chunk task is claimed, so without `chunk_checkpoint` it has no effect: there each chunk is retried up to `tuning.max_retries` times. Defaults to `tuning.max_retries + 1` |
 
 > **Picking `parallel`.** Extraction is I/O-bound, so the win comes from
 > overlapping FETCH round-trips, not from CPU. Measured on a 10-core host,

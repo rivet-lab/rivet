@@ -966,12 +966,12 @@ scenarios:
     oracle: { test: a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_source_session_range
-    what: "every session of the login a live run (range-chunked, no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
+    what: "the session of the login a live run (range-chunked, no checkpoint) reads as is killed on the server once a part is delivered (a login the cell creates: pg_terminate_backend, KILL; Oracle: ALTER SYSTEM KILL SESSION): the chunk or page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes"
     needs: [mode_chunked]
-    postgres: { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
-    mysql: { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
-    mssql: { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
-    oracle: { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
+    postgres: { test: a_range_run_whose_source_session_is_killed_delivers_postgres }
+    mysql: { test: a_range_run_whose_source_session_is_killed_delivers_mysql }
+    mssql: { test: a_range_run_whose_source_session_is_killed_delivers_mssql }
+    oracle: { test: a_range_run_whose_source_session_is_killed_delivers_oracle }
 
   - id: takeaway_source_session_range_checkpoint
     what: "every session of the login a live run (range-chunked, `chunk_checkpoint: true`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
@@ -982,12 +982,12 @@ scenarios:
     oracle: { test: a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_source_session_keyset
-    what: "every session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
+    what: "the session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as is killed on the server once a part is delivered (a login the cell creates: pg_terminate_backend, KILL; Oracle: ALTER SYSTEM KILL SESSION): the chunk or page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes"
     needs: [mode_incremental, mode_chunked, mode_time_window]
-    postgres: { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
-    mysql: { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
-    mssql: { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
-    oracle: { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
+    postgres: { test: a_keyset_run_whose_source_session_is_killed_delivers_postgres }
+    mysql: { test: a_keyset_run_whose_source_session_is_killed_delivers_mysql }
+    mssql: { test: a_keyset_run_whose_source_session_is_killed_delivers_mssql }
+    oracle: { test: a_keyset_run_whose_source_session_is_killed_delivers_oracle }
 
   - id: takeaway_source_session_keyset_checkpoint
     what: "every session of the login a live run (keyset (`chunk_by_key`), `chunk_checkpoint: true`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
@@ -996,6 +996,22 @@ scenarios:
     mysql: { test: a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
     mssql: { test: a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
     oracle: { test: a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
+
+  - id: takeaway_source_session_range_parallel
+    what: "every session of the login a live run (range-chunked, `parallel: 2`, no checkpoint) reads as killed on the server in the middle of a read: what was being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes"
+    needs: [mode_chunked]
+    postgres: { test: a_range_parallel_run_whose_source_sessions_are_killed_delivers_postgres }
+    mysql: { test: a_range_parallel_run_whose_source_sessions_are_killed_delivers_mysql }
+    mssql: { test: a_range_parallel_run_whose_source_sessions_are_killed_delivers_mssql }
+    oracle: { test: a_range_parallel_run_whose_source_sessions_are_killed_delivers_oracle }
+
+  - id: takeaway_source_session_keyset_parallel
+    what: "every connection of a live run (key ranges, `parallel: 2`; MongoDB at `parallel: 2` and 1) cut once a part is delivered, and no new one let through until the run tries again: the page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes"
+    postgres: { test: a_keyset_parallel_run_whose_connections_are_cut_delivers_postgres }
+    mysql: { test: a_keyset_parallel_run_whose_connections_are_cut_delivers_mysql }
+    mssql: { test: a_keyset_parallel_run_whose_connections_are_cut_delivers_mssql }
+    oracle: { test: a_keyset_parallel_run_whose_connections_are_cut_delivers_oracle }
+    mongo: { test: a_keyset_parallel_run_whose_connections_are_cut_delivers_mongo }
 
   - id: takeaway_source_session_cdc
     what: "the session of a live CDC stream killed on the server (walsender, binlog dump thread, capture reader, LogMiner session, change stream)"

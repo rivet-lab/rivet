@@ -570,6 +570,49 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
     },
     RunnerRow {
         matrix: RunnerMatrix::Coverage,
+        id: "a_lost_connection_is_made_good",
+        what: "the retry policy of each runner after the source drops its connection. A run that reads the whole query at once is read again from the start while it has delivered nothing. A runner that reads in units (chunks, keyset pages, pages of a key range) reads the lost unit again, up to `max_retries` times. The change stream has no retry inside a run: it stops with exit 2 and the next run goes on from the stored position",
+        reach: Reach::Every,
+        seam: None,
+        cells: &[
+            (
+                &[SINGLE],
+                Test(
+                    "postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once",
+                ),
+            ),
+            (
+                &[CHUNKED],
+                Test("a_range_run_whose_source_session_is_killed_delivers_postgres"),
+            ),
+            (
+                &[CHUNKED_PARALLEL],
+                Test("a_range_parallel_run_whose_source_sessions_are_killed_delivers_postgres"),
+            ),
+            (
+                &[CHUNKED_CHECKPOINT],
+                Test("a_chunk_reclaimed_in_the_run_completes_it_sequential_postgres"),
+            ),
+            (
+                &[CHUNKED_PARALLEL_CHECKPOINT],
+                Test("a_chunk_reclaimed_in_the_run_completes_it_parallel_postgres"),
+            ),
+            (
+                &[KEYSET],
+                Test("a_keyset_run_whose_source_session_is_killed_delivers_postgres"),
+            ),
+            (
+                &[KEYSET_PARALLEL],
+                Test("a_keyset_parallel_run_whose_connections_are_cut_delivers_postgres"),
+            ),
+            (
+                &[CDC],
+                Test("a_cdc_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres"),
+            ),
+        ],
+    },
+    RunnerRow {
+        matrix: RunnerMatrix::Coverage,
         id: "worker_failure_keeps_its_class",
         what: "a coded stop met by one parallel worker exits with that stop's RIVET_* code and exit class, as the same export does with one worker, not as the aggregate RIVET_RUN_UNITS_FAILED",
         reach: Reach::Units,
