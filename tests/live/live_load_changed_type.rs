@@ -4,6 +4,7 @@ use crate::common::*;
 use crate::live_load_missing_part::into_a_new_prefix;
 use crate::live_load_missing_table::{Feed, Files, Served, objects_of, run_beside};
 use rivet::config::SourceType;
+use rivet_core::facade::types::target::ExportTarget;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -181,10 +182,10 @@ fn a_changed_column_type_stops_an_incremental_load(kind: SourceType) {
     });
 }
 
-/// A change stream whose column is declared text between its runs; MongoDB has one document column, which is text under every type it may declare, so its runs load together.
+/// A change stream whose column is declared text between its runs.
 fn a_changed_column_type_stops_a_stream_load(kind: SourceType) {
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
-        return a_document_is_text_under_every_type(kind);
+        panic!("{kind:?} has no column to retype");
     };
     let (bytes, ab) = e.bytes();
     let more = BYTES.map(|c| format!(", {c} {bytes} DEFAULT {ab}"));
@@ -202,84 +203,141 @@ fn a_changed_column_type_stops_a_stream_load(kind: SourceType) {
     a_retyped_column_stops_the_load(s, "v", retype, Served::add_a_round);
 }
 
-/// A MongoDB stream whose document is JSON in one run and declared text in the next loads both.
-fn a_document_is_text_under_every_type(kind: SourceType) {
-    let Some(mut s) = Served::stream_export::<()>(kind) else {
-        return;
+/// The columns of [`SqlEngine::told_as_text`], as the warehouse names them.
+fn told_columns(e: SqlEngine) -> Vec<String> {
+    let named = |i| match e.folds_upper() {
+        true => format!("T{i}"),
+        false => format!("t{i}"),
     };
-    let db = s.w.database().to_string();
-    for types in ["", "document: text"] {
-        s.export_rig_mut().rebuilt(|r| r.declare_columns(types));
-        s.export_a_round();
-    }
-    s.w.load(s.export_rig());
-    assert_eq!(s.served_by(&db), s.source_keys(), "a document and its text");
+    (0..e.told_as_text().len()).map(named).collect()
 }
 
-/// UUIDs and bytes one load wrote into `kind`, text in the next run: the load is refused with the table as it was, whether or not the warehouse would append text to them, and the whole table delivered again reads as the source's text.
-fn a_loaded_column_turned_text_stops_the_load(kind: WarehouseKind) {
-    const ID: &str = "12345678-1234-1234-1234-123456789012";
-    let e = SqlEngine::Pg;
-    kind.needs_source::<()>(SourceType::Postgres);
-    let Some(mut w) = Warehouse::of(kind, "retyped_wh") else {
+/// Bytes, UUIDs, times and intervals of `kind` become text at the source, between two runs that wait for one load into `into` and after a load: refused with the warehouse as it was, whether or not it would take the text beside them, and the whole table delivered again reads as the source's text.
+fn columns_turned_text_stop_the_load(kind: SourceType, into: ExportTarget) {
+    let into = WarehouseKind::from(into);
+    into.needs_source::<()>(kind);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        panic!("{kind:?} has no column to retype");
+    };
+    let types = e.told_as_text();
+    let columns = told_columns(e);
+    let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let key = if e.folds_upper() { "ID" } else { "id" };
+    for (loaded, wrote) in [(false, "wrote column"), (true, "holds column")] {
+        let Some(mut w) = Warehouse::of(into, "turned") else {
+            return;
+        };
+        let (table, _guard) = e.table("turned");
+        w.adopt(&table);
+        let fill = |ids: &str, value: &dyn Fn(usize) -> String| {
+            let set: Vec<_> = (0..types.len())
+                .map(|i| format!("t{i} = {}", value(i)))
+                .collect();
+            e.exec(&format!(
+                "UPDATE {table} SET {} WHERE {ids}",
+                set.join(", ")
+            ));
+        };
+        for (i, (of, _, _)) in types.iter().enumerate() {
+            e.exec(&format!("ALTER TABLE {table} ADD t{i} {of}"));
+        }
+        e.insert(&table, 1..=3, 10, Some(1));
+        fill("id > 0", &|i| types[i].1.to_string());
+        let mut rig = w.shape(
+            e.staged(e.rig(&table), "incremental", &["cursor_column: id"]),
+            key,
+        );
+        let envs = w.load_envs();
+        rig.run_ok();
+        if loaded {
+            w.load(&rig);
+        }
+        fill("id > 0", &|_| "NULL".to_string());
+        for i in 0..types.len() {
+            e.retype(&table, &format!("t{i}"), "VARCHAR(40)");
+        }
+        e.insert(&table, 4..=5, 10, Some(2));
+        fill("id > 0", &|i| format!("'{}'", types[i].2));
+        rig.rebuilt(|r| r.retyped(&names));
+        rig.run_ok();
+        let held = w.fingerprint(&rig, &table);
+        let said = rig.refuses_twice_then(&["load"], &envs, CHANGED, vec![]);
+        for column in &columns {
+            let told = format!("{wrote} `{column}`");
+            assert!(said.contains(&told), "{told}: {}", &*said);
+        }
+        assert_eq!(w.fingerprint(&rig, &table), held, "no refused load writes");
+
+        w.start_over(&mut rig, &table);
+        rig.rebuilt(|r| r.retyped(&[]));
+        let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+        assert!(reset.status.success(), "state reset: {reset:?}");
+        rig.run_ok();
+        w.load(&rig);
+        for (column, (_, _, text)) in columns.iter().zip(&types) {
+            let want: Vec<_> = (1..=5).map(|id| (id, Some(text.to_string()))).collect();
+            assert_eq!(
+                w.landed_texts(&rig, &table, key, column),
+                want,
+                "{column} of {kind:?} in {into:?}"
+            );
+        }
+    }
+}
+
+/// A change stream of `kind` loaded bytes into `into` and then declares them text: the load is refused with the warehouse as it was, whether or not it would take the text beside them, and the whole table delivered again without the declaration holds the source.
+fn bytes_declared_text_stop_the_stream_load(kind: SourceType, into: ExportTarget) {
+    let into = WarehouseKind::from(into);
+    into.needs_stream::<()>(kind);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        panic!("{kind:?} has no column to retype");
+    };
+    let Some(mut w) = Warehouse::of(into, "turned_cdc") else {
         return;
     };
-    let (table, _guard) = e.table("retyped_wh");
+    let (bytes, ab) = e.bytes();
+    let more = format!(", b {bytes} DEFAULT {ab}");
+    let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
+    let mut scn = CdcScenario::seeded_beside(kind, "turned_cdc", 3, &more, &shape);
+    let (table, key) = (scn.landed(), scn.pk());
     w.adopt(&table);
-    e.exec(&format!(
-        "ALTER TABLE {table} ADD u uuid DEFAULT '{ID}', ADD b bytea DEFAULT '\\x4142ff'"
-    ));
-    e.insert(&table, 1..=3, 10, Some(1));
-    let mut rig = w.shape(
-        e.rig(&table).restage("incremental", &["cursor_column: id"]),
-        "id",
-    );
+    scn.settle();
     let envs = w.load_envs();
-    rig.run_ok();
-    w.load(&rig);
-    for column in ["u", "b"] {
-        e.exec(&format!("ALTER TABLE {table} ALTER {column} DROP DEFAULT"));
-        e.retype(&table, column, &format!("text USING {column}::text"));
-    }
-    e.insert(&table, 4..=5, 10, Some(2));
-    e.exec(&format!(
-        "UPDATE {table} SET u = '{ID}', b = '\\x4142ff' WHERE id > 3"
-    ));
-    rig.rebuilt(|r| r.retyped(&["u", "b"]));
-    rig.run_ok();
-    let held = w.fingerprint(&rig, &table);
-    let said = rig.refuses_twice_then(&["load"], &envs, CHANGED, vec![]);
-    for told in [
-        "column `u` loaded as uuid (uuid), now it is string (text)",
-        "column `b` loaded as binary (bytea), now it is string (text)",
-    ] {
-        assert!(said.contains(told), "{told}: {}", &*said);
-    }
-    assert_eq!(w.fingerprint(&rig, &table), held, "no refused load writes");
+    scn.rig.run_ok();
+    w.load(&scn.rig);
+    let column = if e.folds_upper() { "B" } else { "b" };
+    let declared = format!("{column}: text");
+    scn.rig
+        .rebuilt(|r| r.declare_columns(&declared).retyped(&["b"]));
+    scn.insert(4);
+    scn.settle();
+    scn.rig.run_ok();
+    let held = w.fingerprint(&scn.rig, &table);
+    let said = scn
+        .rig
+        .refuses_twice_then(&["load"], &envs, CHANGED, vec![]);
+    let told = format!("holds column `{column}`");
+    assert!(said.contains(&told), "{told}: {}", &*said);
+    assert_eq!(
+        w.fingerprint(&scn.rig, &table),
+        held,
+        "no refused load writes"
+    );
 
-    w.drop_table(&table);
-    w.restage(&mut rig);
-    rig.rebuilt(|r| r.retyped(&[]));
-    let reset = rig.cli(&["state", "reset", "--export", &table]);
-    assert!(reset.status.success());
-    rig.run_ok();
-    w.load(&rig);
-    for (column, text) in [("u", ID), ("b", "\\x4142ff")] {
-        let want: Vec<_> = (1..=5).map(|id| (id, Some(text.to_string()))).collect();
-        assert_eq!(w.texts(&table, "id", column), want, "{column} in {kind:?}");
+    w.start_over(&mut scn.rig, &table);
+    scn.rig.rebuilt(|r| r.declare_columns("").retyped(&[]));
+    for id in [5, 6] {
+        scn.rig.run_ok();
+        w.load(&scn.rig);
+        let source = scn.id_v_pairs();
+        assert_eq!(
+            w.pairs(&scn.rig, &table, key, scn.value(), true, false),
+            source,
+            "{kind:?} into {into:?}"
+        );
+        scn.insert(id);
+        scn.settle();
     }
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn uuids_and_bytes_loaded_into_clickhouse_stop_a_load_of_their_text() {
-    a_loaded_column_turned_text_stops_the_load(WarehouseKind::ClickHouse);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand + BigQuery creds"]
-fn uuids_and_bytes_loaded_into_bigquery_stop_a_load_of_their_text() {
-    a_loaded_column_turned_text_stops_the_load(WarehouseKind::BigQuery);
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
@@ -344,9 +402,197 @@ fn a_changed_column_type_stops_a_stream_load_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_changed_column_type_stops_a_stream_load_mongo() {
-    let _driven = Driven::stack(SourceType::Mongo);
-    a_changed_column_type_stops_a_stream_load(SourceType::Mongo)
+fn columns_turned_text_stop_a_load_into_clickhouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    columns_turned_text_stop_the_load(SourceType::Postgres, ExportTarget::ClickHouse)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_clickhouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    columns_turned_text_stop_the_load(SourceType::Mysql, ExportTarget::ClickHouse)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_clickhouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    columns_turned_text_stop_the_load(SourceType::Mssql, ExportTarget::ClickHouse)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_clickhouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    columns_turned_text_stop_the_load(SourceType::Oracle, ExportTarget::ClickHouse)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_bigquery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    columns_turned_text_stop_the_load(SourceType::Postgres, ExportTarget::BigQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_bigquery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    columns_turned_text_stop_the_load(SourceType::Mysql, ExportTarget::BigQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_bigquery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    columns_turned_text_stop_the_load(SourceType::Mssql, ExportTarget::BigQuery)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_bigquery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    columns_turned_text_stop_the_load(SourceType::Oracle, ExportTarget::BigQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_bigquery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    bytes_declared_text_stop_the_stream_load(SourceType::Postgres, ExportTarget::BigQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_bigquery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    bytes_declared_text_stop_the_stream_load(SourceType::Mysql, ExportTarget::BigQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_bigquery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    bytes_declared_text_stop_the_stream_load(SourceType::Mssql, ExportTarget::BigQuery)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_bigquery_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    bytes_declared_text_stop_the_stream_load(SourceType::Oracle, ExportTarget::BigQuery)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_snowflake_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    columns_turned_text_stop_the_load(SourceType::Postgres, ExportTarget::Snowflake)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_snowflake_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    columns_turned_text_stop_the_load(SourceType::Mysql, ExportTarget::Snowflake)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_snowflake_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    columns_turned_text_stop_the_load(SourceType::Mssql, ExportTarget::Snowflake)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_snowflake_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    columns_turned_text_stop_the_load(SourceType::Oracle, ExportTarget::Snowflake)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_snowflake_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    bytes_declared_text_stop_the_stream_load(SourceType::Postgres, ExportTarget::Snowflake)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_snowflake_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    bytes_declared_text_stop_the_stream_load(SourceType::Mysql, ExportTarget::Snowflake)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_snowflake_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    bytes_declared_text_stop_the_stream_load(SourceType::Mssql, ExportTarget::Snowflake)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_iceberg_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    columns_turned_text_stop_the_load(SourceType::Postgres, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_iceberg_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    columns_turned_text_stop_the_load(SourceType::Mysql, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_iceberg_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    columns_turned_text_stop_the_load(SourceType::Mssql, ExportTarget::Iceberg)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn columns_turned_text_stop_a_load_into_iceberg_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    columns_turned_text_stop_the_load(SourceType::Oracle, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_iceberg_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    bytes_declared_text_stop_the_stream_load(SourceType::Postgres, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_iceberg_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    bytes_declared_text_stop_the_stream_load(SourceType::Mysql, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_iceberg_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    bytes_declared_text_stop_the_stream_load(SourceType::Mssql, ExportTarget::Iceberg)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn bytes_declared_text_stop_a_stream_load_into_iceberg_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    bytes_declared_text_stop_the_stream_load(SourceType::Oracle, ExportTarget::Iceberg)
 }
 
 // @generated end

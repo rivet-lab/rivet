@@ -2024,13 +2024,14 @@ mod load_ledger_tests {
     #[test]
     fn a_load_of_types_that_read_equal_is_not_stopped() {
         const TABLE: &str = "type_equal";
-        use crate::types::RivetType::{Date, Int32, Int64, Interval, Text};
+        use crate::types::RivetType::{Date, Int32, Int64, Interval, Json, Text};
         use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
         use load::plan::LoadMode::{Cdc, Full, Incremental};
         let (int, big) = (v("int4", Int32), v("int8", Int64));
         let (day, text) = (v("date", Date), v("text", Text));
         let other = Some(("w", "date", Date));
         let span = v("interval", Interval);
+        let document = v("document", Json);
         let stopped = |cycles: Vec<Cycle>| {
             let code = |c: &Cycle| c.exit.and_then(|(_, code)| code);
             assert!(
@@ -2071,6 +2072,18 @@ mod load_ledger_tests {
                     &[text.clone()][..],
                 ),
                 ("a narrower number", big.clone(), [3, 3], &[int.clone()][..]),
+                (
+                    "a document that is text in the next run",
+                    None,
+                    [0, 0],
+                    &[document.clone(), text.clone()][..],
+                ),
+                (
+                    "a loaded document that is text now",
+                    document.clone(),
+                    [3, 3],
+                    &[text.clone()][..],
+                ),
             ] {
                 let seen = cycles_after_a_type_change(TABLE, (mode, layout), loaded, rows, runs);
                 assert!(!stopped(seen), "{mode:?} {layout:?} {why}");

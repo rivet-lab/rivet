@@ -1864,6 +1864,19 @@ pub(crate) fn table_pairs(dir: &Path, key: &str, value: &str) -> Vec<(i64, i64)>
         .unwrap_or_else(|e| panic!("the rig oracle's table_pairs: {e}; got {verdict}"))
 }
 
+/// `(key, text)` of every row of the Iceberg table at `dir`, sorted by key, read by the rig oracle's DuckDB; a NULL reads as `None`.
+pub(crate) fn table_texts(dir: &Path, key: &str, value: &str) -> Vec<(i64, Option<String>)> {
+    let spec = serde_json::json!({
+        "export": "*",
+        "dir": dir.display().to_string(),
+        "key": key,
+        "value": value,
+    });
+    let verdict = run_rig_oracle(&spec, "table_texts");
+    serde_json::from_value(verdict["texts"].clone())
+        .unwrap_or_else(|e| panic!("the rig oracle's table_texts: {e}; got {verdict}"))
+}
+
 /// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.
 pub(crate) fn table_types(dir: &Path) -> (std::collections::HashMap<String, String>, u64) {
     let spec = serde_json::json!({ "export": "*", "dir": dir.display().to_string() });
