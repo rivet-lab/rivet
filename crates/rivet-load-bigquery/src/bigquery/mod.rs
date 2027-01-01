@@ -5,6 +5,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
+use crate::load::target::TypeClash;
 use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
@@ -1205,6 +1206,27 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn table_identity(&self, table: &str) -> String {
         table.to_string()
+    }
+
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash> {
+        let (TargetType::BigQuery(writes), TargetType::BigQuery(held)) = (writes, held) else {
+            return None;
+        };
+        match (writes, held) {
+            (BqType::String, BqType::Json) => Some(TypeClash::TextIntoJson),
+            (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+            (BqType::PlainArray(_), BqType::Array(_)) => Some(TypeClash::PlainIntoNested),
+            (BqType::Array(_), BqType::PlainArray(_)) => Some(TypeClash::NestedIntoPlain),
+            (BqType::Array(writes), BqType::Array(held))
+            | (BqType::PlainArray(writes), BqType::PlainArray(held)) => {
+                match (&**writes, &**held) {
+                    (BqType::String, BqType::Json) => Some(TypeClash::TextsIntoJsonList),
+                    (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {

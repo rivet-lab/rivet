@@ -2409,3 +2409,47 @@ fn the_type_of_each_held_column_is_read_from_the_metadata() {
     assert_eq!(held, want);
     assert!(statements(&stand).is_empty());
 }
+
+/// Text and JSON clash in both directions, inside a list too, and so do the two forms of a list; nothing else does.
+#[test]
+fn text_and_json_cannot_share_a_bigquery_column() {
+    use crate::load::target::TypeClash::{
+        JsonIntoText, NestedIntoPlain, PlainIntoNested, TextIntoJson, TextsIntoJsonList,
+    };
+    use crate::load::target::Warehouse as _;
+    use crate::types::target::{SfType, TargetType};
+    let list = |t: BqType| BqType::Array(Box::new(t));
+    let plain = |t: BqType| BqType::PlainArray(Box::new(t));
+    let (texts, docs) = (list(BqType::String), list(BqType::Json));
+    let (flat_texts, flat_docs) = (plain(BqType::String), plain(BqType::Json));
+    for (writes, held, want) in [
+        (BqType::String, BqType::Json, Some(TextIntoJson)),
+        (BqType::Json, BqType::String, Some(JsonIntoText)),
+        (texts.clone(), docs.clone(), Some(TextsIntoJsonList)),
+        (docs.clone(), texts.clone(), Some(JsonIntoText)),
+        (
+            flat_texts.clone(),
+            flat_docs.clone(),
+            Some(TextsIntoJsonList),
+        ),
+        (flat_docs, flat_texts.clone(), Some(JsonIntoText)),
+        (flat_texts.clone(), texts.clone(), Some(PlainIntoNested)),
+        (texts.clone(), flat_texts.clone(), Some(NestedIntoPlain)),
+        (flat_texts.clone(), flat_texts, None),
+        (BqType::String, BqType::String, None),
+        (BqType::Json, BqType::Json, None),
+        (texts.clone(), texts.clone(), None),
+        (docs.clone(), docs.clone(), None),
+        (texts, BqType::Json, None),
+        (BqType::String, docs, None),
+        (BqType::Int64, BqType::Json, None),
+        (BqType::String, BqType::Int64, None),
+    ] {
+        let said = format!("{writes:?} into {held:?}");
+        let (writes, held) = (TargetType::from(writes), TargetType::from(held));
+        let got = crate::bigquery::BigQuery.type_clash(&writes, &held);
+        assert_eq!(got, want, "{said}");
+    }
+    let (text, foreign) = (BqType::String.into(), SfType::Variant.into());
+    assert_eq!(crate::bigquery::BigQuery.type_clash(&text, &foreign), None);
+}

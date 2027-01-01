@@ -188,7 +188,7 @@ pub trait TargetLoader {
     /// `(columns in table, how many of them are among names)`, compared case-insensitively.
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)>;
 
-    /// The columns of the tables among `names`, each with its type, where [`crate::types::target::TargetType::clash`] tells that type from another; views and absent names are left out, and a target whose types never clash answers none.
+    /// The columns of the tables among `names`, each with its type, where [`target::Warehouse::type_clash`] tells that type from another; views and absent names are left out, and a target whose types never clash answers none.
     fn held_types(&self, names: &[String]) -> Result<Vec<HeldType>>;
 
     /// Row count of `table`.

@@ -659,20 +659,21 @@ two ways on:
 
 The same stop meets the opposite change, `json` declared over a table that holds text. A
 whole-table load (`mode: full`) replaces the table and is not stopped: after the upgrade its column is
-text, so a query that reads `doc.field` or `doc:field` needs `PARSE_JSON(doc)`.
+text, so a query that reads `doc.field` in BigQuery becomes `JSON_VALUE(doc, '$.field')`, and one that
+reads `doc:field` in Snowflake becomes `PARSE_JSON(doc):field`.
 
 ### Reading a long number out of a JSON column
 
-The text is exact; the function that reads it may not be. The ClickHouse and DuckDB rows were measured on
-columns rivet wrote, with an integer of 21 digits and a decimal of 23 fraction digits. The BigQuery
-and Snowflake rows are **from their documentation and have not been measured**.
+The text is exact; the function that reads it may not be. The ClickHouse, DuckDB and BigQuery rows were
+measured on columns rivet wrote, with an integer of 21 digits and a decimal of 23 fraction digits. The
+Snowflake row is **from its documentation and has not been measured**.
 
 | Store | Integer past 64 bits | Long decimal | Rounds or fails |
 |-------|----------------------|--------------|-----------------|
 | ClickHouse 26.8 and newer | `JSON_VALUE(doc, '$.id')`, `JSONExtractString(doc, 'id')`, `JSONExtract(doc, 'id', 'Int256')` | `simpleJSONExtractRaw(doc, 'd')` | `JSONExtractInt` gives 0, `JSONExtractFloat` rounds; `JSON_VALUE` rounds a decimal |
 | ClickHouse 24.8 to 26.6 | `simpleJSONExtractRaw(doc, 'id')` | `simpleJSONExtractRaw(doc, 'd')` | every `JSONExtract*`, `JSON_VALUE` and `isValidJSON` give an empty value or 0 for the **whole document**, its other fields too, with no error |
 | DuckDB | `doc->>'$.id'` | `regexp_extract(doc::VARCHAR, '"d"\s*:\s*(-?[0-9.eE+-]+)', 1)` | `->>` rounds a decimal to 17 digits |
-| BigQuery | not stated for `JSON_VALUE(doc, '$.id')` on a `STRING` | not stated | `PARSE_JSON(doc)` is refused on a number it cannot hold; `wide_number_mode => 'round'` rounds it, `SAFE.PARSE_JSON` gives NULL |
+| BigQuery | `JSON_VALUE(doc, '$.id')` | `JSON_VALUE(doc, '$.d')`, `CAST(… AS BIGNUMERIC)` around it for a number | `PARSE_JSON(doc)` is refused on a number it cannot hold; `wide_number_mode => 'round'` rounds it; `SAFE.PARSE_JSON` gives NULL for the **whole document**, with no error |
 | Snowflake | `PARSE_JSON(doc):id`, up to 38 digits | `PARSE_JSON(doc):d`, up to 38 digits | a longer number, or one in scientific form, becomes a double with no error |
 
 Where a field always holds a long number, the sure way is a query on the source that casts it to text or
