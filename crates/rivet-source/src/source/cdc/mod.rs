@@ -235,7 +235,7 @@ impl Position {
             .unwrap_or(0);
         let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
         let bytes = serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
-        let staged = std::fs::File::create(&tmp)
+        let staged = crate::private_file::create_like(&tmp, path)
             .and_then(|mut f| f.write_all(&bytes).map(|()| f))
             .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
             .with_context(|| format!("writing checkpoint '{}'", path.display()))?;

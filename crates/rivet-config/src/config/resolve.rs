@@ -31,6 +31,34 @@ pub fn resolve_vars(
     })
 }
 
+/// Note every variable this config takes a credential from: one a `*_env` key of `doc` names, and a `${name}` of `written` whose value rivet masks.
+pub(super) fn note_credential_vars(doc: &serde_yaml_ng::Value, written: &str) {
+    note_env_keys(doc);
+    replaced(written, |name| {
+        if crate::host_env::operator_var(name)
+            .is_ok_and(|value| crate::redact::redact_secrets(&value) != value)
+        {
+            crate::host_env::note_credential(name);
+        }
+        String::new()
+    });
+}
+
+/// Note the variable named by each `*_env` key under `node`.
+fn note_env_keys(node: &serde_yaml_ng::Value) {
+    for (key, value) in node.as_mapping().into_iter().flatten() {
+        match (key.as_str(), value.as_str()) {
+            (Some(key), Some(name)) if key.ends_with("_env") => {
+                crate::host_env::note_credential(name);
+            }
+            (_, _) => note_env_keys(value),
+        }
+    }
+    for item in node.as_sequence().into_iter().flatten() {
+        note_env_keys(item);
+    }
+}
+
 /// The `${name}` placeholders of `input` that the environment does not resolve, each once.
 pub fn unset_vars(input: &str) -> Vec<String> {
     let mut unset = std::collections::BTreeSet::new();
@@ -182,8 +210,8 @@ pub fn format_bytes(b: u64) -> String {
 #[cfg(test)]
 mod tests {
     use crate::config::resolve::{
-        find_unused_params, literal_parts, masked, parse_file_size, resolve_env_vars, resolve_vars,
-        unmasked, warn_unused_params,
+        find_unused_params, literal_parts, masked, note_credential_vars, parse_file_size,
+        resolve_env_vars, resolve_vars, unmasked, warn_unused_params,
     };
     use std::collections::BTreeMap;
 
@@ -266,6 +294,23 @@ mod tests {
         let result = resolve_vars("pass=${RIVET_TEST_RESOLVE_VAR}", None).unwrap();
         crate::host_env::remove("RIVET_TEST_RESOLVE_VAR");
         assert_eq!(result, "pass=secret123");
+    }
+
+    /// A variable is a credential when a `*_env` key at any depth names it or its `${name}` value is one rivet masks, and no other is.
+    #[test]
+    fn the_variables_a_config_takes_a_credential_from_are_noted_and_no_other() {
+        crate::host_env::set("NOTED_URL", "postgresql://u:hunter2secret@db/x");
+        crate::host_env::set("PLAIN_TABLE", "orders");
+        let written = "source: { password_env: NOTED_TOP, url: \"${NOTED_URL}\" }\n\
+                       exports:\n  - { name: PLAIN_NAME, table: \"${PLAIN_TABLE}\", to: { key_env: NOTED_DEEP } }\n";
+        note_credential_vars(&serde_yaml_ng::from_str(written).unwrap(), written);
+        let withheld = crate::host_env::withheld_from_a_child();
+        for name in ["NOTED_TOP", "NOTED_URL", "NOTED_DEEP"] {
+            assert!(withheld.contains(name), "{name} would reach the child");
+        }
+        for name in ["PLAIN_NAME", "PLAIN_TABLE"] {
+            assert!(!withheld.contains(name), "{name} is no credential");
+        }
     }
 
     #[test]
