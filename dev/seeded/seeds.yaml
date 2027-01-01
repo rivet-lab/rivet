@@ -5866,6 +5866,26 @@ seeds:
       oracle:
         cells:
         - apply_forms_partition_like_run_oracle
+  - name: split-unit-records-its-own-name
+    class: a unit of `apply --pool --split` records its columns under `<export>#N`, so `rivet load` types the table from an older run and leaves out a new column, or refuses
+    history: 2027-01-01 - found by the 0.36 bug hunt on ddeda4eb0 and on 0.35.0, four SQL engines
+    scope: source
+    switch: split-unit-records-its-own-name
+    engines:
+      postgres:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_postgres
+      mysql:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_mysql
+      mssql:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_mssql
+      mongo:
+        na: "no range split: the capability seam refuses `Capability::RangeSplit` on MongoDB, which has no chunked mode"
+      oracle:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_oracle
   - name: load-spec-not-recorded-from-the-run
     class: a run records no load spec from the columns it resolved, so `rivet load` plans from nothing
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
@@ -9280,6 +9300,40 @@ seeds:
       oracle:
         cells: ["lib:a_percent_encoded_query_key_that_names_a_password_is_masked"]
 
+  - name: mssql-datetime-seek-off-its-tick
+    class: "the seek literal of an instant is a DATETIME2(7) whatever the key's type, and a SQL Server DATETIME keeps ticks of 1/300 s no decimal text holds: a cursor on a tick ending in 3 delivers its own row again on every run, one ending in 7 is refused as past the source (RIVET_STATE_CURSOR_PAST_SOURCE), a keyset page or range delivers its last row twice, and a composite key page that ends between rows of one DATETIME loses the rest of them, exit 0"
+    history: "found 2027-01-01 beside other 0.36 work; RED on 0.35.0 and main 3557196: 200,000 rows keyed by a DATETIME are delivered as 200,014 (sequential) and 200,013 (parallel), 20,000 rows keyed by (DATETIME, id) as 19,973, and the idle rerun of an incremental export is refused or repeats a row"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-datetime-seek-off-its-tick
+        cells: [order_equals_seek_mssql, "lib:a_mssql_datetime_tick_is_sought_through_the_keys_own_type"]
+      postgres:
+        na: "a PostgreSQL timestamp holds whole microseconds, the unit of the cursor; order_equals_seek_postgres grades it"
+      mysql:
+        na: "a MySQL DATETIME or TIMESTAMP holds whole microseconds, the unit of the cursor; order_equals_seek_mysql grades it"
+      oracle:
+        na: "an Oracle TIMESTAMP(0..6) holds whole microseconds and a finer one is refused as a cursor; order_equals_seek_oracle grades it"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: resume-trusts-pages-of-an-older-seek
+    class: "an interrupted keyset run that a rivet before the key-typed seek read over a SQL Server DATETIME is continued from its last page: the rows its pages skipped or repeated stay missing or doubled under a Success manifest, exit 0"
+    history: "found 2027-01-01 in the review of the DATETIME fix: 6,000 rows keyed by (DATETIME, id), stopped under 0.35.0 after page 5 and resumed with the fixed seek, are delivered as 5,995"
+    scope: source
+    engines:
+      mssql:
+        switch: resume-trusts-pages-of-an-older-seek
+        cells: [a_datetime_run_the_previous_release_left_unfinished_is_finished_by_this_build, "lib:only_an_older_run_over_a_sql_server_instant_starts_again"]
+      postgres:
+        na: "a PostgreSQL seek always compared whole microseconds"
+      mysql:
+        na: "a MySQL seek always compared whole microseconds"
+      oracle:
+        na: "an Oracle seek always compared whole microseconds"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
   - name: seek-literal-typed-by-value
     class: "a boundary literal of a keyset, range, split or incremental seek is typed from the VALUE (a non-ASCII value is a Unicode literal) instead of from the key column, so on a SQL Server varchar key the page is ordered by the column collation and sought by Unicode rules: rows lost or repeated at a page boundary, exit 0"
     history: "found 2026-11-11 (the escape_mssql_literal ponytail note); RED on main 2026-11-11: a varchar key of a, e-acute+quote+z, e-acute-a, e-acute-z, e-acute-a, e-acute-b, z read 4 of 7 rows under parallel, incremental and keyset_incremental (rig oracle: source-only e-acute-a, e-acute-a, e-acute-b)"
@@ -12513,6 +12567,43 @@ seeds:
         na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
       oracle:
         na: "a RAW under `text` is the server's own hex text on both exports"
+  - name: mysql-cdc-json-opaque-leaf-refused
+    class: "a MySQL JSON document that holds a DECIMAL, a date, a time or bytes stops the change stream, where the batch export delivers MySQL's own text of the document"
+    history: "2027-01-01 type comparison of 0.35.0 with other tools: 4 of 59 MySQL cases stopped the stream with RIVET_SOURCE_CDC_CELL_UNSUPPORTED while the batch export delivered them"
+    scope: source
+    switch: mysql-cdc-json-opaque-leaf-refused
+    engines:
+      postgres:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mysql:
+        cells:
+          - a_stream_value_is_the_batch_value_mysql
+          - a_json_document_of_every_leaf_is_delivered_as_the_server_prints_it
+          - "lib:a_json_value_of_each_kind_prints_as_mysql_prints_it"
+      mssql:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+  - name: mysql-cdc-partial-json-not-applied
+    class: "an UPDATE logged as a partial JSON change (binlog_row_value_options = PARTIAL_JSON) is delivered with the document as it was before the change, exit 0"
+    history: "2027-01-01: through 0.35.0 such an UPDATE stopped the stream with RIVET_SOURCE_CDC_PREREQUISITE; the change is now applied to the document before it, so the defect to guard is a change that is lost"
+    scope: source
+    switch: mysql-cdc-partial-json-not-applied
+    engines:
+      postgres:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mysql:
+        cells:
+          - mysql_cdc_delivers_a_partial_json_update_as_the_whole_document
+          - "lib:a_partial_update_changes_the_document_as_mysql_does"
+      mssql:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
+      mongo:
+        na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream"
+      oracle:
+        na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type"
   - name: mysql-cdc-json-double-respelled
     class: "a double inside a MySQL JSON document is spelled by the serializer on the change stream (1e+19, 1e-7) where the batch export delivers MySQL's own text of the document (1e19, 0.0000001), so one document has two texts"
     history: "2026-12-24 class check of batch against the change stream over every native type and override, on main 746411b9: no override needed: 18446744073709551616 was batch 1.8446744073709552e19, stream 1.8446744073709552e+19"

@@ -425,6 +425,10 @@ def self_test() -> None:
     print("failure self-test ok")
 
 
+#: The stand's servers the failed-run tail writes to.
+TAIL_SERVERS = ("postgres", "mongo")
+
+
 def verify_failed_run_tail(led: Ledger) -> None:
     """C1: what a RETURNED failure leaves behind, on every runner shape, then a clean re-run."""
     led.phase("Failed-run tail — errors that RETURN (single, chunked, checkpoint, keyset, drift, mongo)")
