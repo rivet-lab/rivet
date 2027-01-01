@@ -191,15 +191,7 @@ fn recipe(engine: SqlEngine, shape: TableShape) -> Option<Recipe> {
             SqlEngine::Oracle => indexed(&["CREATE UNIQUE INDEX {t}_i ON {t} (k + v)"]),
         },
         TableShape::NotNullUnproven => match engine {
-            SqlEngine::Pg => {
-                let version = crate::common::server_version(&mut crate::common::pg_connect());
-                (version >= 180_000).then(|| Recipe {
-                    key: "{int} UNIQUE",
-                    rows: WITH_NULL,
-                    then: &["ALTER TABLE {t} ADD CONSTRAINT {t}_n NOT NULL k NOT VALID"],
-                    ..Recipe::default()
-                })
-            }
+            SqlEngine::Pg => None,
             SqlEngine::Mysql | SqlEngine::Mssql => None,
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => Some(Recipe {

@@ -20,9 +20,9 @@ const TABLE_STATS_SQL: &str = "SELECT TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH FROM
 
 const COLUMNS_SQL: &str = concat!(
     "SELECT COLUMN_NAME, DATA_TYPE, IF(",
-    crate::mysql::key_of_each_part!("c"),
+    crate::mysql::key_of_each_part!("DATABASE()"),
     ", '', COLUMN_KEY), IS_NULLABLE, NUMERIC_PRECISION, NUMERIC_SCALE \
-     FROM information_schema.COLUMNS c \
+     FROM information_schema.COLUMNS \
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
      ORDER BY ORDINAL_POSITION"
 );
@@ -79,7 +79,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
 
     #[allow(clippy::type_complexity)]
     let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> =
-        conn.exec(COLUMNS_SQL, (table,)).my()?;
+        conn.exec(COLUMNS_SQL, (table, table)).my()?;
 
     if rows.is_empty() {
         return Err(init::table_not_found(table));
@@ -269,11 +269,11 @@ mod tests {
 
     #[test]
     fn introspection_sql_binds_identifiers_instead_of_interpolating() {
-        for sql in [LIST_TABLES_SQL, TABLE_STATS_SQL, COLUMNS_SQL] {
+        for (sql, binds) in [(LIST_TABLES_SQL, 1), (TABLE_STATS_SQL, 1), (COLUMNS_SQL, 2)] {
             assert_eq!(
                 sql.matches('?').count(),
-                1,
-                "exactly one identifier bind expected in: {sql}"
+                binds,
+                "every identifier is bound in: {sql}"
             );
             assert!(
                 !sql.contains('{') && !sql.contains('}'),

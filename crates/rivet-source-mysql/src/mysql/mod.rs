@@ -414,15 +414,13 @@ fn single_int_key(
     })
 }
 
-/// Whether the table that the row `of` of `information_schema` is about is a MERGE table: each of the tables it reads holds its keys alone.
+/// Whether the table bound to the last `?` of the schema `in` is a MERGE table: each of the tables it reads holds its keys alone. MySQL 5.7 opens every table of the server for a name that is not a constant of the question.
 macro_rules! key_of_each_part {
-    ($of:literal) => {
+    ($in:literal) => {
         concat!(
             "EXISTS (SELECT 1 FROM information_schema.TABLES m WHERE m.TABLE_SCHEMA = ",
-            $of,
-            ".TABLE_SCHEMA AND m.TABLE_NAME = ",
-            $of,
-            ".TABLE_NAME AND m.ENGINE = 'MRG_MYISAM')"
+            $in,
+            " AND m.TABLE_NAME = ? AND m.ENGINE = 'MRG_MYISAM')"
         )
     };
 }
@@ -479,9 +477,9 @@ fn introspect_mysql_on(
              WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME \
                AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2) \
            AND NOT ",
-                key_of_each_part!("s")
+                key_of_each_part!("?")
             ),
-            (&schema, &table),
+            (&schema, &table, &schema, &table),
         )
         .my()?;
     let keyset_keys = crate::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
@@ -1141,10 +1139,10 @@ impl Catalog for MysqlSource {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
         let sql = concat!(
-            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE k \
+            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
              WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
              AND TABLE_NAME = ? AND NOT ",
-            key_of_each_part!("k"),
+            key_of_each_part!("COALESCE(?, DATABASE())"),
             " ORDER BY ORDINAL_POSITION"
         );
         let sql = &seeded!(
@@ -1155,7 +1153,7 @@ impl Catalog for MysqlSource {
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-            guard.conn().exec(sql, (schema, name)).my()
+            guard.conn().exec(sql, (schema, name, schema, name)).my()
         })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }

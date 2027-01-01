@@ -227,6 +227,38 @@ fn a_key_the_server_does_not_hold_stops_the_load(kind: SourceType) {
     assert!(!stopped.into_iter().any(holds), "a proven key merges");
 }
 
+/// PostgreSQL 18: pages by a unique column whose NOT NULL was never checked stop, as it still holds a NULL no page reads; checked, the column is a key again.
+#[test]
+#[ignore = "live: requires the optional PostgreSQL 18 server of dev/stand"]
+fn pg18_a_not_null_never_checked_makes_no_page_key() {
+    if !pg_modern_alive() {
+        let cell = "pg18_a_not_null_never_checked_makes_no_page_key: pg18-batch (:5518) is not up";
+        return skip_needs(Need::Stand, cell);
+    }
+    let table = unique_name("nncheck");
+    let mut client = postgres::Client::connect(POSTGRES_MODERN_URL, postgres::NoTls).unwrap();
+    let mut run = |sql: &str| client.batch_execute(sql).expect(sql);
+    run(&format!(
+        "SELECT NULLIF(g, 3) AS k, g AS v INTO {table} FROM generate_series(1, 5) g; \
+         ALTER TABLE {table} ADD UNIQUE (k), ADD CONSTRAINT held NOT NULL k NOT VALID"
+    ));
+    let paged = |r: Rig| SqlEngine::Pg.staged(r, "chunked", &["chunk_by_key: k", "chunk_size: 2"]);
+    let mut rig = paged(Rig::pg_batch(&table).source_url(POSTGRES_MODERN_URL));
+    let another = Remedy::wrong("runs again", Then::Refuses(NO_KEY_TO_PAGE), |_| {});
+    let whole = Remedy::new("mode: full", Then::DeliversTheSource, |r| {
+        r.rebuilt(|r| SqlEngine::Pg.staged(r, "full", &[]))
+    });
+    rig.refuses_twice_and_walks_out(&["run"], &[], NO_KEY_TO_PAGE, vec![another, whole]);
+    run(&format!(
+        "UPDATE {table} SET k = 3 WHERE k IS NULL; ALTER TABLE {table} VALIDATE CONSTRAINT held"
+    ));
+    let checked = paged(Rig::pg_batch(&table).source_url(POSTGRES_MODERN_URL));
+    checked.run_ok();
+    let rows = Warehouse::declared_pairs(&checked.out_dir(), "v", "v", false).len();
+    assert_eq!(rows, 5, "a key the server has checked pages over every row");
+    run(&drop_table_sql(&table));
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
