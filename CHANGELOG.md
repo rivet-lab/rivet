@@ -10,7 +10,6 @@
   **Now** the cause comes from the status or code of the answer: the first group is an `error`, the other two are an
   `auth error` with its hint. The exit code stays 1. **What to do:** nothing.
 
-
 ## 0.35.0 — 2027-01-01
 
 rivet 0.35.0 loads into ClickHouse as a supported target, streams Oracle CDC into ClickHouse and BigQuery, reads new
