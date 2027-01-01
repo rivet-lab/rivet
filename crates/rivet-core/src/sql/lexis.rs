@@ -324,7 +324,7 @@ mod tests {
             ),
             (
                 Postgres,
-                "COPY t FROM PROGRAM 'curl -u u:secret -H \"Authorization: Bearer secret\" https://h'",
+                "COPY t FROM PROGRAM 'fetch -u u:secret -H \"Authorization: Bearer secret\" https://h'",
             ),
             (
                 Postgres,
