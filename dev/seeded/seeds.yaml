@@ -10206,6 +10206,64 @@ seeds:
           - "lib:a_corrupt_source_is_refused_as_corrupt"
           - "lib:a_file_that_is_no_database_is_corrupt_for_the_reader_and_empty_for_the_guard"
 
+  - name: own-file-readable-by-others
+    class: "a file rivet writes for itself (state database, CDC checkpoint, sealed plan, report, run summary) is created readable by every account of the machine"
+    history: "2027-01-01 - issue #1100: 26 kinds of file at 0644 under umask 022 after run, cdc, plan, apply, validate, reconcile and repair on PostgreSQL, MySQL, SQL Server and Oracle (19 on MongoDB), build 9d6fe89"
+    scope: state
+    switch: own-file-readable-by-others
+    engines:
+      sqlite-state:
+        cells: ["lib:a_new_file_is_its_owners_and_an_existing_one_keeps_its_rights"]
+      postgres-state:
+        na: "the state is in the server, no file of it stands on this machine"
+
+  - name: google-key-endpoint-not-gated
+    class: "a Google key that names a remote http:// token endpoint is used: the signed assertion, the subject token or the exchanged token is POSTed there in clear"
+    history: "2027-01-01 - issue #1100: `rivet doctor` sent the credential of a service_account and an external_account key to a remote http:// host, and `rivet load` into BigQuery the signed assertion, build 9d6fe89"
+    scope: destination
+    switch: google-key-endpoint-not-gated
+    engines:
+      gcs:
+        cells: ["lib:a_key_that_names_a_remote_plaintext_endpoint_is_refused"]
+      s3:
+        na: "no Google key is read for this destination"
+      azure:
+        na: "no Google key is read for this destination"
+      local:
+        na: "no Google key is read for this destination"
+      stdout:
+        na: "no Google key is read for this destination"
+
+  - name: gcloud-waited-for-without-limit
+    class: "`rivet load` into BigQuery waits for ever for a `gcloud` that does not answer, holding the load lease"
+    history: "2027-01-01 - issue #1100: still waiting after 150 s behind a `gcloud` that sleeps, build 9d6fe89"
+    scope: target
+    switch: gcloud-waited-for-without-limit
+    engines:
+      bigquery:
+        cells: ["lib:a_silent_gcloud_is_stopped_with_its_children_at_the_limit"]
+      snowflake:
+        na: "signs in with its own key, rivet starts no other program"
+      clickhouse:
+        na: "signs in with a user and password, rivet starts no other program"
+      iceberg:
+        na: "the tables stand in the bucket, no warehouse is signed in to"
+
+  - name: gcloud-is-given-every-variable
+    class: "the `gcloud` rivet starts for a BigQuery token inherits the source password and the state URL from the environment"
+    history: "2027-01-01 - issue #1100: a stand-in `gcloud` saw the variable of `password_env` and RIVET_STATE_URL, build 9d6fe89"
+    scope: target
+    switch: gcloud-is-given-every-variable
+    engines:
+      bigquery:
+        cells: ["lib:gcloud_is_not_given_a_credential_of_rivets"]
+      snowflake:
+        na: "signs in with its own key, rivet starts no other program"
+      clickhouse:
+        na: "signs in with a user and password, rivet starts no other program"
+      iceberg:
+        na: "the tables stand in the bucket, no warehouse is signed in to"
+
   - name: plaintext-gate-decides-by-text
     class: "the remote-plaintext gate and the cloud-endpoint loopback gate decide by the text of the URL, not by the parser the HTTP client uses: `http:/host`, `http:host`, `ht<TAB>tp://host` and `http://host\\@127.0.0.1` pass as non-http or loopback while the client sends the loader password, the webhook secret, the bearer token or the uploaded rows to `host` in cleartext"
     history: "rivet-verifier on Linux, 2026-11-11: the four spellings passed require_https_or_loopback on main (#953); RED on main 2026-11-11 (lib cells for each spelling)"

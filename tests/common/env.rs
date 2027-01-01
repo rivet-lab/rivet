@@ -177,7 +177,7 @@ pub fn mongo_auth_rs_url(user: &str, password: &str, db: &str) -> String {
 pub fn mongo_shard_port() -> u16 {
     stand_port("mongos")
 }
-/// Host port of the `mongo-rs` stand; `RIVET_TEST_MONGO_RS_PORT` names the one a non-default `MONGO_VERSION` stand is published on.
+/// Host port of the `mongo-rs` stand; `RIVET_TEST_MONGO_RS_PORT` names the one a non-default `MONGO_RS_TAG` stand is published on.
 pub fn mongo_rs_port() -> u16 {
     stand_port("mongo-rs")
 }

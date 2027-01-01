@@ -213,6 +213,8 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `engine.rs` | `rivet-core` | none | crate table (`SourceType` and its pure methods) | 1 |
 | `change_order.rs` | `rivet-core` | moved from `source/cdc/order.rs` | code edges: none; read by `config/capability.rs` (layer 2) and by the target crates, which name no source module for it | ADR-0042 closing (2026-12-22) |
 | `durable.rs` | `rivet-core` | none | code edge `seeded`; read by the local destination (layer 5) and by the CDC position in `source/cdc/mod.rs` (layer 4) | 1 |
+| `private_file.rs` | `rivet-core` | none (added 2027-01-01, issue #1100: a new file of rivet's own is readable by its owner only) | code edge `seeded`; used by `rivet-state`, `rivet-source`, `rivet-load` and `rivet-pipeline` | 1 |
+| `egress.rs` | `rivet-core` | moved from `config/url.rs` on 2027-01-01, so that `gcp_auth` can ask it about the endpoints of a Google key | code edges `error`, `seeded`, `url_text`; used by `gcp_auth` and `config` | 1 |
 | `scalar.rs` | `rivet-core` | none | crate table | 1 |
 | `secret.rs` | `rivet-core` | none | crate table (`Secret`); it uses `redact` and `url_text` (their rows) | 1 |
 | `sql.rs` | `rivet-core` | none | crate table (the SQL dialect); `sql/dialect.rs` imports `SourceType` from `engine` | 1 |
