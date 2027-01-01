@@ -357,10 +357,10 @@ impl Work<'_> {
         Ok(manifest)
     }
 
-    /// Publish `manifest`: as the prefix's current one where that is this run's or an older run's of the export, else as the run's own copy alone.
+    /// Publish `manifest`: as the prefix's current one where there is none or that is this run's or an older run's of the export, else as the run's own copy alone.
     fn publish(&self, manifest: &RunManifest) -> Result<()> {
         let dest = self.frame.dest.as_ref();
-        let current = read_manifest(dest)?.is_some_and(|m| gives_way(&m, manifest));
+        let current = read_manifest(dest)?.is_none_or(|m| gives_way(&m, manifest));
         match current {
             true => write_manifest(dest, manifest)?.stop(),
             false => write_manifest_as(dest, manifest, Commit::RunCopyOnly)?.stop(),
@@ -576,8 +576,8 @@ impl Broken {
     fn tell(&self, export: &str, done: &[Again<'_>]) {
         if done.is_empty() {
             log::warn!(
-                "export '{export}': no manifest at the destination named run {}, whose parts are \
-                 all there: it was written again from the state.",
+                "export '{export}': the manifest of run {} was gone from the destination, where its \
+                 parts all are: it was written again.",
                 self.run.run_id
             );
         }
