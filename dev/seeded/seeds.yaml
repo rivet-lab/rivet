@@ -9301,6 +9301,40 @@ seeds:
       oracle:
         cells: ["lib:a_percent_encoded_query_key_that_names_a_password_is_masked"]
 
+  - name: mssql-datetime-seek-off-its-tick
+    class: "the seek literal of an instant is a DATETIME2(7) whatever the key's type, and a SQL Server DATETIME keeps ticks of 1/300 s no decimal text holds: a cursor on a tick ending in 3 delivers its own row again on every run, one ending in 7 is refused as past the source (RIVET_STATE_CURSOR_PAST_SOURCE), a keyset page or range delivers its last row twice, and a composite key page that ends between rows of one DATETIME loses the rest of them, exit 0"
+    history: "found 2027-01-01 beside other 0.36 work; RED on 0.35.0 and main 3557196: 200,000 rows keyed by a DATETIME are delivered as 200,014 (sequential) and 200,013 (parallel), 20,000 rows keyed by (DATETIME, id) as 19,973, and the idle rerun of an incremental export is refused or repeats a row"
+    scope: source
+    engines:
+      mssql:
+        switch: mssql-datetime-seek-off-its-tick
+        cells: [order_equals_seek_mssql, "lib:a_mssql_datetime_tick_is_sought_through_the_keys_own_type"]
+      postgres:
+        na: "a PostgreSQL timestamp holds whole microseconds, the unit of the cursor; order_equals_seek_postgres grades it"
+      mysql:
+        na: "a MySQL DATETIME or TIMESTAMP holds whole microseconds, the unit of the cursor; order_equals_seek_mysql grades it"
+      oracle:
+        na: "an Oracle TIMESTAMP(0..6) holds whole microseconds and a finer one is refused as a cursor; order_equals_seek_oracle grades it"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: resume-trusts-pages-of-an-older-seek
+    class: "an interrupted keyset run that a rivet before the key-typed seek read over a SQL Server DATETIME is continued from its last page: the rows its pages skipped or repeated stay missing or doubled under a Success manifest, exit 0"
+    history: "found 2027-01-01 in the review of the DATETIME fix: 6,000 rows keyed by (DATETIME, id), stopped under 0.35.0 after page 5 and resumed with the fixed seek, are delivered as 5,995"
+    scope: source
+    engines:
+      mssql:
+        switch: resume-trusts-pages-of-an-older-seek
+        cells: [a_datetime_run_the_previous_release_left_unfinished_is_finished_by_this_build, "lib:only_an_older_run_over_a_sql_server_instant_starts_again"]
+      postgres:
+        na: "a PostgreSQL seek always compared whole microseconds"
+      mysql:
+        na: "a MySQL seek always compared whole microseconds"
+      oracle:
+        na: "an Oracle seek always compared whole microseconds"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
   - name: seek-literal-typed-by-value
     class: "a boundary literal of a keyset, range, split or incremental seek is typed from the VALUE (a non-ASCII value is a Unicode literal) instead of from the key column, so on a SQL Server varchar key the page is ordered by the column collation and sought by Unicode rules: rows lost or repeated at a page boundary, exit 0"
     history: "found 2026-11-11 (the escape_mssql_literal ponytail note); RED on main 2026-11-11: a varchar key of a, e-acute+quote+z, e-acute-a, e-acute-z, e-acute-a, e-acute-b, z read 4 of 7 rows under parallel, incremental and keyset_incremental (rig oracle: source-only e-acute-a, e-acute-a, e-acute-b)"

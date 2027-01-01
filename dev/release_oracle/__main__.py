@@ -46,10 +46,12 @@ import time
 from pathlib import Path
 
 from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, REPLICAS, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
+from ..pytools import registry
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
-from .journeys.stand import SOURCES
+from .engines import SOURCES
+from .journeys import stand as walk_stand
 from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
     bigquery,
@@ -812,7 +814,7 @@ def _skip_cause_self_test() -> None:
     assert all(skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires)) is a
                and skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires) + timedelta(days=1)) is None
                for a in skip_allow.EXCUSES), "an excuse ends on its day"
-    scale = [skip_allow.excused(regression._S_SCENARIO, e, regression._S_STORE, date(2026, 11, 14)) for e in ("postgres", "mysql", "mssql", "mongo")]
+    scale = [skip_allow.excused(regression._S_SCENARIO, e, regression._S_STORE, date(2026, 11, 14)) for e in SOURCES if e != "oracle"]
     assert all(scale), "the scale-memory env skip the island records on every engine is excused today"
     assert skip_allow.excused(regression._S_SCENARIO, "oracle", regression._S_STORE, date(2026, 11, 14)) is None, "the excuse names the four engines the stage loops"
     assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("memory", "postgress", "-") is None, \
@@ -944,17 +946,10 @@ def _lanes_self_test() -> None:
                    ("oracle", "scn", "batch", Status.INFRA, "scn cell raised RuntimeError: cell blew up")], got
 
     # The gate's own URLs (Makefile GATE_ENV): nine servers; Oracle's batch, resume-load and CDC cells share one.
-    urls = {"RIVET_ORACLE_POSTGRES_URL": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
-            "RIVET_ORACLE_MYSQL_URL": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
-            "RIVET_ORACLE_MSSQL_URL": "mssql://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
-            "RIVET_ORACLE_MONGO_URL": "mongodb://127.0.0.1:27017/rivet",
-            "RIVET_ORACLE_ORACLE_URL": "oracle://rivet:rivet@localhost:1521/FREEPDB1",
-            "RIVET_UPG_ORACLE_CDC_URL": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
+    urls = {**{f"RIVET_ORACLE_{e.upper()}_URL": u for e, u in property_no_silent_null.STAND.items()},
+            **{f"RIVET_CDC_{e.upper()}_URL": property_no_silent_null_cdc.CDC_STAND[e] for e in registry.cdc_services()},
+            "RIVET_UPG_ORACLE_CDC_URL": property_no_silent_null_cdc.CDC_STAND["oracle"],
             "RIVET_ORACLE_SYSTEM_URL": "oracle://system:rivet@127.0.0.1:1521/FREEPDB1",
-            "RIVET_CDC_POSTGRES_URL": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
-            "RIVET_CDC_MYSQL_URL": "mysql://rivet:rivet@127.0.0.1:3307/rivet",
-            "RIVET_CDC_MSSQL_URL": "mssql://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
-            "RIVET_CDC_MONGO_URL": "mongodb://127.0.0.1:27018/rivet?directConnection=true",
             "BQ_ORACLE_PROJECT": "p", "BQ_ORACLE_BUCKET": "b"}
     saved = {k: os.environ.get(k) for k in urls}
     os.environ.update(urls)
@@ -1996,7 +1991,7 @@ def _self_test() -> int:
     assert set(SOURCE_ENGINES) - {"postgres", "mssql"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
     gap = perf_matrix.Gap("why", "it runs")
     assert perf_matrix.excuses({"harm": {"oracle": gap, "mongo": None}}) == [("harm_regression", "oracle", "local", gap.text())], "a gap carries a dated excuse, a measured cell none"
-    assert not any(skip_allow.excused(*c) for c in (("harm_regression", "oracle", "local"), (SCEN, "mongo", "batch"), (SCEN, "mysql", "batch"))), "an unset URL is not excused"
+    assert not any(skip_allow.excused(SCEN, e, "batch") or skip_allow.excused("harm_regression", e, "local") for e in SOURCE_ENGINES), "an unset URL is not excused"
     assert perf_matrix.key("harm") == ("harm_regression", "local") and perf_matrix.key("cdc") == (SCEN, "cdc")
     assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "batch has no declared N/A"
     dropped = Ledger(colour=False)
@@ -2599,6 +2594,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
     at = stand_needs.entries_at
     nsn = at(*property_no_silent_null.STAND.values(), *property_no_silent_null.SPATIAL_STANDS)
     state_and_source = ("postgres", "postgres-state")
+    bucket = os.environ.get("BQ_ORACLE_BUCKET", "")
 
     table = [
         # FIRST: it reads the committed lock, which any later cargo command reconciles.
@@ -2620,7 +2616,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial(REPLICA_STAGE, lambda led: scenarios.verify_replica_read(led)),
         serial("pool e2e", lambda led: scenarios.verify_pool_e2e(led)),
         serial("pool split", lambda led: scenarios.verify_pool_split(led)),
-        serial("failed-run tail", lambda led: failure.verify_failed_run_tail(led), "postgres", "mongo"),
+        serial("failed-run tail", lambda led: failure.verify_failed_run_tail(led), *failure.TAIL_SERVERS),
         serial("transient retry", lambda led: failure.verify_transient_retry_exact(led), "postgres", "toxiproxy"),
         serial("batch resume", lambda led: scenarios.verify_batch_resume(led)),
         serial("partition footer", lambda led: scenarios.verify_partition_footer(led)),
@@ -2652,7 +2648,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
         measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", *at(perf.CH_URL)),
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
-        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]", *SOURCES),
+        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]", *walk_stand.SOURCES),
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         serial("flat rss", lambda led: guarantees.verify_flat_rss(led)),
@@ -2662,7 +2658,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
         serial("concurrent writers", lambda led: concurrency.verify_concurrent_writers_share_a_prefix(
-            led, **state, bucket=os.environ.get("BQ_ORACLE_BUCKET", "")), *state_and_source),
+            led, **state, bucket=bucket), *state_and_source),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
         warehouse("warehouse layout", lambda led: warehouse_layout.verify_warehouse_layout(led)),
         warehouse("init delta", lambda led: init_delta.verify_init_delta(led)),
@@ -2672,7 +2668,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("cdc schema drift", lambda led: cdc_schema_drift.verify_cdc_schema_drift(led)),
         # Its own containers and ports; its CDC cells read the stand's CDC servers (blessed_flow).
         Stage("engine matrix", lambda led: engine_loop(led, ns), frozenset({"the gate's engine containers"}), SERIAL,
-              servers=("postgres-cdc", "mysql-cdc", "mssql-cdc", "mongo-rs")),
+              servers=tuple(registry.cdc_services().values())),
     ]
     cloud = warehouse("cloud legs", lambda led: cloud_legs.verify_cloud_legs(led))
     table.append(replace(cloud, servers=("postgres",)))
@@ -2710,8 +2706,7 @@ def _usable_port(port: int) -> int:
 #: Seconds a slow image gets to answer after its first start (300 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27, and MySQL 8.0 over 90 s on 2026-12-30.
 READY_SECONDS = {"mssql": 600.0, "oracle": 900.0}
 #: The image's own init-finished marker (healthcheck.sh exits non-zero while its user scripts run), then the app user's session.
-ORACLE_READY_PROBE = ("healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L "
-                      "rivet/rivet@localhost/FREEPDB1 | grep -q rivet-ready")
+ORACLE_READY_PROBE = registry.dialect("oracle")["ready"][0][-1]
 
 
 def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
@@ -2822,29 +2817,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # and it subsumes the vanishing-temporary-server case the comment below
     # describes. Same reasoning for MySQL, whose `mysqladmin ping` answers before
     # the entrypoint has created `MYSQL_DATABASE`.
-    probes: list[list[str]] = {
-        "postgres": [["psql", "-U", "rivet", "-d", "rivet", "-tAc", "select 1"]],
-        "mysql": [mysql_client("rivet", "-e", "select 1")],
-        # tools18 is the 2022 image's path; the 2019 image ships plain
-        # `mssql-tools`. A hardcoded path made the older version unrunnable and
-        # the matrix recorded that as a coverage GAP — so the fix is one
-        # fallback, not a permanent hole.
-        #
-        # The path is resolved LAZILY, below: this dict literal is built in
-        # full before `[engine]` selects an arm, so calling `sqlcmd(name)`
-        # here ran it against the POSTGRES container and killed the run on the
-        # first postgres version with "no sqlcmd at tools18 or tools". A helper
-        # that is correct for its own engine and fatal for the others is the
-        # same shape as a feature wired into one runner of four.
-        "mssql": [["__SQLCMD__", "-S", "localhost", "-U", "sa",
-                   "-P", "Rivet_Passw0rd!", "-Q", "SELECT 1"]],
-        "mongo": [["mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"],
-                  ["mongo", "--quiet", "--eval", "db.runCommand({ping:1})"]],
-        "oracle": [["bash", "-c", ORACLE_READY_PROBE]],
-    }[engine]
-    if engine == "mssql":
-        probes = [[x for a in p for x in (sqlcmd(name) if a == "__SQLCMD__" else (a,))]
-                  for p in probes]
+    probes = [[x for a in p for x in (sqlcmd(name) if a == "{sqlcmd}" else (a,))] for p in registry.dialect(engine)["ready"]]
     from .core import docker_exec
 
     # TWO consecutive successes, a second apart — not one.
