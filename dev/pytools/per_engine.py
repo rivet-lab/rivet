@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""The seam for what a script asks of a source engine: a family class declares the questions, one subclass per engine answers them, and no caller compares an engine's name."""
+"""The seam for what a script asks of a source engine: a family class declares the questions, one subclass per engine answers them, and no caller compares an engine's name.
+
+    per_engine.py --self-test
+"""
 
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ from pathlib import Path
 from typing import ClassVar, Self
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools import shell  # noqa: E402
 from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 
@@ -91,4 +95,5 @@ def self_test() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(self_test() if sys.argv[1:] == ["--self-test"] else f"usage: {sys.argv[0]} --self-test")
+    shell.usage(__doc__)
+    raise SystemExit(self_test())

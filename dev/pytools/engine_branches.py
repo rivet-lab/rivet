@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from dev.pytools import shell  # noqa: E402
 from dev.pytools.harness_census import engines  # noqa: E402
 
 WAREHOUSES = "crates/rivet-config/src/config/load_target.rs"
@@ -173,4 +174,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    shell.usage(__doc__)
     raise SystemExit(main(sys.argv[1:]))
