@@ -990,11 +990,12 @@ mod tests {
                 .unwrap();
             let part = part_of(dead, &on(1), "1a2b3c4d5e6f7a8b");
             std::fs::write(day(1).join(&part), b"x").unwrap();
+            std::fs::write(day(1).join("another_file.parquet"), b"x").unwrap();
             if let Some(status) = closed_as {
                 runs.finish_run(dead, status, at).unwrap();
             }
             remove(&state, &on(0)).unwrap();
-            assert!(names(&day(1)).is_empty(), "{closed_as:?}");
+            assert_eq!(names(&day(1)), ["another_file.parquet"], "{closed_as:?}");
         }
     }
 

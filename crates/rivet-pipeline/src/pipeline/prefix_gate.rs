@@ -375,7 +375,7 @@ pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
 }
 
 /// How many of the files `run` recorded lie at `dest`.
-pub(crate) fn recorded_files_at(dest: &DestinationConfig, run: &DueRun) -> Result<usize> {
+pub(crate) fn recorded_files_at(dest: &DestinationConfig, run: &PromisedRun) -> Result<usize> {
     let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
     let keys: std::collections::HashSet<&str> = listing.iter().map(|o| o.key.as_str()).collect();
     let there = |file: &&crate::state::FileRecord| keys.contains(file.file_name.as_str());

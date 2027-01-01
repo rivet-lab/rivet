@@ -326,6 +326,24 @@ impl Metrics<'_> {
             .next())
     }
 
+    /// Whether a run of `export_name` recorded before `run_id` ended at the key `high`.
+    pub fn earlier_run_ended_at(
+        &self,
+        export_name: &str,
+        run_id: &str,
+        high: &str,
+    ) -> Result<bool> {
+        let rows = self.store.db.query(
+            "SELECT 1 FROM export_metrics \
+             WHERE export_name = ?1 AND cursor_max = ?3 AND run_id <> ?2 \
+               AND NOT EXISTS (SELECT 1 FROM export_metrics own \
+                               WHERE own.run_id = ?2 AND own.id < export_metrics.id) LIMIT 1",
+            &[export_name.into(), run_id.into(), high.into()],
+            |r| r.i64(0),
+        )?;
+        Ok(!rows.is_empty())
+    }
+
     /// The most recent SUCCESS row of `scope`, regardless of how many failed/interrupted attempts sit between it and now.
     pub fn get_last_success_metric(&self, scope: RunScope<'_>) -> Result<Option<ExportMetric>> {
         let (own, others) = self
@@ -536,6 +554,36 @@ mod tests {
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")
+    }
+
+    /// Only a run of the same export recorded before the asked one counts as the run that ended there; a run the state does not know comes after all it does.
+    #[test]
+    fn only_an_earlier_run_of_the_export_ended_where_the_next_began() {
+        let s = store();
+        for (export, run, high) in [
+            ("orders", "r1", Some("10")),
+            ("other", "r2", Some("20")),
+            ("orders", "r3", None),
+            ("orders", "r4", Some("30")),
+        ] {
+            let row = MetricRow {
+                export_name: export.into(),
+                run_id: run.into(),
+                status: "success".into(),
+                cursor_max: high.map(String::from),
+                ..Default::default()
+            };
+            s.metrics().record_metric_full(&row).unwrap();
+        }
+        let ended = |run: &str, high: &str| {
+            let m = s.metrics();
+            m.earlier_run_ended_at("orders", run, high).unwrap()
+        };
+        assert!(ended("r3", "10") && ended("r4", "10") && ended("unknown", "30"));
+        assert!(!ended("r1", "10"), "its own end");
+        assert!(!ended("r3", "30"), "a later run");
+        assert!(!ended("r4", "20"), "another export");
+        assert!(!ended("r4", "11"), "no run ended there");
     }
 
     #[test]

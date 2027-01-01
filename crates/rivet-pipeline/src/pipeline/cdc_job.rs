@@ -1004,6 +1004,7 @@ fn run_cdc_inner(
                 .keeping(position),
             },
             outputs,
+            overrides: all_overrides.clone(),
             format: export.format,
             max_events: cdc.max_events,
             rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
