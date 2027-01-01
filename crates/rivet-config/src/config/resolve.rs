@@ -293,6 +293,23 @@ mod tests {
         assert_eq!(result, "pass=secret123");
     }
 
+    /// A variable is a credential when a `*_env` key at any depth names it or its `${name}` value is one rivet masks, and no other is.
+    #[test]
+    fn the_variables_a_config_takes_a_credential_from_are_noted_and_no_other() {
+        crate::host_env::set("NOTED_URL", "postgresql://u:hunter2secret@db/x");
+        crate::host_env::set("PLAIN_TABLE", "orders");
+        let written = "source: { password_env: NOTED_TOP, url: \"${NOTED_URL}\" }\n\
+                       exports:\n  - { name: PLAIN_NAME, table: \"${PLAIN_TABLE}\", to: { key_env: NOTED_DEEP } }\n";
+        note_credential_vars(&serde_yaml_ng::from_str(written).unwrap(), written);
+        let withheld = crate::host_env::withheld_from_a_child();
+        for name in ["NOTED_TOP", "NOTED_URL", "NOTED_DEEP"] {
+            assert!(withheld.contains(name), "{name} would reach the child");
+        }
+        for name in ["PLAIN_NAME", "PLAIN_TABLE"] {
+            assert!(!withheld.contains(name), "{name} is no credential");
+        }
+    }
+
     #[test]
     fn missing_env_var_returns_error() {
         crate::host_env::remove("RIVET_DEFINITELY_NOT_SET_VAR_XYZ");

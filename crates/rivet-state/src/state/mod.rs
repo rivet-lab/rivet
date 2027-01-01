@@ -891,6 +891,24 @@ mod empty_state_path_guard {
 
 #[cfg(test)]
 mod tests {
+    /// A new state file is its owner's alone, one that is there keeps its rights, and the in-memory name makes no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_state_file_is_its_owners_and_memory_makes_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let mode = || std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+        drop(open_connection(&db).unwrap());
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o640)).unwrap();
+        drop(open_connection(&db).unwrap());
+        assert_eq!(mode(), 0o640);
+        let memory = std::path::Path::new(":memory:");
+        make_private(memory);
+        assert!(!memory.exists());
+    }
+
     /// A reader's open creates no SQLite file, returns `None` while none exists in an existing directory, refuses a missing directory, and opens the file that does exist.
     #[test]
     fn open_if_present_creates_nothing_and_opens_what_exists() {

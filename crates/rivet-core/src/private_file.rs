@@ -8,9 +8,11 @@ use std::path::Path;
 const OWNER_ONLY: u32 = 0o600;
 
 /// Options that write a file and give it `mode` when they create it; a file that is there keeps its own.
-#[cfg(unix)]
 fn options(mode: u32) -> OpenOptions {
     let mut options = OpenOptions::new();
+    #[cfg(not(unix))]
+    let _ = mode;
+    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(
         &mut options,
         seeded!("own-file-readable-by-others", 0o644, mode),
@@ -19,25 +21,14 @@ fn options(mode: u32) -> OpenOptions {
     options
 }
 
-/// This system has no file mode: the directory's own rights hold.
-#[cfg(not(unix))]
-fn options(_mode: u32) -> OpenOptions {
-    let mut options = OpenOptions::new();
-    options.write(true);
-    options
-}
-
 /// The read and write rights of the file at `path`, [`OWNER_ONLY`] when there is none.
-#[cfg(unix)]
 fn mode_like(path: &Path) -> u32 {
-    std::fs::metadata(path).map_or(OWNER_ONLY, |held| {
-        std::os::unix::fs::PermissionsExt::mode(&held.permissions()) & 0o666
-    })
-}
-
-/// This system has no file mode to follow.
-#[cfg(not(unix))]
-fn mode_like(_path: &Path) -> u32 {
+    #[cfg(not(unix))]
+    let _ = path;
+    #[cfg(unix)]
+    if let Ok(held) = std::fs::metadata(path) {
+        return std::os::unix::fs::PermissionsExt::mode(&held.permissions()) & 0o666;
+    }
     OWNER_ONLY
 }
 

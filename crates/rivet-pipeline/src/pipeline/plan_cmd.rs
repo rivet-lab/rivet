@@ -661,7 +661,7 @@ fn print_pool_estimate(
     );
 }
 
-fn emit_artifacts(
+pub(super) fn emit_artifacts(
     artifacts: &[PlanArtifact],
     format: &PlanOutputFormat,
     multi_export: bool,

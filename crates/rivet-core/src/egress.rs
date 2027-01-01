@@ -59,7 +59,7 @@ pub fn request_host(url: &str) -> Option<String> {
     if seeded!("plaintext-gate-decides-by-text", true, false) {
         url.split_once("://")?;
         let host = host_port_span(url).split(':').next()?;
-        return (!host.is_empty()).then(|| host.to_ascii_lowercase());
+        return Some(host.to_ascii_lowercase());
     }
     let parsed = parse_request_url(url)?;
     let host = parsed.host_str()?;
