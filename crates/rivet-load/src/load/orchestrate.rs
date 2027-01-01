@@ -4,7 +4,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::refuse_changed_key;
+use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::lost_runs::{due_at, refuse_lost_runs};
 use crate::load::missing_tables::{
@@ -322,7 +322,7 @@ fn base_was_never_built(
     if !(plan.mode == load::plan::LoadMode::Cdc && plan.layout.compacts()) {
         return Ok(false);
     }
-    let target = target_of(loader, &plan.table);
+    let target = target_of(loader, state, &plan.table);
     Ok(state.loads().loaded_baseline_legs(&target)? == (1, 0)
         && !state.loads().has_merged_rows(&target)?
         && loader.object_kind(&plan.table)? == load::ObjectKind::Absent
@@ -621,9 +621,22 @@ impl TableLease<'_> {
     }
 }
 
-/// The table's lease; refuses when another load or compact holds it.
-pub fn take_table_lease<'a>(state: &'a StateStore, target: &TargetTable) -> Result<TableLease<'a>> {
-    take_leases_of(state, &target.table, &[&target.server])
+/// The table's lease, under the name the ledger spells and the one the warehouse has `filed` it under, with the loads of it a dead process left open closed; refuses when another load or compact holds it.
+pub fn take_table_lease<'a>(
+    state: &'a StateStore,
+    target: &TargetTable,
+    filed: &str,
+) -> Result<TableLease<'a>> {
+    let mut lease = take_leases_of(state, &target.table, &[&target.server])?;
+    if filed != target.table && seeded!("snowflake-ledger-tells-case-apart", false, true) {
+        let key = TargetTable::new(target.server.as_str(), filed).lease_key();
+        lease.0.push(take_lease(state, &key, &target.table)?);
+    }
+    crate::error::best_effort(
+        "closing the loads of this table that a stopped process left open",
+        state.loads().close_dead(target),
+    );
+    Ok(lease)
 }
 
 /// The lease of the table `fqtn` on each of `servers`, and the one of its loads that name no server while there are any.
@@ -1321,6 +1334,7 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
         }
         Ok(inputs)
@@ -1369,8 +1383,12 @@ pub fn execute_load<R>(
 ) -> Result<Option<R>> {
     let store = &job.store;
     let loader = &job.loader;
-    let target = target_of(&**loader, &job.plan.table);
-    let lease = take_table_lease(job.state, &target)?;
+    let target = target_of(&**loader, job.state, &job.plan.table);
+    let lease = take_table_lease(
+        job.state,
+        &target,
+        &loader.warehouse().table_identity(&target.table),
+    )?;
     build_missing_base(job.plan, job.state, &**loader)?;
     let mut ctx = LoadCtx {
         state: job.state,
@@ -2317,7 +2335,7 @@ fn load_one_incremental(
         journal: journal.clone(),
         view_order: None,
     };
-    let target = target_of(&*job.loader, &plan.table);
+    let target = target_of(&*job.loader, state, &plan.table);
     let fqtn = &target.table;
     let loads = match state.loads().recent_loads_of(&target, 50) {
         Ok(rows) => rows,
@@ -2630,7 +2648,7 @@ mod load_message_tests {
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.held_{}", std::process::id());
         assert!(
-            take_table_lease(&state, &key.as_str().into())
+            take_table_lease(&state, &key.as_str().into(), &key)
                 .unwrap()
                 .is_held()
         );

@@ -156,7 +156,7 @@ pub fn fake_gcs_object_names(bucket: &str, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-fn fake_gcs_list_json(bucket: &str, prefix: &str) -> serde_json::Value {
+pub fn fake_gcs_list_json(bucket: &str, prefix: &str) -> serde_json::Value {
     use std::io::{Read, Write};
     let http = |req: String| -> Vec<u8> {
         let mut s = TcpStream::connect("127.0.0.1:4443").expect("connect fake-gcs");

@@ -364,7 +364,7 @@ pub fn column_list(cols: &[String]) -> String {
         .join(", ")
 }
 
-pub use crate::error::{JobWaitTimeout, Refused};
+pub use crate::error::{JobLeft, JobWaitTimeout, Refused};
 
 /// Mark whatever went wrong before any warehouse write as a stop, not a failure.
 pub fn before_write<T>(r: Result<T>) -> Result<T> {

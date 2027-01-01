@@ -3,8 +3,48 @@
 use crate::load;
 use crate::state::{LoadStatus, StateStore, TargetTable};
 
-/// The warehouse table `table` of `loader`, as the ledger and the table lease name it.
-pub fn target_of(loader: &dyn load::TargetLoader, table: &str) -> TargetTable {
+/// The warehouse table `table` of `loader`, as the ledger names it: in the spelling its loads are on record under, where the warehouse files both as one table.
+pub fn target_of(loader: &dyn load::TargetLoader, state: &StateStore, table: &str) -> TargetTable {
+    let written = written_target(loader, table);
+    recorded_spelling(loader, state, &written)
+        .unwrap_or_else(|e| {
+            log::warn!(
+                target: "rivet::load::ledger",
+                "could not read how the ledger spells `{}` ({e:#}); reading it as written",
+                written.table
+            );
+            None
+        })
+        .unwrap_or(written)
+}
+
+/// The spelling a landed load of the table `written` names is on record under, when it is another one.
+fn recorded_spelling(
+    loader: &dyn load::TargetLoader,
+    state: &StateStore,
+    written: &TargetTable,
+) -> crate::error::Result<Option<TargetTable>> {
+    let loads = state.loads();
+    if seeded!("snowflake-ledger-tells-case-apart", true, false)
+        || loads.has_landed_load(written)?
+    {
+        return Ok(None);
+    }
+    let filed = |table: &str| loader.warehouse().table_identity(table);
+    for known in loads.targets()? {
+        if filed(&known.table) != filed(&written.table) {
+            continue;
+        }
+        let respelled = TargetTable::new(written.server.as_str(), known.table);
+        if loads.has_landed_load(&respelled)? {
+            return Ok(Some(respelled));
+        }
+    }
+    Ok(None)
+}
+
+/// The table `table` of `loader` as the config writes it.
+fn written_target(loader: &dyn load::TargetLoader, table: &str) -> TargetTable {
     let server = seeded!(
         "load-ledger-forgets-the-server",
         String::new(),

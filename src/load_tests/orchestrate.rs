@@ -26,9 +26,9 @@ mod load_ledger_tests {
         let cfg = dir.path().join("rivet.yaml");
         let state = open_state(cfg.to_str().unwrap()).expect("a writable dir opens");
 
-        let lease = take_table_lease(&state, &"p.d.orders".into()).unwrap();
+        let lease = take_table_lease(&state, &"p.d.orders".into(), "p.d.orders").unwrap();
         assert!(lease.is_held(), "the first taker holds the table");
-        let Err(busy) = take_table_lease(&state, &"p.d.orders".into()) else {
+        let Err(busy) = take_table_lease(&state, &"p.d.orders".into(), "p.d.orders") else {
             panic!("a held table must refuse a second taker");
         };
         assert!(format!("{busy:#}").contains("p.d.orders"), "{busy:#}");
@@ -1800,6 +1800,21 @@ mod load_ledger_tests {
             .unwrap();
     }
 
+    /// Record that run `run` of `plan` told its rows apart by `key`, of the columns `id`, `code` and `tag`.
+    fn read_by(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: &[&str]) {
+        let key: Vec<String> = key.iter().map(ToString::to_string).collect();
+        let columns = ["id", "code", "tag"].map(|name| {
+            let column = crate::types::SourceColumn::simple(name, "bigint", false);
+            let mapping =
+                crate::types::TypeMapping::from_source(&column, crate::types::RivetType::Int64);
+            crate::state::LoadSpecColumn::from_mapping(&mapping).marked_read_by(&key)
+        });
+        state
+            .load_specs()
+            .record_load_spec(&plan.export_name, None, "", &columns, None, run)
+            .unwrap();
+    }
+
     /// Stage run `run` of `mode`, ended in minute `at`, which renamed `renamed` when given.
     fn stage_ended(
         dir: &tempfile::TempDir,
@@ -1896,6 +1911,7 @@ mod load_ledger_tests {
             rivet_type,
             nullable: true,
             warnings: Vec::new(),
+            in_read_key: false,
         };
         state
             .load_specs()
@@ -2440,6 +2456,128 @@ mod load_ledger_tests {
         );
     }
 
+    /// A stream is merged only by columns its rows were read by: a wider `load.pk` stops every cycle and a compact with nothing written, a narrower one loads.
+    #[test]
+    fn a_stream_is_not_loaded_by_a_key_its_rows_were_not_read_by() {
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        let (id, two): (&[&str], &[&str]) = (&["id"], &["ID", "code"]);
+        let mut wrong = Vec::new();
+        for layout in [LogAndView, BaseAndBuffer] {
+            for (why, mode, loaded, waiting, held, pk, want) in [
+                ("widened after a load", "cdc", id, two, 3, two, Some("(id)")),
+                (
+                    "widened over waiting runs",
+                    "cdc",
+                    two,
+                    id,
+                    3,
+                    two,
+                    Some("(id)"),
+                ),
+                ("another key", "cdc", id, id, 3, &["tag"], Some("(id)")),
+                ("narrowed", "cdc", two, two, 3, id, None),
+                ("the same", "cdc", two, two, 3, two, None),
+                ("unknown", "cdc", &[], &[], 3, two, None),
+                ("emptied tables", "cdc", id, two, 0, two, None),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let mut plan = rekeyed(layout)(&dir);
+                plan.table = "reread".into();
+                plan.pk = pk.iter().map(ToString::to_string).collect();
+                plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+                delivered_before(&state, &plan, "db.reread", "r-0", "full", 6);
+                read_by(&state, &plan, "r-0", loaded);
+                stage_ended(&dir, "r-1", mode, 1, None);
+                read_by(&state, &plan, "r-1", waiting);
+                let served = match layout.compacts() {
+                    true => load::ObjectKind::Table,
+                    false => load::ObjectKind::View,
+                };
+                for cycle_id in ["L1", "L2"] {
+                    let fake = crate::load_tests::fake_loader(1)
+                        .with_kind("reread", served)
+                        .with_kind("reread__changes", load::ObjectKind::Table)
+                        .holding("reread", held)
+                        .holding("reread__changes", held);
+                    let seen = match layout.compacts() {
+                        true => cdc_base_cycle(&dir, &state, &plan, cycle_id, fake),
+                        false => cycle(&dir, &state, &plan, cycle_id, fake),
+                    };
+                    let said = seen.refusal.as_deref().unwrap_or_default();
+                    let keyed = said.contains("rows of it were read by the key");
+                    let right = match want {
+                        None => !keyed,
+                        Some(was) => {
+                            seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")))
+                                && seen.typed
+                                && seen.writes.is_empty()
+                                && said.contains(&format!("read by the key {was}."))
+                                && said.contains("set `pk: [id]`") == (loaded == id)
+                        }
+                    };
+                    if !right {
+                        wrong.push(format!("{layout:?} {why}: {seen:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// An incremental export hands over whole rows, so a `load.pk` its runs were not read by is the config's own choice.
+    #[test]
+    fn an_incremental_load_takes_a_key_its_runs_were_not_read_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+        plan.mode = load::plan::LoadMode::Incremental;
+        plan.table = "rechosen".into();
+        plan.pk = vec!["id".into(), "code".into()];
+        plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+        delivered_before(&state, &plan, "db.rechosen", "r-0", "incremental", 6);
+        read_by(&state, &plan, "r-0", &["id"]);
+        stage_ended(&dir, "r-1", "incremental", 1, None);
+        read_by(&state, &plan, "r-1", &["id"]);
+        let fake = crate::load_tests::fake_loader(1)
+            .with_kind("rechosen", load::ObjectKind::View)
+            .with_kind("rechosen__changes", load::ObjectKind::Table)
+            .holding("rechosen__changes", 3);
+        let seen = cycle(&dir, &state, &plan, "L1", fake);
+        assert_eq!(seen.refusal, None, "{seen:?}");
+        assert!(!seen.writes.is_empty(), "{seen:?}");
+    }
+
+    /// A renamed column of the read key is the same column, and runs with no column in common name no key to go back to.
+    #[test]
+    fn a_read_key_follows_a_rename_and_names_only_a_key_all_runs_share() {
+        let said = |keys: [&[&str]; 3], pk: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+            plan.table = "respelt".into();
+            plan.pk = vec![pk.into()];
+            plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+            delivered_before(&state, &plan, "db.respelt", "r-0", "full", 6);
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            stage_ended(&dir, "r-2", "cdc", 2, Some(("code", "tag")));
+            for (run, key) in ["r-0", "r-1", "r-2"].into_iter().zip(keys) {
+                read_by(&state, &plan, run, key);
+            }
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("respelt", load::ObjectKind::View)
+                .with_kind("respelt__changes", load::ObjectKind::Table)
+                .holding("respelt__changes", 3);
+            let refused = cycle(&dir, &state, &plan, "L1", fake).refusal;
+            refused.unwrap_or_default()
+        };
+        let renamed = said([&["code"], &["code"], &["tag"]], "tag");
+        assert!(!renamed.contains("read by the key"), "{renamed}");
+        let apart = said([&["id"], &["code"], &["tag"]], "new");
+        assert!(apart.contains("read by the key (id), (tag)."), "{apart}");
+        assert!(!apart.contains("To keep the table"), "{apart}");
+    }
+
     /// `rivet compact` merges only by the key its loaded rows were read under.
     #[test]
     fn a_compact_waits_for_the_load_that_carries_a_changed_key() {
@@ -2462,11 +2600,20 @@ mod load_ledger_tests {
         let (exit, said) = refused(&plan, &state).expect("another key");
         assert_eq!(exit, 5);
         assert!(
-            said.contains("under the key (id), and the newest run recorded (id, code)"),
+            said.contains("under the key (id), and the merge would be keyed by (id, code)"),
             "{said}"
         );
         plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
         assert_eq!(refused(&plan, &state), None, "a declared key");
+        read_by(&state, &plan, "r-0", &["id"]);
+        let (exit, said) = refused(&plan, &state).expect("a wider declared key");
+        assert_eq!(exit, 5);
+        assert!(
+            said.contains("under the key (id), and the merge would be keyed by (id, code)"),
+            "{said}"
+        );
+        plan.pk = vec!["ID".into()];
+        assert_eq!(refused(&plan, &state), None, "the key they were read by");
     }
 
     /// The first pass or baseline that delivers the table again, a table that is there, and earlier runs still staged beside the new one are all loaded.
@@ -4313,19 +4460,81 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let table = "db.unnamed_lease";
         let on = |server: &str| crate::state::TargetTable::new(server, table);
-        let busy = |server: &str| take_table_lease(&state, &on(server)).is_err();
-        let held = take_table_lease(&state, &on("ch-a")).unwrap();
+        let busy = |server: &str| take_table_lease(&state, &on(server), table).is_err();
+        let held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, false));
         drop(held);
         ctx_for(&state, "L1", table).record_success(&["r1".into()], 1);
-        let held = take_table_lease(&state, &on("ch-a")).unwrap();
+        let held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, true));
         drop(held);
         let mut named = ctx_for(&state, "L2", table);
         named.target = on("ch-a");
         named.record_success(&["r1".into()], 1);
-        let _held = take_table_lease(&state, &on("ch-a")).unwrap();
+        let _held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert!(!busy("ch-b"), "every row names its server now");
+    }
+
+    /// Two spellings the warehouse files as one table have one history and one lease; where it tells them apart, two.
+    #[test]
+    fn two_spellings_of_one_table_share_its_history_and_its_lease() {
+        use crate::load::TargetLoader as _;
+        use crate::load::ledger::target_of;
+        let state = StateStore::open_in_memory().unwrap();
+        ctx_for(&state, "L1", "db.ORDERS").record_success(&["r1".into()], 1);
+        let on = |server: &str| crate::load_tests::fake_loader(1).at(server);
+        let folds = |server: &str| on(server).speaking(&crate::snowflake::Snowflake);
+        let named = |loader: &crate::load_tests::FakeLoader, table: &str| {
+            target_of(loader, &state, table).table
+        };
+        assert_eq!(named(&folds("a"), "orders"), "db.ORDERS");
+        assert_eq!(named(&folds("a"), "ORDERS"), "db.ORDERS");
+        assert_eq!(named(&folds("a"), "other"), "db.other", "no history");
+        assert_eq!(named(&on("a"), "orders"), "db.orders", "told apart by case");
+
+        let mut elsewhere = ctx_for(&state, "L2", "db.Parts");
+        elsewhere.target = crate::state::TargetTable::new("b", "db.Parts");
+        elsewhere.record_success(&["r1".into()], 1);
+        assert_eq!(named(&folds("a"), "parts"), "db.parts", "another account");
+        assert_eq!(named(&folds("b"), "parts"), "db.Parts");
+        ctx_for(&state, "L3", "db.Cut").record_writing().unwrap();
+        assert_eq!(named(&folds("a"), "cut"), "db.cut", "nothing landed");
+        for (id, table) in [("L4", "db.BOTH"), ("L5", "db.both")] {
+            ctx_for(&state, id, table).record_success(&["r1".into()], 1);
+        }
+        assert_eq!(named(&folds("a"), "both"), "db.both", "its own history");
+
+        let lease = |loader: &crate::load_tests::FakeLoader, table: &str| {
+            let filed = loader.warehouse().table_identity(table);
+            take_table_lease(&state, &table.into(), &filed)
+        };
+        let held = lease(&folds("a"), "db.Lines").unwrap();
+        assert!(lease(&folds("a"), "db.lines").is_err(), "one table");
+        assert!(lease(&on("a"), "db.lines").is_ok(), "two tables");
+        drop(held);
+        assert!(lease(&folds("a"), "db.lines").is_ok());
+    }
+
+    /// The load that takes the table's lease records as failed the ones a dead process left open, and no other table's.
+    #[test]
+    fn a_load_closes_what_a_dead_one_left_open() {
+        let state = StateStore::open_in_memory().unwrap();
+        for (id, table) in [("L1", "db.dead"), ("L2", "db.alive")] {
+            ctx_for(&state, id, table).record_writing().unwrap();
+        }
+        drop(take_table_lease(&state, &"db.dead".into(), "db.dead").unwrap());
+        let status = |table: &str| {
+            let rows = state.loads().recent_loads_of(&table.into(), 5).unwrap();
+            rows.into_iter().map(|r| r.status).collect::<Vec<_>>()
+        };
+        assert_eq!(status("db.dead"), ["failed"]);
+        assert_eq!(status("db.alive"), ["writing"]);
+        assert!(
+            state
+                .loads()
+                .has_unfinished_load(&"db.dead".into())
+                .unwrap()
+        );
     }
 
     /// A `LoadCtx` over an arbitrary target — the sibling helper in the other test module is pinned to one table, and the ownership question is per-table.
@@ -4661,8 +4870,8 @@ mod live_only_decisions {
         }
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.busy_{}", std::process::id());
-        let _held = take_table_lease(&state, &key.as_str().into()).unwrap();
-        let Err(busy) = take_table_lease(&state, &key.as_str().into()) else {
+        let _held = take_table_lease(&state, &key.as_str().into(), &key).unwrap();
+        let Err(busy) = take_table_lease(&state, &key.as_str().into(), &key) else {
             panic!("a held table refuses a second taker");
         };
         assert_eq!(code(busy), (Some("RIVET_LOAD_TABLE_BUSY"), 2));
