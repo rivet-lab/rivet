@@ -89,7 +89,7 @@ impl CursorColumns<'_> {
         let mut young_where = vec![format!("{young} IS NOT NULL")];
         if let Some(v) = last {
             let at = engine.key_literal(v, base, &self.expr(engine, ""));
-            young_where.push(format!("{young} > {at}"));
+            young_where.push(past(engine, &young, v, &at));
         }
         young_where.push(format!("{} >= {threshold}", target(&young_ref)));
         preds.push(format!(
@@ -123,6 +123,14 @@ fn cursor_rhs(
     }
 }
 
+/// `key > rhs`, where `rhs` stands for `value`, with the constant floor of `value` the server plans the seek by.
+pub(in crate::sql) fn past(engine: SqlEngine, key: &str, value: &str, rhs: &str) -> String {
+    match engine.seek_floor(value) {
+        Some(floor) => format!("{key} > {floor} AND {key} > {rhs}"),
+        None => format!("{key} > {rhs}"),
+    }
+}
+
 /// The rows of `base` past `last`, in the order of `cursor`.
 pub fn incremental_sql(
     engine: SqlEngine,
@@ -140,7 +148,7 @@ pub fn incremental_sql(
     let mut cursor_param = None;
     if let Some(val) = last {
         let (rhs, param) = cursor_rhs(engine, val, base, &cursor.expr(engine, ""));
-        preds.push(format!("{expr} > {rhs}"));
+        preds.push(past(engine, &expr, val, &rhs));
         cursor_param = param;
     }
     preds.extend(cursor.settled(engine, &prefix, base, last));
@@ -240,7 +248,7 @@ pub fn keyset_page_sql(
     let mut cursor_param = None;
     if let Some(val) = last {
         let (rhs, param) = cursor_rhs(engine, val, base, &key);
-        preds.push(format!("{key} > {rhs}"));
+        preds.push(past(engine, &key, val, &rhs));
         cursor_param = param;
     }
     if let Some(hi) = upper {
@@ -280,7 +288,13 @@ pub fn tuple_page_sql(
             .map(|(v, col)| engine.key_literal(v, base, col))
             .collect()
     };
+    let floor = last
+        .and_then(<[String]>::first)
+        .and_then(|lead| engine.seek_floor(lead))
+        .zip(cols.first())
+        .map(|(floor, lead)| format!("{lead} > {floor}"));
     let preds: Vec<String> = [
+        floor,
         last.map(|v| tuple_after(cols.get(..v.len()).unwrap_or_default(), &lits(v)))
             .transpose()?,
         upper

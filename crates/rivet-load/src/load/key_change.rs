@@ -38,7 +38,7 @@ fn replaces_the_base(plan: &LoadPlan, runs: &[(String, RunManifest)]) -> bool {
 }
 
 /// Whether the warehouse holds rows of `plan` that loading `runs` leaves in place under their old key.
-fn keeps_older_rows(
+pub(crate) fn keeps_older_rows(
     plan: &LoadPlan,
     loader: &dyn TargetLoader,
     runs: &[(String, RunManifest)],

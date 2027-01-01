@@ -5,6 +5,7 @@ use chrono::{NaiveDate, NaiveDateTime};
 use crate::sql::dialect::{
     SqlEngine, date_format, date_literal, derived, quote_ident, timestamp_literal,
 };
+use crate::sql::page::past;
 use crate::sql::statement::Statement;
 use crate::sql::{strip_select_star_from, strip_simple_projection_from};
 
@@ -95,11 +96,10 @@ pub fn key_window_sql(
     hi: Option<&str>,
 ) -> Statement {
     let key = quote_ident(engine, column);
-    let compare =
-        |op: &str, at: &str| format!("{key} {op} {}", engine.key_literal(at, &base, &key));
+    let literal = |at: &str| engine.key_literal(at, &base, &key);
     let ends = [
-        lo.map(|at| compare(">", at)),
-        hi.map(|at| compare("<=", at)),
+        lo.map(|at| past(engine, &key, at, &literal(at))),
+        hi.map(|at| format!("{key} <= {}", literal(at))),
     ];
     let preds: Vec<String> = ends.into_iter().flatten().collect();
     if preds.is_empty() {

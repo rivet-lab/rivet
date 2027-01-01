@@ -286,6 +286,8 @@ pub struct LoadPlan {
     pub refusal: Option<String>,
     /// How each column lands against what a load key or order needs of it.
     pub landings: Vec<crate::key_admission::ColumnLanding>,
+    /// Whether the source declares the type of each column (`EngineTypes::declares_types`).
+    pub declares_types: bool,
     /// The target choice the bin assembled, for the warehouse and the loader this plan's target names.
     pub targets: std::sync::Arc<dyn Targets>,
 }
@@ -774,6 +776,7 @@ fn build_plan_of(
         rename_warnings,
         refusal,
         landings,
+        declares_types: true,
         targets: targets.clone(),
     })
 }
@@ -1022,6 +1025,7 @@ pub fn test_plan(
         rename_warnings: Vec::new(),
         refusal: None,
         landings: Vec::new(),
+        declares_types: true,
         export_name: "orders".into(),
         unit: None,
         table: "orders".into(),

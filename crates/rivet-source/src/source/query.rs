@@ -183,6 +183,36 @@ mod tests {
         keyset_page_sql(engine, &asked(base_query), key, (last, upper), limit)
     }
 
+    /// A seek past a value whose literal is no constant keeps a constant floor beside it, in every read that continues or splits.
+    #[test]
+    fn a_seek_past_a_datetime_tick_keeps_a_constant_floor() {
+        let (engine, base, tick) = (
+            SqlEngine::Mssql,
+            "SELECT * FROM t",
+            "2024-01-01T10:00:00.456667",
+        );
+        let floor = "[k] > CAST('2024-01-01T10:00:00.4526670' AS DATETIME2(7)) AND [k] > ISNULL(";
+        let stored = cursor_with(Some(tick));
+        let reads = [
+            build_incremental_query(base, Some(&single("k")), Some(&stored), engine).sql,
+            build_keyset_query(base, "k", Some(tick), 5, engine).sql,
+            key_window_sql(engine, asked(base), "k", Some(tick), None),
+        ];
+        for sql in reads {
+            assert!(sql.contains(floor), "{sql}");
+        }
+        let (key, last) = (["k", "id"], [tick.to_string(), "7".to_string()]);
+        let page = build_tuple_keyset_query(base, &key, Some(&last), None, 5, engine).unwrap();
+        let lead = floor.replace("[k] > ISNULL(", "[k] >= ISNULL(");
+        assert!(page.sql.contains(&lead), "{}", page.sql);
+        let by_the_young = settled(single("k"), Some("u"));
+        let young = build_incremental_query(base, Some(&by_the_young), Some(&stored), engine).sql;
+        let of_young = floor.replace("[k] >", "_rivet_young.[k] >");
+        assert!(young.contains(&of_young), "{young}");
+        let plain = key_window_sql(engine, asked(base), "k", Some("7"), None);
+        assert!(plain.ends_with("WHERE [k] > '7'"), "{plain}");
+    }
+
     /// A composite keyset page orders by every key column and seeks past the last tuple.
     #[test]
     fn a_composite_keyset_page_seeks_past_the_last_tuple() {
