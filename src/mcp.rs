@@ -91,6 +91,18 @@ pub fn run_stdio(databases: &[Database]) -> anyhow::Result<()> {
             }
         };
 
+        if !msg.is_object() {
+            reply(
+                &mut stdout,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32_600, "message": "a request is one JSON object" }
+                }),
+            )?;
+            continue;
+        }
+
         // Notifications have no `id` and require no response.
         let id = msg.get("id").cloned();
         let Some(id) = id else { continue };
@@ -302,6 +314,7 @@ fn tools_list(databases: &[Database]) -> Value {
                     json!({ "type": "string", "description": about }),
                 );
             }
+            let takes_any = properties.is_empty();
             json!({
                 "name": tool.name,
                 "description": tool.description,
@@ -310,7 +323,7 @@ fn tools_list(databases: &[Database]) -> Value {
                     "type": "object",
                     "properties": properties,
                     "required": required,
-                    "additionalProperties": false
+                    "additionalProperties": takes_any
                 }
             })
         })
@@ -331,7 +344,10 @@ fn call_tool(name: &str, args: &Value, databases: &[Database]) -> anyhow::Result
     let (tool, body) = match former {
         Some((former, engine, question)) => {
             let tool = tool_of(*question);
-            let given = arguments(former, &tool, args, false)?;
+            let given = match tool.schema {
+                Some(_) => arguments(former, &tool, args, false)?,
+                None => Arguments::default(),
+            };
             let engine = SourceType::from_key_name(engine);
             let database = databases.iter().find(|d| Some(d.engine) == engine);
             let database = database.ok_or_else(|| no_database(former))?;
@@ -349,10 +365,7 @@ fn call_tool(name: &str, args: &Value, databases: &[Database]) -> anyhow::Result
                 .find(|tool| tool.name == name)
                 .ok_or_else(|| refused(format!("unknown tool: {name}")))?;
             let body = match tool.asks {
-                Asks::PgBouncer(read) => {
-                    arguments(name, &tool, args, false)?;
-                    pgbouncer(read)?
-                }
+                Asks::PgBouncer(read) => pgbouncer(read)?,
                 Asks::Server(question) => {
                     let given = arguments(name, &tool, args, true)?;
                     answer(
@@ -366,7 +379,6 @@ fn call_tool(name: &str, args: &Value, databases: &[Database]) -> anyhow::Result
         }
     };
     log::debug!("mcp: {} answered {} bytes", tool.name, body.len());
-    let body = crate::redact::redact_secrets(&body);
     Ok(json!({ "content": [{ "type": "text", "text": body }] }))
 }
 
@@ -493,7 +505,7 @@ fn told(
     let mut server = crate::engines::of(database.engine).server_stats(source)?;
     let told = match ask(server.as_mut(), question, schema)? {
         Told::Rows(rows) => table(&rows),
-        Told::CannotTell(why) => format!("Cannot tell: {why}."),
+        Told::CannotTell(why) => format!("Cannot tell: {}.", crate::redact::redact_secrets(&why)),
     };
     Ok(format!(
         "{} of {}\n\n{told}",
@@ -527,14 +539,18 @@ fn table(found: &ServerRows) -> String {
         ));
     }
     if let Some(note) = &found.note {
+        let note = crate::redact::redact_secrets(note);
         out.push_str(&format!("\n\nNote: {note}."));
     }
     out
 }
 
-/// `cell` with each run of white space as one space, so a statement of several lines stays in its row.
+/// `cell` with its credentials masked and each run of white space as one space, so neither a mask nor a statement leaves its row.
 fn one_line(cell: &str) -> String {
-    cell.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::redact::redact_secrets(cell)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // ─── pgBouncer tools ───────────────────────────────────────────────────────
@@ -626,7 +642,21 @@ mod tests {
 
     // ── V11: MCP error emission must pass through the redaction chokepoint ─────
 
-    /// A statement another session runs may hold a password, and may span lines.
+    /// A password is masked in its own cell, so an open quote takes no row after it along.
+    #[test]
+    fn a_password_cut_short_takes_no_other_row_with_it() {
+        use crate::source::ServerRows;
+        let rows = ["SELECT password = 'hunter2 and a tail", "SELECT 'later'"];
+        let out = table(&ServerRows {
+            headers: vec!["q".into()],
+            rows: rows.map(|q| vec![q.to_string()]).to_vec(),
+            note: None,
+        });
+        assert!(out.contains("SELECT 'later'"), "{out}");
+        assert!(!out.contains("hunter"), "{out}");
+    }
+
+    /// A statement of several lines stays on its row.
     #[test]
     fn a_cell_stays_on_its_row_and_a_long_answer_says_what_it_leaves_out() {
         use crate::source::ServerRows;
@@ -697,11 +727,12 @@ mod call_tests {
         assert!(dispatch("ping", &json!({}), &[]).is_ok());
     }
 
-    /// An argument a tool does not take, or of another type, is refused by every tool, listed or former, before it dials.
+    /// An argument a tool does not take, or of another type, is refused by every tool that takes one before it dials; the others ignore a client's placeholder.
     #[test]
     fn every_tool_refuses_an_argument_it_would_ignore() {
-        let former = FORMER_TOOLS.iter().map(|(name, ..)| *name);
-        for name in tools().map(|t| t.name).chain(former) {
+        let asks_a_server = |t: &Tool| matches!(t.asks, Asks::Server(_));
+        let former = ["pg_table_stats", "mysql_table_stats"];
+        for name in tools().filter(asks_a_server).map(|t| t.name).chain(former) {
             for args in [json!({"table": "x"}), json!({"schema": 7}), json!([1])] {
                 invalid(call_tool(name, &args, &databases()));
             }

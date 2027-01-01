@@ -153,6 +153,28 @@ fn mcp_unknown_method_returns_json_rpc_error() {
     assert_eq!(resp["error"]["code"], -32_000);
 }
 
+/// A line that holds JSON but no request is answered, so a client does not wait for good.
+#[test]
+fn mcp_a_line_that_is_no_object_is_answered() {
+    let mut proc = McpProcess::start();
+    proc.send(&json!([1]));
+    let resp = proc.recv();
+    proc.close();
+    assert_eq!(resp["error"]["code"], -32_600);
+}
+
+/// A tool without arguments ignores the placeholder some clients send.
+#[test]
+fn mcp_a_placeholder_argument_does_not_refuse_a_tool_without_arguments() {
+    let mut proc = McpProcess::start();
+    let params = json!({"name": "pgbouncer_pools", "arguments": {"random_string": ""}});
+    proc.send(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}));
+    let resp = proc.recv();
+    proc.close();
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("PGBOUNCER_ADMIN_URL"), "{text}");
+}
+
 #[test]
 fn mcp_tool_call_no_pg_url_returns_error_content() {
     let mut proc = McpProcess::start();
