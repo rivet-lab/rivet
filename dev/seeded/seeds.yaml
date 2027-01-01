@@ -8368,7 +8368,6 @@ seeds:
         cells:
           - "lib:a_run_committed_during_the_jobs_keeps_its_canonical_markers_through_cleanup"
           - "lib:every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs"
-          - "lib:a_stateless_cleanup_keeps_a_pair_committed_after_the_plan"
           - "lib:a_canonical_unreadable_at_delete_time_stays_with_its_marker"
 
   - name: cdc-no-policy-name-compare-ignores-the-fold
@@ -13698,6 +13697,42 @@ seeds:
       iceberg:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+
+  - name: load-takes-an-altered-part
+    class: "`rivet load` checks only that the parts a manifest names are listed, so a part written over in the bucket after its run is loaded: exit 0, `integrity` passes on the row count, and the altered values are in the warehouse"
+    history: "2027-01-01 - walk of the hints (g_load_altered): one value altered at the same size, loaded from four SQL engines, while `rivet validate` names the part; in 0.35.0 too"
+    scope: target
+    switch: load-takes-an-altered-part
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      iceberg:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+
+  - name: busy-warehouse-read-as-rejected
+    class: "an HTTP 429, 502, 503 or 504 of the warehouse, or of a proxy before it, is coded as a rejected statement, so `rivet load` exits 1 and a scheduler does not try again"
+    history: "2027-01-01 - walk of the LOAD codes (answer_down): the INSERT of a load answered 503 gave RIVET_LOAD_WAREHOUSE_REJECTED, exit 1; in 0.35.0 too"
+    scope: target
+    switch: busy-warehouse-read-as-rejected
+    engines:
+      bigquery:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      snowflake:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_that_reaches_no_server_keeps_its_exit
+          - "lib:a_statement_a_busy_server_turned_away_exits_retryable"
+      iceberg:
+        na: "the load writes files itself and talks to no warehouse"
 
   - name: load-takes-the-prefix-listing
     class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"

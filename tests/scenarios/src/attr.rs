@@ -1613,8 +1613,8 @@ define_scenarios! {
     RefusalLoadShortPartFull => {
         matrix: FailLoud,
         id: "refusal_load_short_part__full",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Full)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",
@@ -1625,8 +1625,8 @@ define_scenarios! {
     RefusalLoadShortPartChunked => {
         matrix: FailLoud,
         id: "refusal_load_short_part__chunked",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",
@@ -7415,7 +7415,7 @@ define_scenarios! {
     ContractADestinationConnectThatReachesNoServerKeepsItsExit => {
         matrix: OperatorContract,
         id: "a_destination_connect_that_reaches_no_server_keeps_its_exit",
-        what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key",
+        what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key; a server or proxy that answers HTTP 429, 502, 503 or 504 exits 2 under RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -9599,6 +9599,13 @@ define_scenarios! {
         what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
+    SabotageLoadLosesItsState => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_of_a_load",
+        what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_load_that_loses_its_state_writes_nothing" }),
     };
     SabotageStateTextWithANul => {
         matrix: Sabotage,

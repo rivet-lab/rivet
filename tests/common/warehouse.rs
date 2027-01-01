@@ -161,6 +161,11 @@ impl Warehouse {
         verify::declared_pairs(dir, key, value, latest)
     }
 
+    /// `(key, value)` of every row of the Iceberg table at `url` in the stand's MinIO, sorted.
+    pub fn minio_pairs(url: &str, key: &str, value: &str) -> Vec<(i64, i64)> {
+        verify::minio_table_pairs(url, key, value)
+    }
+
     /// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.
     pub fn table_types(dir: &std::path::Path) -> (std::collections::HashMap<String, String>, u64) {
         verify::table_types(dir)
