@@ -352,6 +352,7 @@ fn run_pool_split_rerun_with(
         primed.status,
         String::from_utf8_lossy(&primed.stderr)
     );
+    record_as_dominating(&cfg, rig.export_name(), &sibling);
     let d = rig.out_dir();
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -2009,6 +2010,7 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
         );
     };
     apply(&[]);
+    record_as_dominating(&cfg, rig.export_name(), &sibling);
     let d = rig.out_dir();
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -2113,6 +2115,7 @@ fn pool_split_cloud(crash: Option<(&str, &str)>) {
         "priming run failed:\n{}",
         String::from_utf8_lossy(&prime.stderr)
     );
+    record_as_dominating(&cfg, rig.export_name(), &sibling);
 
     let mut env: Vec<(&str, &str)> = creds.to_vec();
     if let Some(c) = crash {
