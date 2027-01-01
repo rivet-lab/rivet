@@ -1391,7 +1391,7 @@ def _pg_state(surl: str) -> Callable[[str], str]:
 # `key-update` runs on every engine but MongoDB, whose `_id` cannot change: since
 # ADR-0030 was accepted (2026-10-03) rivet writes a key change as delete(old) +
 # insert(new), as Debezium does.
-_DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update")
+_DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update", "mid-run")
 _DIFFERENTIAL_NA = {("mongo", "key-update")}
 #: The scenarios `run.py` takes for one engine alone: the shapes only Oracle's redo has.
 _DIFFERENTIAL_OWN = {"oracle": ("trailing-null", "long-row", "log-switch", "rollback")}
