@@ -696,6 +696,19 @@ mod tests {
         }
     }
 
+    /// Bytes that `columns:` declares nothing else are refused as bytes, not as a declared type.
+    #[test]
+    fn a_column_declared_its_own_kind_is_no_declared_refusal() {
+        let bytes = [native("n", RivetType::Binary)];
+        for source in ENGINES {
+            let got = cursor_refusal(source, &bytes[0], &bytes, false);
+            assert!(
+                matches!(got, Some(CursorRefusal::Unrendered(_))),
+                "{source:?}: {got:?}"
+            );
+        }
+    }
+
     /// A number of no declared precision, which arrives as text or unmapped, is sorted as a number: declared one, it is admitted.
     #[test]
     fn a_number_of_no_precision_declared_a_number_is_admitted() {
