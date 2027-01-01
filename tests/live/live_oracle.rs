@@ -1568,6 +1568,69 @@ fn an_object_or_collection_column_refusal_names_remedies_that_deliver() {
     ora_exec(&format!("DROP TYPE {arr}"));
 }
 
+/// A text that is not valid in its own encoding is refused by code and by the name of its column, past a stored position, on chunks by a key and on the whole table; what the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_text_with_no_utf8_form_is_refused_by_name_past_a_position_by_key_and_whole() {
+    let _oracle = needs::<Oracle>();
+    let same = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    let (latin, half) = (
+        "UTL_RAW.CAST_TO_VARCHAR2('635CE9')",
+        "UTL_RAW.CAST_TO_NVARCHAR2('D83D0078')",
+    );
+    for (ty, value, bytes) in [
+        ("VARCHAR2(20)", latin, true),
+        ("CHAR(3)", latin, true),
+        ("NVARCHAR2(20)", half, true),
+        ("NCHAR(2)", half, true),
+        ("NCLOB", half, false),
+        ("LONG", latin, false),
+    ] {
+        let t = OracleTable::create(
+            "ora_badtext",
+            &format!("id NUMBER(10) PRIMARY KEY, ok VARCHAR2(10), v {ty}"),
+        );
+        let table = t.name().to_string();
+        ora_exec(&format!("INSERT INTO {table} VALUES (1, 'a', 'b')"));
+        let past = Rig::oracle_batch(&table)
+            .mode("incremental")
+            .export_line("cursor_column: ID");
+        past.run_ok();
+        ora_exec(&format!("INSERT INTO {table} VALUES (2, 'a', {value})"));
+        assert_refused(&past.run(), same);
+        let keyed = Rig::oracle_batch(&table)
+            .mode("chunked")
+            .export_line("chunk_by_key: ID");
+        assert_refused(&keyed.run(), same);
+        let (names, query) = match bytes {
+            true => (
+                "`UTL_RAW.CAST_TO_RAW(\"V\") AS \"V\"`",
+                format!("SELECT id, UTL_RAW.CAST_TO_RAW(\"V\") AS \"V\" FROM {table}"),
+            ),
+            false => (
+                "leave the column out",
+                format!("SELECT id, ok FROM {table}"),
+            ),
+        };
+        let mut rig = Rig::oracle_batch(&table);
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong("runs again as it is", Then::Refuses(same), |_| {}),
+                Remedy::new(names, Then::DeliversTheSource, |r| {
+                    r.rebuilt(|rig| rig.query(&query))
+                }),
+            ],
+        );
+        assert!(said.contains("column `V` holds a text"), "{ty}: {said}");
+        assert!(said.contains("Correct the value at the source"), "{said}");
+        ora_exec(&format!("UPDATE {table} SET v = 'x' WHERE id = 2"));
+        past.run_ok();
+    }
+}
+
 /// An INVISIBLE key column is named as such, not blamed on case.
 #[test]
 #[ignore = "live: requires docker compose stand"]
