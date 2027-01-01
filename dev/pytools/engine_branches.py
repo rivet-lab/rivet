@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.pytools.harness_census import engines  # noqa: E402
 
-WAREHOUSES = "crates/rivet-config/src/config/load.rs"
+WAREHOUSES = "crates/rivet-config/src/config/load_target.rs"
 WAREHOUSE_ARM = re.compile(r'LoadTargetKind::\w+ => "(\w+)"')
 WAREHOUSE_ALIASES = {"bq": "bigquery", "sf": "snowflake", "ch": "clickhouse"}
 #: The folders that reached zero. The list goes when the last folder joins it.
