@@ -6,7 +6,7 @@ use mongodb::change_stream::ChangeStream;
 use mongodb::event::{EventHandler, cmap::CmapEvent};
 use mongodb::options::ClientOptions;
 
-use super::CLOSE_WITHIN;
+use crate::source::mongo::CLOSE_WITHIN;
 
 /// How often connections of a pool were taken and given back.
 #[derive(Default, Clone, Copy)]
@@ -138,7 +138,7 @@ mod tests {
             .expect("a stream opens on the fake server");
         let since = std::time::Instant::now();
         drop(session.held(opened));
-        assert!(since.elapsed() < super::CLOSE_WITHIN);
+        assert!(since.elapsed() < crate::source::mongo::CLOSE_WITHIN);
         assert_eq!(fake.shelf.lock().unwrap().cursors_killed, 0);
     }
 }

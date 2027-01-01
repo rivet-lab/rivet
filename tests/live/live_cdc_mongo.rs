@@ -421,9 +421,11 @@ fn mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream() {
     let (op, letter, _) = removed.last().expect("the delete of document 2");
     let image = (m.server_major() >= 6).then_some('e');
     assert_eq!((op.as_str(), *letter), ("delete", image), "{removed:?}");
-    assert!(
-        changes.iter().all(|c| c.id == "1" || c.id == "2"),
-        "no change of the collection no export names"
+    let whole = "\"_id\" = '1' AND length(document) > 9000000";
+    assert_eq!(
+        duckdb_dir_scalar(&rig.out_dir(), "count(*)", Some(whole)),
+        2,
+        "DuckDB reads both updates of document 1 whole"
     );
 }
 
