@@ -10217,6 +10217,23 @@ seeds:
       stdout:
         na: "no Google key is read for this destination"
 
+  - name: error-shows-a-credential-a-server-repeats
+    class: "a note, report or stored error shows the error text of a store or warehouse as it came, with the access key, session token or SAS signature the server repeats in it"
+    history: "2027-01-01 - `rivet load`, `rivet compact` and `rivet validate` against a store that answers 401 or 403 with the request in the body, v0.35.0 and build 636c3c3"
+    scope: destination
+    switch: error-shows-a-credential-a-server-repeats
+    engines:
+      gcs:
+        cells: ["lib:an_error_never_shows_a_registered_key_the_server_repeats"]
+      s3:
+        cells: ["lib:an_error_never_shows_a_registered_key_the_server_repeats"]
+      azure:
+        cells: ["lib:an_error_never_shows_a_registered_key_the_server_repeats"]
+      local:
+        na: "no credential is sent to this destination"
+      stdout:
+        na: "no credential is sent to this destination"
+
   - name: gcloud-waited-for-without-limit
     class: "`rivet load` into BigQuery waits for ever for a `gcloud` that does not answer, holding the load lease"
     history: "2027-01-01 - issue #1100: still waiting after 150 s behind a `gcloud` that sleeps, build 9d6fe89"
