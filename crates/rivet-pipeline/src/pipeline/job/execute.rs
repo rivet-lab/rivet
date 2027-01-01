@@ -420,15 +420,6 @@ fn read_the_source(
     (result, lease_lost)
 }
 
-/// Record in the run's journal how it ended.
-fn journal_the_end(summary: &mut RunSummary) {
-    summary.journal.record(RunEvent::RunCompleted {
-        status: summary.status.clone(),
-        error_message: summary.error_message.clone(),
-        duration_ms: summary.duration_ms,
-    });
-}
-
 /// THE post-plan execution script, written once.
 pub(super) fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -459,7 +450,6 @@ pub(super) fn execute_resolved_plan(
     let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
-
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
@@ -514,7 +504,11 @@ pub(super) fn execute_resolved_plan(
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
     record_what_the_prefix_lacks(&mut summary, early_gap, &delivery);
 
-    journal_the_end(&mut summary);
+    summary.journal.record(RunEvent::RunCompleted {
+        status: summary.status.clone(),
+        error_message: summary.error_message.clone(),
+        duration_ms: summary.duration_ms,
+    });
 
     let journaled = state.journals().store_journal(&summary.journal);
     warn_unstored_journal(journaled, &summary, tail.kind);

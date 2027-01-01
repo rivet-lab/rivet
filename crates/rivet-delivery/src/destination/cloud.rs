@@ -595,7 +595,7 @@ mod tests {
 
     /// The prefix a listing is cut by is the one opendal writes the keys under, so a listed key is relative whatever slashes the config has.
     #[test]
-    fn the_prefix_is_spelled_as_the_store_spells_its_keys() {
+    fn normalize_prefix_appends_a_trailing_slash_only_when_needed() {
         for (written, want) in [
             ("exports/mydata", "exports/mydata/"),
             ("exports/mydata/", "exports/mydata/"),
