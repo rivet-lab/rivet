@@ -131,13 +131,15 @@ impl Document {
                         true => scalar.clone(),
                         false => format!("'{}'", scalar.replace('\'', "''")),
                     };
-                    let quoted = match plain && is_bare(whole) {
-                        true => whole.to_string(),
-                        false => format!("\"{}\"", escaped(whole)),
-                    };
                     let id = self.names.len() + put.len();
-                    text = text.replacen(&spelled, &mark(id), 1);
-                    put.insert(id, quoted);
+                    if let Some((before, own, after)) = around(&text, &spelled) {
+                        let quoted = match plain && is_bare(whole) {
+                            true => whole.to_string(),
+                            false => format!("\"{}{}\"", breaks_of(own), escaped(whole)),
+                        };
+                        text = format!("{before}{}{after}", mark(id));
+                        put.insert(id, quoted);
+                    }
                 }
             }
         }
@@ -215,6 +217,41 @@ impl Document {
             odd.join(" or ")
         )
     }
+}
+
+/// The length of the start of `text` that spells `scalar`, a run of blanks and line breaks in one standing for any run in the other.
+fn spelled_in(text: &str, scalar: &str) -> Option<usize> {
+    let (mut left, mut want) = (text, scalar);
+    while let Some(c) = want.chars().next() {
+        if c.is_whitespace() {
+            let rest = left.trim_start();
+            if rest.len() == left.len() {
+                return None;
+            }
+            (left, want) = (rest, want.trim_start());
+        } else {
+            (left, want) = (left.strip_prefix(c)?, want.strip_prefix(c)?);
+        }
+    }
+    text.len().checked_sub(left.len())
+}
+
+/// `text` cut before and after the place that spells `scalar`, which YAML may have folded from several lines.
+fn around<'t>(text: &'t str, scalar: &str) -> Option<(&'t str, &'t str, &'t str)> {
+    text.char_indices().find_map(|(at, _)| {
+        let (before, rest) = text.split_at(at);
+        let (own, after) = rest.split_at(spelled_in(rest, scalar)?);
+        Some((before, own, after))
+    })
+}
+
+/// The line breaks of `own` as escaped ones a double-quoted scalar drops, so every later line keeps its number.
+fn breaks_of(own: &str) -> String {
+    let Some((_, last)) = own.rsplit_once('\n') else {
+        return String::new();
+    };
+    let indent: String = last.chars().take_while(|c| *c == ' ').collect();
+    format!("\\\n{indent}").repeat(own.matches('\n').count())
 }
 
 /// Whether `value` reads the same inside a scalar of any style, and as a whole plain scalar keeps the type YAML gives it.
@@ -430,6 +467,29 @@ mod tests {
         assert_eq!(folded["q"], Value::from("a b # c\n"));
     }
 
+    /// A plain or single-quoted scalar YAML folds from several lines takes a value of any content, and the lines after it keep their numbers.
+    #[test]
+    fn a_value_goes_into_a_scalar_of_several_lines() {
+        for value in ODD.iter().copied().chain(["2024-01-02 00:00:00"]) {
+            for (written, around) in [
+                (
+                    "q: SELECT 1\n  WHERE a >= '${A}'\nz: 1",
+                    ("SELECT 1 WHERE a >= '", "'"),
+                ),
+                ("q:\n  a\n\n  b ${A}\n    c # d\nz: 1", ("a\nb ", " c")),
+                ("q: 'it''s\n  ${A}\n  b'\nz: 1", ("it's ", " b")),
+                ("k: [x, a\n  ${A} b]\nq: a\n  ${A} b\nz: 1", ("a ", " b")),
+            ] {
+                let doc = read(written, value);
+                let want = format!("{}{value}{}", around.0, around.1);
+                assert_eq!(doc["q"], Value::from(want), "{written:?} with {value:?}");
+                assert_eq!(doc["z"], Value::from(1), "{written:?} with {value:?}");
+                let text = resolve_document(written, Some(&params(&[("A", value)]))).unwrap();
+                assert_eq!(text.lines().count(), written.lines().count(), "{text}");
+            }
+        }
+    }
+
     /// A plain placeholder that is a whole scalar keeps the type YAML gives its value; a quoted one is text.
     #[test]
     fn a_plain_value_is_typed_and_a_quoted_one_is_text() {
@@ -475,7 +535,6 @@ mod tests {
         for (written, value) in [
             ("q: >\n  a ${A} b\nz: 1", "sec\nret"),
             ("q: |\n  ${A}\nz: 1", "\u{1}secret"),
-            ("q: a\n  ${A}\nz: 1", "sec: ret"),
             ("${A}- x: 1", ""),
         ] {
             let filled = params(&[("A", value)]);
