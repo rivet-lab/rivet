@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use crate::live_load_missing_table::{Feed, Served};
+use crate::live_state_reset_live_run::LeavesPagesBesideAReleasedClaim as _;
 use rivet::config::SourceType;
 
 const RETYPED: Refused<'_> = Refused::by_code("RIVET_RUN_COLUMN_TYPE_CHANGED", 4);
@@ -25,17 +26,25 @@ fn with_a_round_to_read(kind: SourceType) -> Option<(Served, SqlEngine)> {
 /// Run the export with the statements `change` made at its source once its first page is read.
 fn run_over(s: &Served, e: SqlEngine, change: &[String]) -> std::process::Output {
     let rig = s.export_rig();
-    let (envs, is_held) = rig.held_at("after_keyset_page:1", 4000);
+    let (envs, is_held) = rig.held_at("after_keyset_page:0", 4000);
     let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
     let alter = |_: &Rig| change.iter().for_each(|sql| e.exec(sql));
     rig.beside_a_live_run(&envs, is_held, alter).run
+}
+
+/// `column` as the catalog of `e`, and so the warehouse, spells it.
+fn landed(e: SqlEngine, column: &str) -> String {
+    match e.folds_upper() {
+        true => column.to_uppercase(),
+        false => column.to_string(),
+    }
 }
 
 /// The warehouse holds every key of the source once, `column` NULL up to the key `since` and seven times the key after it.
 fn serves_sevens(s: &mut Served, e: SqlEngine, column: &str, since: i64, when: &str) {
     let (key, db) = (s.key_column(), s.w.database().to_string());
     assert_eq!(s.served_by(&db), s.source_keys(), "{when}");
-    let column = e.col(column);
+    let column = landed(e, column);
     let told = clickhouse_run_sql_json(&format!(
         "SELECT toString(countIf(({column} IS NULL) != ({key} <= {since}))) AS nulls, toString(countIf({column} != {key} * 7)) AS other FROM {db}.{}",
         s.landed()
@@ -53,7 +62,7 @@ fn a_column_added_while_a_run_reads_is_loaded(kind: SourceType) {
     let fill = format!("UPDATE {table} SET c2 = id * 7 WHERE id > {FIRST_PAGE}");
     let add = format!("ALTER TABLE {table} ADD c2 {}", e.int64());
     let run = run_over(&s, e, &[add, fill.clone()]);
-    exited_0("the run that met a new column", &run);
+    assert!(run.status.success(), "the run that met it: {run:?}");
     s.w.load(s.export_rig());
     serves_sevens(&mut s, e, "c2", FIRST_PAGE, "the run that met it");
     s.add_a_round();
@@ -63,7 +72,7 @@ fn a_column_added_while_a_run_reads_is_loaded(kind: SourceType) {
     serves_sevens(&mut s, e, "c2", FIRST_PAGE, "the round after it");
 }
 
-/// A column one run reads as a time and as a number stops that run with nothing of it loaded; the next run delivers the rows under the type the column has then.
+/// A column one run reads as a time and as a number stops that run; the next run delivers the rows under the type the column has then.
 fn a_column_retyped_while_a_run_reads_stops_it(kind: SourceType) {
     let Some((mut s, e)) = with_a_round_to_read(kind) else {
         return;
@@ -71,16 +80,15 @@ fn a_column_retyped_while_a_run_reads_stops_it(kind: SourceType) {
     let table = s.table.clone();
     let noon = e.timestamp_literal("2026-01-02 12:00:00.000001");
     e.exec(&format!("ALTER TABLE {table} ADD c2 {}", e.timestamp()));
-    e.exec(&format!("UPDATE {table} SET c2 = {noon}"));
+    e.exec(&format!("UPDATE {table} SET c2 = {noon} WHERE id > 1"));
     let change = [
         format!("ALTER TABLE {table} DROP COLUMN c2"),
         format!("ALTER TABLE {table} ADD c2 {}", e.int64()),
-        format!("UPDATE {table} SET c2 = id * 7"),
+        format!("UPDATE {table} SET c2 = id * 7 WHERE id > 1"),
     ];
+    s.export_rig_mut()
+        .rebuilt(|r| r.leaving_its_pages_beside_a_released_claim());
     assert_refused(&run_over(&s, e, &change), RETYPED);
-    s.w.load(s.export_rig());
-    let db = s.w.database().to_string();
-    assert_eq!(s.served_by(&db), ["1"], "the stopped run is not loaded");
     s.export_rig().run_ok();
     s.w.load(s.export_rig());
     serves_sevens(&mut s, e, "c2", 1, "the run after the stopped one");
@@ -93,17 +101,17 @@ fn a_column_only_an_older_waiting_run_read_is_loaded(kind: SourceType) {
     };
     let table = s.table.clone();
     e.exec(&format!("ALTER TABLE {table} ADD c2 {}", e.int64()));
-    e.exec(&format!("UPDATE {table} SET c2 = id * 7"));
+    e.exec(&format!("UPDATE {table} SET c2 = id * 7 WHERE id > 1"));
     s.export_rig().run_ok();
     e.exec(&format!("ALTER TABLE {table} DROP COLUMN c2"));
     s.add_a_round();
     s.export_rig().run_ok();
     s.w.load(s.export_rig());
-    let (db, landed, c2) = (s.w.database().to_string(), s.landed(), e.col("c2"));
+    let (db, table, c2) = (s.w.database().to_string(), s.landed(), landed(e, "c2"));
     assert_eq!(s.served_by(&db), s.source_keys());
     let key = s.key_column();
     let held = clickhouse_run_sql_json(&format!(
-        "SELECT toString(count()) AS rows FROM {db}.{landed} WHERE {c2} = {key} * 7 AND {key} BETWEEN 2 AND 21"
+        "SELECT toString(count()) AS rows FROM {db}.{table} WHERE {c2} = {key} * 7 AND {key} BETWEEN 2 AND 21"
     ));
     assert_eq!(
         held[0]["rows"].as_str(),

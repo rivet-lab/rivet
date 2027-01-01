@@ -468,8 +468,8 @@ fn a_killed_run_does_not_block_the_reset(engine: SqlEngine, key_line: &str, stat
     s.assert_every_row_delivered_once("the run after a killed run and a reset");
 }
 
-trait LeavesPagesBesideAReleasedClaim: Sized {
-    /// Declares what a run whose checkpoint rows are removed under it leaves: its pages beside a released claim.
+pub(crate) trait LeavesPagesBesideAReleasedClaim: Sized {
+    /// Declares what a run that fails after its pages are written leaves: the pages beside its released claim.
     fn leaving_its_pages_beside_a_released_claim(self) -> Self;
 }
 
@@ -481,7 +481,7 @@ impl LeavesPagesBesideAReleasedClaim for Rig {
                 Leftover::FileLog,
                 Leftover::ChunkCheckpoint,
             ],
-            "the test removes the run's checkpoint rows under it: the run fails after writing pages and leaves them beside its released claim",
+            "the run fails after writing its pages (its checkpoint rows were removed, or its pages read one column as two types) and leaves them beside its released claim",
         )
     }
 }
