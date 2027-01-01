@@ -866,11 +866,14 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
                 .ok()
                 .flatten()?
                 .into_iter()
-                .map(|element| match element {
-                    Some(wire) => numeric_wire_plain_at_display_scale(wire.0)
-                        .and_then(|v| crate::types::decimal::decimal_str_to_scaled_i128(&v, *scale))
-                        .map(E::Dec),
-                    None => Some(E::Null),
+                .map(|element| {
+                    element.map_or(Some(E::Null), |wire| {
+                        numeric_wire_plain_at_display_scale(wire.0)
+                            .and_then(|v| {
+                                crate::types::decimal::decimal_str_to_scaled_i128(&v, *scale)
+                            })
+                            .map(E::Dec)
+                    })
                 })
                 .collect(),
             DataType::Utf8 => read_utf8_list(self.column_type(col)?, r, col)
@@ -2663,7 +2666,8 @@ mod numeric_cell_tests {
 mod borrowed_cell_tests {
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
     use crate::source::postgres::arrow_convert::{AnyAsStr, PgCellSource};
-    use crate::source::value_checksum::CellSource as _;
+    use crate::source::value_checksum::{CellSource as _, ListElem};
+    use arrow::datatypes::DataType;
     use postgres::types::{FromSql as _, Kind, Type};
 
     /// The checksum side reads a uuid sent as 16 bytes, as text or as NULL.
@@ -2696,6 +2700,51 @@ mod borrowed_cell_tests {
             );
         }
         assert_eq!(side.fixed_binary(0, 2), None);
+    }
+
+    /// The checksum side reads every element of a `numeric(10,2)[]`, its NULL included.
+    #[test]
+    fn the_checksum_side_reads_a_list_of_decimals() {
+        let words = |words: &[i16]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_be_bytes()).collect()
+        };
+        let long = |n: i32| n.to_be_bytes().to_vec();
+        let value = |bytes: Vec<u8>| {
+            let length = i32::try_from(bytes.len()).unwrap();
+            [long(length), bytes].concat()
+        };
+        let array = [
+            [long(1), long(1), long(1700), long(3), long(1)].concat(),
+            value(words(&[2, 0, 0, 2, 1, 5000])),
+            long(-1),
+            value(words(&[2, 0, 0x4000, 2, 3, 2500])),
+        ]
+        .concat();
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT m FROM t",
+            params: vec![],
+            columns: vec![Type::NUMERIC_ARRAY.oid()],
+            rows: vec![vec![Some(array)], vec![None]],
+        }]));
+        let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+        let rows = client.query("SELECT m FROM t", &[]).unwrap();
+        drop(client);
+        drop(queries);
+        let columns = [("m".to_string(), Type::NUMERIC_ARRAY)];
+        let side = PgCellSource {
+            columns: &columns,
+            rows: &rows,
+        };
+        let money = DataType::Decimal128(10, 2);
+        assert_eq!(
+            side.list(0, 0, &money),
+            Some(vec![
+                ListElem::Dec(150),
+                ListElem::Null,
+                ListElem::Dec(-325)
+            ])
+        );
+        assert_eq!(side.list(0, 1, &money), None);
     }
 
     /// An enum of the user's own is read as the text its bytes hold, and bytes that are no text are refused.

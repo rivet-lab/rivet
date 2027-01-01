@@ -79,6 +79,7 @@ fn list_elem_covered(dt: &DataType) -> bool {
 }
 
 /// One element of a list cell, as its source pass hands it over.
+#[derive(Debug, PartialEq)]
 pub enum ListElem {
     Null,
     Bool(bool),
