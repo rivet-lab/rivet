@@ -10,11 +10,45 @@ use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
 use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 
-/// A column an earlier run recorded at microseconds: its unit's table, its name, and the keyword that declares it.
+/// What a recorded time column holds, as a `columns:` declaration tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clock {
+    Time,
+    Naive,
+    Zoned,
+}
+
+/// The two units a release may have recorded a time column at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptUnit {
+    Micros,
+    Nanos,
+}
+
+impl KeptUnit {
+    /// The unit as a message says it.
+    fn plural(self) -> &'static str {
+        match self {
+            KeptUnit::Micros => "microseconds",
+            KeptUnit::Nanos => "nanoseconds",
+        }
+    }
+
+    /// The other unit.
+    fn other(self) -> Self {
+        match self {
+            KeptUnit::Micros => KeptUnit::Nanos,
+            KeptUnit::Nanos => KeptUnit::Micros,
+        }
+    }
+}
+
+/// A time column an earlier run recorded: its unit's table, its name, what it holds and at which unit.
 struct Recorded {
     table: Option<String>,
     column: String,
-    declare: &'static str,
+    clock: Clock,
+    unit: KeptUnit,
 }
 
 impl Recorded {
@@ -29,10 +63,22 @@ impl Recorded {
             None => self.column.clone(),
         }
     }
+
+    /// The `columns:` keyword that keeps the recorded unit.
+    fn declare(&self) -> &'static str {
+        match (self.clock, self.unit) {
+            (Clock::Time, KeptUnit::Micros) => "time",
+            (Clock::Time, KeptUnit::Nanos) => "time_ns",
+            (Clock::Naive, KeptUnit::Micros) => "timestamp",
+            (Clock::Naive, KeptUnit::Nanos) => "timestamp_ns",
+            (Clock::Zoned, KeptUnit::Micros) => "timestamp_tz",
+            (Clock::Zoned, KeptUnit::Nanos) => "timestamp_tz_ns",
+        }
+    }
 }
 
-/// Refuses, before anything is written, a run that delivers nanoseconds for a column an earlier run recorded at microseconds.
-pub(crate) fn refuse_recorded_microseconds(
+/// Refuses, before anything is written, a run that delivers a time column at another unit than an earlier run recorded for a table that keeps it.
+pub(crate) fn refuse_recorded_unit(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
@@ -41,14 +87,15 @@ pub(crate) fn refuse_recorded_microseconds(
     params: Option<&BTreeMap<String, String>>,
     overrides: &ColumnOverrides,
 ) -> Result<()> {
-    if export.snapshot_parent.is_some() || !warehouse_keeps_column_type(config, export) {
+    if export.snapshot_parent.is_some() || config.load.is_none() {
         return Ok(());
     }
     let units: Vec<Option<String>> = match export.multiplex_tables() {
         Some(tables) => tables.iter().cloned().map(Some).collect(),
         None => vec![None],
     };
-    let recorded = recorded_microseconds(&config.source, &export.name, units, state, overrides)?;
+    let mut recorded = recorded_units(&config.source, &export.name, units, state, overrides)?;
+    recorded.retain(|r| warehouse_keeps_unit(config, export, r.unit));
     if recorded.is_empty() {
         return Ok(());
     }
@@ -66,7 +113,7 @@ pub(crate) fn refuse_recorded_microseconds(
         .filter(|r| {
             probed
                 .iter()
-                .any(|u| delivered_at_nanoseconds(r, u.table.as_deref(), &u.mappings))
+                .any(|u| delivered_at_another_unit(r, u.table.as_deref(), &u.mappings))
         })
         .collect();
     if changed.is_empty() {
@@ -75,8 +122,8 @@ pub(crate) fn refuse_recorded_microseconds(
     Err(unit_changed(&export.name, &changed))
 }
 
-/// Whether a probed unit now delivers the recorded column at nanoseconds, as the same kind of value.
-fn delivered_at_nanoseconds(
+/// Whether a probed unit now delivers the recorded column at the other unit, as the same kind of value.
+fn delivered_at_another_unit(
     recorded: &Recorded,
     table: Option<&str>,
     mappings: &[TypeMapping],
@@ -84,20 +131,25 @@ fn delivered_at_nanoseconds(
     table == recorded.table.as_deref()
         && mappings.iter().any(|m| {
             m.column_name == recorded.column
-                && nanosecond_kind_matches(&m.rivet_type, recorded.declare)
+                && clock_of(&m.rivet_type).is_some_and(|(clock, unit)| {
+                    unit == recorded.unit.other()
+                        && (clock == Clock::Time) == (recorded.clock == Clock::Time)
+                })
         })
 }
 
-/// Whether a mapped type is a nanosecond type of the same kind (time or timestamp) as the recorded declaration.
-fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
-    match rivet_type {
-        RivetType::Time {
-            unit: TimeUnit::Nanosecond,
-        } => declare == "time",
+/// What a time type holds and at which of the two recorded units; `None` for any other type or unit.
+fn clock_of(rivet_type: &RivetType) -> Option<(Clock, KeptUnit)> {
+    let (clock, unit) = match rivet_type {
+        RivetType::Time { unit } => (Clock::Time, unit),
         RivetType::Timestamp {
-            unit: TimeUnit::Nanosecond,
-            ..
-        } => declare != "time",
+            unit,
+            timezone: None,
+        } => (Clock::Naive, unit),
+        RivetType::Timestamp {
+            unit,
+            timezone: Some(_),
+        } => (Clock::Zoned, unit),
         RivetType::Bool
         | RivetType::Int16
         | RivetType::Int32
@@ -107,8 +159,6 @@ fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
         | RivetType::Float64
         | RivetType::Decimal { .. }
         | RivetType::Date
-        | RivetType::Time { .. }
-        | RivetType::Timestamp { .. }
         | RivetType::String
         | RivetType::Text
         | RivetType::Binary
@@ -118,25 +168,34 @@ fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
         | RivetType::Interval
         | RivetType::List { .. }
         | RivetType::PlainList { .. }
-        | RivetType::Unsupported { .. } => false,
+        | RivetType::Unsupported { .. } => return None,
+    };
+    match unit {
+        TimeUnit::Microsecond => Some((clock, KeptUnit::Micros)),
+        TimeUnit::Nanosecond => Some((clock, KeptUnit::Nanos)),
+        TimeUnit::Second | TimeUnit::Millisecond => None,
     }
 }
 
-/// Whether the export is of an engine that gained nanoseconds, loading into a warehouse table that keeps the column type an earlier load created.
-fn warehouse_keeps_column_type(config: &Config, export: &ExportConfig) -> bool {
-    config.source.source_type.gained_nanoseconds()
-        && match config.load.as_ref().map(|l| &l.target) {
-            Some(LoadTarget::Bigquery { .. }) => true,
-            Some(LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg) => {
-                crate::plan::load_settings::load_mode_of(config, export)
-                    != crate::plan::load_settings::LoadMode::Full
+/// Whether the export is of an engine whose times changed their unit, loading into a warehouse table that cannot take, or would silently cut, a column recorded at `unit` and delivered at the other one.
+fn warehouse_keeps_unit(config: &Config, export: &ExportConfig, unit: KeptUnit) -> bool {
+    let kept = || {
+        crate::plan::load_settings::load_mode_of(config, export)
+            != crate::plan::load_settings::LoadMode::Full
+    };
+    config.source.source_type.changed_time_units()
+        && match (config.load.as_ref().map(|l| &l.target), unit) {
+            (None, _) | (Some(LoadTarget::Snowflake { .. }), KeptUnit::Micros) => false,
+            (Some(LoadTarget::Bigquery { .. }), KeptUnit::Micros) => true,
+            (Some(LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg), KeptUnit::Micros) => kept(),
+            (Some(_), KeptUnit::Nanos) => {
+                seeded!("recorded-nanoseconds-loaded-as-microseconds", false, kept())
             }
-            Some(LoadTarget::Snowflake { .. }) | None => false,
         }
 }
 
-/// The recorded microsecond time and timestamp columns of the export that `overrides` does not declare.
-fn recorded_microseconds(
+/// The time columns of the export recorded at a unit this release may change, without those `overrides` declares: a time of day only ever gained nanoseconds.
+fn recorded_units(
     source_config: &SourceConfig,
     export_name: &str,
     units: Vec<Option<String>>,
@@ -145,65 +204,36 @@ fn recorded_microseconds(
 ) -> Result<Vec<Recorded>> {
     let configured = source_config.try_state_key().ok();
     let mut recorded = Vec::new();
-    for unit in units {
-        let source =
+    for unit_table in units {
+        let source = state.load_specs().spec_source(
+            configured.clone(),
+            export_name,
+            unit_table.as_deref(),
+        )?;
+        let Some(spec) =
             state
                 .load_specs()
-                .spec_source(configured.clone(), export_name, unit.as_deref())?;
-        let Some(spec) = state
-            .load_specs()
-            .load_spec(export_name, unit.as_deref(), &source)?
+                .load_spec(export_name, unit_table.as_deref(), &source)?
         else {
             continue;
         };
-        let declared = crate::types::overrides_for_unit(overrides, unit.as_deref());
+        let declared = crate::types::overrides_for_unit(overrides, unit_table.as_deref());
         recorded.extend(spec.columns.into_iter().filter_map(|c| {
-            let declare = match c.rivet_type {
-                RivetType::Time {
-                    unit: TimeUnit::Microsecond,
-                } => "time",
-                RivetType::Timestamp {
-                    unit: TimeUnit::Microsecond,
-                    timezone: None,
-                } => "timestamp",
-                RivetType::Timestamp {
-                    unit: TimeUnit::Microsecond,
-                    ..
-                } => "timestamp_tz",
-                RivetType::Bool
-                | RivetType::Int16
-                | RivetType::Int32
-                | RivetType::Int64
-                | RivetType::UInt64
-                | RivetType::Float32
-                | RivetType::Float64
-                | RivetType::Decimal { .. }
-                | RivetType::Date
-                | RivetType::Time { .. }
-                | RivetType::Timestamp { .. }
-                | RivetType::String
-                | RivetType::Text
-                | RivetType::Binary
-                | RivetType::Json
-                | RivetType::Uuid
-                | RivetType::Enum
-                | RivetType::Interval
-                | RivetType::List { .. }
-                | RivetType::PlainList { .. }
-                | RivetType::Unsupported { .. } => return None,
-            };
-            (!declared.contains_key(&c.name)).then(|| Recorded {
-                table: unit.clone(),
+            let (clock, unit) = clock_of(&c.rivet_type)?;
+            let may_change = (clock, unit) != (Clock::Time, KeptUnit::Nanos);
+            (may_change && !declared.contains_key(&c.name)).then(|| Recorded {
+                table: unit_table.clone(),
                 column: c.name,
-                declare,
+                clock,
+                unit,
             })
         }));
     }
     Ok(recorded)
 }
 
-/// Passes `why` the config does not load unless a recorded unit of a table that keeps it is now delivered at nanoseconds.
-pub(crate) fn refuse_unchecked_microseconds(
+/// Passes `why` the config does not load unless a time column recorded for a table that keeps its unit is now delivered at the other one.
+pub(crate) fn refuse_unchecked_unit(
     source: &SourceConfig,
     export_name: &str,
     state: &StateStore,
@@ -212,27 +242,34 @@ pub(crate) fn refuse_unchecked_microseconds(
     probe: impl FnOnce() -> Result<Vec<TypeMapping>>,
     why: anyhow::Error,
 ) -> Result<()> {
-    if !source.source_type.gained_nanoseconds() {
+    if !source.source_type.changed_time_units() {
         return Ok(());
     }
-    let recorded = recorded_microseconds(source, export_name, vec![None], state, overrides)?;
+    let mut recorded = recorded_units(source, export_name, vec![None], state, overrides)?;
     let written = std::fs::read_to_string(config_path).unwrap_or_default();
     let unset = crate::config::unset_vars(&written);
-    if recorded.is_empty() || feeds_no_kept_table(&written, &unset, export_name) {
+    recorded.retain(|r| !feeds_no_kept_table(&written, &unset, export_name, r.unit));
+    if recorded.is_empty() {
         return Ok(());
     }
     let mappings = probe()?;
-    let changed: Vec<String> = recorded
+    let changed: Vec<&Recorded> = recorded
         .iter()
-        .filter(|r| delivered_at_nanoseconds(r, None, &mappings))
+        .filter(|r| delivered_at_another_unit(r, None, &mappings))
+        .collect();
+    let Some(was) = changed.first().map(|r| r.unit) else {
+        return Ok(());
+    };
+    let named: Vec<String> = changed
+        .iter()
+        .filter(|r| r.unit == was)
         .map(|r| format!("`{}`", r.key()))
         .collect();
-    if changed.is_empty() {
-        return Ok(());
-    }
     let head = format!(
-        "apply: export '{export_name}' now delivers at nanoseconds {}, recorded for the warehouse at microseconds, and the plan's config {config_path} does not load, so its load cannot be checked",
-        changed.join(", ")
+        "apply: export '{export_name}' now delivers at {} {}, recorded for the warehouse at {}, and the plan's config {config_path} does not load, so its load cannot be checked",
+        was.other().plural(),
+        named.join(", "),
+        was.plural()
     );
     Err(unloadable(head, &unset, why))
 }
@@ -254,8 +291,8 @@ fn unloadable(head: String, unset: &[String], why: anyhow::Error) -> anyhow::Err
     )
 }
 
-/// Whether the config text, its unset variables stubbed, parses and feeds no table that keeps the column type.
-fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bool {
+/// Whether the config text, its unset variables stubbed, parses and feeds no table that keeps a column recorded at `unit`.
+fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str, unit: KeptUnit) -> bool {
     let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
     crate::config::resolve_vars(written, Some(&stubs))
         .and_then(|text| Config::from_yaml(&text))
@@ -264,26 +301,29 @@ fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str) -> bo
             let export = crate::config::declared_exports(&config, Some(export_name))
                 .ok()?
                 .pop()?;
-            Some(!warehouse_keeps_column_type(&config, &export))
+            Some(!warehouse_keeps_unit(&config, &export, unit))
         })
         .unwrap_or(false)
 }
 
 /// The refusal naming the columns whose unit changed and the declaration that keeps the recorded one.
 fn unit_changed(export: &str, columns: &[&Recorded]) -> anyhow::Error {
-    let named: Vec<String> = columns.iter().map(|c| format!("`{}`", c.key())).collect();
-    let kept: Vec<String> = columns
-        .iter()
-        .map(|c| format!("`{}: {}`", c.key(), c.declare))
+    let was = columns.first().map_or(KeptUnit::Micros, |c| c.unit);
+    let columns = || columns.iter().filter(|c| c.unit == was);
+    let named: Vec<String> = columns().map(|c| format!("`{}`", c.key())).collect();
+    let kept: Vec<String> = columns()
+        .map(|c| format!("`{}: {}`", c.key(), c.declare()))
         .collect();
-    crate::error::coded(
-        crate::error::codes::LOAD_COLUMN_UNIT_CHANGED,
-        format!(
-            "export '{export}': an earlier run recorded {} for the warehouse at microseconds, and the source column is now delivered at nanoseconds (SQL Server `time(7)` / `datetime2(7)` / `datetimeoffset(7)`), which a warehouse table created from the recorded type does not take. Nothing was written. To keep microseconds, declare under the export's `columns:` {} (the 100 ns digit is dropped, as in the recorded runs); a sealed plan is made again after the declaration. `time_ns` / `timestamp_ns` / `timestamp_tz_ns` declares nanoseconds instead, for a warehouse table built anew.",
-            named.join(", "),
-            kept.join(", ")
+    let (named, kept) = (named.join(", "), kept.join(", "));
+    let text = match was {
+        KeptUnit::Micros => format!(
+            "export '{export}': an earlier run recorded {named} for the warehouse at microseconds, and the source column is now delivered at nanoseconds (SQL Server `time(7)`, or a `timestamp_ns` declaration), which a warehouse table created from the recorded type does not take. Nothing was written. To keep microseconds, declare under the export's `columns:` {kept} (the 100 ns digit is dropped, as in the recorded runs); a sealed plan is made again after the declaration. `time_ns` / `timestamp_ns` / `timestamp_tz_ns` declares nanoseconds instead, for a warehouse table built anew."
         ),
-    )
+        KeptUnit::Nanos => format!(
+            "export '{export}': an earlier run recorded {named} for the warehouse at nanoseconds, and the source column is now delivered at microseconds (the default of a SQL Server `datetime2(7)` / `datetimeoffset(7)`), which a warehouse table that holds the recorded values does not take, or takes without the 100 ns digit. Nothing was written. To keep nanoseconds, declare under the export's `columns:` {kept}; a sealed plan is made again after the declaration. `timestamp` / `timestamp_tz` declares microseconds instead, for a warehouse table built anew."
+        ),
+    };
+    crate::error::coded(crate::error::codes::LOAD_COLUMN_UNIT_CHANGED, text)
 }
 
 /// The export's `columns:` as the overrides a run resolves.
@@ -408,9 +448,8 @@ pub(crate) mod tests {
     use crate::config::Config;
     use crate::error::Result;
     use crate::pipeline::load_spec::{
-        Recorded, declared_overrides, delivered_at_nanoseconds, record_after_run,
-        recorded_microseconds, refuse_recorded_microseconds, refuse_unchecked_microseconds,
-        unit_changed,
+        Clock, KeptUnit, Recorded, declared_overrides, delivered_at_another_unit, record_after_run,
+        recorded_units, refuse_recorded_unit, refuse_unchecked_unit, unit_changed,
     };
     use crate::pipeline::summary::RunSummary;
     use crate::state::{LoadSpecColumn, StateStore};
@@ -570,7 +609,7 @@ pub(crate) mod tests {
         let state = state_recording(&config, &[column]);
         let overrides = declared_overrides(&config, &config.exports[0])?;
         let export = &config.exports[0];
-        refuse_recorded_microseconds(
+        refuse_recorded_unit(
             crate::pipeline::TEST_ENGINES,
             &config,
             export,
@@ -581,9 +620,10 @@ pub(crate) mod tests {
         )
     }
 
-    /// Only a recorded, undeclared microsecond column of a SQL Server load into a kept table reaches the source probe.
+    /// Only a recorded, undeclared column of a SQL Server load into a table that keeps its unit reaches the source probe; a full load keeps no nanoseconds.
     #[test]
-    fn only_a_kept_recorded_microsecond_column_reaches_the_probe() {
+    fn only_a_kept_recorded_unit_reaches_the_probe() {
+        const SF: &str = "load: { target: snowflake, account: a, user: u, private_key_path: k, warehouse: w, database: d, schema: s, storage_integration: i }\n";
         const BQ: &str = "load: { target: bigquery, project: p, dataset: d }\n";
         const CH: &str = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P }\n";
         const FULL: &str = "mode: full";
@@ -591,8 +631,16 @@ pub(crate) mod tests {
         const KEPT: &str = "    columns: { at: timestamp }\n";
         const NS: &str = "    columns: { at: timestamp_ns }\n";
         let us = TimeUnit::Microsecond;
-        for (load, mode) in [(BQ, FULL), (BQ, INC), (CH, INC)] {
-            let err = guard("mssql", load, mode, "", us).expect_err(load);
+        let ns = TimeUnit::Nanosecond;
+        for (load, mode, unit) in [
+            (BQ, FULL, us),
+            (BQ, INC, us),
+            (CH, INC, us),
+            (BQ, INC, ns),
+            (CH, INC, ns),
+            (SF, INC, ns),
+        ] {
+            let err = guard("mssql", load, mode, "", unit).expect_err(load);
             assert!(!err.to_string().contains("recorded"), "{err:#}");
         }
         for (source, load, mode, extra, unit) in [
@@ -601,30 +649,40 @@ pub(crate) mod tests {
             ("postgres", BQ, INC, "", us),
             ("mssql", BQ, INC, KEPT, us),
             ("mssql", BQ, INC, NS, us),
-            ("mssql", BQ, INC, "", TimeUnit::Nanosecond),
+            ("mssql", SF, INC, "", us),
+            ("mssql", BQ, FULL, "", ns),
+            ("mssql", CH, FULL, "", ns),
+            ("mssql", SF, FULL, "", ns),
+            ("mssql", "", INC, "", ns),
+            ("postgres", BQ, INC, "", ns),
+            ("mssql", BQ, INC, KEPT, ns),
+            ("mssql", SF, INC, NS, ns),
         ] {
             guard(source, load, mode, extra, unit)
                 .unwrap_or_else(|e| panic!("{source} {load} {mode} {extra} {unit:?}: {e:#}"));
         }
     }
 
-    /// Each recorded microsecond kind is declared by its own keyword.
+    /// Each recorded kind and unit is declared by its own keyword; a nanosecond time of day and a coarser unit are not compared.
     #[test]
-    fn each_recorded_microsecond_kind_takes_its_own_declaration() {
+    fn each_recorded_kind_and_unit_takes_its_own_declaration() {
         let (_, config, _) = kept_microseconds();
-        let us = TimeUnit::Microsecond;
-        let time = LoadSpecColumn {
-            rivet_type: RivetType::Time { unit: us },
-            ..timestamp("t", us, false)
+        let (us, ns) = (TimeUnit::Microsecond, TimeUnit::Nanosecond);
+        let time = |name: &str, unit| LoadSpecColumn {
+            rivet_type: RivetType::Time { unit },
+            ..timestamp(name, unit, false)
         };
         let columns = [
             timestamp("naive", us, false),
             timestamp("zoned", us, true),
-            time,
-            timestamp("nanos", TimeUnit::Nanosecond, false),
+            time("t", us),
+            timestamp("naive_ns", ns, false),
+            timestamp("zoned_ns", ns, true),
+            time("t_ns", ns),
+            timestamp("coarse", TimeUnit::Millisecond, false),
         ];
         let state = state_recording(&config, &columns);
-        let recorded = recorded_microseconds(
+        let recorded = recorded_units(
             &config.source,
             "orders",
             vec![None],
@@ -634,14 +692,16 @@ pub(crate) mod tests {
         .unwrap();
         let declared: Vec<(&str, &str)> = recorded
             .iter()
-            .map(|r| (r.column.as_str(), r.declare))
+            .map(|r| (r.column.as_str(), r.declare()))
             .collect();
         assert_eq!(
             declared,
             [
                 ("naive", "timestamp"),
                 ("zoned", "timestamp_tz"),
-                ("t", "time")
+                ("t", "time"),
+                ("naive_ns", "timestamp_ns"),
+                ("zoned_ns", "timestamp_tz_ns"),
             ]
         );
     }
@@ -649,21 +709,15 @@ pub(crate) mod tests {
     /// The refusal carries its code and prints the declaration per column, qualified by table for a multiplex unit.
     #[test]
     fn the_unit_refusal_prints_the_declaration_of_each_changed_column() {
-        let at = Recorded {
-            table: None,
-            column: "at".into(),
-            declare: "timestamp",
+        let was = |table: Option<&str>, column: &str, clock, unit| Recorded {
+            table: table.map(str::to_string),
+            column: column.into(),
+            clock,
+            unit,
         };
-        let t = Recorded {
-            table: None,
-            column: "t".into(),
-            declare: "time",
-        };
-        let made = Recorded {
-            table: Some("dbo.orders".into()),
-            column: "made".into(),
-            declare: "timestamp_tz",
-        };
+        let at = was(None, "at", Clock::Naive, KeptUnit::Micros);
+        let t = was(None, "t", Clock::Time, KeptUnit::Micros);
+        let made = was(Some("dbo.orders"), "made", Clock::Zoned, KeptUnit::Micros);
         let err = unit_changed("orders", &[&at, &made, &t]);
         assert_eq!(
             crate::error::error_code(&err),
@@ -673,6 +727,19 @@ pub(crate) mod tests {
         assert!(
             text.contains("declare under the export's `columns:` `at: timestamp`, `orders.made: timestamp_tz`, `t: time` (the 100 ns digit"),
             "{text}"
+        );
+        let at_ns = was(None, "at", Clock::Naive, KeptUnit::Nanos);
+        let made_ns = was(Some("dbo.orders"), "made", Clock::Zoned, KeptUnit::Nanos);
+        let err = unit_changed("orders", &[&at_ns, &t, &made_ns]);
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_LOAD_COLUMN_UNIT_CHANGED")
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains("recorded `at`, `orders.made` for the warehouse at nanoseconds")
+                && text.contains("declare under the export's `columns:` `at: timestamp_ns`, `orders.made: timestamp_tz_ns`;"),
+            "only the columns of the first one's unit are named: {text}"
         );
         let nanos = |name: &str, ty: &str, unit| {
             TypeMapping::from_source(
@@ -686,26 +753,28 @@ pub(crate) mod tests {
         let ns = [nanos("at", "datetime2", TimeUnit::Nanosecond)];
         let us = [nanos("at", "datetime2", TimeUnit::Microsecond)];
         let other = [nanos("b", "datetime2", TimeUnit::Nanosecond)];
-        assert!(delivered_at_nanoseconds(&at, None, &ns));
-        assert!(!delivered_at_nanoseconds(&at, None, &us));
-        assert!(!delivered_at_nanoseconds(&at, None, &other));
-        assert!(!delivered_at_nanoseconds(&at, Some("dbo.orders"), &ns));
+        assert!(delivered_at_another_unit(&at, None, &ns));
+        assert!(!delivered_at_another_unit(&at, None, &us));
+        assert!(delivered_at_another_unit(&at_ns, None, &us));
+        assert!(!delivered_at_another_unit(&at_ns, None, &ns));
+        assert!(!delivered_at_another_unit(&at, None, &other));
+        assert!(!delivered_at_another_unit(&at, Some("dbo.orders"), &ns));
         let times = [TypeMapping::from_source(
             &SourceColumn::simple("t", "time", false),
             RivetType::Time {
                 unit: TimeUnit::Nanosecond,
             },
         )];
-        assert!(delivered_at_nanoseconds(&t, None, &times));
+        assert!(delivered_at_another_unit(&t, None, &times));
         let stamp_t = [nanos("t", "datetime2", TimeUnit::Nanosecond)];
-        assert!(!delivered_at_nanoseconds(&t, None, &stamp_t));
+        assert!(!delivered_at_another_unit(&t, None, &stamp_t));
         let time_at = [TypeMapping::from_source(
             &SourceColumn::simple("at", "time", false),
             RivetType::Time {
                 unit: TimeUnit::Nanosecond,
             },
         )];
-        assert!(!delivered_at_nanoseconds(&at, None, &time_at));
+        assert!(!delivered_at_another_unit(&at, None, &time_at));
     }
 
     /// A recorded microsecond time of day reaches the probe too; a nanosecond or declared one does not.
@@ -772,7 +841,7 @@ pub(crate) mod tests {
             };
             let probe = || Ok(vec![delivered("at", now), delivered("dt", us)]);
             let why = crate::error::coded(crate::error::codes::CONFIG_FILE_UNREADABLE, "why");
-            refuse_unchecked_microseconds(&source, "orders", &state, &overrides, path, probe, why)
+            refuse_unchecked_unit(&source, "orders", &state, &overrides, path, probe, why)
         };
         let head = format!(
             "apply: export 'orders' now delivers at nanoseconds `at`, recorded for the warehouse at microseconds, and the plan's config {path} does not load, so its load cannot be checked"
@@ -801,12 +870,21 @@ pub(crate) mod tests {
                 )
             );
         }
+        let err = outcome("mssql", None, ns, us, &[]).unwrap_err();
+        assert!(
+            format!("{err:#}").starts_with(
+                "apply: export 'orders' now delivers at microseconds `at`, recorded for the warehouse at nanoseconds, and"
+            ),
+            "{err:#}"
+        );
         for (kind, written, recorded, now, declared) in [
             ("mssql", Some(other.as_str()), us, ns, &[][..]),
             ("mssql", Some(&yaml("")), us, ns, &[]),
             ("mssql", Some(&kept), us, us, &[]),
             ("mssql", None, us, us, &[]),
             ("mssql", None, ns, ns, &[]),
+            ("mssql", Some(other.as_str()), ns, us, &[]),
+            ("mssql", Some(&kept), ns, us, &[]),
             ("mssql", None, us, ns, &["at"]),
             ("postgres", None, us, ns, &[]),
         ] {

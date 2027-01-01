@@ -1323,7 +1323,7 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         assert_eq!(
             format!("{err:#}"),
-            "oracle: column `T` holds 9999-12-31 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `T: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`."
+            "oracle: column `T` holds 9999-12-31 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a `timestamp_ns` / `timestamp_tz_ns` declaration) delivers, and writing it as NULL would lose the value. Declare `T: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`."
         );
     }
 

@@ -380,10 +380,10 @@ fn a_join_of_decimals_and_fine_times_reads_no_drift_mssql() {
         }
         assert!(rig.cli(&["check"]).status.success(), "{mode}");
         if mode == "chunked" {
-            let guessed = "UPDATE export_schema SET columns_json = REPLACE(REPLACE(REPLACE(REPLACE(columns_json, \
+            let guessed = "UPDATE export_schema SET columns_json = REPLACE(REPLACE(REPLACE(columns_json, \
                  'Decimal128(38, 2)', 'Decimal128(38, 0)'), 'Decimal128(38, 3)', 'Decimal128(38, 0)'), \
-                 'Decimal128(38, 4)', 'Decimal128(38, 0)'), 'Nanosecond', 'Microsecond') \
-                 WHERE export_name LIKE '{export}#at %' AND columns_json LIKE '%Nanosecond%'";
+                 'Decimal128(38, 4)', 'Decimal128(38, 0)') \
+                 WHERE export_name LIKE '{export}#at %' AND columns_json LIKE '%Decimal128(38, 3)%'";
             rig.edit_state(guessed, 1);
             assert!(rig.cli(&["check"]).status.success(), "the guessed baseline");
         }

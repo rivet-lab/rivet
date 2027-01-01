@@ -108,9 +108,9 @@ pub(super) fn drive_unit(
     );
 
     if seeded!("cursor-stored-before-the-part-is-written", true, false)
-        && let (Some(v), Some(st)) = (&sink.cursor.last, state)
+        && let (Some(v), Some(st)) = (sink.effective_cursor(), state)
     {
-        st.cursors().update_with_column(&plan.progress_key(), v)?;
+        st.cursors().update_with_column(&plan.progress_key(), &v)?;
     }
     let (parts, wrote) = commit::write_sink_parts(
         dest.as_ref(),
@@ -132,7 +132,7 @@ pub(super) fn drive_unit(
     )?;
 
     Ok(Some(SealedUnit {
-        last_cursor_value: sink.cursor.last,
+        last_cursor_value: sink.effective_cursor(),
     }))
 }
 

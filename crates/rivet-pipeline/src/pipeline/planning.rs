@@ -332,7 +332,7 @@ fn refuse_recorded_unit(
         return Ok(());
     };
     let overrides = load_spec::declared_overrides(config, export)?;
-    load_spec::refuse_recorded_microseconds(
+    load_spec::refuse_recorded_unit(
         engines, config, export, state, config_dir, params, &overrides,
     )
 }

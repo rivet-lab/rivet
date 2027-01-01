@@ -58,7 +58,7 @@ pub(super) fn run_export_job(
         sessions.wait_no_more(1);
     }
     let recorded = load_spec::declared_overrides(config, export).and_then(|overrides| {
-        load_spec::refuse_recorded_microseconds(
+        load_spec::refuse_recorded_unit(
             opts.engines,
             config,
             export,

@@ -403,18 +403,16 @@ fn escape_pg_literal(s: &str) -> String {
 
 /// A T-SQL literal: a timestamp (`T` or space form) is typed `DATETIME2(7)` in ISO `T` form (fraction rounded to 100 ns), so it parses the same under any `DATEFORMAT`.
 fn mssql_cursor_literal(value: &str, base_query: &str, key_expr: &str) -> String {
-    use chrono::DurationRound;
+    use chrono::SubsecRound;
     let iso = value.replacen(' ', "T", 1);
     let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f") else {
         return mssql_text_literal(value, base_query, key_expr);
     };
-    let fitted = dt
-        .duration_round(chrono::TimeDelta::nanoseconds(100))
-        .map_or(iso, |r| {
-            let mut s = r.format("%Y-%m-%dT%H:%M:%S%.9f").to_string();
-            s.truncate(s.len() - 2);
-            s
-        });
+    let mut fitted = dt
+        .round_subsecs(7)
+        .format("%Y-%m-%dT%H:%M:%S%.9f")
+        .to_string();
+    fitted.truncate(fitted.len() - 2);
     format!("CAST({} AS DATETIME2(7))", escape_mssql_literal(&fitted))
 }
 
@@ -622,6 +620,11 @@ mod tests {
             mssql("2024-01-01T10:00:00.123456789"),
             "CAST('2024-01-01T10:00:00.1234568' AS DATETIME2(7))",
             "a nanosecond fraction is rounded to the 100 ns DATETIME2 holds"
+        );
+        assert_eq!(
+            mssql("9999-12-31T23:59:59.999999900"),
+            "CAST('9999-12-31T23:59:59.9999999' AS DATETIME2(7))",
+            "a date past the nanosecond range is written the same way"
         );
         assert_eq!(
             mssql("250001"),

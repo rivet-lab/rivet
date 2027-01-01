@@ -2813,7 +2813,7 @@ define_scenarios! {
     ChunkingKeysetSubMicrosecondKeyMssqlDatetime27 => {
         matrix: Chunking,
         id: "keyset_sub_microsecond_key__mssql_datetime2_7",
-        what: "A SQL Server datetime2(7) key declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written.",
+        what: "A SQL Server datetime2(7) key, undeclared or declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_keyset_key_type.rs",
@@ -2923,11 +2923,11 @@ define_scenarios! {
     ChunkingKeysetKeyInitScaffoldMssql => {
         matrix: Chunking,
         id: "keyset_key_init_scaffold__mssql",
-        what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(7) and none for a time one; both written configs run.",
+        what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(6) and none for one over datetime2(7), which lands at microseconds; both written configs run.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_keyset_key_type.rs",
-            test: "init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql",
+            test: "init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_datetime2_7_mssql",
         }),
     };
     ChunkingKeysetUnusableKeyOnAOneChunkTablePostgres => {
@@ -7153,7 +7153,7 @@ define_scenarios! {
     ContractLoadPrimaryKeyLandingFinerThanMicrosecond => {
         matrix: OperatorContract,
         id: "load_primary_key_landing_finer_than_microsecond",
-        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
+        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -7165,7 +7165,7 @@ define_scenarios! {
     ContractLoadKeyLandingCheckAgreesWithLoadOnCdc => {
         matrix: OperatorContract,
         id: "load_key_landing_check_agrees_with_load_on_cdc",
-        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
+        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared a SQL Server one lands at microseconds too, and declared `timestamp_ns` both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -7176,7 +7176,7 @@ define_scenarios! {
     ContractLoadKeyLandingOfAQueryExport => {
         matrix: OperatorContract,
         id: "load_key_landing_of_a_query_export",
-        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
+        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -9119,7 +9119,7 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "refusal_load_column_unit_changed",
-        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds",
+        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round",
         codes: &[codes::LOAD_COLUMN_UNIT_CHANGED],
         body: Body::External(External { file: "tests/live/live_load_unit_upgrade.rs", test: "mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery" }),
     };
@@ -11707,11 +11707,11 @@ define_scenarios! {
     CsvMssqlDatetimeTextUnchanged => {
         matrix: CsvFidelity,
         id: "mssql_datetime_text_unchanged",
-        what: "SQL Server: the date and time columns the previous release wrote keep its text, and `datetime2(7)` and `datetimeoffset(7)` have their seventh digit",
+        what: "SQL Server: the date and time columns have six fraction digits, `datetime2(7)` and `datetimeoffset(7)` among them, and nine under a `timestamp_ns` / `timestamp_tz_ns` declaration",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/check_override_wire.rs",
-            test: "a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql",
+            test: "a_csv_export_of_a_datetime_table_writes_six_digits_and_nine_under_a_nanosecond_declaration_mssql",
         }),
     };
     CsvTemporalOutOfChronoRange => {

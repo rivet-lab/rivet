@@ -1190,7 +1190,7 @@ scenarios:
     cell: { gap: "asserted by its code offline (load::tests::each_append_stop_carries_its_code); the walk needs a BigQuery load cell: refuse twice, `--rebuild-changelog`, the partition set back, and one wrong remedy" }
 
   - id: refusal_load_column_unit_changed
-    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round"
     code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
     varies: none
     cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }

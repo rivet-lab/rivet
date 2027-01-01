@@ -224,8 +224,8 @@ No cell is empty.
 | mssql | `BIT` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | mssql | `VARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NVARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | `DATETIME2` | `Timestamp(ns)` | `exact` | `Nullable(DateTime64(9, 'UTC'))` | `INT64` | `TIMESTAMP_NTZ` |
-| mssql | `DATETIMEOFFSET` | `Timestamp(ns, "UTC")` | `exact` | `Nullable(DateTime64(9, 'UTC'))` | `INT64` | `TIMESTAMP_TZ` |
+| mssql | `DATETIME2` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mssql | `DATETIMEOFFSET` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
 | mssql | `DATE` | `Date32` | `exact` | `Nullable(Date32)` | `DATE` | `DATE` |
 | mssql | `TIME` | `Time64(ns)` | `exact` | `Nullable(Decimal(18, 9))` | `INT64` | `TIME` |
 | mssql | `UNIQUEIDENTIFIER` | `arrow.uuid` | `exact` | `Nullable(UUID)` | `BYTES` | `TEXT` |
