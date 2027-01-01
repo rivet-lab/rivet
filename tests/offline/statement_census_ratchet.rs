@@ -73,7 +73,8 @@ const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(
 // 948 -> 945 (2026-12-31): ADR-0043 H9, the two live files on a `json` override make their tables through the harness.
 // 945 -> 942 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 942 -> 938 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
-const CREATE_TABLE_PIN: usize = 938; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 938 -> 935 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
+const CREATE_TABLE_PIN: usize = 935; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 // 1499 -> 1482 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -95,7 +96,8 @@ const CREATE_TABLE_PIN: usize = 938; // ratchet-pin: statement-create-table (rev
 // 1376 -> 1375 (2027-01-01): ADR-0043 H15, the old chain tests that repeated an operator journey are gone.
 // 1375 -> 1372 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 1368 -> 1366 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
-const INSERT_PIN: usize = 1366; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1366 -> 1365 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
+const INSERT_PIN: usize = 1365; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -117,8 +119,9 @@ const INSERT_PIN: usize = 1366; // ratchet-pin: statement-insert (review 2027-02
 // 756 -> 751 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 751 -> 745 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 741 -> 737 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
-// 737 -> 736 (2027-01-01): the undeclared fine-timestamp cell keeps one table for its run.
-const DROP_PIN: usize = 736; // ratchet-pin: statement-drop (review 2027-02-01)
+// 737 -> 734 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
+// 734 -> 733 (2027-01-01): the undeclared fine-timestamp cell keeps one table for its run.
+const DROP_PIN: usize = 733; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

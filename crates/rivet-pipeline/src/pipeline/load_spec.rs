@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::config::load::LoadTarget;
 use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
+use crate::load::target::Warehouses;
 use crate::pipeline::summary::RunSummary;
 use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
@@ -79,7 +79,10 @@ impl Recorded {
 
 /// Refuses, before anything is written, a run that delivers a time column at another unit than an earlier run recorded for a table that keeps it.
 pub(crate) fn refuse_recorded_unit(
-    engines: crate::source::engine_interface::Engines,
+    crate::pipeline::Assembly {
+        engines,
+        warehouses,
+    }: crate::pipeline::Assembly,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -101,7 +104,7 @@ pub(crate) fn refuse_recorded_unit(
         state,
         overrides,
     )?;
-    recorded.retain(|r| warehouse_keeps_unit(config, export, r.unit));
+    recorded.retain(|r| warehouse_keeps_unit(warehouses, config, export, r.unit));
     if recorded.is_empty() {
         return Ok(());
     }
@@ -183,20 +186,24 @@ fn clock_of(rivet_type: &RivetType) -> Option<(Clock, KeptUnit)> {
 }
 
 /// Whether the export is of an engine whose times changed their unit, loading into a warehouse table that cannot take, or would silently cut, a column recorded at `unit` and delivered at the other one.
-fn warehouse_keeps_unit(config: &Config, export: &ExportConfig, unit: KeptUnit) -> bool {
-    let kept = || {
-        crate::plan::load_settings::load_mode_of(config, export)
-            != crate::plan::load_settings::LoadMode::Full
-    };
+fn warehouse_keeps_unit(
+    warehouses: Warehouses,
+    config: &Config,
+    export: &ExportConfig,
+    unit: KeptUnit,
+) -> bool {
+    let mode = crate::plan::load_settings::load_mode_of(config, export);
     config.source.source_type.changed_time_units()
-        && match (config.load.as_ref().map(|l| &l.target), unit) {
-            (None, _) | (Some(LoadTarget::Snowflake { .. }), KeptUnit::Micros) => false,
-            (Some(LoadTarget::Bigquery { .. }), KeptUnit::Micros) => true,
-            (Some(LoadTarget::Clickhouse { .. } | LoadTarget::Iceberg), KeptUnit::Micros) => kept(),
-            (Some(_), KeptUnit::Nanos) => {
-                seeded!("recorded-nanoseconds-loaded-as-microseconds", false, kept())
-            }
-        }
+        && warehouses
+            .of_config(config)
+            .is_some_and(|warehouse| match unit {
+                KeptUnit::Micros => warehouse.keeps_column_types(mode),
+                KeptUnit::Nanos => seeded!(
+                    "recorded-nanoseconds-loaded-as-microseconds",
+                    false,
+                    mode != crate::plan::load_settings::LoadMode::Full
+                ),
+            })
 }
 
 /// The time columns of the export recorded at a unit this release may change, without those `overrides` declares: a time of day only ever gained nanoseconds.
@@ -239,8 +246,8 @@ fn recorded_units(
 
 /// Passes `why` the config does not load unless a time column recorded for a table that keeps its unit is now delivered at the other one.
 pub(crate) fn refuse_unchecked_unit(
-    source: &SourceConfig,
-    export_name: &str,
+    warehouses: Warehouses,
+    (source, export_name): (&SourceConfig, &str),
     state: &StateStore,
     overrides: &ColumnOverrides,
     config_path: &str,
@@ -253,7 +260,7 @@ pub(crate) fn refuse_unchecked_unit(
     let mut recorded = recorded_units(source, export_name, vec![None], state, overrides)?;
     let written = std::fs::read_to_string(config_path).unwrap_or_default();
     let unset = crate::config::unset_vars(&written);
-    recorded.retain(|r| !feeds_no_kept_table(&written, &unset, export_name, r.unit));
+    recorded.retain(|r| !feeds_no_kept_table(warehouses, &written, &unset, export_name, r.unit));
     if recorded.is_empty() {
         return Ok(());
     }
@@ -297,7 +304,13 @@ fn unloadable(head: String, unset: &[String], why: anyhow::Error) -> anyhow::Err
 }
 
 /// Whether the config text, its unset variables stubbed, parses and feeds no table that keeps a column recorded at `unit`.
-fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str, unit: KeptUnit) -> bool {
+fn feeds_no_kept_table(
+    warehouses: Warehouses,
+    written: &str,
+    unset: &[String],
+    export_name: &str,
+    unit: KeptUnit,
+) -> bool {
     let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
     crate::config::resolve_vars(written, Some(&stubs))
         .and_then(|text| Config::from_yaml(&text))
@@ -306,7 +319,7 @@ fn feeds_no_kept_table(written: &str, unset: &[String], export_name: &str, unit:
             let export = crate::config::declared_exports(&config, Some(export_name))
                 .ok()?
                 .pop()?;
-            Some(!warehouse_keeps_unit(&config, &export, unit))
+            Some(!warehouse_keeps_unit(warehouses, &config, &export, unit))
         })
         .unwrap_or(false)
 }
@@ -560,7 +573,7 @@ pub(crate) mod tests {
         let (_, config, state) = kept_microseconds();
         for unit in crate::pipeline::split::synthesize(&config.exports[0], "id", &["5".into()]) {
             let err = refuse_recorded_unit(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 &unit,
                 &state,
@@ -687,7 +700,7 @@ pub(crate) mod tests {
         let state = state_recording(config, &[column]);
         let overrides = declared_overrides(config, export)?;
         refuse_recorded_unit(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             config,
             export,
             &state,
@@ -931,7 +944,15 @@ pub(crate) mod tests {
             };
             let probe = || Ok(vec![delivered("at", now), delivered("dt", us)]);
             let why = crate::error::coded(crate::error::codes::CONFIG_FILE_UNREADABLE, "why");
-            refuse_unchecked_unit(&source, "orders", &state, &overrides, path, probe, why)
+            refuse_unchecked_unit(
+                crate::pipeline::TEST_ASSEMBLY.warehouses,
+                (&source, "orders"),
+                &state,
+                &overrides,
+                path,
+                probe,
+                why,
+            )
         };
         let head = format!(
             "apply: export 'orders' now delivers at nanoseconds `at`, recorded for the warehouse at microseconds, and the plan's config {path} does not load, so its load cannot be checked"

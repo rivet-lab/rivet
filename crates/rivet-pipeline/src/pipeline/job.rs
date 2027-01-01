@@ -59,7 +59,7 @@ pub(super) fn run_export_job(
     }
     let recorded = load_spec::declared_overrides(config, export).and_then(|overrides| {
         load_spec::refuse_recorded_unit(
-            opts.engines,
+            opts.assembly(),
             config,
             export,
             state,
@@ -190,6 +190,7 @@ fn run_cdc_job(
     );
     let stream = Stream {
         engines: opts.engines,
+        warehouses: opts.warehouses,
         config,
         export,
         config_path,
@@ -243,7 +244,7 @@ pub fn run_export_job_inner(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
-    let own = RunSessions::of_run(opts.engines, 0);
+    let own = RunSessions::of_run(opts.assembly(), 0);
     let sessions = opts.sessions.unwrap_or(&own);
     if dispatches_to_cdc_runner(export.mode) {
         return run_cdc_job(
@@ -333,7 +334,7 @@ pub fn run_export_job_inner(
 
 /// Execute a pre-resolved plan with a caller-supplied `ChunkSource`.
 pub(crate) fn run_export_job_with_chunk_source(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     chunk_source: chunked::ChunkSource,
@@ -364,7 +365,7 @@ pub(crate) fn run_export_job_with_chunk_source(
                 record_load_spec: config.is_some_and(|c| c.load.is_some()),
                 run: RunTail::default(),
             };
-            let sessions = RunSessions::of_run(engines, 0);
+            let sessions = RunSessions::of_run(assembly, 0);
             execute_resolved_plan(plan, state, tail, MetaConn::open(&sessions, &plan.source))
         }
     };
@@ -412,6 +413,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
             split_quality: None,
             sessions: None,
         };
@@ -454,6 +456,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
             split_quality: None,
             sessions: None,
         };
