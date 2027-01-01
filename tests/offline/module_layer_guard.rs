@@ -9,6 +9,10 @@ use std::path::Path;
 const LAYERS: &[(&str, &str)] = &[
     ("engine", "the engine identity every layer names"),
     (
+        "answer",
+        "what an engine answers about an object, with its evidence",
+    ),
+    (
         "host_env",
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),

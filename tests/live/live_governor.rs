@@ -34,6 +34,11 @@ use std::time::Duration;
 
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
+/// `rig` whose runs read a source that moves by design: no run has a grade of its own, the cell says what was delivered.
+pub(crate) fn over_a_moving_source(rig: Rig) -> Rig {
+    rig.no_oracle("the source moves while the run reads it, by design")
+}
+
 /// Prove the governor was ARMED and AWAKE on this leg before any `backed off`
 /// assertion is allowed to mean anything.
 ///
@@ -209,8 +214,7 @@ fn governor_backs_off_under_concurrent_write_pressure() {
     // Config through the canonical rig (it owns the tempdir and the
     // destination); the governor knobs ride the `tuning:` block as source
     // lines and the chunked plan as export lines.
-    let rig = Rig::pg_batch(table.name())
-        .no_oracle("a background writer mutates the source while the run reads it, by design")
+    let rig = over_a_moving_source(Rig::pg_batch(table.name()))
         .query(&format!("SELECT id, payload FROM {}", table.name()))
         .mode("chunked")
         .source_line("tuning:")
@@ -368,8 +372,7 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
     // `chunk_by_key` — this is the KEYSET runner, not the range-chunked one.
     // The two tests deliberately keep their own config builders: a shared
     // helper would hide the one line that decides which runner is under test.
-    let rig = Rig::pg_batch(table.name())
-        .no_oracle("a background writer mutates the source while the run reads it, by design")
+    let rig = over_a_moving_source(Rig::pg_batch(table.name()))
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
@@ -1552,8 +1555,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     let batches_at_start = writer_batches.load(Ordering::Relaxed);
     let waits_before = mssql_governor_query_i64(FLUSH_WAITS);
 
-    let rig = Rig::mssql_governor_batch(table.name())
-        .no_oracle("a background writer mutates the source while the run reads it, by design")
+    let rig = over_a_moving_source(Rig::mssql_governor_batch(table.name()))
         .mode("chunked")
         .source_line("tuning:")
         .source_line("  adaptive: true")
@@ -1654,8 +1656,7 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
     const ROWS: i64 = 20_000;
     let table = seed_pg_wide_table(ROWS, 1024);
     // Identical to the twin, plus the one line this cell exists for.
-    let rig = Rig::pg_batch(table.name())
-        .no_oracle("a background writer mutates the source while the run reads it, by design")
+    let rig = over_a_moving_source(Rig::pg_batch(table.name()))
         .query(&format!("SELECT id, payload FROM {}", table.name()))
         .mode("chunked")
         .source_line("tuning:")
