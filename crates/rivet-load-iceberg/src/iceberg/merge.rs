@@ -52,7 +52,7 @@ fn typed(meta: &ParquetMetaData) -> Result<ArrowReaderMetadata> {
 
 /// The parts at `uris`, from their footers.
 pub(crate) fn parts_at(store: &GcsStore, uris: &[String]) -> Result<Vec<Part>> {
-    map_footers(store, uris, |key, uri, meta| {
+    map_footers(store, uris, |key, uri, meta, _| {
         let size = store.stat_size(key)?;
         Ok(Part {
             file: DataFile {
@@ -359,7 +359,7 @@ impl Sources<'_> {
             taken += rows.len();
             *hidden.entry(path.clone()).or_default() |= rows;
         }
-        let found = map_footers(self.place.store, self.older, |key, uri, meta| {
+        let found = map_footers(self.place.store, self.older, |key, uri, meta, _| {
             self.old_versions(key, uri, meta, &changed)
         })?;
         for (path, rows) in self.older.iter().zip(found) {
