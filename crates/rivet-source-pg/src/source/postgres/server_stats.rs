@@ -81,8 +81,8 @@ pub fn active_sessions(url: &str) -> Result<ServerRows> {
         c.query(
             "SELECT pid::pg_catalog.text, state,
                 CASE WHEN state = 'active'
-                     THEN EXTRACT(EPOCH FROM clock_timestamp() - query_start)::bigint END AS query_s,
-                EXTRACT(EPOCH FROM clock_timestamp() - xact_start)::bigint AS transaction_s,
+                     THEN EXTRACT(EPOCH FROM clock_timestamp() - query_start)::pg_catalog.int8 END AS query_s,
+                EXTRACT(EPOCH FROM clock_timestamp() - xact_start)::pg_catalog.int8 AS transaction_s,
                 CASE WHEN wait_event_type = 'Lock'
                      THEN array_to_string(pg_blocking_pids(pid), ',') ELSE '' END AS blocked_by,
                 COALESCE(wait_event_type,'') AS wait_type,
