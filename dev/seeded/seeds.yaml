@@ -14715,3 +14715,20 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: mysql-character-set-not-compared
+    class: "a text column moved to a character set with fewer letters is taken for one that keeps every value: without strict mode the server wrote `?` for the letters it lacks, and the rows not changed since keep the old text, exit 0"
+    history: "2027-01-01: found while the kept types of MySQL were held against the server; 0.35.0 leaves the old text in ClickHouse"
+    scope: source
+    switch: mysql-character-set-not-compared
+    engines:
+      mysql:
+        cells: ["lib:only_a_wider_type_keeps_every_value", source_column_marks_mysql, an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      postgres:
+        na: "a database has one encoding, which no ALTER changes"
+      oracle:
+        na: "a database has one character set, and a column none of its own"
+      mssql:
+        na: "SQL Server writes the changed type of a captured column into no capture instance, and the stream stops"
+      mongo:
+        na: "a string of MongoDB is always UTF-8"

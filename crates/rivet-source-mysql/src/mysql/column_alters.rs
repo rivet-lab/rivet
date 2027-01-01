@@ -16,6 +16,7 @@ use crate::mysql::cdc::session::{binlog_read_error, connect_conn};
 use crate::mysql::cdc_names::own_db_on;
 use crate::mysql::cdc_server::folds_names_on;
 use crate::mysql::cell_fix::parse_enum_labels;
+use crate::mysql::character_sets;
 use crate::mysql::errors::My as _;
 use crate::mysql::folded_name::{Spelling, lossless_text};
 use crate::mysql::harmless_ddl::specs;
@@ -26,7 +27,7 @@ use crate::source::engine_interface::CdcAnchor;
 use crate::sql::TableName;
 use anyhow::OrCode as _;
 
-/// The marks of the columns of `table`: each with its type, and all with the second the table was last altered in, which is over when they are read.
+/// The marks of the columns of `table`: each with its type and the character set of a text, and all with the second the table was last altered in, which is over when they are read.
 pub(super) fn marks(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<ColumnMark>> {
     let mut read = marks_now(conn, table)?;
     if read.iter().any(|(_, over)| !over) {
@@ -41,7 +42,9 @@ fn marks_now(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<(Column
     let (schema, name) = table.schema_and_name();
     let rows: Vec<(String, String, Option<String>, Option<bool>)> = conn
         .exec(
-            "SELECT c.COLUMN_NAME, c.COLUMN_TYPE, \
+            "SELECT c.COLUMN_NAME, \
+                    CONCAT(c.COLUMN_TYPE, IF(c.DATA_TYPE IN ('enum', 'set'), '', \
+                           COALESCE(CONCAT(' character set ', c.CHARACTER_SET_NAME), ''))), \
                     CAST(UNIX_TIMESTAMP(t.CREATE_TIME) AS CHAR), t.CREATE_TIME < NOW() \
                FROM information_schema.COLUMNS c \
                JOIN information_schema.TABLES t \
@@ -70,6 +73,10 @@ pub(super) struct Watched {
     pub(super) table: String,
     /// `lower_case_table_names` other than 0.
     pub(super) folds: bool,
+    /// The character set a column declared without one gets.
+    pub(super) set: String,
+    /// The text columns there are now, each with its type.
+    pub(super) texts: Vec<(String, String)>,
 }
 
 impl Watched {
@@ -130,7 +137,7 @@ impl Gathered {
         }
         let Some(((table, at), alter)) = altered_table(&toks)
             .and_then(named)
-            .and_then(|(table, at)| Some(((table, at), alter_of(toks.get(at..)?))))
+            .and_then(|(table, at)| Some(((table, at), alter_of(toks.get(at..)?, &self.of))))
         else {
             return;
         };
@@ -206,8 +213,8 @@ fn name_at(toks: &[Tok<'_>], at: usize) -> Option<String> {
     }
 }
 
-/// What the specifications `toks` of an `ALTER TABLE` make of its columns.
-fn alter_of(toks: &[Tok<'_>]) -> ColumnAlter {
+/// What the specifications `toks` of an `ALTER TABLE` make of the columns of `of`.
+fn alter_of(toks: &[Tok<'_>], of: &Watched) -> ColumnAlter {
     let mut alter = ColumnAlter::default();
     for spec in specs(toks).unwrap_or_default() {
         let at = 1 + usize::from(word_is(spec, 1, "column"));
@@ -220,15 +227,21 @@ fn alter_of(toks: &[Tok<'_>]) -> ColumnAlter {
             if let (Some(from), Some(to)) = (name_at(spec, at), name_at(spec, at + 1)) {
                 alter
                     .retyped
-                    .extend(type_at(spec, at + 2).map(|t| (to.clone(), t)));
+                    .extend(type_at(spec, at + 2, &of.set).map(|t| (to.clone(), t)));
                 if from != to {
                     alter.renamed.push((from, to));
                 }
             }
         } else if word_is(spec, 0, "modify") {
-            if let (Some(name), Some(of)) = (name_at(spec, at), type_at(spec, at + 1)) {
-                alter.retyped.push((name, of));
+            if let (Some(name), Some(to)) = (name_at(spec, at), type_at(spec, at + 1, &of.set)) {
+                alter.retyped.push((name, to));
             }
+        } else if word_is(spec, 0, "convert") {
+            let set = character_sets::named(spec).unwrap_or_else(|| of.set.clone());
+            let texts = of.texts.iter();
+            alter
+                .retyped
+                .extend(texts.map(|(name, is)| (name.clone(), character_sets::of_type(is, &set))));
         } else if word_is(spec, 0, "drop") && !(plain && is_no_column(spec)) {
             alter.dropped.extend(name_at(spec, at));
         } else if word_is(spec, 0, "add") && !(plain && is_no_column(spec)) {
@@ -268,8 +281,8 @@ fn added_by(spec: &[Tok<'_>], at: usize, alter: &mut ColumnAlter) {
     }
 }
 
-/// The type that starts at `at`, its arguments and its sign with it, as the catalog spells one.
-fn type_at(toks: &[Tok<'_>], at: usize) -> Option<String> {
+/// The type that starts at `at`, its arguments, its sign and the character set of a text with it, as the marks spell one; `set` is the one of a text that names none.
+fn type_at(toks: &[Tok<'_>], at: usize, set: &str) -> Option<String> {
     let mut spelled = name_at(toks, at)?.to_ascii_lowercase();
     let mut next = at + 1;
     if toks.get(next) == Some(&Tok::Punct('(')) {
@@ -288,6 +301,13 @@ fn type_at(toks: &[Tok<'_>], at: usize) -> Option<String> {
     if word_is(toks, next, "unsigned") || word_is(toks, next, "zerofill") {
         spelled.push_str(" unsigned");
     }
+    if self::spelled(&spelled).is_text() {
+        let named = character_sets::named(toks.get(at..).unwrap_or_default());
+        return Some(character_sets::of_type(
+            &spelled,
+            named.as_deref().unwrap_or(set),
+        ));
+    }
     Some(spelled)
 }
 
@@ -297,10 +317,13 @@ struct Spelled<'a> {
     args: Vec<u32>,
     unsigned: bool,
     text: &'a str,
+    /// The character set of a text; `None` for a type recorded without one.
+    set: Option<&'a str>,
 }
 
 /// `name` cut into its base, the numbers in its parentheses and its sign, the other names of a type undone.
 fn spelled(name: &str) -> Spelled<'_> {
+    let (name, set) = character_sets::cut(name);
     let lower = name.to_ascii_lowercase();
     let end = lower.find(|c: char| !c.is_ascii_alphabetic());
     let (base, rest) = lower.split_at(end.unwrap_or(lower.len()));
@@ -316,6 +339,7 @@ fn spelled(name: &str) -> Spelled<'_> {
         args: args.filter_map(|a| a.trim().parse().ok()).collect(),
         unsigned: rest.contains("unsigned"),
         text: name,
+        set,
     }
 }
 
@@ -342,6 +366,11 @@ impl Spelled<'_> {
         })
     }
 
+    /// Whether its values are text in a character set.
+    fn is_text(&self) -> bool {
+        matches!(&*self.base, "char" | "varchar") || self.lob_bytes().is_some_and(|(_, text)| text)
+    }
+
     /// The most bytes a TEXT or BLOB type holds, and whether it is a TEXT.
     fn lob_bytes(&self) -> Option<(u32, bool)> {
         Some(match &*self.base {
@@ -364,9 +393,16 @@ fn in_order(had: &[String], has: &[String]) -> bool {
     had.iter().all(|label| has.any(|h| h == label))
 }
 
-/// Whether every value of a column declared `from` is the same after the server altered it to `to`, in place or by a copy of the table: a type that only got wider.
+/// Whether every value of a column declared `from` is the same after the server altered it to `to`, in place or by a copy of the table: a type that only got wider, in a character set that has every letter.
 pub(super) fn keeps_values(from: &str, to: &str) -> bool {
     let (from, to) = (spelled(from), spelled(to));
+    let letters = from
+        .set
+        .zip(to.set)
+        .is_none_or(|(from, to)| character_sets::holds_all(from, to));
+    if !seeded!("mysql-character-set-not-compared", true, letters) {
+        return false;
+    }
     let wider = |at: usize| from.arg(at) <= to.arg(at);
     let whole = |t: &Spelled<'_>| t.arg(0).checked_sub(t.arg(1));
     let more_digits = wider(1) && whole(&from) <= whole(&to);
@@ -422,13 +458,17 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
     };
     let mut conn = connect_conn(at.source.url, at.source.tls)?;
     let (schema, name) = table.schema_and_name();
+    let schema = match schema {
+        Some(schema) => schema.to_string(),
+        None => own_db_on(&mut conn)?,
+    };
+    let (set, texts) = character_sets::of_table(&mut conn, &schema, name)?;
     let mut gathered = Gathered::new(Watched {
-        schema: match schema {
-            Some(schema) => schema.to_string(),
-            None => own_db_on(&mut conn)?,
-        },
+        schema,
         table: name.to_string(),
         folds: folds_names_on(&mut conn)?,
+        set,
+        texts,
     });
     let request = BinlogRequest::new(look_id())
         .with_filename(file.clone().into_bytes())
@@ -455,6 +495,7 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
 
 #[cfg(test)]
 mod tests {
+    use crate::mysql::character_sets;
     use crate::mysql::column_alters::{Gathered, Watched, keeps_values};
     use crate::mysql::statement::SqlMode;
     use crate::source::catalog::ColumnAlter;
@@ -465,6 +506,8 @@ mod tests {
             schema: "d".into(),
             table: "t".into(),
             folds,
+            set: "latin1".into(),
+            texts: vec![("w".into(), "varchar(9)".into())],
         };
         let mut gathered = Gathered::new(of);
         for sql in statements {
@@ -493,7 +536,10 @@ mod tests {
                 "RENAME COLUMN `a,b` TO `c``d`, RENAME KEY k TO j",
                 "a,b>c`d|||",
             ),
-            ("CHANGE w x VARCHAR(9) NOT NULL", "w>x|||x>varchar(9)"),
+            (
+                "CHANGE w x VARCHAR(9) NOT NULL",
+                "w>x|||x>varchar(9) character set latin1",
+            ),
             (
                 "CHANGE COLUMN w w INT(11) UNSIGNED",
                 "|||w>int(11) unsigned",
@@ -511,6 +557,26 @@ mod tests {
             ("ADD CONSTRAINT c CHECK (w > 1), ADD FULLTEXT (w)", "|||"),
             ("RENAME TO u, COMMENT 'DROP w', ENGINE=InnoDB", "|||"),
             ("RENAME INDEX a TO b", "|||"),
+            (
+                "MODIFY w TEXT NULL CHARACTER SET utf8mb4 COMMENT 'charset x'",
+                "|||w>text character set utf8mb4",
+            ),
+            (
+                "MODIFY w CHAR(3) CHARSET utf8",
+                "|||w>char(3) character set utf8mb3",
+            ),
+            (
+                "MODIFY w CHAR(3) COLLATE latin2_bin",
+                "|||w>char(3) character set latin2",
+            ),
+            (
+                "CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+                "|||w>varchar(9) character set utf8mb4",
+            ),
+            (
+                "CONVERT TO CHARACTER SET DEFAULT",
+                "|||w>varchar(9) character set latin1",
+            ),
         ] {
             let told = gathered(&[&format!("ALTER TABLE t {sql}")], false);
             assert_eq!(told.iter().map(shown).collect::<Vec<_>>(), [want], "{sql}");
@@ -618,6 +684,14 @@ mod tests {
         ] {
             assert!(keeps_values(from, to), "{from} to {to}");
         }
+        let text = |set: &str| character_sets::of_type("varchar(9)", set);
+        assert!(
+            keeps_values("varchar(9)", &text("latin1")),
+            "recorded without one"
+        );
+        assert!(keeps_values(&text("latin1"), &text("utf8mb4")));
+        assert!(!keeps_values(&text("utf8mb4"), &text("latin1")));
+        assert!(!keeps_values(&text("utf8mb4"), "text character set latin1"));
         for (from, to) in [
             ("bigint", "int"),
             ("int", "int unsigned"),
