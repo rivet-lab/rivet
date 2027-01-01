@@ -265,9 +265,7 @@ pub trait RecordedKeyTypes {
     fn typed_read(&self, table: &str, select: &str) -> Option<String>;
 
     /// The position the baseline rows of a stream anchored at `checkpoint` carry, without the key types recorded beside it.
-    fn row_position(&self, checkpoint: &Position) -> String {
-        checkpoint.json().to_string()
-    }
+    fn row_position(&self, checkpoint: &Position) -> String;
 }
 
 /// The recorded key types of an engine that guards none: nothing to refuse.
@@ -288,6 +286,10 @@ impl RecordedKeyTypes for NoKeyTypes {
 
     fn typed_read(&self, _table: &str, _select: &str) -> Option<String> {
         None
+    }
+
+    fn row_position(&self, checkpoint: &Position) -> String {
+        checkpoint.json().to_string()
     }
 }
 
@@ -636,6 +638,10 @@ impl RecordedKeyTypes for NamedKeyTypes {
     fn typed_read(&self, table: &str, select: &str) -> Option<String> {
         let typed = self.held.contains(&format!("{table:?}"));
         typed.then(|| format!("{select} WITH THE TYPE OF ITS KEY"))
+    }
+
+    fn row_position(&self, checkpoint: &Position) -> String {
+        checkpoint.json().to_string()
     }
 }
 
