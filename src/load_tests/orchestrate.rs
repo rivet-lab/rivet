@@ -3815,7 +3815,7 @@ mod load_ledger_tests {
 
     /// `cleanup_source` over `runs` (each `(id, part)`) with `writing` excluded, the way a load's cleanup runs it.
     fn clean_prefix(dir: &tempfile::TempDir, runs: &[(&str, &str)], writing: &[&str]) -> bool {
-        let mut plan = cdc_plan(dir, "orders_cleanup_neighbours");
+        let mut plan = cdc_plan(dir, &format!("orders_cleanup_{runs:?}_{writing:?}"));
         plan.load.cleanup_source = true;
         let store = crate::destination::gcs::GcsStore::open_fs(dir.path().to_str().unwrap())
             .expect("an fs store");
@@ -4630,6 +4630,7 @@ mod live_only_decisions {
                 &target.into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .unwrap()
             .expect("the run is unloaded")
@@ -4921,6 +4922,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .err()
         .expect("an unreadable ledger must refuse, not skip the cross-source check");
@@ -4973,6 +4975,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .err()
             .expect("an unreadable ledger refuses the load");
@@ -5041,6 +5044,7 @@ mod live_only_decisions {
             &target.into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .expect("a live run's marker is not another source");
         assert!(prepared.is_some(), "run-1 is unloaded and must be selected");
@@ -5079,6 +5083,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .err()?;
         crate::error::assert_coded(&err, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
@@ -5179,6 +5184,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .err()
             .expect("a refusal");
@@ -5282,6 +5288,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .map(|inputs| inputs.expect("unloaded runs").uris)
         };
@@ -5718,6 +5725,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .unwrap()
         .expect("two unloaded Success runs must select");
