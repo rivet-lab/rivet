@@ -71,6 +71,12 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import seam_map  # type: ignore[no-redef]
 
+if __package__:
+    from . import no_change_claim
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import no_change_claim  # type: ignore[no-redef]
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
@@ -699,11 +705,11 @@ def declaration_verdict(r: str, body: str) -> str:
             if not m:
                 continue
             if m.group(3):
-                size, ok = int(m.group(3)), int(m.group(3)) >= abs(step)
-                why = f"the section allows +{size}, the raise is {abs(step)}"
+                size, ok = int(m.group(3)), int(m.group(3)) == abs(step)
+                why = f"the section says +{size}, the raise is {abs(step)}"
             else:
                 a, b = int(m.group(1)), int(m.group(2))
-                ok = a == int(old) and ((b >= int(new)) if step > 0 else (b <= int(new)))
+                ok = (a, b) == (int(old), int(new))
                 why = f"the section says {a} -> {b}, the measured raise is {old} -> {new} (write +N when the base moved)"
             if ok and not dated_reason(line, name):
                 why, ok = "needs a date (YYYY-MM-DD) and a reason on its line", False
@@ -900,6 +906,18 @@ def changelog_verdict(changed: list[str], base_log: str, head_log: str, body: st
     return "FAIL", f"{len(src)} src/ file(s) changed, no changelog.d/ fragment or CHANGELOG Unreleased entry, and no 'No user-visible change' line in the PR body"
 
 
+def no_change_verdict(changed: list[str], body: str | None, base: Callable[[str], str], head: Callable[[str], str]) -> tuple[str, str]:
+    """(verdict, line): a body that says "No user-visible change", beside no changelog fragment, is refused when the diff changes what a user reads."""
+    if body is None or not NO_CHANGE.search(body):
+        return "N/A", "the PR body does not say No user-visible change"
+    if any(p == "CHANGELOG.md" or (p.startswith("changelog.d/") and p != "changelog.d/README.md") for p in changed):
+        return "N/A", "the change has a changelog entry"
+    bad = no_change_claim.contradictions(changed, base, head)
+    if bad:
+        return "FAIL", f"the PR body says No user-visible change, the diff says otherwise ({len(bad)}): {'; '.join(bad[:5])}. Add a fragment under changelog.d/ that tells it, or keep the text, code and value as they were"
+    return "PASS", "no generated page, message, error code or constant differs; control flow and statements are not read"
+
+
 # ── the branch checks (CI and local) ────────────────────────────────────────
 
 
@@ -940,6 +958,7 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     head_log = git("show", "HEAD:CHANGELOG.md")
     base_log = git("show", f"{mb}:CHANGELOG.md")
     rows.append(("CHANGELOG", *changelog_verdict(changed, base_log, head_log, body)))
+    rows.append(("no user-visible change", *no_change_verdict(changed, body, *(functools.cache(lambda p, rev=rev: git("show", f"{rev}:{p}", check=False)) for rev in (mb, "HEAD")))))
     rows.append(("invariants declared", *invariants_verdict(changed, body)))
     names = title if title is not None else git("log", "--no-merges", "--format=%s", f"{mb}..HEAD")
     base_doc = git("show", f"{mb}:{SEAM_MAP_DOC}", check=False)
@@ -1961,6 +1980,8 @@ def self_test() -> int:
     big = ["tests/offline/s.rs:silent 39 -> 41"]
     assert len(undeclared(big, sec("- silent +1 (2026-11-27): a sibling entry"))) == 1, "a raise of 2 over a declared +1 must fail"
     assert len(undeclared(big, sec("- silent 39 -> 40 (2026-11-27): a sibling entry"))) == 1, "a target below the measured value must fail"
+    assert len(undeclared(up, sec("- silent +5 (2026-11-27): a sibling entry"))) == 1, "a declared +5 over a raise of 1 is not the raise"
+    assert len(undeclared(up, sec("- silent 39 -> 44 (2026-11-27): a sibling entry"))) == 1, "a target above the measured value is not the raise"
     assert undeclared(["tests/offline/s.rs:independent 106 -> 105"], sec("- independent 106 -> 105 (2026-11-27): a sibling entry")) == [], "a floor loosens downwards"
     pre = ["tests/offline/s.rs:matrix-gaps 5 -> 6"]
     assert len(undeclared(pre, sec("- perf-matrix-gaps +1 (2026-11-27): a sibling entry"))) == 1, "a longer pin name ending with this one does not declare it"
@@ -2016,6 +2037,17 @@ def self_test() -> int:
     assert changelog_verdict(["src/a.rs"], log, new, "## Why\n")[0] == "PASS"
     assert changelog_verdict(["src/a.rs"], log, log, "No user-visible change: a refactor.")[0] == "PASS"
     assert changelog_verdict(["tests/a.rs"], log, log, "")[0] == "N/A"
+    was, now = ({"src/a.rs": f'fn f() {{ warn!("the slot {{}} {end}"); }}'}.get for end in ("is gone", "was dropped"))
+    for name, changed, text, want in (
+        ("a claim the diff contradicts", ["src/a.rs"], "No user-visible change.", "FAIL"),
+        ("the same diff with its entry", ["src/a.rs", "changelog.d/a.md"], "No user-visible change beyond the entry.", "N/A"),
+        ("the same diff beside a README edit", ["src/a.rs", "changelog.d/README.md"], "No user-visible change.", "FAIL"),
+        ("no claim", ["src/a.rs"], "## Why\n", "N/A"),
+        ("no body", ["src/a.rs"], None, "N/A"),
+    ):
+        got = no_change_verdict(changed, text, lambda p: was(p, ""), lambda p: now(p, ""))
+        assert got[0] == want, (name, got)
+    assert no_change_verdict(["src/a.rs"], "No user-visible change.", lambda p: was(p, ""), lambda p: was(p, ""))[0] == "PASS"
     assert changelog_verdict(["src/a.rs"], log, log, None)[0] == "DECLARE"
     assert changelog_verdict(["src/a.rs", "changelog.d/fix-a.md"], log, log, "## Why\n")[0] == "PASS"
     assert changelog_verdict(["src/a.rs", "changelog.d/README.md"], log, log, "## Why\n")[0] == "FAIL", "the README is not a fragment"

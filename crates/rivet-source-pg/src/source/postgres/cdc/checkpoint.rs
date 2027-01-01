@@ -109,7 +109,7 @@ fn refuse_a_slot_another_reader_advanced(
     let Some(own) = recorded else {
         return Ok(());
     };
-    match slot_advanced_by_another(at.slot, &own, confirmed, KeptIn::State(at)) {
+    match slot_advanced_by_another(at.slot, own.text()?, confirmed, KeptIn::State(at)) {
         Some(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
         None => Ok(()),
     }
@@ -128,9 +128,10 @@ pub(super) fn settle_the_position(
     let confirmed = match resumed {
         Some(found) => found.confirmed.clone(),
         None => slot_on(client, slot)?.and_then(|made| made.confirmed),
-    };
+    }
+    .map(Position::of_text);
     match confirmed {
-        Some(at) if position.confirmed()?.as_deref() != Some(at.as_str()) => position.record(&at),
+        Some(at) if position.confirmed()?.as_ref() != Some(&at) => position.record(&at),
         _ => Ok(()),
     }
 }
@@ -286,6 +287,7 @@ fn slot_advanced_by_another(
 
 #[cfg(test)]
 mod tests {
+    use crate::source::cdc::Position;
     use crate::source::postgres::cdc::checkpoint::{
         Confirmed, KeptIn, SlotPosition, SlotRef, is_malformed_lsn,
         refuse_a_slot_another_reader_advanced, settle_the_position, slot_advanced_by_another,
@@ -390,25 +392,25 @@ mod tests {
 
     /// The state's record of a slot, in memory.
     #[derive(Default)]
-    struct Recorded(std::cell::RefCell<Option<String>>, std::cell::Cell<usize>);
+    struct Recorded(std::cell::RefCell<Option<Position>>, std::cell::Cell<usize>);
 
     impl Recorded {
         /// A record that holds `own` and was written by nobody yet.
         fn holding(own: Option<&str>) -> Self {
             Self(
-                std::cell::RefCell::new(own.map(str::to_string)),
+                std::cell::RefCell::new(own.map(Position::of_text)),
                 std::cell::Cell::new(0),
             )
         }
     }
 
     impl SlotPosition for Recorded {
-        fn confirmed(&self) -> crate::error::Result<Option<String>> {
+        fn confirmed(&self) -> crate::error::Result<Option<Position>> {
             Ok(self.0.borrow().clone())
         }
 
-        fn record(&self, lsn: &str) -> crate::error::Result<()> {
-            *self.0.borrow_mut() = Some(lsn.to_string());
+        fn record(&self, position: &Position) -> crate::error::Result<()> {
+            *self.0.borrow_mut() = Some(position.clone());
             self.1.set(self.1.get() + 1);
             Ok(())
         }
@@ -493,7 +495,7 @@ mod tests {
         });
         assert_eq!(anchored.checkpoint, Some(file));
         let read = anchored.position.unwrap().confirmed().unwrap();
-        assert_eq!(read.as_deref(), Some("0/10"));
+        assert_eq!(read, Some(Position::of_text("0/10")));
         let alone = Confirmed::from(Some(file));
         assert_eq!(alone.checkpoint, Some(file));
         assert!(alone.position.is_none());
@@ -511,7 +513,11 @@ mod tests {
                 let position = Recorded::holding(own);
                 let mut client = confirmed_at(on_the_server);
                 settle_the_position(&mut client, "s", resumed, Some(&position)).unwrap();
-                assert_eq!(position.0.borrow().as_deref(), Some("0/20"), "{own:?}");
+                assert_eq!(
+                    *position.0.borrow(),
+                    Some(Position::of_text("0/20")),
+                    "{own:?}"
+                );
                 assert_eq!(position.1.get(), writes, "{own:?}");
             }
         }

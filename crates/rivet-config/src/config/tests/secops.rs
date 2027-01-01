@@ -243,6 +243,7 @@ exports:
 
 #[test]
 fn loopback_host_rejects_dns_lookalikes() {
+    use crate::egress::is_loopback_host;
     assert!(is_loopback_host("127.0.0.1"), "127.0.0.1 is loopback");
     assert!(
         is_loopback_host("127.5.6.7"),

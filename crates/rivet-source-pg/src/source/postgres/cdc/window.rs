@@ -2,7 +2,7 @@
 
 use crate::config::dial::postgres::Pg;
 use crate::error::Result;
-use crate::source::cdc::DrainMode;
+use crate::source::cdc::{DrainMode, Position};
 use crate::source::postgres::pgoutput::BARRIER_PREFIX;
 use crate::source::postgres::td_line;
 use postgres::Client;
@@ -202,7 +202,7 @@ pub(in crate::source::postgres) fn skip_to_now(
 ) -> Result<()> {
     let now = visible_log_end(&mut stream.client)?;
     if let Some(position) = position {
-        position.record(&now)?;
+        position.record(&Position::of_text(now.as_str()))?;
     }
     stream.advance_slot(&now)
 }
