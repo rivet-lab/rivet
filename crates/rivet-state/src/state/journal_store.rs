@@ -65,8 +65,8 @@ impl Journals<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::journal::{RunEvent, RunJournal};
+    use crate::state::StateStore;
 
     fn make_journal(run_id: &str, export: &str) -> RunJournal {
         let mut j = RunJournal::new(run_id, export);

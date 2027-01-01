@@ -219,7 +219,7 @@ def self_test() -> int:
     assert g(2, "  oracle     -      no_silent_null   -        PASS ok\n⊘ KNOWN RED (until 2026-11-22: x)\n")["new"] == ["exit 2: no red class explains it"], \
         "KNOWN rows of the gate's own table are not red classes"
     perf_day = dt.date(2026, 12, 6)
-    real = known_red.nightly_classes()
+    real = known_red.nightly_classes(known_red.with_an_oracle_perf_entry())
     perf = lambda text, when=perf_day: grade_part(1, text, real, when)  # noqa: E731
     ora_line = "  ✗ perf[oracle/cdc]: oracle_logical_reads 9100 > 6600×1.25+200\n"
     ora_row = "  oracle     -      perf_regression  cdc      FAIL oracle_logical_reads 9100 > 6600×1.25+200 (see log)\n"

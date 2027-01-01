@@ -599,12 +599,15 @@ mod legacy_wire_compat {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{CompressionType, DestinationConfig, DestinationType, SourceConfig};
-    use crate::plan::ExtractionStrategy;
-    use crate::plan::artifact;
+    use crate::plan::artifact::{
+        ComputedPlanData, PlanArtifact, PlanDiagnostics, StalenessCheck, canonicalize_value,
+        format_rows, resolved_plan_integrity,
+    };
     use crate::plan::contract::ChunkedPlan;
     use crate::plan::test_support::test_plan;
+    use crate::plan::{ExtractionStrategy, ResolvedRunPlan, artifact};
+    use chrono::{Duration, Utc};
 
     fn minimal_plan() -> ResolvedRunPlan {
         ResolvedRunPlan {

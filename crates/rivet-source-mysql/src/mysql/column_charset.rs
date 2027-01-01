@@ -251,7 +251,13 @@ pub(super) fn into_utf8(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::column_charset::{
+        BINARY_COLLATION, Charset, HeldNow, characters_query, code_patterns, held_now, into_utf8,
+        read_by,
+    };
+    use crate::source::cdc::value::RivetValue;
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
     /// A column with a collation is text, one of a binary type holds bytes, and a server that does not say what its columns are is an error.
     #[test]

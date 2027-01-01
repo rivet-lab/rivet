@@ -31,4 +31,4 @@ rules:
   superfluous-actions:
     ignore:
       # 2026-11-04: softprops/action-gh-release uploads a glob of assets; closes when the release step moves to `gh release`.
-      - release.yml:230
+      - release.yml:236

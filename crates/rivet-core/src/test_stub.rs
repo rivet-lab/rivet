@@ -334,8 +334,10 @@ pub(crate) mod http {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::test_stub::{bind, stderr_of};
+    use std::net::TcpStream;
     use std::sync::mpsc;
+    use std::time::Duration;
 
     /// A log that prints every record to stderr.
     struct Printed;
@@ -451,7 +453,9 @@ pub(crate) mod warn_log {
 
     #[cfg(test)]
     mod tests {
-        use super::*;
+        use crate::test_stub::warn_log::{
+            CAPTURE, captured_warnings_mentioning, install_warn_capture,
+        };
         use log::Log;
 
         /// A record at `level` that says `text`, handed to the capture directly.

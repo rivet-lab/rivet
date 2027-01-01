@@ -452,7 +452,7 @@ fn lock(wanted: &[(&str, Scope)]) {
 }
 
 /// The local container the entry `service` is reached in, stopping with the down text when it runs on another machine.
-fn container_of(service: &str) -> String {
+pub fn container_of(service: &str) -> String {
     let entry = match stand().entry(service) {
         Ok(entry) => entry,
         Err(e) => panic!("{service}: {e}"),
@@ -667,7 +667,7 @@ pub fn require_no_shadowing_schema(url: &str) {
 
 #[cfg(test)]
 mod shadowing_schema_tests {
-    use super::*;
+    use super::{shadowing_schema, shadowing_schema_text};
 
     /// A schema named like the role is found; others and a near name are not.
     #[test]

@@ -38,7 +38,7 @@ impl TypeFidelity {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::fidelity::TypeFidelity;
 
     #[test]
     fn fidelity_label_round_trips_through_json() {

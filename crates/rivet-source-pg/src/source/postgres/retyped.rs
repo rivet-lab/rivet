@@ -501,7 +501,7 @@ pub(crate) fn print_casts(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::postgres::retyped::{CAST_BYTES, CAST_CHUNK, chunks};
 
     /// A run is full at its cell count or at its bytes, whichever comes first, and no cell is lost.
     #[test]

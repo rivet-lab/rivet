@@ -109,7 +109,10 @@ pub(crate) fn chunk_plan_fingerprint(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::chunked::math::{
+        MAX_CHUNK_WINDOWS, chunk_plan_fingerprint, expected_chunk_count, generate_chunks,
+        generate_chunks_checked, generate_windows, ranges_uncovered,
+    };
 
     #[test]
     fn expected_chunk_count_matches_generated_len() {

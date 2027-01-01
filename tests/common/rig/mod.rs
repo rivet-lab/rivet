@@ -77,6 +77,11 @@ enum CloudDest {
         bucket: String,
         prefix: String,
     },
+    /// The fields of the destination as the cell writes them, its prefix aside.
+    Written {
+        fields: String,
+        prefix: String,
+    },
 }
 
 pub struct Rig {
@@ -85,6 +90,8 @@ pub struct Rig {
     name: String,
     tables: Vec<String>,
     query: Option<String>,
+    /// The file the export reads its SQL from, in place of `query`. See [`Rig::query_file`].
+    query_file: Option<String>,
     source_lines: Vec<String>,
     mode: String,
     format: &'static str,
@@ -98,6 +105,8 @@ pub struct Rig {
     /// When set, the source declares `url_env: <name>` INSTEAD of an inline
     /// `url:`. See [`Rig::source_url_env`].
     url_env: Option<String>,
+    /// The connection written as fields (`host:`, `user:`), in place of any URL. See [`Rig::source_fields`].
+    source_fields: Option<String>,
     /// When set, the source declares `url_file: <path>` as written. See [`Rig::source_url_file`].
     url_file: Option<String>,
     /// Additional exports rendered after the primary one. See [`Rig::also_export`].
@@ -118,6 +127,8 @@ pub struct Rig {
     cloud_dest: Option<CloudDest>,
     /// Render the cloud prefix as `<prefix>/<export>` with no trailing slash (see `Rig::dest_prefix_unslashed`).
     dest_prefix_unslashed: bool,
+    /// Further keys of the cloud `destination:` block, as YAML flow entries (see [`Rig::dest_settings`]).
+    dest_settings: String,
     /// `destination: { type: stdout }` — for dispatch tests whose subject is
     /// the stdout destination itself. See [`Rig::dest_stdout`].
     dest_stdout: bool,
@@ -203,6 +214,7 @@ impl Rig {
             name: process_unique(table),
             tables: vec![table.to_string()],
             query: None,
+            query_file: None,
             source_lines: Vec::new(),
             mode: "full".to_string(),
             format: "parquet",
@@ -211,6 +223,7 @@ impl Rig {
             dest_override: None,
             dest_precreate: true,
             url_env: None,
+            source_fields: None,
             url_file: None,
             extra_exports: Vec::new(),
             oracle_container_dir: None,
@@ -234,6 +247,7 @@ impl Rig {
             top_lines: Vec::new(),
             cloud_dest: None,
             dest_prefix_unslashed: false,
+            dest_settings: String::new(),
             materialized_copies: std::cell::RefCell::new(Vec::new()),
             past_renders: std::cell::RefCell::new(Vec::new()),
             dir: std::sync::Arc::new(tempfile::tempdir().expect("rig tempdir")),
@@ -265,6 +279,13 @@ impl Rig {
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push(format!("slot: {slot}"));
         r
+    }
+
+    /// The slot the PostgreSQL stream reads.
+    pub fn slot(&self) -> String {
+        let argv = self.cdc_cli_argv(false);
+        let at = argv.iter().position(|a| a == "--slot").expect("--slot");
+        argv[at + 1].clone()
     }
 
     /// PostgreSQL CDC from the cdc-standby replica; drive it with [`Rig::run_nudged`] (a slot created on a standby waits for the primary's snapshot).
@@ -399,6 +420,12 @@ impl Rig {
         self
     }
 
+    /// Query-based export whose SQL is in the file `path`, spelled as written.
+    pub fn query_file(mut self, path: &str) -> Self {
+        self.query_file = Some(path.to_string());
+        self
+    }
+
     /// Add tables to a multi-table CDC export.
     pub fn tables(mut self, tables: &[&str]) -> Self {
         self.tables = tables.iter().map(|t| t.to_string()).collect();
@@ -501,6 +528,12 @@ impl Rig {
     pub fn dest_stdout(mut self) -> Self {
         self.dest_stdout = true;
         self.dest_precreate = false;
+        self
+    }
+
+    /// Add `settings` (YAML flow entries, `key: value, ...`) to the cloud `destination:` block.
+    pub fn dest_settings(mut self, settings: &str) -> Self {
+        self.dest_settings = format!(", {settings}");
         self
     }
 
@@ -720,6 +753,21 @@ impl Rig {
     /// shape, which is why `live_plan_apply.rs` had its own config builder.
     pub fn source_url_env(mut self, var: &str) -> Self {
         self.url_env = Some(var.to_string());
+        self
+    }
+
+    /// Declare the connection by its fields (`host: h, user: u`) instead of a URL.
+    pub fn source_fields(mut self, fields: &str) -> Self {
+        self.source_fields = Some(fields.to_string());
+        self
+    }
+
+    /// Write into a store whose destination is `fields`, under `prefix`.
+    pub fn dest_fields(mut self, fields: &str, prefix: &str) -> Self {
+        self.cloud_dest = Some(CloudDest::Written {
+            fields: fields.to_string(),
+            prefix: prefix.to_string(),
+        });
         self
     }
 
@@ -963,7 +1011,7 @@ impl Stages {
     }
 }
 
-/// `(distinct ids, physical rows)` over `batches`: the `id` column found whatever its case, read as i64 whatever its width.
+/// `(distinct ids, physical rows)` over `batches`: the `id` (or MongoDB `_id`) column found whatever its case, read as i64 whatever its width.
 pub fn ids_and_rows(
     batches: &[arrow::record_batch::RecordBatch],
 ) -> (std::collections::BTreeSet<i64>, usize) {
@@ -974,7 +1022,7 @@ pub fn ids_and_rows(
             .schema()
             .fields()
             .iter()
-            .position(|f| f.name().eq_ignore_ascii_case("id"))
+            .position(|f| f.name().trim_start_matches('_').eq_ignore_ascii_case("id"))
             .expect("an id column");
         let col = arrow::compute::cast(b.column(at), &arrow::datatypes::DataType::Int64)
             .expect("an integer id");
@@ -1423,6 +1471,47 @@ impl CdcScenario {
         }
     }
 
+    /// Make `columns` the table's PRIMARY KEY; false where the server refuses it: SQL Server for a captured table, MongoDB for `_id`.
+    pub fn rekey(&mut self, columns: &str) -> bool {
+        let t = self.qualified();
+        match &mut self.exec {
+            ScnExec::MySql(_) => self.sql(&format!(
+                "ALTER TABLE {t} DROP PRIMARY KEY, ADD PRIMARY KEY ({columns})"
+            )),
+            ScnExec::Pg(_) => self.sql(&format!(
+                "ALTER TABLE {t} DROP CONSTRAINT {t}_pkey, ADD PRIMARY KEY ({columns})"
+            )),
+            ScnExec::Mssql { .. } => {
+                let held = format!(
+                    "FROM sys.key_constraints WHERE type = 'PK' AND parent_object_id = OBJECT_ID('{t}')"
+                );
+                mssql::mssql_cdc_try_exec(&format!(
+                    "DECLARE @q nvarchar(400); SELECT @q = 'ALTER TABLE {t} DROP CONSTRAINT ' + name {held}; EXEC (@q)"
+                ));
+                assert_eq!(
+                    mssql::mssql_cdc_query_i64(&format!("SELECT COUNT(*) {held}")),
+                    1
+                );
+                return false;
+            }
+            ScnExec::Mongo(m) => {
+                use mongodb::bson::doc;
+                let moved = doc! { "q": { "_id": 1_i64 }, "u": { "$set": { "_id": -1_i64 } } };
+                let said = m
+                    .run_command_on(m.name(), doc! { "update": &t, "updates": [moved] })
+                    .expect("the server answers");
+                assert!(said.contains_key("writeErrors"), "{said}");
+                return false;
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                self.sql(&format!("ALTER TABLE {t} DROP PRIMARY KEY"));
+                self.sql(&format!("ALTER TABLE {t} ADD PRIMARY KEY ({columns})"));
+            }
+        }
+        true
+    }
+
     /// Empty the captured relation the way the engine's log records as a truncate (MongoDB: drop the collection).
     pub fn truncate(&mut self) {
         self.churn(
@@ -1862,7 +1951,7 @@ impl CdcScenario {
 mod rig_render_goldens {
     use crate::common::env;
 
-    use super::*;
+    use super::{Rig, pg, server_id_for, unique_name};
 
     /// A fixed literal names an export no other test process shares; a minted name stays as minted, and one test's rigs agree.
     #[test]

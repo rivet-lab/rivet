@@ -75,6 +75,7 @@ from . import (
     cloud_legs,
     partner_shape,
     perf,
+    perf_reference,
     prebuilt,
     properties,
     property_no_secret_in_output,
@@ -1937,6 +1938,23 @@ def _self_test() -> int:
     from .perf import conns_verdict
     assert conns_verdict("postgres", 5, 2) == [] and conns_verdict("postgres", 2, 3)
     assert conns_verdict("mongo", 3, 4) and conns_verdict("mongo", 6, 6) == []
+    # cdc-conns-tables: a kept extra connection passes, one per table does not, whatever the previous total.
+    from .perf_conns import growth_verdict
+    assert growth_verdict((2, 2), (3, 3)) == [] and growth_verdict((2, 11), (3, 12)) == []
+    assert growth_verdict((2, 2), (3, 6)) and growth_verdict((9, 9), (3, 6))
+    # reference: one more connection, one held longer or one more request is red; reads and memory have their tolerance; a metric only one side has is red.
+    held = {"connections": 1, "at_once": 1, "requests": 55, "pg_tup_returned": 200_000, "peak_rss_mb": 90}
+    assert perf_reference.verdict("postgres", "full", held, held) == [] and perf_reference.verdict("postgres", "full", held, held | {"pg_tup_returned": 240_000, "peak_rss_mb": 120}) == []
+    for worse in ({"connections": 2}, {"at_once": 2}, {"requests": 56}, {"pg_tup_returned": 400_000}, {"peak_rss_mb": 180}):
+        assert len(perf_reference.verdict("postgres", "full", held, held | worse)) == 1, worse
+    assert perf_reference.verdict("mongo", "full", held, held | {"requests": 60}) == [] and perf_reference.verdict("mongo", "full", held, held | {"requests": 61}), "MongoDB's own server checks are allowed for, one request a table is not"
+    assert perf_reference.verdict("oracle", "cdc", held, held | {"requests": 60}) == [] and perf_reference.verdict("oracle", "cdc", held, held | {"requests": 61}) and perf_reference.verdict("oracle", "full", held, held | {"requests": 56})
+    lost, cold, whole = (perf.Sample(True, 1.0, 1.0, perf.MIB, {"oracle_logical_reads": lr, "oracle_rows_processed": rp})
+                         for lr, rp in ((400, 22_348), (9_446, 40_361), (761, 40_360)))
+    turn = {"connections": 1, "at_once": 1, "requests": 9}
+    got = perf_reference._costs("oracle", [lost, cold, whole], [turn] * 3)
+    assert (got["oracle_logical_reads"], got["oracle_rows_processed"]) == (761, 40_360), "neither a run that lost a cursor nor a cold one is the cost"
+    assert len(perf_reference.verdict("postgres", "full", {}, held)) == len(held) and len(perf_reference.verdict("postgres", "full", held, {})) == len(held)
     from unittest import mock
 
     from . import perf_matrix, skip_allow
@@ -1952,11 +1970,10 @@ def _self_test() -> int:
     with mock.patch.dict(os.environ, {perf_matrix.url_var("batch", "postgres"): "postgresql://h"}):
         assert list(_cells(seen, "batch")) == [("postgres", "postgresql://h")]
     skipped = {c.engine: c for c in seen.cells if c.status is Status.SKIP}
-    assert {"mysql", "oracle", "mongo"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
-    assert all(skip_allow.excused(SCEN, e, "batch") for e in ("oracle", "mongo")), "a gap carries a dated excuse"
-    assert not skip_allow.excused(SCEN, "mysql", "batch"), "an unset URL is not excused"
-    assert skip_allow.excused("harm_regression", "oracle", "local"), "the harm stage's Oracle gap carries a dated excuse"
-    assert not skip_allow.excused("harm_regression", "mongo", "local"), "a measured harm cell is not excused"
+    assert set(SOURCE_ENGINES) - {"postgres", "mssql"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
+    gap = perf_matrix.Gap("why", "it runs")
+    assert perf_matrix.excuses({"harm": {"oracle": gap, "mongo": None}}) == [("harm_regression", "oracle", "local", gap.text())], "a gap carries a dated excuse, a measured cell none"
+    assert not any(skip_allow.excused(*c) for c in (("harm_regression", "oracle", "local"), (SCEN, "mongo", "batch"), (SCEN, "mysql", "batch"))), "an unset URL is not excused"
     assert perf_matrix.key("harm") == ("harm_regression", "local") and perf_matrix.key("cdc") == (SCEN, "cdc")
     assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "batch has no declared N/A"
     dropped = Ledger(colour=False)
@@ -2615,6 +2632,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         serial("flat rss", lambda led: guarantees.verify_flat_rss(led)),
         serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
+        serial("perf reference", lambda led: perf_reference.verify_perf_reference(led)),
         serial("operator walk", lambda led: operator_walk.verify_operator_walk(led), *operator_walk.SERVERS),
         serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
@@ -2664,7 +2682,7 @@ def _usable_port(port: int) -> int:
     return port
 
 
-#: Seconds a slow image gets to answer after its first start (90 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27.
+#: Seconds a slow image gets to answer after its first start (300 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27, and MySQL 8.0 over 90 s on 2026-12-30.
 READY_SECONDS = {"mssql": 600.0, "oracle": 900.0}
 #: The image's own init-finished marker (healthcheck.sh exits non-zero while its user scripts run), then the app user's session.
 ORACLE_READY_PROBE = ("healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L "
@@ -2827,7 +2845,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # that never came up, which surfaced as a seed error blaming the SQL rather
     # than the bring-up — the same "ignored boolean" shape this gate exists to
     # catch elsewhere.
-    why = readiness.ready(f"{engine}:{tag}", answers, READY_SECONDS.get(engine, 90.0), every=2.0)
+    why = readiness.ready(f"{engine}:{tag}", answers, READY_SECONDS.get(engine, 300.0), every=2.0)
     if why:
         state = docker("inspect", "-f", "{{.State.Status}}, exit {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}", name).stdout.strip()
         last = " / ".join(docker("logs", "--tail", "5", name).out.splitlines())

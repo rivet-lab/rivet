@@ -1,1 +1,0 @@
-- **The nightly fuzz run builds again.** It uses an older pinned nightly compiler, which refused one export of the config crate that the project's own compiler accepts, so none of the eight targets ran on 2026-12-27. Only the crate that uses that export sees it now. Product behaviour does not change. **What to do:** nothing.

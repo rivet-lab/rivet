@@ -1053,7 +1053,8 @@
       "gate": "tz",
       "stacks": [
         "lean",
-        "full"
+        "full",
+        "mongo"
       ],
       "half": null,
       "seed_sql": null,

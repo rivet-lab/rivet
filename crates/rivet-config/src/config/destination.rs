@@ -17,6 +17,9 @@ pub struct DestinationConfig {
     /// relative to the working directory).
     pub path: Option<String>,
     pub region: Option<String>,
+    /// Address of an S3-compatible, GCS-compatible or Azure Blob service to use instead of the
+    /// provider's own, e.g. `https://s3.corp.example.com`. A loopback address needs nothing
+    /// else; any other host also needs `allow_remote_endpoint: true`.
     pub endpoint: Option<String>,
     pub credentials_file: Option<String>,
     pub access_key_env: Option<String>,
@@ -63,6 +66,19 @@ pub struct DestinationConfig {
     /// values in use; under `parallel_export_processes` every child has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oneshot_budget_mb: Option<u64>,
+    /// Allow `endpoint` to name a host other than this machine: every exported file goes to
+    /// that host, in requests signed with this destination's credential. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_remote_endpoint: bool,
+    /// Allow a remote `endpoint` to be `http://`: every exported row, and a SAS or OAuth token,
+    /// then crosses the network unencrypted. Only for a network path that is already trusted.
+    /// Needs `allow_remote_endpoint: true` too. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_plaintext: bool,
+    /// PEM file of the private CA that signed the certificate of `endpoint`, trusted beside the
+    /// built-in public roots. A relative path is read beside the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
 }
 
 crate::engine::enum_with_all! {
@@ -352,7 +368,11 @@ pub(super) fn anchor_paths(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::destination::{
+        DestinationConfig, DestinationType, anchor_paths, anchors, literal_parts, literal_root,
+        normalized, relative_path_moved,
+    };
+    use std::path::Path;
 
     #[test]
     fn literal_parts_are_the_text_around_each_substituted_placeholder() {

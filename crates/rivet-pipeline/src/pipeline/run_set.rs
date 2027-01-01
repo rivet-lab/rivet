@@ -119,7 +119,9 @@ impl RunSet {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
+    use crate::pipeline::run_set::RunSet;
+    use std::path::Path;
 
     /// A config of `orders` (CDC, backfilled by `orders_base`), `orders_base`, a partitioned `events` and a stdout `feed`.
     fn config() -> Config {
