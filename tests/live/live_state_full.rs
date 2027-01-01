@@ -76,7 +76,8 @@ fn a_run_whose_end_is_not_stored_does_not_exit_zero(kind: SourceType) {
         &[Leftover::DeliveredRun],
         "the run delivered; only its end is not in the state",
     );
-    drop(rivet::state::StateStore::open_at_ref(&rig.state_db(&[]).at().state_ref()).unwrap());
+    let made = rig.cli(&["state", "show"]);
+    assert!(made.status.success(), "the state is made: {made:?}");
     let db = rig.state_db(&[]);
     db.refuse_the_end_of_runs();
     let out = rig.run();

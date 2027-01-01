@@ -96,11 +96,12 @@ OPTIONS (format = 'ICEBERG', uris = ['gs://bucket/raw/orders/metadata/v3.metadat
 ```
 
 In Spark, with the `iceberg-spark-runtime` package of its version:
-`spark.read.format("iceberg").load("/data/raw/orders")`.
+`spark.read.format("iceberg").load("/data/raw/orders")`, or, with a catalog,
+`CALL cat.system.register_table('raw.orders', 's3://bucket/raw/orders/metadata/v3.metadata.json')`.
 
-BigQuery and Trino stay on the version the table was created or registered with. After a `rivet load` or a
+BigQuery, Trino and a table registered in Spark stay on the version they were given. After a `rivet load` or a
 `rivet compact` point BigQuery at the new file; in Trino call `system.unregister_table`, which deletes no
-data, and register the table again. With `cleanup_source: true` a version's files are gone 5 days after it was replaced.
+data, and register the table again; in Spark `DROP TABLE` without `PURGE`, and register it again. With `cleanup_source: true` a version's files are gone 5 days after it was replaced.
 
 | Reader | Checked |
 |---|---|
@@ -111,8 +112,8 @@ data, and register the table again. With `cleanup_source: true` a version's file
 | BigQuery, from real GCS (2027-01-01) | reads a change stream's table with deletion vectors, before and after `rivet compact`; eleven common column types compared, no lists or nanoseconds |
 | ClickHouse 25.8, 26.3 | refuse a table with deletion vectors; do not use them for a full export either: 25.8 cannot read a `uuid` column and 26.3 returns its bytes in the wrong order without an error |
 
-A reader needs Iceberg v3. Others have not been tried. S3 was checked on a local emulator only,
-and Spark on local files only.
+A reader needs Iceberg v3. Others have not been tried. S3 was checked on a local emulator only.
+A nightly test reads every version of a change stream's table there with Trino 484 and Spark 4.1.
 
 ## Known limits
 
