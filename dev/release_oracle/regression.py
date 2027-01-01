@@ -63,17 +63,20 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import scenarios
+from .journeys.stand import ENGINES as _STAND_ENGINES, Engine as _StandEngine
 from ..pytools import registry
 from ..pytools.engines import Engine
 from ..pytools.duckcli import ARGV as DUCKDB
 from ..pytools.ab_regression import (
     CASE_TIMEOUT as _AB_CASE_TIMEOUT,
-    RIVET_RUNS_TOTAL as _AB_CHILD_RUNS,
     TEARDOWN_WORST_CASE as _AB_CLEANUP_WORST_CASE,
+    cells as _ab_cells,
+    runs_total as _ab_runs,
 )
 from ..pytools.field_replay import (
     FLIP as _FR_FLIP,
@@ -842,29 +845,16 @@ def verify_scale_memory(led: Ledger) -> None:
 #     then refuses to open it, which reads as a differential failure and is not.
 _AB_MODULE = "dev.pytools.ab_regression"
 
-# A RATCHET, not a description: the harness compared 8 scenarios (6 config
-# shapes + crash_resume + surfaces) when this stage was written. Fewer means the
-# differential shrank — deliberately or by a harness that died half-way — and
-# either way the gate must say so instead of reporting agreement over a
-# remainder. Raise it when scenarios are added; lowering it is an explicit act.
-_AB_MIN_SCENARIOS = 8
-
-# The harness runs `RIVET_RUNS_TOTAL` rivet invocations, each capped at its OWN
-# `CASE_TIMEOUT` (`RIVET_AB_TIMEOUT`, default 900 s). BOTH numbers are IMPORTED
-# from the harness rather than re-typed — the field path already did this with
-# `LEG_PLAN` / `LEG_TIMEOUT`, and this path (the one whose scenario list actually
-# grows) re-typed a 20 and a 900 instead: a 7th scenario would push the child's
-# worst case to 19 800 s against a wrapper budget of 18 900 s and the wrapper, not
-# the harness, would fire first again. The harness's own self-test COUNTS its
-# invocations against `RIVET_RUNS_TOTAL`, so the imported number is graded too.
-# Slack covers seed + preflight + the DuckDB readbacks. Override outright with
-# `RIVET_ORACLE_AB_TIMEOUT`.
+# The harness runs `runs_total(engine)` rivet invocations, each capped at its own
+# `CASE_TIMEOUT`; both are imported, so the child's timeout fires before this one.
+# Slack covers seed, preflight and the DuckDB readbacks. `RIVET_ORACLE_AB_TIMEOUT` overrides.
 _AB_SLACK = 900.0
 
 
-def _ab_budget() -> float:
+def _ab_budget(engine: _StandEngine) -> float:
+    """How long the gate waits for one engine's comparison."""
     return _wrapper_budget(
-        "RIVET_ORACLE_AB_TIMEOUT", _AB_CASE_TIMEOUT, _AB_CHILD_RUNS, _AB_SLACK
+        "RIVET_ORACLE_AB_TIMEOUT", _AB_CASE_TIMEOUT, _ab_runs(engine), _AB_SLACK
     )
 
 
@@ -962,6 +952,7 @@ def _ab_parse(text: str) -> AbReport:
 
 
 def verify_previous_release_differential(led: Ledger) -> None:
+    """Every observable surface of both binaries on every engine, the engines side by side: one row per cell and one per engine for how many were graded."""
     prev = _require_prev_binary(
         led, _R_ENGINE, _AB_VERSION, "differential", _AB_STORE,
         "previous-release differential",
@@ -977,14 +968,23 @@ def verify_previous_release_differential(led: Ledger) -> None:
     # Not auto-deleted, same reasoning as stage 1: when a fingerprint differs the
     # first thing a reader wants is both binaries' parts, side by side.
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-abdiff-"))
-    p = _run_interruptible(
-        ["python3", "-m", _AB_MODULE, str(prev), str(rivet_bin())],
-        cwd=ROOT, timeout=_ab_budget(),
-        # The cleanup this waits for is the fixture DROP in the harness's own
-        # `finally` — its worst case, imported.
-        grace=_child_grace(_AB_CLEANUP_WORST_CASE),
-        env={**_ISOLATED_STATE, "RIVET_AB_WORKDIR": str(work)},
-    )
+
+    def harness(engine: str) -> Proc:
+        """One engine's comparison in a process of its own, which drops its own fixtures."""
+        return _run_interruptible(
+            ["python3", "-m", _AB_MODULE, str(prev), str(rivet_bin()), engine],
+            cwd=ROOT, timeout=_ab_budget(_STAND_ENGINES[engine]),
+            grace=_child_grace(_AB_CLEANUP_WORST_CASE),
+            env={**_ISOLATED_STATE, "RIVET_AB_WORKDIR": str(work / engine)},
+        )
+
+    with ThreadPoolExecutor(max_workers=len(_STAND_ENGINES)) as ex:
+        for engine, p in zip(_STAND_ENGINES, ex.map(harness, _STAND_ENGINES), strict=True):
+            _ab_record(led, engine, p)
+
+
+def _ab_record(led: Ledger, engine: str, p: Proc) -> None:
+    """The ledger rows of one engine's comparison; a cell the harness owed and did not grade is red."""
     rep = _ab_parse(p.out)
     order, diffs, dead = rep.order, rep.diffs, rep.dead
 
@@ -996,7 +996,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             # A cell that compared two nothings. The harness calls this fatal and
             # so does the ledger: it is the vacuous green this stage exists for.
             led.failed(
-                _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
+                engine, _AB_VERSION, name.partition("/")[2][:16], _AB_STORE,
                 f"ab-diff[{name}]: GRADED NOTHING — {'; '.join(dead[name])}. "
                 "Two empty runs compare equal; this row is not evidence that the "
                 "binaries agree.",
@@ -1004,7 +1004,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             )
         elif fields:
             led.failed(
-                _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
+                engine, _AB_VERSION, name.partition("/")[2][:16], _AB_STORE,
                 f"ab-diff[{name}]: DIFFERS from the previous release in "
                 f"{', '.join(fields)} — an observable behaviour change; it needs "
                 f"a verdict (intended and changelogged, or a regression){extra}",
@@ -1012,7 +1012,7 @@ def verify_previous_release_differential(led: Ledger) -> None:
             )
         else:
             led.passed(
-                _R_ENGINE, _AB_VERSION, name[:16], _AB_STORE,
+                engine, _AB_VERSION, name.partition("/")[2][:16], _AB_STORE,
                 f"ab-diff[{name}]: identical to the previous release "
                 f"(exit, schema and rows by DuckDB, files, manifest)"
                 f"{extra}",
@@ -1024,11 +1024,11 @@ def verify_previous_release_differential(led: Ledger) -> None:
     n = len(order)
     tail = " | ".join((p.out.strip().splitlines() or ["<no output>"])[-3:])[:300]
     reasons: list[str] = []
-    if n < _AB_MIN_SCENARIOS:
+    owed = [c for c in _ab_cells(_STAND_ENGINES[engine]) if c not in order]
+    if owed:
         reasons.append(
-            f"graded only {n} of the {_AB_MIN_SCENARIOS} scenarios it must "
-            "compare (a differential that compared nothing also reports no "
-            "difference)"
+            f"graded {n} scenarios and not {', '.join(owed)} (a differential that "
+            "compared nothing also reports no difference)"
         )
     if not p.ok and not (any(diffs.values()) or dead):
         reasons.append(
@@ -1055,8 +1055,8 @@ def verify_previous_release_differential(led: Ledger) -> None:
     differing = [k for k, v in diffs.items() if v]
     if reasons:
         led.failed(
-            _R_ENGINE, _AB_VERSION, "scenarios", _AB_STORE,
-            f"ab-diff: {'; '.join(reasons)} — last output: {tail}{housekeeping}",
+            engine, _AB_VERSION, "scenarios", _AB_STORE,
+            f"ab-diff[{engine}]: {'; '.join(reasons)} — last output: {tail}{housekeeping}",
             f"{n} scenarios, exit {p.returncode}",
         )
     elif differing or dead:
@@ -1069,15 +1069,15 @@ def verify_previous_release_differential(led: Ledger) -> None:
         if dead:
             parts.append(f"{len(dead)} GRADED NOTHING ({', '.join(dead)})")
         led.failed(
-            _R_ENGINE, _AB_VERSION, "scenarios", _AB_STORE,
-            f"ab-diff: {n} scenarios compared, " + " and ".join(parts)
+            engine, _AB_VERSION, "scenarios", _AB_STORE,
+            f"ab-diff[{engine}]: {n} scenarios compared, " + " and ".join(parts)
             + f" — see the rows above{housekeeping}",
             f"{n} compared, {len(differing)} differ, {len(dead)} dead",
         )
     else:
         led.passed(
-            _R_ENGINE, _AB_VERSION, "scenarios", _AB_STORE,
-            f"ab-diff: {n} scenarios compared against the previous release, "
+            engine, _AB_VERSION, "scenarios", _AB_STORE,
+            f"ab-diff[{engine}]: {n} scenarios compared against the previous release, "
             f"no observable difference{housekeeping}",
             f"{n} scenarios compared" + (" (+harness notes)" if housekeeping else ""),
         )
@@ -1583,9 +1583,8 @@ def _self_test() -> int:
              f"{_fr_budget():.0f}s vs {_FR_LEG_TIMEOUT * len(_FR_LEG_PLAN):.0f}s")
         want("the ab-diff wrapper's budget exceeds the harness's own worst case "
              "(both numbers IMPORTED from it, never re-typed)",
-             _ab_budget() > _AB_CASE_TIMEOUT * _AB_CHILD_RUNS,
-             f"{_ab_budget():.0f}s vs {_AB_CASE_TIMEOUT * _AB_CHILD_RUNS:.0f}s "
-             f"({_AB_CHILD_RUNS} runs)")
+             all(_ab_budget(e) > _AB_CASE_TIMEOUT * _ab_runs(e) for e in _STAND_ENGINES.values()),
+             ", ".join(f"{n} {_ab_budget(e):.0f}s for {_ab_runs(e)} runs" for n, e in _STAND_ENGINES.items()))
 
     # ── 2b. …and each STAGE hands the launcher its own child's cleanup budget ─
     #

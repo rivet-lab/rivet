@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from dev.pytools.per_engine import PerEngine  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGETS = "crates/rivet-config/src/config/load.rs"
+TARGETS = "crates/rivet-config/src/config/load_target.rs"
 ARM = re.compile(r'LoadTargetKind::\w+ => "(\w+)"')
 
 

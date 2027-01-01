@@ -381,7 +381,7 @@ def _stamped(prev: list[str], cur: list[str]) -> Stamped:
         rows = (one("SELECT count(*) FROM read_parquet(?)", prev), one("SELECT count(*) FROM read_parquet(?)", cur))
         if schemas[0] != schemas[1] or STAMP not in [name for name, _ in schemas[1][0]]:
             return Stamped((len(prev), len(cur)), schemas, rows, None, None, None)
-        only = parquet_content.only_rows(con, prev, cur, STAMP)
+        only = parquet_content.only_rows(con, prev, cur, f"* EXCLUDE ({STAMP})")
         return Stamped((len(prev), len(cur)), schemas, rows, only,
                        one(f"SELECT max({STAMP}) FROM read_parquet(?)", prev), one(f"SELECT min({STAMP}) FROM read_parquet(?)", cur))
 

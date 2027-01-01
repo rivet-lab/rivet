@@ -43,7 +43,7 @@ fn stream<'a>(
     export: &'a ExportConfig,
     config_path: &'a str,
 ) -> Stream<'a> {
-    Stream::alone(ENGINES, config, export, config_path)
+    Stream::alone(crate::targets::ASSEMBLY, config, export, config_path)
 }
 
 /// The baseline legs a run takes after its admission.
@@ -278,7 +278,7 @@ fn dead(
 fn a_mongo_run_resolves_its_grants_through_the_mongo_reader_only_with_the_policy() {
     let (config, export) = dead("mongo", DEAD_MONGO, "  columns_from: grants\n");
     let err = resolve_grants(Stream::alone(
-        crate::engines::ENGINES,
+        crate::targets::ASSEMBLY,
         &config,
         &export,
         "r.yaml",
@@ -289,7 +289,7 @@ fn a_mongo_run_resolves_its_grants_through_the_mongo_reader_only_with_the_policy
     let (config, export) = dead("mongo", DEAD_MONGO, "");
     assert!(
         resolve_grants(Stream::alone(
-            crate::engines::ENGINES,
+            crate::targets::ASSEMBLY,
             &config,
             &export,
             "r.yaml"

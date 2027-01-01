@@ -52,7 +52,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 624 -> 606 (2027-01-01): ADR-0043 H9, the release gate reads URLs and ports from dev/stand/registry.yaml.
 // 606 -> 605 (2027-01-01): dev/cdc-oracle asks a class per engine.
 // 603 -> 593 (2027-01-01): ADR-0043 H9, the gate's lane self-test reads the URLs from the registry.
-const PORT_LITERAL_PIN: usize = 593; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 593 -> 592 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
+const PORT_LITERAL_PIN: usize = 592; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -65,7 +66,8 @@ const PORT_LITERAL_PIN: usize = 593; // ratchet-pin: stand-port-literals (review
 // 210 -> 209 (2026-12-25): as above.
 // 207 -> 199 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 199 -> 196 (2026-12-31): ADR-0043 H9, the dev tools read each engine's service, URL, container and table statement from dev/stand/registry.yaml.
-const CONTAINER_LITERAL_PIN: usize = 196; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 196 -> 195 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
+const CONTAINER_LITERAL_PIN: usize = 195; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
