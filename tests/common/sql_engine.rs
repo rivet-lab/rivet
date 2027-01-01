@@ -372,8 +372,8 @@ impl SqlEngine {
             ],
             SqlEngine::Mysql => vec![("TIME(6)", "'13:14:15.5'", "13:14:15.5")],
             SqlEngine::Mssql => vec![
-                ("UNIQUEIDENTIFIER", ID.0, ID.1),
                 ("TIME(6)", "'13:14:15.5'", "13:14:15.5"),
+                ("UNIQUEIDENTIFIER", ID.0, ID.1),
             ],
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => vec![(

@@ -212,7 +212,9 @@ as a timestamp, a number as a narrower one, bytes, dates, times, decimals, boole
 text, and back) stops the load with `RIVET_LOAD_COLUMN_TYPE_CHANGED` (exit 5) before anything is written. So
 does a loaded table whose rows are of the older type: bytes beside text, a date beside a timestamp. There a number
 of another width is no stop, since each loaded value stays what the source held. Converting the column in the
-warehouse by hand does not lift the stop.
+warehouse by hand does not lift the stop. A column that was dropped and added again is compared with the last load
+that had it, while the warehouse still has the column. A run that wrote no row is not compared, and neither is the
+BSON type of a MongoDB `_id`, which is read from the documents of the moment.
 The message names the run, the column, both types and how to deliver the whole table again. Runs written by a
 release that recorded no column types are not compared.
 

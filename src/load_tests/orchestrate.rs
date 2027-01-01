@@ -85,6 +85,7 @@ mod load_ledger_tests {
             rename_warnings: Vec::new(),
             refusal: None,
             landings: Vec::new(),
+            declares_types: true,
             export_name: "c1".into(),
             unit: None,
             table: "content_items".into(),
@@ -329,6 +330,7 @@ mod load_ledger_tests {
             rename_warnings: Vec::new(),
             refusal: None,
             landings: Vec::new(),
+            declares_types: true,
             export_name: "orders".into(),
             unit: None,
             table: table.into(),
@@ -1821,6 +1823,16 @@ mod load_ledger_tests {
         live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
     }
 
+    /// The staged run `run` wrote no row.
+    fn stage_no_row(dir: &tempfile::TempDir, run: &str) {
+        let at = format!("p/manifest-{run}.json");
+        let held = std::fs::read(dir.path().join(&at)).unwrap();
+        let mut m: crate::manifest::RunManifest = serde_json::from_slice(&held).unwrap();
+        (m.row_count, m.part_count) = (0, 0);
+        m.parts.clear();
+        live_only_decisions::write_at(dir, &at, &serde_json::to_vec(&m).unwrap());
+    }
+
     /// The two cycles of a stream over a table loaded under `loaded` that holds `rows` in its table and its log, with `runs` staged oldest first.
     fn cycles_after_a_key_change(
         plan: impl FnOnce(&tempfile::TempDir) -> load::plan::LoadPlan,
@@ -1871,8 +1883,12 @@ mod load_ledger_tests {
             finer_than_microsecond: false,
             name: name.into(),
             source_type: source_type.into(),
+            fidelity: if rivet_type == crate::types::RivetType::String {
+                crate::types::TypeFidelity::LogicalString
+            } else {
+                crate::types::TypeFidelity::Exact
+            },
             rivet_type,
-            fidelity: crate::types::TypeFidelity::Exact,
             nullable: true,
             warnings: Vec::new(),
         };
@@ -1905,6 +1921,17 @@ mod load_ledger_tests {
         rows: [u64; 2],
         runs: &[Typed],
     ) -> Vec<Cycle> {
+        cycles_after_runs_some_empty(table, (mode, layout), (loaded, rows), runs, &[])
+    }
+
+    /// [`cycles_after_a_type_change`] where the runs `empty` names by their place wrote no row.
+    fn cycles_after_runs_some_empty(
+        table: &str,
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        (loaded, rows): (Typed, [u64; 2]),
+        runs: &[Typed],
+        empty: &[usize],
+    ) -> Vec<Cycle> {
         use load::ObjectKind::{Table, View};
         use load::plan::LoadMode;
         let dir = tempfile::tempdir().unwrap();
@@ -1916,6 +1943,9 @@ mod load_ledger_tests {
             let run = format!("r-{}", i + 1);
             let at = u32::try_from(i).unwrap();
             stage_ended(&dir, &run, mode.ledger_str(), at, None);
+            if empty.contains(&i) {
+                stage_no_row(&dir, &run);
+            }
             typed(&state, &plan, &run, v.clone());
         }
         let base = mode == LoadMode::Cdc && plan.layout.compacts();
@@ -2020,7 +2050,7 @@ mod load_ledger_tests {
         (!(coded && told && kept)).then(|| format!("{seen:?}"))
     }
 
-    /// Types that read equal, a run that recorded no columns, a column another run lacks, a table that holds no older row, a loaded number in a column of another width, and a full export are no stop.
+    /// Types that read equal, a run that recorded no columns or wrote no row, a column another run lacks, a table that holds no older row, a loaded number in a column of another width, and a full export are no stop.
     #[test]
     fn a_load_of_types_that_read_equal_is_not_stopped() {
         const TABLE: &str = "type_equal";
@@ -2089,9 +2119,98 @@ mod load_ledger_tests {
                 assert!(!stopped(seen), "{mode:?} {layout:?} {why}");
             }
         }
+        let left_log = (span.clone(), [3, 3], &[text.clone()][..]);
         let runs = [day, text];
-        let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), None, [3, 0], &runs);
-        assert!(!stopped(seen), "a full export loads its newest run alone");
+        let after_a_baseline = [None, runs[0].clone(), runs[1].clone()];
+        for (runs, empty, want) in [
+            (&runs[..], &[0][..], false),
+            (&runs[..], &[1][..], true),
+            (&after_a_baseline[..], &[1][..], true),
+            (&after_a_baseline[..], &[][..], true),
+            (&after_a_baseline[..], &[0, 1][..], false),
+        ] {
+            let mode = (Cdc, LogAndView);
+            let seen = cycles_after_runs_some_empty(TABLE, mode, (None, [0, 0]), runs, empty);
+            let of = runs.len();
+            assert_eq!(stopped(seen), want, "runs {empty:?} of {of} wrote no row");
+        }
+        for (loaded, rows, runs) in [(None, [3, 0], &runs[..]), left_log] {
+            let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), loaded, rows, runs);
+            assert!(!stopped(seen), "a full export loads its newest run alone");
+        }
+    }
+
+    /// A column the last load did not have is compared with the newest load that had it, while a table of the warehouse still has the column or the warehouse does not say.
+    #[test]
+    fn a_column_added_again_is_compared_with_the_last_load_that_had_it() {
+        use crate::types::RivetType::{Date, Interval, Text};
+        const TABLE: &str = "type_again";
+        let stopped = |held: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let mode = load::plan::LoadMode::Cdc;
+            let plan = retyped_plan(&dir, TABLE, (mode, layout), "r-3");
+            let target = format!("db.{TABLE}");
+            for (run, of) in [
+                ("r-1", v("interval", Interval)),
+                ("r-2", Some(("w", "date", Date))),
+            ] {
+                delivered_before(&state, &plan, &target, run, "cdc", 6);
+                typed(&state, &plan, run, of);
+            }
+            stage_ended(&dir, "r-3", mode.ledger_str(), 0, None);
+            typed(&state, &plan, "r-3", v("text", Text));
+            let log = format!("{TABLE}__changes");
+            let mut fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, load::ObjectKind::View)
+                .with_kind(&log, load::ObjectKind::Table)
+                .holding(&log, 3);
+            if let Some(name) = held {
+                let column = load::renamed::HeldColumn {
+                    name: name.into(),
+                    lays_out: false,
+                };
+                fake = fake.with_columns(&log, vec![column]);
+            }
+            let (_, code) = cycle(&dir, &state, &plan, "L", fake).exit.unzip();
+            code.flatten() == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")
+        };
+        assert!(stopped(Some("v")), "the log still has it");
+        assert!(stopped(None), "the warehouse does not say");
+        assert!(!stopped(Some("w")), "the tables were made without it");
+    }
+
+    /// Text of another source type stops a load, waiting or loaded, where the source declares its types, and not where the type is what the values of the moment tell.
+    #[test]
+    fn a_source_type_no_source_declared_stops_no_load() {
+        use crate::types::RivetType::String;
+        const TABLE: &str = "type_told";
+        let stopped = |declares: bool, loaded: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (mode, layout) = (load::plan::LoadMode::Cdc, load::plan::CdcLayout::LogAndView);
+            let mut plan = retyped_plan(&dir, TABLE, (mode, layout), "r-2");
+            plan.declares_types = declares;
+            match loaded {
+                true => delivered_before(&state, &plan, &format!("db.{TABLE}"), "r-1", "cdc", 6),
+                false => stage_ended(&dir, "r-1", mode.ledger_str(), 0, None),
+            }
+            stage_ended(&dir, "r-2", mode.ledger_str(), 1, None);
+            typed(&state, &plan, "r-1", v("mixed", String));
+            typed(&state, &plan, "r-2", v("number", String));
+            let log = format!("{TABLE}__changes");
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, load::ObjectKind::View)
+                .with_kind(&log, load::ObjectKind::Table)
+                .holding(&log, 3);
+            let (_, code) = cycle(&dir, &state, &plan, "L", fake).exit.unzip();
+            code.flatten() == Some("RIVET_LOAD_COLUMN_TYPE_CHANGED")
+        };
+        for loaded in [false, true] {
+            assert!(stopped(true, loaded), "declared, loaded: {loaded}");
+            assert!(!stopped(false, loaded), "told by values, loaded: {loaded}");
+        }
     }
 
     /// A column only two older waiting runs hold, under types that do not read equal, stops the load as one of the newest run does.

@@ -331,20 +331,21 @@ impl LoadSpecs<'_> {
         Ok(Some(spec))
     }
 
-    /// The columns recorded by the run last loaded into `target`, of the runs of this unit that recorded them.
-    pub fn last_loaded_columns(
+    /// The columns the runs of this unit loaded into `target` recorded, each different set once, that of the newest load first.
+    pub fn loaded_columns(
         &self,
         export_name: &str,
         unit: Option<&str>,
         target: &TargetTable,
-    ) -> Result<Option<Vec<LoadSpecColumn>>> {
-        let columns = self.store.db.query_opt(
+    ) -> Result<Vec<Vec<LoadSpecColumn>>> {
+        let sets = self.store.db.query(
             "SELECT v.columns_json FROM loaded_source_run l
              JOIN export_load_spec_run r ON r.run_id = l.source_run_id
              JOIN load_spec_version v ON v.spec_id = r.spec_id
              WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
                AND r.export_name = ?3 AND r.unit = ?4
-             ORDER BY l.loaded_at DESC, r.captured_at DESC LIMIT 1",
+             GROUP BY v.spec_id, v.columns_json
+             ORDER BY MAX(l.loaded_at || ' ' || r.captured_at) DESC",
             &[
                 target.table.as_str().into(),
                 target.server.as_str().into(),
@@ -353,13 +354,12 @@ impl LoadSpecs<'_> {
             ],
             |r| r.text(0),
         )?;
-        columns
-            .map(|json| {
-                serde_json::from_str(&json)
-                    .or_code(&codes::STATE_RECORD_UNREADABLE)
-                    .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
-            })
-            .transpose()
+        let parsed = |json: String| {
+            serde_json::from_str(&json)
+                .or_code(&codes::STATE_RECORD_UNREADABLE)
+                .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
+        };
+        sets.into_iter().map(parsed).collect()
     }
 
     /// The key `rivet init` recorded for `export_name` reading `source`.
@@ -699,9 +699,9 @@ mod tests {
         assert_eq!(last(Some("public.t")).as_deref(), Some("d"));
     }
 
-    /// The last loaded columns are of the newest load of this table, export, unit and server, and of its newest run that recorded them, on both state databases.
+    /// The loaded columns are of this table, export, unit and server, those of the newest run of the newest load first, on both state databases.
     #[test]
-    fn the_last_loaded_columns_are_of_the_newest_loaded_run_that_recorded_them() {
+    fn the_loaded_columns_come_newest_load_first() {
         let mut stores = vec![StateStore::open_in_memory().unwrap()];
         stores.extend(StateStore::postgres_for_test());
         for s in &stores {
@@ -733,16 +733,17 @@ mod tests {
                     table: here.clone(),
                     server: "one".into(),
                 };
-                let columns = s.load_specs().last_loaded_columns(&mine, unit, &target);
-                columns.unwrap().map(|c| c[0].rivet_type.clone())
+                let columns = s.load_specs().loaded_columns(&mine, unit, &target);
+                let of = |c: Vec<LoadSpecColumn>| c[0].rivet_type.clone();
+                columns.unwrap().into_iter().map(of).collect::<Vec<_>>()
             };
             spec(&mine, None, "waiting", RivetType::Uuid, "9");
-            assert_eq!(last(None), None, "nothing loaded");
+            assert_eq!(last(None), [], "nothing loaded");
             spec(&mine, None, "old", RivetType::Date, "1");
             loaded(&here, "", "old", "5");
             assert_eq!(
                 last(None),
-                Some(RivetType::Date),
+                [RivetType::Date],
                 "before servers were told apart"
             );
             spec(&mine, None, "mid", RivetType::Int32, "3");
@@ -757,13 +758,21 @@ mod tests {
             loaded(&there, "one", "elsewhere", "9");
             assert_eq!(
                 last(None),
-                Some(RivetType::Int64),
-                "the newest run of the newest load"
+                [RivetType::Int64, RivetType::Int32, RivetType::Date],
+                "the newest run of the newest load first"
             );
-            assert_eq!(last(Some("public.t")), None, "another unit");
+            assert_eq!(last(Some("public.t")), [], "another unit");
             spec(&mine, Some("public.t"), "u", RivetType::Text, "1");
             loaded(&here, "one", "u", "1");
-            assert_eq!(last(Some("public.t")), Some(RivetType::Text));
+            assert_eq!(last(Some("public.t")), [RivetType::Text]);
+            let again = format!("old_{id}");
+            s.db.execute(
+                "UPDATE loaded_source_run SET loaded_at = '9' WHERE source_run_id = ?1",
+                &[again.into()],
+            )
+            .unwrap();
+            let order = [RivetType::Date, RivetType::Int64, RivetType::Int32];
+            assert_eq!(last(None), order, "a set loaded again is the newest");
         }
     }
 
