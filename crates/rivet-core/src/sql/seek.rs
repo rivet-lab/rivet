@@ -89,8 +89,8 @@ impl<'a> KeySeeks<'a> {
 
     /// The last key inside `bounds`.
     pub fn last(&self, bounds: &[KeyBound]) -> Statement {
-        let row = first_rows(self.engine, 1);
-        Statement::spelled(format!("{} DESC {row}", self.ordered(bounds)))
+        let row = [" DESC ", &first_rows(self.engine, 1)].concat();
+        Statement::spelled(self.ordered(bounds) + &row)
     }
 
     /// The key `skipped` rows after the first one inside `bounds`.

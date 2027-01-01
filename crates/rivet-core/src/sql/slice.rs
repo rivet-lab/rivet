@@ -30,6 +30,11 @@ fn rows_where(engine: SqlEngine, base: &Statement, alias: &str, condition: &str)
     Statement::spelled(format!("SELECT * FROM ({base}) {from} WHERE {condition}"))
 }
 
+/// The values of the quoted column `col` from the literal `from` up to the literal `until`, which is not read.
+fn between_days(col: &str, from: &str, until: &str) -> String {
+    [format!("{col} >= {from}"), format!("{col} < {until}")].join(" AND ")
+}
+
 /// The rows of `base` whose `column` falls into `window`; a bare table is read without a derived table.
 pub fn chunk_sql(
     engine: SqlEngine,
@@ -41,8 +46,8 @@ pub fn chunk_sql(
     let condition = match window {
         ChunkWindow::Keys(start, end) => format!("{col} BETWEEN {start} AND {end}"),
         ChunkWindow::Days(from, until) => {
-            let day = |d: NaiveDate| d.format(date_format(engine)).to_string();
-            format!("{col} >= '{}' AND {col} < '{}'", day(from), day(until))
+            let day = |d: NaiveDate| format!("'{}'", d.format(date_format(engine)));
+            between_days(&col, &day(from), &day(until))
         }
     };
     match strip_select_star_from(base) {
@@ -60,11 +65,7 @@ pub fn bucket_sql(
 ) -> Statement {
     let col = quote_ident(engine, column);
     let condition = match bounds {
-        Some((lo, hi)) => format!(
-            "{col} >= {} AND {col} < {}",
-            date_literal(engine, lo),
-            date_literal(engine, hi)
-        ),
+        Some((lo, hi)) => between_days(&col, &date_literal(engine, lo), &date_literal(engine, hi)),
         None => format!("{col} IS NULL"),
     };
     rows_where(engine, base, "_rivet_part", &condition)
