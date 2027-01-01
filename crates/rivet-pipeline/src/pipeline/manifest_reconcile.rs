@@ -1,6 +1,6 @@
 //! **Layer: Planning** (pure, no I/O)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::destination::ObjectMeta;
 use crate::manifest::{
@@ -77,33 +77,41 @@ pub(crate) fn presence_of(part: &ManifestPart, found: Option<&ObjectMeta>) -> Pa
     }
 }
 
+/// The objects of `listing` by key, without what was quarantined under `manifest_dir`.
+pub(crate) fn listed_by_key<'l>(
+    listing: &'l [ObjectMeta],
+    manifest_dir: &str,
+) -> BTreeMap<&'l str, &'l ObjectMeta> {
+    let quarantine_dir = join_key(manifest_dir, QUARANTINE_PREFIX);
+    let quarantine_subtree = format!("{quarantine_dir}/");
+    listing
+        .iter()
+        .filter(|m| m.key != quarantine_dir && !m.key.starts_with(&quarantine_subtree))
+        .map(|m| (m.key.as_str(), m))
+        .collect()
+}
+
 /// Compare `manifest` against the destination `listing` (keys joined under `manifest_dir`).
 pub(crate) fn reconcile_manifest_against_listing(
     manifest: &RunManifest,
     listing: &[ObjectMeta],
     manifest_dir: &str,
 ) -> Reconciliation {
-    let quarantine_dir = join_key(manifest_dir, QUARANTINE_PREFIX);
-    let quarantine_subtree = format!("{quarantine_dir}/");
-    let listed: BTreeMap<&str, &ObjectMeta> = listing
-        .iter()
-        .filter(|m| m.key != quarantine_dir && !m.key.starts_with(&quarantine_subtree))
-        .map(|m| (m.key.as_str(), m))
-        .collect();
+    let listed = listed_by_key(listing, manifest_dir);
 
     let mut out = Reconciliation::default();
-    let mut claimed: Vec<String> = Vec::new();
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
 
     for part in &manifest.parts {
         if part.status != PartStatus::Committed {
             if part.status == PartStatus::Superseded {
-                claimed.push(join_key(manifest_dir, &part.path));
+                claimed.insert(join_key(manifest_dir, &part.path));
             }
             continue;
         }
         let key = join_key(manifest_dir, &part.path);
         let presence = presence_of(part, listed.get(key.as_str()).copied());
-        claimed.push(key);
+        claimed.insert(key);
         out.per_part.push(PartCheck {
             part_id: part.part_id,
             path: part.path.clone(),
@@ -120,7 +128,7 @@ pub(crate) fn reconcile_manifest_against_listing(
         return out;
     }
     for (key, meta) in &listed {
-        if claimed.iter().any(|c| c == key) {
+        if claimed.contains(*key) {
             continue;
         }
         if *key == manifest_key || *key == success_key {
@@ -204,6 +212,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: None,
+            changed_at: None,
         }
     }
 
@@ -212,6 +221,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: Some(md5.into()),
+            changed_at: None,
         }
     }
 

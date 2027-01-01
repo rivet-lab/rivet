@@ -259,6 +259,57 @@ fn an_altered_part_of_an_earlier_run_exits_3_and_is_to_be_deleted_first() {
 }
 
 #[test]
+fn a_file_of_an_earlier_run_is_read_again_only_where_it_changed_after_that_run() {
+    let chain = Chain::recorded("incremental");
+    let part = chain.dir.path().join("out/r1.parquet");
+    let mut bytes = std::fs::read(&part).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&part, bytes).unwrap();
+    let ended = |day: &str| {
+        let state = StateStore::open(chain.cfg.to_str().unwrap()).unwrap();
+        let at = format!("{day}T00:01:00Z");
+        state.runs().finish_run("r1", "success", &at).unwrap();
+    };
+    ended("2099-01-01");
+    chain.ends(&[], 0, &["PASSED"]);
+    ended("2026-11-01");
+    chain.ends(&[], 3, &["RIVET_VERIFY_PART_CHECKSUM_MISMATCH"]);
+}
+
+#[test]
+fn a_file_gone_from_the_folder_of_an_earlier_day_exits_3_with_a_way_that_reads_it() {
+    let chain = Chain::recorded("incremental");
+    let out = chain.dir.path().join("out");
+    let yaml = std::fs::read_to_string(&chain.cfg).unwrap();
+    let days = format!("{}/{{date}}", out.display());
+    let yaml = yaml.replace(&out.display().to_string(), &days);
+    std::fs::write(&chain.cfg, yaml).unwrap();
+    let state = StateStore::open(chain.cfg.to_str().unwrap()).unwrap();
+    for (run, began, folder) in [
+        ("r1", "2026-11-01T10:00:00Z", "2026-11-01"),
+        ("r2", "2026-11-02T23:59:59.999Z", "2026-11-03"),
+        ("r3", "2026-11-03T10:00:00Z", "2026-11-03"),
+    ] {
+        stage_run(&out.join(folder), run, &format!("{run}.parquet"));
+        let at = uri(&out.join(folder));
+        state.runs().begin_run(run, "orders", &at, began).unwrap();
+        state.runs().finish_run(run, "success", began).unwrap();
+    }
+    drop(state);
+    let said = chain.ends(&[], 0, &["2026-11-01", "2026-11-03"]);
+    assert_eq!(said.matches("PASSED").count(), 2, "{said}");
+    std::fs::remove_file(out.join("2026-11-03/r2.parquet")).unwrap();
+    let asked = format!("-c {} --export orders", chain.cfg.display());
+    let again = format!("way back:  `rivet run {asked} --resume` reads the rows");
+    let other = format!("`rivet validate {asked} --depth light`");
+    let told = [CODE_PART, "r2.parquet", &again, &other];
+    let said = chain.ends(&[], 3, &told);
+    assert_eq!(said.matches("status:    FAILED").count(), 1, "{said}");
+    chain.ends(&["--date", "2026-11-01"], 0, &["PASSED"]);
+}
+
+#[test]
 fn earlier_runs_gone_with_their_manifests_exit_3_and_are_counted() {
     let chain = Chain::recorded("incremental");
     chain.lose("r1", true);

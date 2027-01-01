@@ -815,6 +815,17 @@ seeds:
       sqlite-state:
         cells: ["lib:a_migration_copies_the_old_state_beside_it_before_the_first_ddl"]
 
+  - name: reader-upgrades-the-state
+    class: "a command that only looks migrates a state of an older release, so the older release is refused RIVET_STATE_SCHEMA_NEWER on its next run"
+    history: "2027-01-01 - the critic of PR 2212: `validate` opened the state to ask for the recorded runs and upgraded it on the way"
+    scope: state
+    switch: reader-upgrades-the-state
+    engines:
+      postgres-state:
+        cells: ["lib:a_reader_leaves_the_server_state_of_an_older_release_as_it_is"]
+      sqlite-state:
+        cells: ["lib:a_reader_leaves_the_state_file_of_an_older_release_as_it_is"]
+
   - name: state-migration-commit-dropped
     class: a state schema migration whose COMMIT failed is reported as done, so the process goes on over a state that was not migrated and what it writes there is lost
     history: "2026-12-26 on main 5ad186a9: a v39 SQLite state outside WAL with a reader open, `state finish-run` printed that the run was stamped, exit 0, and the row stayed `running`; `run` stopped as RIVET_STATE_NOT_WRITABLE with `cannot start a transaction within a transaction`"

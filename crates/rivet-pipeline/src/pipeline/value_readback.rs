@@ -220,6 +220,7 @@ fn manifests_to_read(
 ) -> Result<Vec<crate::manifest::RunManifest>> {
     use crate::manifest::census::{CensusRun, ManifestCensus};
     use crate::pipeline::due_delivery::stands_as_logged;
+    use crate::pipeline::manifest_reconcile::listed_by_key;
     use crate::pipeline::validate_manifest::read_run_copies;
     if canonical.export_family.is_empty() && due.is_empty() {
         return Ok(vec![canonical]);
@@ -233,10 +234,12 @@ fn manifests_to_read(
     let family = canonical.export_family.clone();
     let mut out = vec![canonical];
     let census = ManifestCensus::new(&copies.read);
+    let listed = listed_by_key(&listing, prefix);
+    let due: std::collections::BTreeMap<&str, &crate::state::DueRun> =
+        due.iter().map(|d| (d.run_id.as_str(), d)).collect();
     let is_due = |run: &&CensusRun<'_>| {
-        due.iter()
-            .filter(|d| d.run_id == run.manifest.run_id)
-            .any(|d| !stands_as_logged(run.manifest, d, &listing, prefix))
+        due.get(run.manifest.run_id.as_str())
+            .is_some_and(|d| !stands_as_logged(run.manifest, d, &listed, prefix))
     };
     let due_copies = census.succeeded().into_iter().filter(is_due);
     for unit in census

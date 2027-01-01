@@ -77,6 +77,13 @@ fn is_within(prefix: &str, uri: &str) -> bool {
     is_at(prefix, uri) || prefix.starts_with(&format!("{}/", uri.trim_end_matches('/')))
 }
 
+/// What the metrics tell of each run, its best row at place 1: a successful one, else one with a range, else the newest.
+const TOLD_BY_METRICS: &str = "SELECT run_id AS of_run, mode AS told_mode, cursor_min AS told_min, \
+     cursor_max AS told_max, schema_fingerprint AS told_fingerprint, status AS told_status, \
+     ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY CASE WHEN status = 'success' THEN 0 \
+     WHEN cursor_max IS NOT NULL THEN 1 ELSE 2 END, id DESC) AS place \
+     FROM export_metrics";
+
 /// The name every first page of a keyset read from the first key carries.
 const FIRST_PAGE: &str = "_keyset_start";
 
@@ -242,13 +249,6 @@ impl History<'_> {
     /// Every successful run of `scope` that logged a part, newest first.
     fn delivered(&self, scope: RunScope<'_>) -> Result<Vec<Recorded>> {
         let own = own_runs();
-        let of_run = |column: &str| {
-            format!(
-                "(SELECT m.{column} FROM export_metrics m WHERE m.run_id = run_status.run_id \
-                 ORDER BY CASE WHEN m.status = 'success' THEN 0 WHEN m.cursor_max IS NOT NULL \
-                 THEN 1 ELSE 2 END, m.id DESC LIMIT 1)"
-            )
-        };
         let params = [scope.export.into(), scope.source.into()];
         let mut files: HashMap<String, (Vec<FileRecord>, Vec<String>)> = HashMap::new();
         for (file, high) in self.store.parts().files_of_runs(
@@ -262,14 +262,13 @@ impl History<'_> {
         let runs = self.store.db.query(
             &format!(
                 "SELECT run_id, started_at, finished_at, prefix, \
-                 CAST((SELECT COUNT(*) FROM loaded_source_run l \
-                       WHERE l.source_run_id = run_status.run_id) AS BIGINT), {}, {}, {}, {}, {} \
-                 FROM run_status WHERE {own} AND status = 'success' ORDER BY started_at DESC",
-                of_run("mode"),
-                of_run("cursor_min"),
-                of_run("cursor_max"),
-                of_run("schema_fingerprint"),
-                of_run("status"),
+                 CAST(CASE WHEN run_id IN (SELECT source_run_id FROM loaded_source_run) \
+                      THEN 1 ELSE 0 END AS BIGINT), \
+                 told_mode, told_min, told_max, told_fingerprint, told_status \
+                 FROM run_status LEFT JOIN ({TOLD_BY_METRICS} \
+                 WHERE run_id IN (SELECT run_id FROM run_status WHERE {own})) told \
+                 ON told.of_run = run_status.run_id AND told.place = 1 \
+                 WHERE {own} AND status = 'success' ORDER BY started_at DESC"
             ),
             &params,
             |r| Recorded {

@@ -405,6 +405,7 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
                 } else {
                     None
                 },
+                changed_at: entry.metadata().last_modified().map(Into::into),
             });
         }
         Ok(out)
@@ -444,6 +445,7 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
                 key: key.to_string(),
                 size_bytes: meta.content_length(),
                 content_md5: meta.content_md5().map(str::to_string),
+                changed_at: meta.last_modified().map(Into::into),
             })),
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => {
                 seeded!(

@@ -38,6 +38,14 @@ pub struct ValidateTarget {
 }
 
 impl ValidateTarget {
+    /// The same asked of the folder `{date}` named on `day`.
+    fn on(&self, day: NaiveDate) -> Self {
+        Self {
+            date: Some(day),
+            ..self.clone()
+        }
+    }
+
     fn placeholder_context(&self, export_name: &str) -> PlaceholderContext {
         let mut ctx = match self.date {
             Some(d) => PlaceholderContext::for_date(d, export_name),
@@ -106,6 +114,25 @@ impl<'a> Asked<'a> {
                 .is_none()
                 .then(|| WayBack::of(config, config_path, export)),
         }
+    }
+
+    /// The days before whose own folder, under a `{date}`, holds a run that is still due; none where a day was asked for.
+    fn other_days(&self) -> std::collections::BTreeSet<NaiveDate> {
+        if self.target.date.is_some() {
+            return std::collections::BTreeSet::new();
+        }
+        let export = self.export;
+        let baseline = export.cdc.as_ref().is_some_and(|c| c.has_baseline());
+        let single = export.table.as_slice();
+        let tables = export.multiplex_tables().unwrap_or(single);
+        let legs = tables.iter().filter(|_| baseline);
+        let legs = legs.map(|table| crate::manifest::snapshot_leg_name(&export.name, table));
+        let names: Vec<String> = std::iter::once(export.name.clone()).chain(legs).collect();
+        let asked = expanded_destination(export, self.target);
+        let on = |day| expanded_destination(export, &self.target.on(day));
+        self.ledger
+            .other_days(&names, &asked, on)
+            .unwrap_or_default()
     }
 
     /// The due runs `read` finds; a state that does not say them is a finding where the last run is not the whole export.
@@ -278,6 +305,11 @@ pub fn run_validate_command(
     for export in &exports {
         let asked = Asked::new(&config, config_path, export, &target, &ledger);
         verify_export(&asked, &mut all_results, &mut hard_failures);
+        for day in asked.other_days() {
+            let of_day = target.on(day);
+            let asked = Asked::new(&config, config_path, export, &of_day, &ledger);
+            verify_export(&asked, &mut all_results, &mut hard_failures);
+        }
     }
 
     if target.depth.reads_source() {
@@ -386,9 +418,13 @@ pub fn grade_against_source(
             ));
             continue;
         }
+        let asked_prefix = resolved_prefix_for_display(&expanded_destination(export, target));
         let unread = not_applicable(export, config.source.source_type).or_else(|| {
             (!results.iter().any(|r| {
-                r.name == export.name && r.verification.manifest_found && r.verification.passed
+                r.name == export.name
+                    && r.resolved_prefix == asked_prefix
+                    && r.verification.manifest_found
+                    && r.verification.passed
             }))
             .then(|| "no passing delivery to read back".to_string())
         });
@@ -408,7 +444,10 @@ pub fn grade_against_source(
             continue;
         }
         let Some(r) = results.iter_mut().find(|r| {
-            r.name == export.name && r.verification.manifest_found && r.verification.passed
+            r.name == export.name
+                && r.resolved_prefix == asked_prefix
+                && r.verification.manifest_found
+                && r.verification.passed
         }) else {
             continue;
         };
@@ -1007,15 +1046,15 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use crate::config::{Config, ExportConfig};
-    use crate::pipeline::due_delivery::DueLedger;
+    use crate::pipeline::due_delivery::{DueLedger, WayBack};
     use crate::pipeline::validate_cmd::test_support::*;
     use crate::pipeline::validate_cmd::{
         Asked, ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
-        nothing_to_validate, render_pretty, report_unexpanded_partitions,
+        ledger_of, nothing_to_validate, render_pretty, report_unexpanded_partitions,
         resolved_prefix_for_display, run_validate_command, settle_recorded_deliveries,
         verdict_fails_exit, verify_export,
     };
-    use crate::pipeline::validate_manifest::{ManifestVerification, ValidateDepth};
+    use crate::pipeline::validate_manifest::{Failure, ManifestVerification, ValidateDepth};
     use chrono::NaiveDate;
     use std::path::Path;
 
@@ -2007,6 +2046,58 @@ mod tests {
         settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
         let v = &results[0].verification;
         assert!(v.has_failures() && !v.legacy_run && verdict_fails_exit(v));
+    }
+
+    /// The state is asked for the due runs where parts are read and no `--prefix` pins the last run.
+    #[test]
+    fn the_state_is_asked_at_every_depth_that_reads_parts_without_a_pinned_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        std::fs::write(dir.path().join(".rivet_state.db"), "no database").unwrap();
+        let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+        let asks = |depth, prefix: Option<&str>| {
+            let target = ValidateTarget {
+                depth,
+                prefix_override: prefix.map(str::to_string),
+                ..Default::default()
+            };
+            let ledger = ledger_of(cfg.to_str().unwrap(), &config, &target);
+            ledger.at("orders", &config.exports[0].destination).is_err()
+        };
+        assert!(asks(ValidateDepth::Sample, None) && asks(ValidateDepth::Full, None));
+        assert!(!asks(ValidateDepth::Light, None) && !asks(ValidateDepth::Full, Some("p")));
+    }
+
+    /// The way back is told for rows that are gone, asks to delete first a part that stands changed, and is not told for a failure that lost nothing.
+    #[test]
+    fn the_way_back_is_told_only_where_rows_are_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        let yaml = std::fs::read_to_string(&cfg).unwrap();
+        let cursor = "mode: incremental\n    cursor_column: id";
+        std::fs::write(&cfg, yaml.replace("mode: full", cursor)).unwrap();
+        let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+        let told = |failure| {
+            let mut verdict = bare_verdict("orders", "file:///data/out", true);
+            verdict.way_back = Some(WayBack::of(&config, "c.yaml", &config.exports[0]));
+            verdict.verification.failures = vec![failure];
+            verdict.way_back()
+        };
+        let (part_id, path) = (1, "p".to_string());
+        let gone = told(Failure::PartMissing {
+            part_id,
+            path: path.clone(),
+        });
+        assert!(gone.is_some_and(|way| way.starts_with("`rivet run")));
+        let altered = told(Failure::PartChecksumMismatch {
+            part_id,
+            path,
+            expected: "a".into(),
+            actual: "b".into(),
+        });
+        assert!(altered.is_some_and(|way| way.starts_with("delete each changed part")));
+        let detail = "timeout".to_string();
+        assert_eq!(told(Failure::ListPrefixError { detail }), None);
     }
 
     /// A bare verdict with no recorded success for its export at its prefix stays the legacy pass.

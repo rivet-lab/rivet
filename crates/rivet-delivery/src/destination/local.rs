@@ -258,6 +258,34 @@ fn unless_gone<T>(r: std::io::Result<T>) -> Result<Option<T>> {
     kept.or_code(&codes::DEST_REQUEST_FAILED)
 }
 
+/// The listing entry of the file `key`.
+fn object_meta(key: String, meta: &std::fs::Metadata) -> crate::destination::ObjectMeta {
+    crate::destination::ObjectMeta {
+        key,
+        size_bytes: meta.len(),
+        content_md5: None,
+        changed_at: changed_at(meta),
+    }
+}
+
+/// When the file was last written, or put in its place by a rename that keeps the time it was written.
+#[cfg(unix)]
+fn changed_at(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt as _;
+    let since = std::time::Duration::new(
+        u64::try_from(meta.ctime()).ok()?,
+        u32::try_from(meta.ctime_nsec()).ok()?,
+    );
+    let placed = std::time::UNIX_EPOCH.checked_add(since)?;
+    Some(meta.modified().ok()?.max(placed))
+}
+
+/// When the file was last written.
+#[cfg(not(unix))]
+fn changed_at(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    meta.modified().ok()
+}
+
 impl crate::destination::Destination for LocalDestination {
     fn write(
         &self,
@@ -317,11 +345,7 @@ impl crate::destination::Destination for LocalDestination {
                     .strip_prefix(base)
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
-                out.push(crate::destination::ObjectMeta {
-                    key: rel,
-                    size_bytes: meta.len(),
-                    content_md5: None,
-                });
+                out.push(object_meta(rel, &meta));
                 continue;
             }
             for entry in unless_gone(std::fs::read_dir(&dir))?.into_iter().flatten() {
@@ -339,11 +363,7 @@ impl crate::destination::Destination for LocalDestination {
                         .strip_prefix(base)
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-                    out.push(crate::destination::ObjectMeta {
-                        key: rel,
-                        size_bytes: m.len(),
-                        content_md5: None,
-                    });
+                    out.push(object_meta(rel, &m));
                 }
             }
         }
@@ -358,11 +378,7 @@ impl crate::destination::Destination for LocalDestination {
     fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
         let path = self.safe_join(key)?;
         match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() => Ok(Some(crate::destination::ObjectMeta {
-                key: key.to_string(),
-                size_bytes: m.len(),
-                content_md5: None,
-            })),
+            Ok(m) if m.is_file() => Ok(Some(object_meta(key.to_string(), &m))),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e)),

@@ -13,7 +13,7 @@ const SCHEMA_VERSION: i64 = match MIGRATIONS.last() {
 };
 
 /// Each entry is `(version, sql)`.
-const MIGRATIONS: &[(i64, &str)] = &[
+pub(super) const MIGRATIONS: &[(i64, &str)] = &[
     (
         1,
         "CREATE TABLE IF NOT EXISTS export_state (
@@ -551,7 +551,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
 ];
 
 /// PostgreSQL-compatible DDL.
-const PG_MIGRATIONS: &[(i64, &str)] = &[
+pub(super) const PG_MIGRATIONS: &[(i64, &str)] = &[
     (
         1,
         "CREATE TABLE IF NOT EXISTS export_state (
@@ -1087,7 +1087,7 @@ const PG_VERSION_DDL: &str =
 const RESTORE_DOC: &str = "docs/reference/state.md, section \"Rolling back an upgrade\"";
 
 /// Whether a state at `current` is about to be migrated by this build: a copy is written first.
-fn needs_copy(current: i64) -> bool {
+pub(super) fn needs_copy(current: i64) -> bool {
     current > 0 && current < SCHEMA_VERSION
 }
 
@@ -1256,7 +1256,7 @@ fn unguarded(sql: &str) -> String {
 }
 
 /// Every table the PostgreSQL ladder creates or renames to, plus the version table.
-fn pg_state_table_names() -> Vec<String> {
+pub(super) fn pg_state_table_names() -> Vec<String> {
     let mut out = std::collections::BTreeSet::from(["rivet_schema_version".to_string()]);
     for &(_, sql) in PG_MIGRATIONS {
         out.extend(created_table_names(sql));
@@ -1386,7 +1386,7 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
 }
 
 /// The schema version the state records (0 for none yet), or why it cannot be read.
-fn recorded_version(conn: &Connection) -> rusqlite::Result<i64> {
+pub(super) fn recorded_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
@@ -1726,14 +1726,19 @@ fn migrate_locked(conn: &Connection, copied: &mut Option<(i64, std::path::PathBu
 /// The advisory-lock key for state migrations.
 const PG_MIGRATION_LOCK: i64 = 0x7269_7665_745f_6d69;
 
-pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
-    let unlocked = client
+/// The schema version the PostgreSQL state records, read without the migration lock; 0 for none or an unreadable one.
+pub(super) fn pg_version(client: &mut postgres::Client) -> i64 {
+    client
         .query_one(
             "SELECT COALESCE(MAX(version), 0) FROM rivet_schema_version",
             &[],
         )
         .map(|r| r.get::<_, i64>(0))
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
+    let unlocked = pg_version(client);
     if already_current(unlocked) {
         return Ok(());
     }
@@ -1787,7 +1792,11 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
             copy_pg_state_before_migration(client, current)
         )?;
     }
+    climb_pg(client, current)
+}
 
+/// Run every step of the PostgreSQL ladder past the version `current`.
+pub(super) fn climb_pg(client: &mut postgres::Transaction<'_>, current: i64) -> Result<()> {
     for &(ver, sql) in PG_MIGRATIONS {
         if ver > current {
             log::debug!(target: "rivet::state::migrations", "state(pg): applying migration v{}", ver);
@@ -1841,6 +1850,16 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
 }
 
 #[cfg(test)]
+/// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
+pub(super) fn live_pg_state_url() -> std::result::Result<String, &'static str> {
+    match crate::host_env::EnvVar::TestStateUrl.var() {
+        Ok(url) if url.starts_with("postgres") => Ok(url),
+        Ok(_) => Err("RIVET_TEST_STATE_URL is not a postgres URL"),
+        Err(_) => Err("RIVET_TEST_STATE_URL unset"),
+    }
+}
+
+#[cfg(test)]
 mod census;
 
 #[cfg(test)]
@@ -1851,20 +1870,11 @@ mod tests {
     use crate::error::Result;
     use crate::state::migrations::{
         MIGRATIONS, PG_MIGRATIONS, SCHEMA_VERSION, already_current, created_table_names,
-        ensure_schema_version_table, get_current_version, migrate, migrate_pg, needs_copy,
-        pg_backup_schema, pg_state_table_names, wait_while_a_lease_is_held,
+        ensure_schema_version_table, get_current_version, live_pg_state_url, migrate, migrate_pg,
+        needs_copy, pg_backup_schema, pg_state_table_names, wait_while_a_lease_is_held,
     };
     use crate::state::{StateConn, StateStore, connect_pg, load_lease, open_connection};
     use rusqlite::Connection;
-
-    /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
-    pub(super) fn live_pg_state_url() -> std::result::Result<String, &'static str> {
-        match crate::host_env::EnvVar::TestStateUrl.var() {
-            Ok(url) if url.starts_with("postgres") => Ok(url),
-            Ok(_) => Err("RIVET_TEST_STATE_URL is not a postgres URL"),
-            Err(_) => Err("RIVET_TEST_STATE_URL unset"),
-        }
-    }
 
     /// The two ladders must define the SAME versions.
     #[test]

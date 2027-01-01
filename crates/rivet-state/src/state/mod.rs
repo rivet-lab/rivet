@@ -31,6 +31,7 @@ pub(crate) mod for_tests {
 mod copied;
 mod pg_session;
 mod progression;
+mod reading;
 mod row;
 mod run_aggregate;
 mod run_shape;
@@ -430,19 +431,10 @@ pub(super) struct Db {
 impl StateStore {
     /// Open the appropriate backend.
     pub fn open(config_path: &str) -> Result<Self> {
-        if let Some(url) = state_url_var() {
-            if let Some(path) = named_state_file(&url, config_path) {
-                refuse_a_state_left_behind(&config_dir_of(config_path).join(STATE_DB_NAME), &path)?;
-                return Self::open_at_path(&path);
-            }
-            if let Some(url) = named_state_server(&url)? {
-                return Self::open_postgres(url);
-            }
-        }
-        Self::open_sqlite(config_path)
+        Access::Run.open(config_path)
     }
 
-    /// [`StateStore::open`] for a reader: a SQLite state that does not exist yet, in a directory that does, is `None` and is not created, unless it leaves the state beside the config behind.
+    /// The state for a reader, never upgraded: a SQLite state that does not exist yet, in a directory that does, is `None` and is not created, unless it leaves the state beside the config behind.
     pub fn open_if_present(config_path: &str) -> Result<Option<Self>> {
         if !Self::names_a_server() {
             let path = Self::state_db_path(config_path);
@@ -462,7 +454,7 @@ impl StateStore {
                 return Ok(None);
             }
         }
-        Self::open(config_path).map(Some)
+        Access::Look.open(config_path).map(Some)
     }
 
     /// [`StateStore::open_if_present`] for the state kept beside the config in `config_dir`.
@@ -535,65 +527,9 @@ impl StateStore {
     /// Reopen the store a [`StateRef`] points at.
     pub fn open_at_ref(state_ref: &StateRef) -> Result<Self> {
         match state_ref {
-            StateRef::Sqlite(db_path) => {
-                let conn = open_connection(db_path)?;
-                migrate(&conn)?;
-                Ok(Self {
-                    db: Db {
-                        conn: StateConn::Sqlite(conn),
-                        state_ref: StateRef::Sqlite(db_path.clone()),
-                        in_tx: Default::default(),
-                    },
-                })
-            }
-            StateRef::Postgres(url) => Self::open_postgres(url.expose()),
+            StateRef::Sqlite(db_path) => Self::open_at_path(db_path),
+            StateRef::Postgres(url) => Access::Run.server(url.expose()),
         }
-    }
-
-    fn open_sqlite(config_path: &str) -> Result<Self> {
-        if config_path.is_empty() {
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_STATE_INVARIANT,
-                "state: refusing to open a state database from an EMPTY path — \
-                 it would resolve to './{STATE_DB_NAME}' in the current working \
-                 directory rather than beside the config. Pass the config path, \
-                 or reopen from a StateRef with StateStore::open_at_ref()."
-            );
-        }
-        let config_dir = std::path::Path::new(config_path)
-            .parent()
-            .unwrap_or(std::path::Path::new("."));
-        let db_path = config_dir.join(STATE_DB_NAME);
-        let conn = open_connection(&db_path)?;
-        migrate(&conn)?;
-        Ok(Self {
-            db: Db {
-                conn: StateConn::Sqlite(conn),
-                state_ref: StateRef::Sqlite(db_path),
-                in_tx: Default::default(),
-            },
-        })
-    }
-
-    fn open_postgres(url: &str) -> Result<Self> {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        if is_plaintext_remote(url) && opts_out_of_tls(url) {
-            WARNED.call_once(|| {
-            log::warn!(target: "rivet::state", 
-                "state(pg): plaintext to a remote host, as `sslmode=disable` in RIVET_STATE_URL \
-                 asks; use `sslmode=require` (or verify-ca / verify-full) outside a private network"
-            );
-            });
-        }
-        let session = pg_session::PgSession::open(url)?;
-        session.ask(false, migrate_pg)??;
-        Ok(Self {
-            db: Db {
-                conn: StateConn::Postgres(Box::new(session)),
-                state_ref: StateRef::Postgres(url.into()),
-                in_tx: Default::default(),
-            },
-        })
     }
 
     /// Path to `.rivet_state.db` for SQLite deployments.
@@ -737,9 +673,42 @@ impl StateStore {
 
     /// Open a SQLite store at an explicit file path (tests that need a file-backed store another connection can reopen).
     pub fn open_at_path(db_path: &std::path::Path) -> Result<Self> {
-        let conn = open_connection(db_path)?;
-        migrate(&conn)?;
-        Ok(Self {
+        Access::Run.file(db_path)
+    }
+}
+
+/// What a command opens the state for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// To keep its runs there: the state is brought to this schema.
+    Run,
+    /// Only to look: a state of an older release is asked through a copy.
+    Look,
+}
+
+impl Access {
+    /// The state the config at `config_path` uses.
+    fn open(self, config_path: &str) -> Result<StateStore> {
+        if let Some(url) = state_url_var() {
+            if let Some(path) = named_state_file(&url, config_path) {
+                refuse_a_state_left_behind(&config_dir_of(config_path).join(STATE_DB_NAME), &path)?;
+                return self.file(&path);
+            }
+            if let Some(url) = named_state_server(&url)? {
+                return self.server(url);
+            }
+        }
+        self.file(&beside_config(config_path)?)
+    }
+
+    /// The SQLite state at `db_path`.
+    fn file(self, db_path: &std::path::Path) -> Result<StateStore> {
+        let mut conn = open_connection(db_path)?;
+        match self {
+            Self::Run => migrate(&conn)?,
+            Self::Look => conn = reading::sqlite(conn)?,
+        }
+        Ok(StateStore {
             db: Db {
                 conn: StateConn::Sqlite(conn),
                 state_ref: StateRef::Sqlite(db_path.to_path_buf()),
@@ -747,6 +716,46 @@ impl StateStore {
             },
         })
     }
+
+    /// The PostgreSQL state at `url`.
+    fn server(self, url: &str) -> Result<StateStore> {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        if is_plaintext_remote(url) && opts_out_of_tls(url) {
+            WARNED.call_once(|| {
+            log::warn!(target: "rivet::state", 
+                "state(pg): plaintext to a remote host, as `sslmode=disable` in RIVET_STATE_URL \
+                 asks; use `sslmode=require` (or verify-ca / verify-full) outside a private network"
+            );
+            });
+        }
+        let session = pg_session::PgSession::open(url)?;
+        let ready = match self {
+            Self::Run => migrate_pg,
+            Self::Look => reading::postgres,
+        };
+        session.ask(false, ready)??;
+        Ok(StateStore {
+            db: Db {
+                conn: StateConn::Postgres(Box::new(session)),
+                state_ref: StateRef::Postgres(url.into()),
+                in_tx: Default::default(),
+            },
+        })
+    }
+}
+
+/// The SQLite file beside the config at `config_path`.
+fn beside_config(config_path: &str) -> Result<std::path::PathBuf> {
+    if config_path.is_empty() {
+        crate::rivet_bail!(
+            crate::error::codes::INTERNAL_STATE_INVARIANT,
+            "state: refusing to open a state database from an EMPTY path — \
+             it would resolve to './{STATE_DB_NAME}' in the current working \
+             directory rather than beside the config. Pass the config path, \
+             or reopen from a StateRef with StateStore::open_at_ref()."
+        );
+    }
+    Ok(config_dir_of(config_path).join(STATE_DB_NAME))
 }
 
 /// A state URL that reaches a non-loopback host without an `sslmode` asking for TLS.
@@ -1074,7 +1083,7 @@ mod tests {
         let cfg = dir.path().join("r.yaml");
         let named = StateStore::state_db_path(cfg.to_str().unwrap());
         assert!(!named.exists());
-        let store = StateStore::open_sqlite(cfg.to_str().unwrap()).unwrap();
+        let store = StateStore::open(cfg.to_str().unwrap()).unwrap();
         assert!(
             named.is_file(),
             "the path the CLI names must be the file the store created: {}",

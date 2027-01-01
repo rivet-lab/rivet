@@ -1072,8 +1072,9 @@ mod tests {
     use crate::pipeline::validate_manifest::{
         Failure, ManifestVerification, SUCCESS_MARKER_MAX_BYTES, ValidateDepth,
         merge_split_unit_parts, preview, read_capped, read_run_copies,
-        refuse_unmeetable_content_verify, verify_at_destination,
+        refuse_unmeetable_content_verify, verify_at_destination, verify_with_due,
     };
+    use crate::state::DueRun;
     use std::path::Path;
 
     /// Only no manifest, a legacy label and no failure together make the bare absent-manifest verdict.
@@ -2031,7 +2032,18 @@ mod tests {
             let strays_wanted = if rows { &[][..] } else { &undeclared[..] };
             assert!(healthy.passed && strays == strays_wanted, "{healthy:?}");
             let dest = ManifestReadFails(local_dest(dir.path()), "manifest-");
-            let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
+            let due = DueRun {
+                run_id: "r1".into(),
+                prefix: String::new(),
+                started_at: String::new(),
+                finished_at: String::new(),
+                strategy: None,
+                cursor_low: None,
+                cursor_high: None,
+                schema_fingerprint: None,
+                files: Vec::new(),
+            };
+            let v = verify_with_due(&dest, "", ValidateDepth::Full, &[due]).unwrap();
             assert!(v.manifest_found && !v.passed, "{v:?}");
             assert!(v.could_not_verify() && !v.has_verified_wrong_failure());
             assert!(
@@ -2242,6 +2254,7 @@ mod tests {
                     key: k.to_string(),
                     size_bytes: SUCCESS_MARKER_MAX_BYTES * 4,
                     content_md5: None,
+                    changed_at: None,
                 }));
             }
             self.0.head(k)

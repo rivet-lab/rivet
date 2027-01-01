@@ -1,18 +1,20 @@
 //! **Layer: Execution** — the runs the state says are still due at a prefix `validate` grades, and how their rows come back.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDate;
+
 use crate::config::{Config, DestinationConfig, ExportConfig, SourceConfig};
 use crate::destination::ObjectMeta;
 use crate::manifest::census::ManifestCensus;
-use crate::manifest::{
-    ManifestStatus, PartStatus, RunManifest, join_key, run_unique_manifest_name,
-};
+use crate::manifest::{ManifestPart, PartStatus, RunManifest, join_key, run_unique_manifest_name};
 use crate::pipeline::commit;
-use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
+use crate::pipeline::manifest_reconcile::{PartPresence, listed_by_key, presence_of};
 use crate::pipeline::prefix_gate::mode_class;
 use crate::pipeline::prefix_verdict::ModeClass;
 use crate::pipeline::validate_manifest::{Failure, GoneRuns};
 use crate::redact::coded_line;
-use crate::state::{DueRun, RunScope, StateStore};
+use crate::state::{DueRun, FileRecord, RunScope, StateStore};
 
 /// How the rows of a lost or damaged delivery come back, by what the export can read again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +31,8 @@ enum Way {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WayBack {
     way: Way,
-    run: String,
+    /// The config and the export, as a command takes them.
+    asked: String,
 }
 
 impl WayBack {
@@ -48,7 +51,7 @@ impl WayBack {
                 | ModeClass::UncheckpointedPaging
                 | ModeClass::SplitUnit => Way::RunAgain,
             },
-            run: format!("rivet run -c {config_path} --export {declared}"),
+            asked: format!("-c {config_path} --export {declared}"),
         }
     }
 
@@ -67,7 +70,21 @@ impl WayBack {
 
     /// The way back as `validate` prints it; `altered` says that a part stands there changed.
     pub(crate) fn told(&self, altered: bool) -> String {
-        let run = &self.run;
+        let way = self.rows_return(altered);
+        if altered || self.is_any_run() {
+            return way;
+        }
+        format!(
+            "{way}. If your own job took the files on purpose, do not: the rows would be delivered \
+             a second time. `rivet validate {} --depth light` does not ask for them",
+            self.asked
+        )
+    }
+
+    /// What makes the lost rows stand at the destination again.
+    fn rows_return(&self, altered: bool) -> String {
+        let asked = &self.asked;
+        let run = format!("rivet run {asked}");
         match self.way {
             Way::ReadAgain if altered => format!(
                 "delete each changed part named above (for a value checksum, every part of the \
@@ -83,6 +100,9 @@ impl WayBack {
         }
     }
 }
+
+/// The objects at a prefix by key.
+type Listed<'l> = BTreeMap<&'l str, &'l ObjectMeta>;
 
 /// An answer of the state, or why it gave none.
 pub(crate) type Told<T> = std::result::Result<T, String>;
@@ -124,6 +144,32 @@ impl DueLedger {
         Ok(due)
     }
 
+    /// The other days on which `dest`, which resolves the destination as of a day, named a folder where a run of any of `exports` is due; `asked` is the folder asked about.
+    pub(crate) fn other_days(
+        &self,
+        exports: &[String],
+        asked: &DestinationConfig,
+        dest: impl Fn(NaiveDate) -> DestinationConfig,
+    ) -> Told<BTreeSet<NaiveDate>> {
+        let Some(state) = self.state.as_ref().map_err(String::clone)? else {
+            return Ok(BTreeSet::new());
+        };
+        let mut days = BTreeSet::new();
+        for export in exports {
+            let history = state.history(RunScope::new(export, &self.source));
+            for run in history.due_runs().map_err(|e| coded_line(&e))? {
+                let began = chrono::DateTime::parse_from_rfc3339(&run.started_at);
+                let began = began.ok().map(|at| at.naive_utc().date());
+                let mut around = began.into_iter().flat_map(|day| day.iter_days().take(2));
+                days.extend(around.find(|day| {
+                    let uri = dest(*day).uri();
+                    uri != asked.uri() && run.is_within(&uri)
+                }));
+            }
+        }
+        Ok(days)
+    }
+
     /// The runs of the change stream `export` into `dest` that are due the changes of `table`, each with that table's files only.
     pub(crate) fn changes(
         &self,
@@ -147,54 +193,65 @@ impl DueLedger {
     }
 }
 
-/// The run `due` as a manifest declares it, from the parts the state logged.
-fn as_logged(like: &RunManifest, due: &DueRun) -> RunManifest {
-    let parts = (0u32..)
-        .zip(due.files.iter().cloned())
-        .map(|(part_id, file)| commit::logged_part(part_id, file))
-        .collect();
-    RunManifest {
-        run_id: due.run_id.clone(),
-        parts,
-        ..like.clone()
-    }
+/// The parts of `due` as a manifest declares them, each with its file as the state logged it.
+fn logged_parts(due: &DueRun) -> impl Iterator<Item = (ManifestPart, &FileRecord)> {
+    (0u32..)
+        .zip(&due.files)
+        .map(|(part_id, file)| (commit::logged_part(part_id, file.clone()), file))
 }
 
 /// Whether the parts of `due` stand as logged and none was logged with a checksum: a release older than the run copies wrote them, so no copy is missed.
-fn stands_without_a_copy(
-    canonical: &RunManifest,
-    due: &DueRun,
-    listing: &[ObjectMeta],
-    manifest_dir: &str,
-) -> bool {
-    let logged = as_logged(canonical, due);
-    logged
-        .parts
-        .iter()
-        .all(|part| part.content_fingerprint.is_empty())
-        && reconcile_manifest_against_listing(&logged, listing, manifest_dir)
-            .per_part
-            .iter()
-            .all(|check| matches!(check.presence, PartPresence::Present { .. }))
+fn stands_without_a_copy(due: &DueRun, listed: &Listed<'_>, manifest_dir: &str) -> bool {
+    logged_parts(due).all(|(part, _)| {
+        let found = listed.get(join_key(manifest_dir, &part.path).as_str());
+        part.content_fingerprint.is_empty()
+            && matches!(
+                presence_of(&part, found.copied()),
+                PartPresence::Present { .. }
+            )
+    })
 }
 
-/// Whether the store itself says that every part of `due` holds the bytes the run logged, and `copy` tells of them what the run logged: nothing is left to read them for.
+/// When the store last changed the part `file` of `due`, no later than the run wrote it: a changed, replaced or restored part is newer.
+fn unchanged_since_written(due: &DueRun, file: &FileRecord, listed: Option<&ObjectMeta>) -> bool {
+    let at = |told: &str| -> Option<std::time::SystemTime> {
+        let at = chrono::DateTime::parse_from_rfc3339(told).ok()?;
+        Some(at.into())
+    };
+    let written = at(&due.finished_at).max(at(&file.created_at));
+    let changed = listed.and_then(|object| object.changed_at);
+    matches!((changed, written), (Some(changed), Some(written)) if changed <= written)
+}
+
+/// Whether nothing is left to read the parts of `due` for: `copy` tells the rows the run logged, and the store says of every part that it is as long as logged and either holds the logged bytes, by its MD5, or was not changed since the run wrote it.
 pub(crate) fn stands_as_logged(
     copy: &RunManifest,
     due: &DueRun,
-    listing: &[ObjectMeta],
+    listed: &Listed<'_>,
     manifest_dir: &str,
 ) -> bool {
-    let rows = |m: &RunManifest| -> std::collections::BTreeMap<String, i64> {
-        let committed = m.parts.iter().filter(|p| p.status == PartStatus::Committed);
-        committed.map(|p| (p.path.clone(), p.rows)).collect()
-    };
-    let logged = as_logged(copy, due);
-    rows(copy) == rows(&logged)
-        && reconcile_manifest_against_listing(&logged, listing, manifest_dir)
-            .per_part
-            .iter()
-            .all(|check| check.presence == PartPresence::Present { md5_verified: true })
+    let committed = copy
+        .parts
+        .iter()
+        .filter(|p| p.status == PartStatus::Committed);
+    let copied: BTreeMap<&str, i64> = committed.map(|p| (p.path.as_str(), p.rows)).collect();
+    let logged: BTreeMap<&str, i64> = due
+        .files
+        .iter()
+        .map(|file| (file.file_name.as_str(), file.row_count))
+        .collect();
+    copied == logged
+        && logged_parts(due).all(|(part, file)| {
+            let found = listed.get(join_key(manifest_dir, &part.path).as_str());
+            match presence_of(&part, found.copied()) {
+                PartPresence::Present { md5_verified } => {
+                    md5_verified || unchanged_since_written(due, file, found.copied())
+                }
+                PartPresence::Missing
+                | PartPresence::SizeMismatch { .. }
+                | PartPresence::ChecksumMismatch { .. } => false,
+            }
+        })
 }
 
 /// Add to `target` the parts of every `due` run whose manifest copy stands; the finding on those whose copy is gone, `None` when there is none.
@@ -205,19 +262,22 @@ pub(crate) fn add_due_parts(
     listing: &[ObjectMeta],
     manifest_dir: &str,
 ) -> Option<Failure> {
-    let mut seen: std::collections::BTreeSet<String> =
-        target.parts.iter().map(|p| p.path.clone()).collect();
+    let mut seen: BTreeSet<String> = target.parts.iter().map(|p| p.path.clone()).collect();
     let mut gone: Vec<&DueRun> = Vec::new();
+    let listed = listed_by_key(listing, manifest_dir);
+    let copies: BTreeMap<&str, &RunManifest> = census
+        .succeeded()
+        .into_iter()
+        .map(|c| (c.manifest.run_id.as_str(), c.manifest))
+        .collect();
     for run in due.iter().filter(|run| run.run_id != target.run_id) {
-        let Some(copy) = census.runs().iter().find(|c| {
-            c.manifest.run_id == run.run_id && c.manifest.status == ManifestStatus::Success
-        }) else {
-            if !stands_without_a_copy(target, run, listing, manifest_dir) {
+        let Some(copy) = copies.get(run.run_id.as_str()) else {
+            if !stands_without_a_copy(run, &listed, manifest_dir) {
                 gone.push(run);
             }
             continue;
         };
-        for part in &copy.manifest.parts {
+        for part in &copy.parts {
             if part.status == PartStatus::Committed && seen.insert(part.path.clone()) {
                 target.parts.push(part.clone());
             }
@@ -233,7 +293,7 @@ fn recorded_runs_gone(
     manifest_dir: &str,
 ) -> Option<Failure> {
     let first = gone.first()?;
-    let here: std::collections::BTreeSet<&str> = listing.iter().map(|m| m.key.as_str()).collect();
+    let here: BTreeSet<&str> = listing.iter().map(|m| m.key.as_str()).collect();
     let files = || gone.iter().flat_map(|run| &run.files);
     Some(Failure::RecordedRunsGone(GoneRuns {
         runs: gone.len(),
@@ -250,9 +310,10 @@ fn recorded_runs_gone(
 mod tests {
     use crate::config::{Config, DestinationConfig};
     use crate::destination::ObjectMeta;
-    use crate::manifest::RunManifest;
     use crate::manifest::census::ManifestCensus;
+    use crate::manifest::{PartStatus, RunManifest};
     use crate::pipeline::due_delivery::{DueLedger, WayBack, add_due_parts, stands_as_logged};
+    use crate::pipeline::manifest_reconcile::listed_by_key;
     use crate::pipeline::validate_manifest::{Failure, GoneRuns};
     use crate::state::{DueRun, FilePart, FileRecord, StateStore};
 
@@ -296,6 +357,7 @@ mod tests {
             key: key.into(),
             size_bytes,
             content_md5: md5.map(str::to_string),
+            changed_at: None,
         }
     }
 
@@ -319,7 +381,14 @@ mod tests {
         let cursor = "mode: incremental, cursor_column: id";
         let again = "`rivet run -c c.yaml --export e --resume` reads the rows of every missing \
                      part again";
-        assert_eq!(told(cursor, false), (again.to_string(), false));
+        let (gone, any) = told(cursor, false);
+        assert!(gone.starts_with(again) && !any, "{gone}");
+        assert!(
+            gone.ends_with(
+                "`rivet validate -c c.yaml --export e --depth light` does not ask for them"
+            ),
+            "{gone}"
+        );
         let (altered, _) = told(cursor, true);
         assert!(altered.starts_with("delete each changed part") && altered.ends_with(again));
         let whole = "`rivet run -c c.yaml --export e` delivers the whole export again";
@@ -395,10 +464,9 @@ mod tests {
     /// A due run whose copy stands adds its parts once; one whose copy is gone is counted, unless an older release logged it and its parts stand.
     #[test]
     fn a_due_run_is_answered_for_by_its_copy_or_told_gone() {
-        let copies = [(
-            "manifest-r2.json".to_string(),
-            RunManifest::for_test("r2", &[("2", 1)]),
-        )];
+        let mut copy = RunManifest::for_test("r2", &[("2", 1), ("2 set aside", 1)]);
+        copy.parts[1].status = PartStatus::Quarantined;
+        let copies = [("manifest-r2.json".to_string(), copy)];
         let census = ManifestCensus::new(&copies);
         let listing = [object("old", 1, None), object("here", 1, None)];
         let found = |due: &[DueRun]| {
@@ -430,14 +498,35 @@ mod tests {
         assert_eq!(found(&lost), (vec!["3".to_string()], Some(told)));
     }
 
-    /// Only the store's own MD5 of the logged bytes, beside a copy that tells the logged rows, spares the read of a part.
+    /// Only the store's own MD5 of the logged bytes, or its word that the part was not changed since it was written, beside a copy that tells the logged rows, spares the read of a part.
     #[test]
     fn a_part_is_not_read_only_where_the_store_proves_it() {
         let run = due("r", vec![logged("r", "p", MD5)]);
         let copy = |rows| RunManifest::for_test("r", &[("p", rows)]);
         let stands = |copy: &RunManifest, size, md5| {
-            stands_as_logged(copy, &run, &[object("p", size, md5)], "")
+            stands_as_logged(
+                copy,
+                &run,
+                &listed_by_key(&[object("p", size, md5)], ""),
+                "",
+            )
         };
+        let at = |told: &str| Some(chrono::DateTime::parse_from_rfc3339(told).unwrap().into());
+        let changed = |told: &str, finished: &str, logged: &str| {
+            let mut run = run.clone();
+            run.finished_at = finished.into();
+            run.files[0].created_at = logged.into();
+            let listed = ObjectMeta {
+                changed_at: at(told),
+                ..object("d/p", 1, None)
+            };
+            stands_as_logged(&copy(1), &run, &listed_by_key(&[listed], "d"), "d")
+        };
+        let (noon, one) = ("2026-11-01T12:00:00Z", "2026-11-01T13:00:00Z");
+        assert!(changed(noon, noon, ""));
+        assert!(!changed(one, noon, noon));
+        assert!(changed(one, noon, one));
+        assert!(!changed(noon, "", ""));
         assert!(stands(&copy(1), 1, Some(MD5)));
         assert!(!stands(&copy(1), 1, None));
         assert!(!stands(&copy(1), 1, Some(OTHER_MD5)));

@@ -1496,8 +1496,7 @@ mod tests {
     #[test]
     fn active_run_ids_names_the_in_flight_run_and_forgets_the_finished_one() {
         let dir = tempfile::tempdir().unwrap();
-        let st = crate::state::StateStore::open_sqlite(dir.path().join("s.db").to_str().unwrap())
-            .unwrap();
+        let st = crate::state::StateStore::open(dir.path().join("s.db").to_str().unwrap()).unwrap();
         let prefix = "gs://b/exports/orders/";
         st.runs()
             .begin_run("run_a", "orders", prefix, "2026-08-01T10:00:00Z")
