@@ -124,9 +124,16 @@ impl Rest<'_> {
         if let Some(text) = self.quoted('\'') {
             return Some(text);
         }
-        ["TO_DATE(", "TO_TIMESTAMP(", "TO_TIMESTAMP_TZ(", "HEXTORAW("]
-            .iter()
-            .find_map(|call| self.eat(call))?;
+        [
+            "TO_DATE(",
+            "TO_TIMESTAMP(",
+            "TO_TIMESTAMP_TZ(",
+            "HEXTORAW(",
+            "TO_YMINTERVAL(",
+            "TO_DSINTERVAL(",
+        ]
+        .iter()
+        .find_map(|call| self.eat(call))?;
         let text = self.quoted('\'')?;
         if self.eat(",").is_some() {
             self.quoted('\'')?;
@@ -298,6 +305,11 @@ mod tests {
                 "[\u{416}😀x\u{416}]",
             ),
             ("HEXTORAW('00ff')", "[00ff]"),
+            ("TO_YMINTERVAL('-000000000-01')", "[-000000000-01]"),
+            (
+                "TO_DSINTERVAL('+999999999 01:02:03.500000000')",
+                "[+999999999 01:02:03.500000000]",
+            ),
             ("NULL", "NULL"),
         ] {
             let sql = format!(

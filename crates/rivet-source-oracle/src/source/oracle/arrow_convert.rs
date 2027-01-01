@@ -317,7 +317,7 @@ fn interval_iso(row: &Row, idx: usize, kind: OraKind, column: &str) -> Result<Op
 }
 
 /// ISO 8601 for a DAY TO SECOND interval's fields, or a coded refusal when a sub-microsecond digit would be dropped.
-fn interval_ds_iso(
+pub(super) fn interval_ds_iso(
     column: &str,
     days: i32,
     hours: i8,
@@ -344,7 +344,7 @@ fn interval_ds_iso(
 }
 
 /// ISO 8601 for a YEAR TO MONTH interval, straight from its fields (YEAR(9) overflows i32 months).
-fn interval_ym_iso(years: i32, months: i32) -> String {
+pub(super) fn interval_ym_iso(years: i32, months: i32) -> String {
     match (years, months) {
         (0, 0) => "PT0S".to_string(),
         (0, m) => format!("P{m}M"),

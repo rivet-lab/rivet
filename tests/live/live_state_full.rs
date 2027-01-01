@@ -44,7 +44,9 @@ fn a_full_state_disk_stops_the_run_as_retryable(kind: SourceType) {
             ("RIVET_TEST_BLOCK_MS", "1500"),
         ];
         let mut live = rig.spawn_mid_run(&held, |r| r.has_a_part());
+        let held = rig.held_still(live.id(), &url);
         db.fill_up();
+        drop(held);
         let status = std::process::Child::wait(&mut live).expect("reap the run");
         let out = live.reaped_beside_a_delivery(status);
         assert_refused(&out, Refused::by_code(code, 2));

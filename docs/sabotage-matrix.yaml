@@ -1263,6 +1263,24 @@ scenarios:
     oracle: { test: a_changed_source_key_stops_a_stream_load_oracle }
     mongo: { test: a_changed_source_key_stops_a_stream_load_mongo }
 
+  - id: refusal_load_column_type_changed__incremental
+    what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of an incremental export that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run and a reset under the old prefix leave the refusal, and with the tables dropped a new `destination.prefix`, `rivet state reset`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers"
+    code: [RIVET_LOAD_COLUMN_TYPE_CHANGED]
+    needs: [mode_incremental]
+    postgres: { test: a_changed_column_type_stops_an_incremental_load_postgres }
+    mysql: { test: a_changed_column_type_stops_an_incremental_load_mysql }
+    mssql: { test: a_changed_column_type_stops_an_incremental_load_mssql }
+    oracle: { test: a_changed_column_type_stops_an_incremental_load_oracle }
+
+  - id: refusal_load_column_type_changed__cdc
+    what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare"
+    code: [RIVET_LOAD_COLUMN_TYPE_CHANGED]
+    needs: [mode_cdc, mode_time_window, cdc_load_clickhouse]
+    postgres: { test: a_changed_column_type_stops_a_stream_load_postgres }
+    mysql: { test: a_changed_column_type_stops_a_stream_load_mysql }
+    mssql: { test: a_changed_column_type_stops_a_stream_load_mssql }
+    oracle: { test: a_changed_column_type_stops_a_stream_load_oracle }
+
   - id: refusal_load_cdc_position_unorderable
     what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it"
     code: [RIVET_LOAD_CDC_POSITION_UNORDERABLE]

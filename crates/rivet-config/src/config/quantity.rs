@@ -53,6 +53,14 @@ impl Knob {
         past: PAST,
     };
 
+    /// How many files of one read are uploaded at once.
+    pub(crate) const UPLOADS: Knob = Knob {
+        name: "upload_parallelism",
+        zero: RaisedBy::Code(codes::CONFIG_VALUE_OUT_OF_RANGE),
+        zero_text: "{scope}: {name} must be >= 1 (got 0). Omit the {field} to upload one file at a time.",
+        past: PAST,
+    };
+
     /// The largest value a count knob takes: a window or a page past it is not countable in a signed 64-bit key.
     pub const MAX: u64 = i64::MAX.unsigned_abs();
 
@@ -131,6 +139,17 @@ impl Knob {
     pub(crate) fn workers(scope: &str, value: usize) -> Result<()> {
         let why = "the most workers one export runs, each with its own source connection";
         Self::at_most(scope, "parallel", Some(value), Self::MAX_WORKERS, why)
+    }
+
+    /// Refuse an `upload_parallelism` of zero or past the widest pool of uploads.
+    pub(crate) fn uploads(export: &str, value: Option<usize>) -> Result<()> {
+        if let Some(n) = value {
+            Self::UPLOADS.validate_export(export, n)?;
+        }
+        let why = "the most files one read uploads at once";
+        let scope = format!("export '{export}'");
+        let max = crate::scalar::to_u64(crate::workers::MAX_POOL);
+        Self::at_most(&scope, Self::UPLOADS.name, value, max, why)
     }
 
     /// Refuse a set `value` past `max`, where the arithmetic over it ends.
@@ -298,6 +317,21 @@ mod tests {
                 .to_string(),
             "export 'orders': chunk_count must be >= 1"
         );
+    }
+
+    #[test]
+    fn uploads_at_once_are_held_to_the_widest_pool() {
+        let max = crate::workers::MAX_POOL;
+        for fine in [None, Some(1), Some(max)] {
+            Knob::uploads("orders", fine).unwrap();
+        }
+        for (bad, said) in [(0, "must be >= 1"), (max + 1, "the most files one read")] {
+            let e = Knob::uploads("orders", Some(bad)).unwrap_err().to_string();
+            assert!(
+                e.contains("'orders'") && e.contains("upload_parallelism") && e.contains(said),
+                "{e}"
+            );
+        }
     }
 
     #[test]

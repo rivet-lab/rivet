@@ -756,7 +756,7 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
                 "COALESCE((SELECT CAST(COALESCE(NULLIF(PARSENAME(s.base_object_name, 3), DB_NAME()) + N'.', N'') \
                  + COALESCE(PARSENAME(s.base_object_name, 2), SCHEMA_NAME(o.schema_id)) + NCHAR(30) \
                  + COALESCE(CAST(CASE o.type WHEN 'U' THEN o.object_id \
-                 WHEN 'SN' THEN OBJECT_ID(s.base_object_name, N'U') END AS nvarchar(11)), N'') AS nvarchar(max)) \
+                 WHEN 'SN' THEN OBJECT_ID(s.base_object_name, N'U') END AS nvarchar(11)), N'') + NCHAR(30) + DB_NAME() AS nvarchar(max)) \
                  FROM sys.objects o LEFT JOIN sys.synonyms s ON s.object_id = o.object_id \
                  WHERE o.object_id = {} AND o.type IN ('U', 'V', 'SN')), N'')",
                 object_id(TableName::written(&bracketed(name.iter().map(|p| p.name.as_str()))))
@@ -2517,6 +2517,7 @@ mod key_probe_sql_tests {
             2,
             "{sql}"
         );
+        assert_eq!(sql.matches("+ NCHAR(30) + DB_NAME()").count(), 2, "{sql}");
         assert_eq!(sql.matches(" + CHAR(31) + ").count(), 1, "{sql}");
         assert_eq!(schemas_of_sql(&[]), None);
     }

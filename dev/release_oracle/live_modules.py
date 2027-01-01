@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import importlib
 import os
 import re
 import subprocess
@@ -308,10 +309,30 @@ def _consts(trees: dict[str, ast.Module]) -> dict[str, set[str]]:
     return consts
 
 
+def _built(name: str, assigned: dict[str, ast.expr]) -> bool:
+    """Whether module constant `name` holds a formatted string, itself or through a constant it names."""
+    return name in assigned and any(isinstance(n, ast.JoinedStr) or isinstance(n, ast.Name) and n.id != name and _built(n.id, assigned) for n in ast.walk(assigned[name]))
+
+
 @functools.cache
 def _harness_consts() -> dict[str, set[str]]:
-    """`_consts` of the harness modules on disk, read once per process."""
-    return _consts(_harness_trees())
+    """`_consts` of the harness modules on disk, with the values of every built constant a registrar call names, read from its imported module; once per process."""
+    consts = _consts(_harness_trees())
+    for file, tree in _harness_trees().items():
+        assigned = {n.targets[0].id: n.value for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+        for name in {n.id for call in _registrar_calls(tree) for n in ast.walk(call) if isinstance(n, ast.Name)}:
+            if _built(name, assigned):
+                consts[name] |= _held(getattr(importlib.import_module(f"{__package__}.{Path(file).stem}"), name))
+    return consts
+
+
+def _held(value: object) -> set[str]:
+    """Every string a built constant holds, in its keys, values and items."""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, dict):
+        return _held([*value, *value.values()])
+    return set().union(*map(_held, value)) if isinstance(value, (list, tuple, set, frozenset)) else set()
 
 
 def _call_name(f: ast.expr) -> str:
@@ -319,22 +340,19 @@ def _call_name(f: ast.expr) -> str:
     return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
 
 
+def _registrar_calls(node: ast.AST) -> list[ast.Call]:
+    """Every call under `node` that registers live tests or modules as run."""
+    return [n for n in ast.walk(node) if isinstance(n, ast.Call) and (
+        _call_name(n.func) in REGISTRARS or isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name) and n.func.value.id in ("RAN_LIVE_TESTS", "RAN_LIVE_MODULES"))]
+
+
 def _registered(node: ast.AST, consts: dict[str, set[str]]) -> set[str]:
     """Every string an argument of a registrar call under `node` carries, a bare name read as the strings of its module constant."""
-    named: set[str] = set()
-    for n in ast.walk(node):
-        if not isinstance(n, ast.Call):
-            continue
-        f = n.func
-        registry = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("RAN_LIVE_TESTS", "RAN_LIVE_MODULES")
-        if _call_name(f) in REGISTRARS or registry:
-            named |= _strings(n, consts)
-    return named
+    return set().union(*(_strings(call, consts) for call in _registrar_calls(node)))
 
 
-def _registrar_strings(trees: dict[str, ast.Module]) -> frozenset[str]:
+def _registrar_strings(trees: dict[str, ast.Module], consts: dict[str, set[str]]) -> frozenset[str]:
     """`_registered` over every tree of `trees`."""
-    consts = _consts(trees)
     return frozenset().union(*(_registered(tree, consts) for tree in trees.values()))
 
 
@@ -370,12 +388,12 @@ def stage_rows(file: str, function: str) -> set[tuple[str, str]]:
 @functools.cache
 def _harness_registrar_strings() -> frozenset[str]:
     """`_registrar_strings` of the harness modules on disk, read once per process."""
-    return _registrar_strings(_harness_trees())
+    return _registrar_strings(_harness_trees(), _harness_consts())
 
 
 def dedicated_live(sources: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
     """(modules, tests) the gate's dedicated stages run, read from the harness's own calls to the registrars: a string an argument carries that names a live module or test."""
-    named = _harness_registrar_strings() if sources is None else _registrar_strings(_parsed(sources))
+    named = _harness_registrar_strings() if sources is None else _registrar_strings(_parsed(sources), _consts(_parsed(sources)))
     modules = {m for m in live_suite_modules() if m in named}
     tests = {name for _, name, _ in live_test_table() if name in named}
     return modules, tests
@@ -656,15 +674,14 @@ def self_test() -> None:
     import contextlib
     from unittest import mock
 
-    owners = {"pg_a": {"postgres"}, "my_a": {"mysql"}, "my_b": {"mysql", "bigquery"}, "ms_a": {"mssql"}, "mix": {"postgres", "mysql"},
-              "mo_a": {"mongo"}, "or_a": {"oracle"}, "cloud": {"snowflake"}, "plain": set()}
-    known = ["postgres", "mysql", "mssql", "mongo", "oracle"]
+    known = list(live_owners.SOURCE_ENGINES)
+    owners = {**{f"{e}_a": {e} for e in known}, "my_b": {"mysql", "bigquery"}, "mix": {"postgres", "mysql"}, "cloud": {"snowflake"}, "plain": set()}
     mods = sorted(owners)
     one = select_modules(["mysql"], mods, owners, known)
-    assert one.run == ("cloud", "mix", "my_a", "my_b", "plain") and one.engineless == ("cloud", "plain"), one
-    assert one.left_out == {"postgres": ("pg_a",), "mssql": ("ms_a",), "mongo": ("mo_a",), "oracle": ("or_a",)}, one.left_out
+    assert one.run == ("cloud", "mix", "my_b", "mysql_a", "plain") and one.engineless == ("cloud", "plain"), one
+    assert one.left_out == {e: (f"{e}_a",) for e in known if e != "mysql"}, one.left_out
     both = select_modules(["mysql", "mssql"], mods, owners, known)
-    assert "ms_a" in both.run and "pg_a" not in both.run and set(both.left_out) == {"postgres", "mongo", "oracle"}, both
+    assert "mssql_a" in both.run and "postgres_a" not in both.run and set(both.left_out) == set(known) - {"mysql", "mssql"}, both
     every = select_modules([], mods, owners, known)
     assert every.run == tuple(mods) and every.left_out == {} and not every.narrowed, every
     for bad, why in ((lambda: select_modules(["mysq"], mods, owners, known), "unknown engine"),
@@ -697,18 +714,18 @@ def self_test() -> None:
             verify_live_modules(led, engines, part, shard)
         return (seen[0] if seen else []), "\n".join(led._buf), led.cells
 
-    for listed, red in (({f"{m}::{n}" for m, n, _ in table}, False), ({f"{m}::{n}" for m, n, _ in table[1:]}, True), ({*(f"{m}::{n}" for m, n, _ in table), "pg_a::stray"}, True)):
+    for listed, red in (({f"{m}::{n}" for m, n, _ in table}, False), ({f"{m}::{n}" for m, n, _ in table[1:]}, True), ({*(f"{m}::{n}" for m, n, _ in table), "postgres_a::stray"}, True)):
         led = Ledger(colour=False)
         with mock.patch(f"{__name__}.listed_live_tests", lambda: listed):
             grade_listing(led, table)
         assert led.red is red and len(led.cells) == 1, f"the nextest listing pin graded {len(listed)} listed tests {'green' if led.red is False else 'red'} wrongly"
     ran, said, cells = stage(["mysql"])
     assert ran == list(one.run), ran
-    for e in ("postgres", "mssql", "mongo", "oracle"):
+    for e in one.left_out:
         assert e in said, f"the narrowed run does not print that {e} is excluded: {said}"
     assert "cloud, plain" in said and "RUN under any selection" in said and "not a gate verdict" in said, said
-    assert sorted(c.engine for c in cells if c.cause == SkipCause.REDUCED) == ["mongo", "mssql", "oracle", "postgres"], cells
-    assert select_modules(["mysql"], ["my_a"], owners, known).line().endswith("none"), "an empty engine-less set is said, not left blank"
+    assert sorted(c.engine for c in cells if c.cause == SkipCause.REDUCED) == sorted(one.left_out), cells
+    assert select_modules(["mysql"], ["mysql_a"], owners, known).line().endswith("none"), "an empty engine-less set is said, not left blank"
     ran, said, cells = stage(None)
     assert ran == mods and "NARROWED" not in said and not cells, (ran, said)
     dev_ran, _, _ = stage(None, DEVBOX)
@@ -755,6 +772,10 @@ def self_test() -> None:
     assert dedicated_t == {"same_named_configs_share_a_postgres_state_cdc_cycle"} and not dedicated_m, (dedicated_m, dedicated_t)
     assert dedicated_live({"a.py": 'RAN_LIVE_TESTS.add(T)\nT = "roast_pg_cdc_bounded_on_a_standby_fails_loud"\n'})[1] == {"roast_pg_cdc_bounded_on_a_standby_fails_loud"}, "a registration through a named constant is not read"
     real_dedicated_modules, real_dedicated_tests = dedicated_live()
+    from . import cdc_schema_drift, clickhouse_load, init_delta
+
+    unread = sorted({*clickhouse_load.CELLS, *cdc_schema_drift.CELLS, *init_delta.CELLS} - real_dedicated_tests)
+    assert not unread, f"a stage's test whose name is built per engine is read as dedicated: {unread}"
     held, ghost = sorted(real_dedicated_tests)[0], "a_test_no_source_names_registered_at_run_time"
     saved_tests, saved_modules = set(RAN_LIVE_TESTS), set(RAN_LIVE_MODULES)
     try:

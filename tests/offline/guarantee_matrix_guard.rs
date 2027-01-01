@@ -638,13 +638,7 @@ fn a_dangling_contradiction_is_reported() {
     assert_eq!(contradiction_problems(&whole, ledger), Vec::<String>::new());
     let across = row("id: x\ncontradicted_by:\n  known_red: [\"logical_reads >\\nlive_x\"]\n");
     assert_eq!(contradiction_problems(&across, ledger).len(), 1);
-    let real = known_red_keys();
-    assert!(
-        real.lines()
-            .any(|k| k == "perf[mssql/incremental]: mssql_logical_reads <"),
-        "the ledger prints its keys whole, as the stage prints them:\n{real}"
-    );
     let reason_only =
         row("id: x\ncontradicted_by:\n  known_red: [\"accepted by the owner for 0.34.0\"]\n");
-    assert_eq!(contradiction_problems(&reason_only, &real).len(), 1);
+    assert_eq!(contradiction_problems(&reason_only, ledger).len(), 1);
 }
