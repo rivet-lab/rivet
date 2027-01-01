@@ -124,10 +124,16 @@ impl NameFold {
 
 /// The configured names, a bare one behind the database it was resolved to.
 fn with_databases(configured: &[String], bare_db: &HashMap<String, String>) -> Vec<String> {
-    let bare = seeded!("mysql-cdc-bare-name-means-any-database", true, false);
-    let named = |name: &String| match bare_db.get(name) {
-        Some(db) if !bare => format!("{db}.{name}"),
-        Some(_) | None => name.clone(),
+    let database = |name: &String| {
+        seeded!(
+            "mysql-cdc-bare-name-means-any-database",
+            None,
+            bare_db.get(name)
+        )
+    };
+    let named = |name: &String| match database(name) {
+        Some(db) => format!("{db}.{name}"),
+        None => name.clone(),
     };
     configured.iter().map(named).collect()
 }
