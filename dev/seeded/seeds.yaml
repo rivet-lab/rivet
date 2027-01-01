@@ -11720,7 +11720,7 @@ seeds:
     switch: json-override-over-xml-read
     engines:
       postgres:
-        cells: [a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres, a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_postgres]
+        na: "PostgreSQL xml has no Arrow mapping, so the rule of unmapped types (seed unmapped-never-json-read-as-json) refuses it too and the seeded rule changes nothing there"
       mysql:
         na: "MySQL has no xml type, so there is no xml read for the seeded rule to open"
       mssql:
@@ -13676,12 +13676,12 @@ seeds:
 
   - name: mssql-columns-judged-inside-the-runtime
     class: "a source tells its columns while its own runtime waits, so a listener that waits on a runtime of its own panics"
-    history: "2026-12-28 - on a PostgreSQL state every plain export of SQL Server ended with exit 101; Recall of the PR caught it, no stand run on an SQLite state could"
+    history: "2026-12-28 - on a PostgreSQL state every plain export of SQL Server ended with exit 101; Recall of the PR caught it, no stand run on an SQLite state could; 2026-12-31 - state statements got a thread of their own (#2119), so only a run whose closed state session connects again while the columns are told still ends with 101, and the cell hears the columns on a runtime of its own"
     scope: source
     switch: mssql-columns-judged-inside-the-runtime
     engines:
       mssql:
-        cells: [a_plain_export_judges_its_columns_on_a_postgres_state_mssql]
+        cells: [source_export_mssql]
       postgres:
         na: "the driver is synchronous: the columns are told with no runtime of rivet's own waiting (crates/rivet-source-postgres)"
       mysql:
