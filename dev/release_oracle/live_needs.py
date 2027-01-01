@@ -124,22 +124,29 @@ class Fn:
         return arms(self.body)
 
 
-def functions(file: str, text: str) -> list[Fn]:
-    """Every `fn` of `text` that has a body, with the `impl` type around it; a declaration without a body is skipped."""
-    code = blank(text)
-    impls = [(m.end() - 1, _match_brace(code, m.end() - 1), m.group(1)) for m in IMPL_HEAD.finditer(code)]
+def fn_bodies(code: str) -> list[tuple[re.Match[str], int, int]]:
+    """Every `fn` of the blanked `code` that has a body: its head, where the `{` of the body is and where the body ends; a declaration without a body is skipped."""
     out = []
     for m in FN_HEAD.finditer(code):
         i = m.end()
         while i < len(code) and code[i] not in "{;":
             i += 1
-        if i >= len(code) or code[i] == ";":
-            continue
+        if i < len(code) and code[i] == "{":
+            out.append((m, i, _match_brace(code, i)))
+    return out
+
+
+def functions(file: str, text: str) -> list[Fn]:
+    """Every `fn` of `text` that has a body, with the `impl` type around it."""
+    code = blank(text)
+    impls = [(m.end() - 1, _match_brace(code, m.end() - 1), m.group(1)) for m in IMPL_HEAD.finditer(code)]
+    out = []
+    for m, i, end in fn_bodies(code):
         owner = None
         for s, e, ty in impls:
             if s < m.start() < e:
                 owner = ty
-        out.append(Fn(file, m.group(1), owner, bool(re.search(r"\bself\b", code[m.end():i])), code[i:_match_brace(code, i)]))
+        out.append(Fn(file, m.group(1), owner, bool(re.search(r"\bself\b", code[m.end():i])), code[i:end]))
     return out
 
 

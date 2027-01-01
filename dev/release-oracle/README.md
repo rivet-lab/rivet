@@ -467,7 +467,8 @@ and — for the final stage — `bq` + ADC + a real GCS staging bucket
 
 ### The hosted seeds: Nightly Recall
 
-`.github/workflows/nightly-recall.yml` (nightly, or `workflow_dispatch` with `sha` and an optional `seeds` list) resolves one full
+`.github/workflows/nightly-recall.yml` (nightly, a pull request labelled `ready` over the seeds it touches (docs/seeded-recall.md),
+or `workflow_dispatch` with `sha` and an optional `seeds` list) resolves one full
 sha, builds the `seeded` test binaries once into a nextest archive (`make seeded-recall SEEDED_ARGS="--build-archive FILE"`), deals
 the hosted seeds into shards by the seconds the last green recalls took, seeds that share cells together (`python -m
 dev.seeded.recall_seconds fetch` reads their logs, `python -m dev.seeded.shards` deals; without those logs the deal is by cell
