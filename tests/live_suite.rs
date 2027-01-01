@@ -71,6 +71,8 @@ mod gremlin_cdc;
 mod journal_manifest_gap;
 #[path = "live/journeys.rs"]
 mod journeys;
+#[path = "live/kept_types.rs"]
+mod kept_types;
 #[path = "live/live_apply_pool_stops.rs"]
 mod live_apply_pool_stops;
 #[path = "live/live_around.rs"]

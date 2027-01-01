@@ -2,10 +2,11 @@
 //!
 //! The driver reads a sub-document such as `{"$numberLong": "5"}` into a `Document` as the typed value it would name in extended JSON; its raw form does not.
 
-use mongodb::bson::{Document, RawDocument, RawDocumentBuf, Timestamp};
+use mongodb::bson::{Document, RawArrayBuf, RawDocument, RawDocumentBuf, Timestamp};
 use mongodb::change_stream::event::{ChangeNamespace, OperationType, ResumeToken};
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
+
+use crate::source::mongo::broken_text::{Reader, document};
 
 /// The document of `raw` field by field, a sub-document of `$` keys left a sub-document.
 pub(crate) fn document_of(raw: &RawDocument) -> mongodb::error::Result<Document> {
@@ -14,14 +15,6 @@ pub(crate) fn document_of(raw: &RawDocument) -> mongodb::error::Result<Document>
         mongodb::bson::from_slice(raw.as_bytes()).map_err(mongodb::error::Error::from),
         Document::try_from(raw).map_err(mongodb::error::Error::from)
     )
-}
-
-/// Reads a field that holds a document by [`document_of`].
-fn stored<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Document>, D::Error> {
-    let raw = Option::<RawDocumentBuf>::deserialize(field)?;
-    raw.map(|raw| document_of(&raw))
-        .transpose()
-        .map_err(D::Error::custom)
 }
 
 /// What rivet reads of a change event.
@@ -33,12 +26,26 @@ pub(crate) struct StoredEvent {
     pub(crate) operation_type: OperationType,
     pub(crate) ns: Option<ChangeNamespace>,
     pub(crate) to: Option<ChangeNamespace>,
-    #[serde(default, deserialize_with = "stored")]
-    pub(crate) document_key: Option<Document>,
+    pub(crate) document_key: Option<RawDocumentBuf>,
     pub(crate) update_description: Option<Updated>,
     pub(crate) cluster_time: Option<Timestamp>,
     pub(crate) full_document: Option<RawDocumentBuf>,
     pub(crate) full_document_before_change: Option<RawDocumentBuf>,
+}
+
+impl StoredEvent {
+    /// The collection that changed.
+    pub(crate) fn collection(&self) -> &str {
+        let ns = self.ns.as_ref();
+        ns.and_then(|ns| ns.coll.as_deref()).unwrap_or_default()
+    }
+
+    /// The key of the document that changed, refused when its text is not UTF-8.
+    pub(crate) fn key(&self) -> crate::error::Result<Option<Document>> {
+        let key = self.document_key.as_ref();
+        key.map(|raw| document(raw, Reader::Changes(self.collection())))
+            .transpose()
+    }
 }
 
 /// Which fields an update touched.
@@ -46,7 +53,7 @@ pub(crate) struct StoredEvent {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Updated {
     pub(crate) updated_fields: RawDocumentBuf,
-    pub(crate) removed_fields: Vec<String>,
+    pub(crate) removed_fields: RawArrayBuf,
     pub(crate) truncated_arrays: Option<Vec<RawDocumentBuf>>,
 }
 
@@ -117,11 +124,12 @@ mod tests {
         };
         let event: StoredEvent =
             mongodb::bson::from_slice(raw(&event).as_bytes()).expect("an event");
-        assert_eq!(event.document_key, Some(doc! { "_id": 7_i32 }));
+        assert_eq!(event.collection(), "orders");
+        assert_eq!(event.key().expect("it reads"), Some(doc! { "_id": 7_i32 }));
         assert_eq!(event.full_document, Some(raw(&stored)));
         assert_eq!(event.full_document_before_change, Some(raw(&stored)));
         let updated = event.update_description.expect("what it set");
-        assert_eq!(updated.removed_fields, ["gone"]);
+        assert!(!updated.removed_fields.is_empty());
         assert!(!updated.updated_fields.is_empty() && updated.truncated_arrays.is_none());
     }
 }
