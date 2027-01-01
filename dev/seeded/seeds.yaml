@@ -205,6 +205,40 @@ seeds:
       mongo:
         na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
 
+  - name: batch-gone-column-forgotten
+    class: "a column dropped from the table of an export that reads on from a cursor is forgotten after the next run, so one added later under its name shows the values of the dropped one in the older rows, exit 0"
+    history: "found 2027-01-01 in the review of the stop for replaced columns"
+    scope: source
+    switch: batch-gone-column-forgotten
+    engines:
+      postgres:
+        cells: [a_replaced_column_stops_a_partitioned_export_postgres]
+      mysql:
+        cells: [a_replaced_column_stops_a_partitioned_export_mysql]
+      oracle:
+        cells: [a_replaced_column_stops_a_partitioned_export_oracle]
+      mssql:
+        cells: [a_replaced_column_stops_a_partitioned_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
+  - name: batch-view-compared-as-a-table
+    class: "the columns of a view an export reads are told apart by their place in it: a view made anew with a column left out stops the export, or gives a new column the values of another"
+    history: "found 2027-01-01 in the review of the stop for replaced columns"
+    scope: source
+    switch: batch-view-compared-as-a-table
+    engines:
+      postgres:
+        cells: [a_view_made_anew_is_read_on_postgres]
+      oracle:
+        cells: [a_view_made_anew_is_read_on_oracle]
+      mssql:
+        cells: [a_view_made_anew_is_read_on_mssql]
+      mysql:
+        na: "one more question would be needed to tell a view from a table, so a view is compared by the order of its columns, as docs/modes/incremental.md says"
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
   - name: batch-added-column-left-null
     class: "a column added with a default between two runs of an export that reads on from a cursor is NULL in every row delivered before, exit 0"
     history: "found 2027-01-01 in the walk of changes between two commands"

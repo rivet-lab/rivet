@@ -500,7 +500,8 @@ pub fn accept_state(
     let _held =
         chunked::claim_export_progress(&state, export_name, &source, "accept its edited query")?;
     let bound = incarnation::bound_to_source(engines, &plan)?;
-    let key = bound.as_ref().unwrap_or(&plan).progress_key();
+    let plan = bound.unwrap_or(plan);
+    let key = plan.progress_key();
     if let Some(message) = renamed::accept_renamed(&config, &state, &key)? {
         return journal_acceptance(&state, export_name, message);
     }

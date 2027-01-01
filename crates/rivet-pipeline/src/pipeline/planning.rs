@@ -56,7 +56,7 @@ pub struct PlannedExport {
 /// One batch export that `run` would plan and go on to execute; only [`plan_and_admit`] makes one.
 pub struct AdmittedExport {
     pub planned: PlannedExport,
-    _rehearsed: stored_progress::Rehearsed,
+    rehearsed: stored_progress::Rehearsed,
 }
 
 /// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
@@ -276,13 +276,14 @@ pub fn plan_and_admit(
         let src = connected(src);
         stored_progress::Rehearsed::of(state, config, &p.plan, src, config_path).map(|r| AdmittedExport {
             planned: p,
-            _rehearsed: r,
+            rehearsed: r,
         })
     })
     .and_then(|p| refuse_recorded_unit(engines, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            let plan = p.rehearsed.bound(&p.planned.plan);
+            admit_columns((s, state), config, plan, export, config_dir, params, flags.strict)?;
             crate::pipeline::keyset::boundaries::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
@@ -575,7 +576,7 @@ pub mod test_support {
     pub fn admitted(planned: planning::PlannedExport) -> planning::AdmittedExport {
         planning::AdmittedExport {
             planned,
-            _rehearsed: crate::pipeline::stored_progress::Rehearsed::for_tests(),
+            rehearsed: crate::pipeline::stored_progress::Rehearsed::for_tests(),
         }
     }
 

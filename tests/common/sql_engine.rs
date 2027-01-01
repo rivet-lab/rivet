@@ -235,11 +235,23 @@ impl View {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// Take the view out of the source.
+    fn leave(&self) {
+        self.engine.exec(&format!("DROP VIEW {}", self.name));
+    }
+
+    /// Make the view anew over `select`, under its name.
+    pub fn made_anew(&self, select: &str) {
+        self.leave();
+        let create = format!("CREATE VIEW {} AS {select}", self.name);
+        self.engine.exec(&create);
+    }
 }
 
 impl Drop for View {
     fn drop(&mut self) {
-        self.engine.exec(&format!("DROP VIEW {}", self.name));
+        self.leave();
     }
 }
 

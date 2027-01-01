@@ -35,7 +35,9 @@ use crate::pipeline::single::{refuse_a_cursor_past_the_manifest, run_with_reconn
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver::runner_of;
-use crate::pipeline::{BatchRunner, RunOptions, chunked, finalize, frame, incarnation, run};
+use crate::pipeline::{
+    BatchRunner, RunOptions, changed_columns, chunked, finalize, frame, incarnation, run,
+};
 use crate::plan::ResolvedRunPlan;
 use crate::state::{ProgressClaim, StateStore};
 
@@ -215,15 +217,15 @@ fn refused_before_reading<'a>(
     plan: &ResolvedRunPlan,
     state: &'a StateStore,
     summary: &mut RunSummary,
-    (strict, engines): (bool, crate::source::engine_interface::Engines),
+    strict: bool,
     unresolved: Option<anyhow::Error>,
     asked: incarnation::Asked,
 ) -> Result<TypesFrom<'a>> {
     let answered = asked.told_to(summary);
     let types = if read_tells_types(plan) {
-        TypesFrom::the_read(state, strict, engines)
+        TypesFrom::the_read(state, strict)
     } else {
-        judge_open_columns(plan, state, summary, (strict, engines), unresolved)?;
+        judge_open_columns(plan, state, summary, strict, unresolved)?;
         TypesFrom::Question
     };
     frame::RunnerFrame::refuse_cross_shape_prefix(plan)?;
@@ -395,15 +397,15 @@ pub(super) fn execute_resolved_plan(
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
-    let judging = (run.strict, meta.engines());
-    let gate = refused_before_reading(plan, state, &mut summary, judging, cause, bound.asked);
+    let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
     let source = (tail.runner_config_path, tail.chunk_source);
     let claimed = (&progress, &run_lease);
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
+        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary)
+            .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), &mut summary)),
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, run.cdc_leg, &meta))
@@ -635,14 +637,7 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         let state = StateStore::open_in_memory().unwrap();
         let refused = |plan: &ResolvedRunPlan, asked| {
-            refused_before_reading(
-                plan,
-                &state,
-                &mut RunSummary::new(plan),
-                (false, crate::pipeline::TEST_ENGINES),
-                None,
-                asked,
-            )
+            refused_before_reading(plan, &state, &mut RunSummary::new(plan), false, None, asked)
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;

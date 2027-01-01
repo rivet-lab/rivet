@@ -13,7 +13,6 @@ use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunSummary, changed_columns, schema_drift};
 use crate::plan::type_probe::{ReadAs, described_mappings};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::source::engine_interface::Engines;
 use crate::source::{Described, ExportRequest};
 use crate::state::StateStore;
 use crate::types::TypeMapping;
@@ -23,7 +22,6 @@ use crate::types::TypeMapping;
 pub(crate) struct Judging<'a> {
     state: &'a StateStore,
     strict: bool,
-    engines: Engines,
 }
 
 /// Where a run has the types of its columns from.
@@ -60,12 +58,8 @@ pub(super) fn read_tells_types(plan: &ResolvedRunPlan) -> bool {
 
 impl<'a> TypesFrom<'a> {
     /// The read of `plan`, judged under `strict`.
-    pub(super) fn the_read(state: &'a StateStore, strict: bool, engines: Engines) -> Self {
-        Self::Read(Judging {
-            state,
-            strict,
-            engines,
-        })
+    pub(super) fn the_read(state: &'a StateStore, strict: bool) -> Self {
+        Self::Read(Judging { state, strict })
     }
 }
 
@@ -117,7 +111,7 @@ pub(super) fn judge_open_columns(
     plan: &ResolvedRunPlan,
     state: &StateStore,
     summary: &mut RunSummary,
-    (strict, engines): (bool, Engines),
+    strict: bool,
     unresolved: Option<anyhow::Error>,
 ) -> Result<()> {
     warn_then_check_settle(plan, summary.open_mappings.as_deref())?;
@@ -126,7 +120,7 @@ pub(super) fn judge_open_columns(
         return Ok(());
     };
     let said = schema_drift::refuse_open_drift(state, plan, &open, summary)
-        .and_then(|()| changed_columns::settle(plan, state, engines, &open, summary));
+        .and_then(|()| changed_columns::settle(plan, state, &open, summary));
     summary.open_mappings = Some(open);
     said
 }
@@ -151,13 +145,7 @@ impl Judging<'_> {
             }
             Err(e) => Some(open_probe_failure(plan, e)),
         };
-        judge_open_columns(
-            plan,
-            self.state,
-            summary,
-            (self.strict, self.engines),
-            unresolved,
-        )
+        judge_open_columns(plan, self.state, summary, self.strict, unresolved)
     }
 
     /// Let `read` run with a request that judges its description into `summary`, and refuse a read that described nothing.
@@ -224,9 +212,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut summary = RunSummary::new(plan);
         let request = ExportRequest::unwrapped("q", &plan.tuning, &plan.column_overrides);
-        let TypesFrom::Read(judging) =
-            TypesFrom::the_read(&state, strict, crate::pipeline::TEST_ENGINES)
-        else {
+        let TypesFrom::Read(judging) = TypesFrom::the_read(&state, strict) else {
             unreachable!("the read tells them")
         };
         let finer = Finer {
