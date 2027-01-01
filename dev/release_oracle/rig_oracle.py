@@ -782,7 +782,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             ) + ")"
         )
         by_scanner = len(twins) == 1
-        if by_scanner and not text_decimal and not invisible and not partial and not zero and not only and not served:
+        if not native or (by_scanner and not text_decimal and not invisible and not partial and not zero and not only and not served):
             return f"my.{schema or db}.{leaf}", key, native
         cols = ", ".join(
             served[c].replace("{c}", f"`{c}`") + f" AS `{c}`" if c in served
