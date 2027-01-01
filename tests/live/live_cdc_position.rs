@@ -236,10 +236,7 @@ fn a_table_that_joins_a_stream_brings_its_position(kind: SourceType) {
         let pinned = kind == SourceType::Postgres;
         let second = unique_name("rivet_joined_slot");
         let _slot = pinned.then(|| Slot::new(second.clone()));
-        let mut rig = trio
-            .rig
-            .dest_path(shared.path().join("{export}"))
-            .no_oracle("the oracle reads one stream of a rig; the ids of both are read below");
+        let mut rig = trio.rig.dest_path(shared.path().join("{export}"));
         if let Some(url) = url {
             rig = rig.on_state(url);
         }
