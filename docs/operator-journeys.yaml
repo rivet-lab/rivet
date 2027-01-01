@@ -84,6 +84,12 @@ journeys:
       - cli: "load --config {config}"
         with: ["--pool 2"]
       - cli: "state loads --config {config}"
+      - cli: "journal --config {config} --export {export}"
+      - cli: "metrics --config {config} --last 10"
+      - source: drop_row
+      - cli: "run --config {config}"
+      - cli: "validate --config {config}"
+      - cli: "load --config {config}"
       - cli: "state move-target --config {config} --from {server} --to https://warehouse.example"
       - cli: "state move-target --config {config} --from https://warehouse.example --to {server}"
 
@@ -107,6 +113,22 @@ journeys:
         with: ["--pool 2"]
       - cli: "validate --config {config}"
       - cli: "state move-slot --config {config} --export {export}"
+    branches:
+      - id: the_schedule_applies_the_config
+        after: 7
+        steps:
+          - cli: "journal --config {config} --export {export}"
+          - cli: "metrics --config {config} --last 10"
+          - source: update_rows
+          - cli: "reconcile --config {config} --export {export}"
+            exit: generic
+          - cli: "repair --config {config} --export {export} --execute"
+            exit: generic
+          - cli: "apply {config}"
+          - cli: "load --config {config}"
+          - cli: "compact --config {config}"
+          - cli: "metrics --config {config} --last 10"
+          - cli: "journal --config {config} --export {export}"
     unhappy:
       - after: 10
         cli: "compact --config {config}"
@@ -238,3 +260,41 @@ journeys:
       - cli: "schema config"
       - cli: "schema cli"
       - cli: "schema errors"
+
+  - id: j17_audit
+    docs: [docs/recipes/recover-interrupted-run.md, docs/getting-started.md, docs/cheat-sheet.md, docs/reference/cli.md]
+    needs: [mode_chunked]
+    steps:
+      - cli: "init --source-env {source_env} --table {table} -o {config}"
+      - edit: warehouse
+      - cli: "doctor --config {config}"
+      - edit: ranges
+      - cli: "plan --config {config}"
+      - cli: "run --config {config}"
+      - cli: "load --config {config}"
+      - cli: "journal --config {config} --export {export}"
+      - cli: "metrics --config {config} --last 10"
+      - source: drop_row
+      - cli: "reconcile --config {config} --export {export} --format json -o {out}"
+        exit: data_integrity
+      - cli: "repair --config {config} --export {export} --report {out}"
+      - cli: "repair --config {config} --export {export} --report {out} --execute"
+      - cli: "reconcile --config {config} --export {export}"
+      - cli: "validate --config {config} --export {export}"
+      - cli: "load --config {config}"
+    branches:
+      - id: the_schedule_applies_the_config
+        after: 5
+        steps:
+          - cli: "apply {config}"
+          - cli: "load --config {config}"
+          - cli: "journal --config {config} --export {export}"
+          - cli: "metrics --config {config} --last 10"
+          - source: drop_row
+          - cli: "reconcile --config {config} --export {export} --format json -o {out}"
+            exit: data_integrity
+          - cli: "repair --config {config} --export {export} --report {out}"
+          - cli: "repair --config {config} --export {export} --report {out} --execute"
+          - cli: "reconcile --config {config} --export {export}"
+          - cli: "validate --config {config} --export {export}"
+          - cli: "load --config {config}"

@@ -103,7 +103,9 @@ impl Served {
         };
         let rig = Rig::mongo_batch(&coll).source_url(&url).mongo(options);
         let rig = w.shape(rig, "_id");
-        let feed = Feed::Resume(MongoTest::connect_url(&url, &db), rig);
+        let documents = MongoTest::connect_url(&url, &db);
+        documents.create_empty_collection(&coll);
+        let feed = Feed::Resume(documents, rig);
         Some(Served::of_feed(w, feed, coll, Some(Box::new(source))))
     }
 
@@ -342,6 +344,23 @@ impl Served {
         assert_eq!(tables_of(db), Vec::<String>::new(), "a refusal makes none");
     }
 
+    /// Take the field rivet 0.34 did not write out of every staged manifest.
+    fn forget_where_runs_began(&mut self) {
+        let (bucket, _) = self.export_rig().fake_gcs_destination();
+        let mut told = 0;
+        for (name, body) in self.files.borrow_mut().iter_mut() {
+            if !name.contains("/manifest-") {
+                continue;
+            }
+            let mut manifest: serde_json::Value = serde_json::from_slice(body).expect("a manifest");
+            let read = manifest["source"]["extraction"].as_object_mut();
+            told += i32::from(read.expect("a read").remove("from_first_key").is_some());
+            *body = serde_json::to_vec(&manifest).expect("a manifest");
+            fake_gcs_put(bucket, name, body);
+        }
+        assert_eq!(told, 2, "each run said where it began");
+    }
+
     /// With one more round exported, `db` lacks the table: two loads refuse and create nothing, one more run changes nothing, and the printed way to deliver the whole table again does, for the next round too.
     fn a_new_round_is_refused_and_walked_out(&mut self, db: &str) {
         self.export_a_round();
@@ -495,6 +514,29 @@ fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
     }
     s.a_load_is_refused(&db);
     s.a_new_round_is_refused_and_walked_out(&db);
+}
+
+/// Two runs not loaded yet do not record where they began, as rivet 0.34 wrote them: without the first run's files the second is refused, and with them both are loaded, then the next round too.
+fn unrecorded_starts_are_told_apart(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    s.export_a_round();
+    let first: Vec<String> = s.files.borrow().keys().cloned().collect();
+    s.export_a_round();
+    s.forget_where_runs_began();
+    let (bucket, _) = s.export_rig().fake_gcs_destination();
+    for name in &first {
+        assert_eq!(fake_gcs_delete_prefix(bucket, name), 1, "{name}");
+    }
+    let db = s.w.database().to_string();
+    s.a_load_is_refused(&db);
+    for name in &first {
+        fake_gcs_put(bucket, name, &s.files.borrow()[name]);
+    }
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "both runs");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the round after them");
 }
 
 /// `load.database` names another database: the loads there are refused, and with the first one put back the load delivers the source.
@@ -753,15 +795,20 @@ fn an_incremental_load_after_an_older_state(kind: SourceType) {
     an_older_state_put_back_stops_the_load(Served::incremental_export::<()>(kind));
 }
 
-/// A `keyset_incremental` export whose state was put back from an older copy.
+/// A `keyset_incremental` export whose state was put back from an older copy, then ones whose runs do not record where they began. Fix cell of #2218.
 fn a_keyset_incremental_load_after_an_older_state(kind: SourceType) {
     an_older_state_put_back_stops_the_load(Served::keyset_export(kind, "parallel: 1"));
+    for workers in ["parallel: 1", "parallel: 3"] {
+        unrecorded_starts_are_told_apart(Served::keyset_export(kind, workers));
+    }
 }
 
+/// A MongoDB `resume: true` export after an older state, then one whose runs do not record where they began. Fix cell of #2218.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_load_after_an_older_state() {
     an_older_state_put_back_stops_the_load(Served::resume_export::<()>());
+    unrecorded_starts_are_told_apart(Served::resume_export::<()>());
 }
 
 /// An incremental export loaded into another database.

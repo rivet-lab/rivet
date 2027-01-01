@@ -19,6 +19,7 @@
 
 use crate::common::need::{DuckDb, Mongo, MongoAuth, MongoRs, needs};
 use crate::common::*;
+use crate::live_cdc_column_grants_mongo::{ViewAccount, seed_people};
 
 const PORT: u16 = 27017; // standalone mongo
 
@@ -713,4 +714,33 @@ fn mongo_wrong_password_fails_loud_and_writes_nothing() {
         })
         .unwrap_or(0);
     assert_eq!(parts, 0, "nothing may be exported off a refused login");
+}
+
+/// `rivet doctor` tells a login without `serverStatus` what its runs lose, and says nothing to one that holds it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn doctor_notes_the_right_that_harm_metrics_need() {
+    let db = unique_name("harmnote");
+    let account = ViewAccount::new(&db, "people");
+    seed_people(&account);
+    account.grant(vec![
+        account.privilege("people", &["find"]),
+        account.privilege("", &["listCollections"]),
+    ]);
+    for (url, noted) in [(account.url(), true), (ViewAccount::admin_url(&db), false)] {
+        let out = tempfile::tempdir().unwrap();
+        let rig = Rig::mongo_batch("people")
+            .source_url(&url)
+            .dest_path(out.path().to_path_buf());
+        let said = rig
+            .run_after(&["doctor"], &[], Pairing::GreenOnly)
+            .preflight;
+        let stdout = String::from_utf8_lossy(&said.stdout);
+        assert!(said.status.success(), "{stdout}");
+        assert_eq!(
+            stdout.contains("may not run serverStatus"),
+            noted,
+            "{stdout}"
+        );
+    }
 }

@@ -176,6 +176,7 @@ fn a_cdc_stream(kind: SourceType, drill: CdcDrill) {
         CdcDrill::Checkpoint => the_position_file_decides_the_start(kind),
         CdcDrill::Capped => a_capped_run_defers_the_rest(kind),
         CdcDrill::MemoryRoll => a_memory_budget_cuts_parts(kind),
+        CdcDrill::Held => a_change_made_during_a_run_is_delivered(kind),
         CdcDrill::OwnStream => the_own_fields_name_the_stream(kind),
         CdcDrill::Tables => two_tables_in_one_export(kind),
     }
@@ -340,6 +341,61 @@ fn a_capped_run_defers_the_rest(kind: SourceType) {
         undeclared.is_empty(),
         "every file is declared: {undeclared:?}"
     );
+}
+
+/// A run of `scn` held at `at` while `act` changes the source, which the run must outlive; it then ends well.
+pub(crate) fn a_run_held_at(
+    scn: &mut CdcScenario,
+    at: CdcHook,
+    act: impl FnOnce(&mut CdcScenario),
+) {
+    let marker = scn
+        .rig
+        .out_dir()
+        .with_file_name(format!("{}.held", at.id()));
+    let (point, reached) = (format!("{}:4000", at.id()), marker.display().to_string());
+    let hold = [
+        ("RIVET_TEST_PAUSE_AT", point.as_str()),
+        ("RIVET_TEST_PAUSE_MARKER", reached.as_str()),
+    ];
+    let twin = scn.rig.twin();
+    let mut live = twin.spawn_mid_run(&hold, |_| marker.is_file());
+    act(scn);
+    let ended = live.try_wait().expect("look at the run").is_some();
+    assert!(!ended, "{at:?}: the run ended before the change was made");
+    let run = live.wait_with_output().expect("reap the run");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{at:?}: {said}");
+}
+
+/// At each crash point in turn a bounded run that owes one change is held there while another is committed, and the source is then quiet: that run and the next deliver both, once.
+fn a_change_made_during_a_run_is_delivered(kind: SourceType) {
+    let mut scn = stream(kind, "axis_held", 0, &|rig| {
+        if kind == SourceType::Mssql {
+            rig.cdc("until_current: true")
+        } else {
+            rig
+        }
+    });
+    let out = scn.rig.out_dir();
+    scn.rig.run_ok();
+    let mut made = Vec::new();
+    for hook in CdcHook::ALL {
+        let owed = i64::try_from(made.len()).expect("a count") + 1;
+        scn.insert(owed);
+        scn.settle();
+        a_run_held_at(&mut scn, *hook, |scn| scn.insert(owed + 1));
+        scn.settle();
+        scn.rig.run_ok();
+        scn.rig.run_ok();
+        made.extend([owed, owed + 1]);
+        let mut got = delivered(kind, &out);
+        got.sort_unstable();
+        assert_eq!(
+            got, made,
+            "{hook:?}: each change once, two quiet runs later"
+        );
+    }
 }
 
 /// Ten commits of 500 rows are past one megabyte of buffered changes: more than one part, every row once.
@@ -687,7 +743,7 @@ fn a_crash_before_the_ack_is_read_again(kind: SourceType) {
     assert_eq!(delivered(kind, &out), [2, 3], "read by the second reader");
 }
 
-/// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest.
+/// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest; a row written once the run is open, with no other behind it, is delivered once.
 fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
     needs_stream::<()>(kind);
     let mut scn = own_position(kind, "bounded", 0, &|rig| {
@@ -719,6 +775,22 @@ fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
     let source: BTreeSet<i64> = scn.id_v_pairs().into_iter().map(|(id, _)| id).collect();
     assert!(source.len() > backlog.len(), "rows came during the run");
     assert_eq!(got, source, "the two runs deliver every row");
+
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.insert(50_000);
+    scn.settle();
+    let rig = scn.rig.twin();
+    let run = crate::live_cdc_column_grants::run_parked_at(&rig, "cdc_after_open", 3000, || {
+        scn.insert(50_001);
+    });
+    assert!(run.status.success(), "{run:?}");
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered(kind, &out),
+        [50_000, 50_001],
+        "the row written while the run was open arrives once"
+    );
 }
 
 /// The first run of a stream and the one after it open the run's own connection and the stream's, and on MongoDB the driver's pool of up to six.
@@ -729,7 +801,7 @@ fn a_steady_run_opens_no_extra_connection(kind: SourceType) {
     scn.rig = rig;
     let opened = scn.connections_of_two_runs(&forward);
     let least = if kind == SourceType::Postgres { 2 } else { 1 };
-    let most = if kind == SourceType::Mongo { 6 } else { 2 };
+    let most = if kind == SourceType::Mongo { 3 } else { 2 };
     let allowed = least..=most;
     let within = opened.iter().all(|n| allowed.contains(n));
     assert!(within, "{kind:?} opened {opened:?}");
@@ -1923,6 +1995,42 @@ fn cdc_axis_tables_oracle() {
 fn cdc_axis_tables_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_stream(SourceType::Mongo, CdcDrill::Tables)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_stream(SourceType::Postgres, CdcDrill::Held)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_stream(SourceType::Mysql, CdcDrill::Held)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_stream(SourceType::Mssql, CdcDrill::Held)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_stream(SourceType::Oracle, CdcDrill::Held)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cdc_stream(SourceType::Mongo, CdcDrill::Held)
 }
 
 // @generated end

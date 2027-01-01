@@ -1,6 +1,6 @@
 //! The export block of one table in its mode.
 
-use crate::config::SourceType;
+use crate::config::{SourceType, export_name_for};
 use crate::init::partition::PartitionPick;
 use crate::init::yaml_scaffold::cdc_export::cdc_export_lines;
 use crate::init::yaml_scaffold::cdc_names::cdc_ident;
@@ -138,7 +138,10 @@ pub(super) fn export_block_lines(
         );
     }
 
-    let mut lines = vec![format!("  - name: {}", yaml_quote_if_needed(&info.table))];
+    let mut lines = vec![format!(
+        "  - name: {}",
+        yaml_quote_if_needed(&export_name_for(&info.table))
+    )];
     let table_form_safe = table_form_ok(info, source_type) || recipe;
     let is_keyset = mode == "chunked" && info.single_pk_column().is_some() && table_form_safe;
     let no_chunk_key = mode == "chunked" && chunk_key_missing(info, table_form_safe);
@@ -393,7 +396,7 @@ fn load_lines(
 
 #[cfg(test)]
 mod tests {
-    use crate::config::SourceType;
+    use crate::config::{SourceType, export_name_for};
     use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
     use crate::init::yaml_scaffold::export_block::{TableRole, export_block_lines};
     use crate::init::yaml_scaffold::generate_config;
@@ -760,6 +763,10 @@ mod tests {
         "trail ",
         "- dash",
         "a'b",
+        "a/b",
+        "/a",
+        ".a",
+        "a..b",
     ];
 
     fn quote_for(engine: &str, part: &str) -> String {
@@ -785,7 +792,7 @@ mod tests {
         format!("SELECT {} FROM {relation}", cols.join(", "))
     }
 
-    /// A catalog name with a line break, quote or indicator in it scaffolds the relation it names, on every engine and mode.
+    /// A catalog name with a line break, quote or indicator in it scaffolds the relation it names in a config rivet accepts, on every engine and mode.
     #[test]
     fn a_hostile_catalog_name_is_scaffolded_as_the_relation_it_names() {
         let dest = InitYamlDestination::default();
@@ -834,6 +841,8 @@ mod tests {
                         assert!(exports.is_empty(), "{at}");
                         continue;
                     }
+                    crate::config::Config::from_yaml(&yaml)
+                        .unwrap_or_else(|e| panic!("rivet refuses what init wrote ({e:#}): {at}"));
                     let e = exports
                         .iter()
                         .find(|e| e["mode"].as_str() == Some("cdc"))
@@ -841,7 +850,8 @@ mod tests {
                     let backfill = e["cdc"]["backfill"].is_string();
                     assert_eq!(exports.len(), 1 + usize::from(backfill), "{at}");
                     if mode != Some("cdc") {
-                        assert_eq!(e["name"].as_str(), Some(*table), "{at}");
+                        let name = export_name_for(table);
+                        assert_eq!(e["name"].as_str(), Some(name.as_str()), "{at}");
                     }
                     if let Some(q) = e["query"].as_str() {
                         assert_eq!(

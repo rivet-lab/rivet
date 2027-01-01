@@ -429,6 +429,7 @@ fn a_partition_removed_from_a_captured_table_stops_the_stream_mysql() {
             TRUNCATED,
         );
     }
+    an_imported_tablespace_stops_the_stream();
 }
 
 #[test]
@@ -443,6 +444,56 @@ fn a_partitioned_table_exchanged_with_a_captured_table_stops_the_stream_mysql() 
         &["ALTER TABLE parts EXCHANGE PARTITION p0 WITH TABLE swap".to_string()],
         TRUNCATED,
     );
+}
+
+/// Copy the files of InnoDB table `from` over those of `to` inside the server of `s`; `to` has its tablespace discarded.
+fn copy_tablespace(s: &Seam, from: &str, to: &str) {
+    let port = mysql::Opts::from_url(&s.base).unwrap().get_tcp_port();
+    let script = format!(
+        "cd /var/lib/mysql/{} && for x in ibd cfg; do cp -p {from}.$x {to}.$x && chown mysql:mysql {to}.$x; done",
+        s.db
+    );
+    let out = std::process::Command::new("docker")
+        .args(["exec", "-u", "root", &container_for_port(&port.to_string())])
+        .args(["sh", "-c", &script])
+        .output()
+        .expect("docker exec on the MySQL stand");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The files of `swap`, with its row 7, put in the place of those of the captured table stop the stream, its `DISCARD` in the log or not.
+fn an_imported_tablespace_stops_the_stream() {
+    for (label, discard_is_logged) in [("seam_t1", 1), ("seam_t2", 0)] {
+        let s = Seam::new(label);
+        let d = tempfile::tempdir().unwrap();
+        let rig = s.rig("kinds", d.path());
+        rig.run_ok();
+        let (mut lender, mut c) = (s.conn(), s.conn());
+        lender.query_drop(insert("swap", "(7,70)")).unwrap();
+        lender.query_drop("FLUSH TABLES swap FOR EXPORT").unwrap();
+        c.query_drop(format!("SET sql_log_bin = {discard_is_logged}"))
+            .unwrap();
+        c.query_drop("ALTER TABLE kinds DISCARD TABLESPACE")
+            .unwrap();
+        copy_tablespace(&s, "swap", "kinds");
+        lender.query_drop("UNLOCK TABLES").unwrap();
+        c.query_drop("SET sql_log_bin = 1").unwrap();
+        c.query_drop("ALTER TABLE kinds IMPORT TABLESPACE").unwrap();
+        let out = rig.run();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(5),
+            "{label}: row 7 came with no row event, the stream holds {:?}: {said}",
+            delivered_ids(&rig)
+        );
+        assert!(said.contains(TRUNCATED), "{label}: {said}");
+        assert!(said.contains(REBASELINE_REMEDY), "{label}: {said}");
+    }
 }
 
 #[test]
@@ -507,6 +558,37 @@ fn the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_ru
     let other = Seam::new("seam_n3");
     let _ = &other;
     passes(&t, "kinds", &[format!("DROP DATABASE `{}`", other.db)]);
+    statements_on_a_namesake_in_another_database_pass();
+}
+
+/// A bare `table: kinds` means the table of its own database: statements on `kinds` of another one, and an order by a column named like one, leave the stream running.
+fn statements_on_a_namesake_in_another_database_pass() {
+    let (s, other) = (Seam::new("seam_b1"), Seam::new("seam_b2"));
+    let d = tempfile::tempdir().unwrap();
+    let rig = Rig::mysql_cdc("kinds")
+        .source_url(&s.url())
+        .checkpoint_path(d.path().join("kinds.ckpt"))
+        .dest_path(d.path().join("out_kinds"));
+    let (mut c, mut namesake) = (s.conn(), other.conn());
+    c.query_drop("ALTER TABLE kinds ADD COLUMN discard INT")
+        .unwrap();
+    rig.run_ok();
+    for sql in [
+        insert("kinds", "(7,70)").as_str(),
+        format!("TRUNCATE TABLE `{}`.`kinds`", other.db).as_str(),
+        "ALTER TABLE kinds RENAME COLUMN v TO w",
+        "ALTER TABLE kinds MODIFY w BIGINT",
+        "ALTER TABLE kinds DISCARD TABLESPACE",
+        "RENAME TABLE kinds TO gone, parts TO kinds",
+        "ALTER TABLE kinds TRUNCATE PARTITION p0",
+    ] {
+        namesake.query_drop(sql).unwrap();
+    }
+    c.query_drop("ALTER TABLE kinds ORDER BY v, discard")
+        .unwrap();
+    c.query_drop(insert("kinds", "(1,10,0),(2,20,0)")).unwrap();
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig), [1, 2]);
 }
 
 #[test]

@@ -107,14 +107,20 @@ pub struct Loads<'a> {
 impl Loads<'_> {
     /// Log one load into `load_run` and — only for a **successful** load.
     pub fn store_load(&self, rec: &LoadRecord) -> Result<()> {
-        let run_ids_json = serde_json::to_string(&rec.source_run_ids)
-            .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
+        self.store_load_beside(rec, &[])
+    }
+
+    /// [`Self::store_load`] of a load that also wrote what the runs `writing` had delivered: its row names them, so the table is known as rivet's own, and none of them counts as loaded.
+    pub fn store_load_beside(&self, rec: &LoadRecord, writing: &[String]) -> Result<()> {
+        let read: Vec<&String> = rec.source_run_ids.iter().chain(writing).collect();
+        let run_ids_json =
+            serde_json::to_string(&read).or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
         let mark_loaded = rec.status == LoadStatus::Success.as_str();
         self.store.db.transaction(|| {
             if seeded!(
                 "unnamed-loads-never-adopted",
                 false,
-                mark_loaded && !rec.source_run_ids.is_empty()
+                mark_loaded && !read.is_empty()
             ) {
                 self.name_the_server(&rec.target)?;
             }
@@ -268,7 +274,7 @@ impl Loads<'_> {
         Ok(out)
     }
 
-    /// Whether a load into `target` ever succeeded with runs consumed, the only record that makes the table rivet's own.
+    /// Whether a load into `target` ever succeeded with a run read or a row written, the only record that makes the table rivet's own.
     pub fn has_landed_load(&self, target: &TargetTable) -> Result<bool> {
         let sql = seeded!(
             "failed-first-load-owns-target",
@@ -280,7 +286,7 @@ impl Loads<'_> {
             ),
             format!(
                 "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run WHERE {OF_TARGET} \
-             AND status = '{}' AND source_run_ids <> '[]' \
+             AND status = '{}' AND (source_run_ids <> '[]' OR rows_loaded > 0) \
              UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE {OF_TARGET}) owned",
                 LoadStatus::Success.as_str(),
             )
@@ -446,6 +452,24 @@ mod tests {
         assert!(
             !s.loads().has_landed_load(&"p.d.t".into()).unwrap(),
             "an up-to-date skip wrote nothing"
+        );
+        s.loads()
+            .store_load(&rec("rows", "p.d.rows", &[], 3, "success"))
+            .unwrap();
+        assert!(
+            s.loads().has_landed_load(&"p.d.rows".into()).unwrap(),
+            "rows of a run that had not ended, as rivet 0.35.0 recorded them"
+        );
+        s.loads()
+            .store_load_beside(
+                &rec("empty", "p.d.empty", &["r8"], 0, "success"),
+                &["r9".into()],
+            )
+            .unwrap();
+        assert!(s.loads().has_landed_load(&"p.d.empty".into()).unwrap());
+        assert!(
+            s.loads().is_loaded("r8").unwrap() && !s.loads().is_loaded("r9").unwrap(),
+            "a run that had not ended is read again"
         );
         for status in ["refused", "failed", "writing"] {
             s.loads()
@@ -864,7 +888,7 @@ mod tests {
         let load = |name: &str, server: &str, runs: &[&str], status: &str| {
             let ids: Vec<String> = runs.iter().map(|r| id(r)).collect();
             let runs: Vec<&str> = ids.iter().map(String::as_str).collect();
-            let mut r = rec(&id(name), "", &runs, 1, status);
+            let mut r = rec(&id(name), "", &runs, i64::from(!runs.is_empty()), status);
             r.target = at(server);
             r.source_ident = format!("postgres:{name}");
             s.loads().store_load(&r).unwrap();
