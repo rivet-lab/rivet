@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::destination::ObjectMeta;
 use crate::error::Code;
-use crate::manifest::{ManifestStatus, RunManifest};
-use crate::pipeline::manifest_reconcile::{PartPresence, parts_against_listing, untracked_keys};
+use crate::manifest::{ManifestStatus, PartStatus, RunManifest};
+use crate::pipeline::manifest_reconcile::{PartPresence, parts_against_listing};
 
 /// One read of the prefix: its value, or why it could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,6 +402,18 @@ pub(crate) fn inspect_without_manifest(
     } else {
         PrefixVerdict::Absent
     }
+}
+
+/// The keys of `listing` that `manifest` does not name and that are not rivet's own bookkeeping.
+fn untracked_keys(manifest: &RunManifest, listing: &[ObjectMeta]) -> Vec<String> {
+    let named = |key: &str| {
+        let mut parts = manifest.parts.iter();
+        parts.any(|p| p.path == key && p.status != PartStatus::Quarantined)
+    };
+    let keys = listing.iter().map(|o| &o.key);
+    keys.filter(|key| !is_control_object(key) && !named(key))
+        .cloned()
+        .collect()
 }
 
 /// Whether a key is rivet's own bookkeeping rather than a delivered part.

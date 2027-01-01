@@ -132,24 +132,6 @@ pub(crate) fn reconcile_manifest_against_listing(
     {
         return out;
     }
-    out.untracked = untracked_beside(manifest, &listed, manifest_dir);
-    out
-}
-
-/// The objects under the prefix that are neither named by `manifest` nor rivet's own records.
-pub(crate) fn untracked_keys(manifest: &RunManifest, listing: &[ObjectMeta]) -> Vec<String> {
-    untracked_beside(manifest, &outside_quarantine(listing, ""), "")
-        .into_iter()
-        .map(|m| m.key)
-        .collect()
-}
-
-/// Those of `listed` that `manifest` does not name and rivet did not write as a record of a run.
-fn untracked_beside(
-    manifest: &RunManifest,
-    listed: &BTreeMap<&str, &ObjectMeta>,
-    manifest_dir: &str,
-) -> Vec<ObjectMeta> {
     let claimed: BTreeSet<String> = manifest
         .parts
         .iter()
@@ -158,8 +140,7 @@ fn untracked_beside(
         .collect();
     let manifest_key = join_key(manifest_dir, MANIFEST_FILENAME);
     let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
-    let mut untracked = Vec::new();
-    for (key, meta) in listed {
+    for (key, meta) in &listed {
         if claimed.contains(*key) || *key == manifest_key || *key == success_key {
             continue;
         }
@@ -167,9 +148,9 @@ fn untracked_beside(
         if base == DOCTOR_PROBE_FILENAME || is_run_unique_manifest_name(base) {
             continue;
         }
-        untracked.push((*meta).clone());
+        out.untracked.push((*meta).clone());
     }
-    untracked
+    out
 }
 
 #[cfg(test)]
