@@ -593,7 +593,7 @@ mod tests {
     use crate::pipeline::dead_parts::{
         Unreadable, dead_runs, is_quarantined, kept_as_published, kept_beside_an_older_release,
         plan_own_parts_removal, publish_under_lease, refuse_a_lost_run_lease,
-        remove_abandoned_parts, remove_dead_parts, settle_run_lease,
+        remove_abandoned_parts, remove_dead_parts, settle_run_lease, written_by,
     };
     use crate::pipeline::{commit, job, summary};
     use crate::plan::test_support::test_plan;

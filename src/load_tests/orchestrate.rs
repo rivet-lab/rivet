@@ -5052,7 +5052,11 @@ mod live_only_decisions {
 
     /// Record `run` of `export` as delivered to `uri` with the one part `file`, and no object in any bucket.
     fn delivered(state: &StateStore, run: &str, export: &str, uri: &str, file: &str) {
-        let at = "2027-01-01T00:00:00Z";
+        delivered_on("2027-01-01T00:00:00Z", state, [run, export, uri, file]);
+    }
+
+    /// [`delivered`] on the time `at`: `[run, export, uri, file]`.
+    fn delivered_on(at: &str, state: &StateStore, [run, export, uri, file]: [&str; 4]) {
         state.runs().begin_run(run, export, uri, at).unwrap();
         state.runs().record_run_source(run, "").unwrap();
         state.runs().finish_run(run, "success", at).unwrap();
@@ -5149,6 +5153,39 @@ mod live_only_decisions {
             said.contains("7 finished run(s)") && said.contains(" and 2 more"),
             "{said}"
         );
+    }
+
+    /// A vanished run before a break in the cursor chain is warned of and stops no load; the run after the break still does.
+    #[test]
+    fn a_vanished_run_before_a_moved_cursor_is_warned_of_by_the_load() {
+        use rivet_core::facade::test_stub::warn_log::{
+            captured_warnings_mentioning, install_warn_capture,
+        };
+        install_warn_capture();
+        let state = StateStore::open_in_memory().unwrap();
+        for (run, at, low, high) in [
+            ("untold-1", "2027-01-01T00:00:00Z", None, "5"),
+            ("untold-2", "2027-01-02T00:00:00Z", Some("7"), "9"),
+        ] {
+            delivered_on(at, &state, [run, "orders", "gs://b/base", "part.parquet"]);
+            let row = crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: run.into(),
+                status: "success".into(),
+                mode: Some("incremental".into()),
+                cursor_min: low.map(str::to_string),
+                cursor_max: Some(high.into()),
+                ..Default::default()
+            };
+            state.metrics().record_metric_full(&row).unwrap();
+        }
+        let said = stop_over_an_empty_bucket(&state, LoadMode::Incremental).unwrap();
+        assert!(
+            said.contains("untold-2") && !said.contains("untold-1"),
+            "{said}"
+        );
+        let warned = captured_warnings_mentioning("(untold-1)");
+        assert_eq!(warned.len(), 1, "{warned:?}");
     }
 
     /// The baseline of a change stream, exported under its own name, stops the stream's load when it is gone.
