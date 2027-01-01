@@ -14,7 +14,7 @@ pub struct SlotStream {
 struct Row {
     destination: String,
     slot: String,
-    lsn: String,
+    at: String,
 }
 
 /// What the store knows of the replication slots its change streams read.
@@ -28,7 +28,7 @@ impl SlotPositions<'_> {
         let rows = self.rows(stream)?.into_iter();
         Ok(rows
             .filter(|row| row.slot == slot)
-            .map(|row| row.lsn)
+            .map(|row| row.at)
             .collect())
     }
 
@@ -41,7 +41,7 @@ impl SlotPositions<'_> {
             |r| Row {
                 destination: r.text(0),
                 slot: r.text(1),
-                lsn: r.text(2),
+                at: r.text(2),
             },
         )?;
         rows.retain(|row| continues_at(&row.destination, &stream.destination, &stream.export));
