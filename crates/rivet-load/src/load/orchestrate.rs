@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::load;
 use crate::load::key_change::refuse_changed_key;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
+use crate::load::lost_runs::{due_at, refuse_lost_runs};
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
 };
@@ -976,12 +977,14 @@ pub fn prepare_load(
     allow_source_drift: bool,
     journal: &load::result::JobJournal,
 ) -> Result<Option<LoadInputs>> {
+    let due = due_at(plan, state);
     let Staged {
         keyed,
         active_at_fetch,
         marker_active,
     } = staged_runs(store, plan, state)?;
     let loaded = already_loaded(state, plan, target)?;
+    refuse_lost_runs(plan, &due?, &keyed)?;
     if let Some(note) = empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), &loaded)
     {
         eprintln!("{note}");

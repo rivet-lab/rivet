@@ -1555,7 +1555,7 @@ define_scenarios! {
     RefusalLoadLostPartFull => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__full",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full run vanished whole from the bucket, or lost one of its parts; two loads say so, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Full)],
         body: Body::LiveSource(LiveBody {
@@ -1567,7 +1567,7 @@ define_scenarios! {
     RefusalLoadLostPartChunked => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__chunked",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
@@ -1579,7 +1579,7 @@ define_scenarios! {
     RefusalLoadLostPartIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source; `rivet run --resume`, then load delivers a vanished run.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Incremental)],
         body: Body::LiveSource(LiveBody {
@@ -1591,7 +1591,7 @@ define_scenarios! {
     RefusalLoadLostPartKeysetIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__keyset_incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source; `rivet run --resume`, then load delivers a vanished run.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
@@ -1603,7 +1603,7 @@ define_scenarios! {
     RefusalLoadLostPartResume => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__resume",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         body: Body::External(External {
             file: "tests/live/live_load_missing_part.rs",
@@ -4879,7 +4879,7 @@ define_scenarios! {
     LoadModeFullEmptyStagingKeepsTheTable => {
         matrix: LoadMode,
         id: "full_empty_staging_keeps_the_table",
-        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows.",
+        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts exits 0, a load after the next run's whole staged prefix was deleted before it was loaded is refused, and both leave the table with the source's rows.",
         codes: &[],
         needs: &[],
         body: Body::External(External {
