@@ -6,8 +6,8 @@ pub(crate) mod silence;
 pub(crate) mod tls;
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::config::url::host_is_loopback;
 use crate::config::{SourceType, TlsConfig};
+use crate::egress::host_is_loopback;
 use crate::error::{ConnectCause, NO_DRIVER, Result, Said, Surface};
 use crate::unreachable::connect_failed;
 use crate::url_text::host_port_span;

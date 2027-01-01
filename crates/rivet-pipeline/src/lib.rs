@@ -41,7 +41,7 @@ pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::{
-    error, http, redact, resource, scalar, secret, sql, test_hook, types, workers,
+    error, http, private_file, redact, resource, scalar, secret, sql, test_hook, types, workers,
 };
 #[cfg(test)]
 pub(crate) use rivet_core::facade::{skip_log, test_arrow, test_budget, test_num};
