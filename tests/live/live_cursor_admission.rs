@@ -325,11 +325,16 @@ fn coalesce_stops_while_both_columns_are_null(engine: SqlEngine) {
     });
     refused_on_every_command(&rig, NULLABLE, &format!("{c} and {d} NULL in {table}"));
     let query = format!("SELECT * FROM {table}");
-    rows_without_a_cursor_are_left_out(rig, &query, &format!("COALESCE({c}, {d})"));
+    rows_without_a_cursor_are_left_out(rig, &query);
 }
 
-/// The refusal's way to leave rows with no cursor out goes on from where the last run stopped.
-fn rows_without_a_cursor_are_left_out(rig: Rig, query: &str, cursor: &str) {
+/// The filter the refusal prints, followed word for word, goes on from where the last run stopped.
+fn rows_without_a_cursor_are_left_out(rig: Rig, query: &str) {
+    let refused = rig.run();
+    let said = String::from_utf8_lossy(&refused.stderr);
+    let printed = said.split_once("read SELECT * FROM (<query>) q WHERE ");
+    let printed = printed.and_then(|(_, rest)| rest.split_once(" IS NOT NULL and,"));
+    let (cursor, _) = printed.unwrap_or_else(|| panic!("no filter in: {said}"));
     let before = files_with_extension(&rig.out_dir(), "parquet").len();
     let kept = format!("SELECT * FROM ({query}) q WHERE {cursor} IS NOT NULL");
     let rig = rig.query(&kept);
@@ -552,7 +557,7 @@ fn a_null_the_query_makes_is_refused(engine: SqlEngine) {
         let [(ran, _), _] = rigs;
         if whole.from == QueryFrom::Left {
             if !at_once.contains(&whole) {
-                rows_without_a_cursor_are_left_out(ran, &query, c);
+                rows_without_a_cursor_are_left_out(ran, &query);
             }
             refusal_walks_out(
                 rig(&query),

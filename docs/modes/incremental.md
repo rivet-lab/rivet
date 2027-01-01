@@ -92,7 +92,7 @@ The type is read from the server's description of the export query. Whether the 
 
 - A table, or a query that only filters, sorts or limits one (on PostgreSQL also through views that do no more): the column's NOT NULL in the table decides, and no row is read for it. A nullable column is refused.
 - MySQL: the description of the query decides; it tells of joins, unions, `ROLLUP` and expressions too.
-- Any other query on PostgreSQL, SQL Server and Oracle (a join, a union, a grouping, an expression, a view): Rivet looks for one row with a NULL cursor, on every `check`, `doctor`, `plan` and `run`. If there is one, the export is refused; if there is none, it runs, and the next run looks again. The search stops at the first NULL. Without one it reads what the query reads, so an index on the cursor column helps. It is bounded by `statement_timeout_s`; when that runs out, the export is warned about and runs.
+- Any other query on PostgreSQL, SQL Server and Oracle (a join, a union, a grouping, an expression, a view): Rivet looks for one row with a NULL cursor, on every `check`, `doctor`, `plan` and `run`. If there is one, the export is refused; if there is none, it runs, and the next run looks again. A NULL row that the first run already delivered, or whose cursor is filled in later, stops the export too; it goes on by itself once no row holds NULL. The search stops at the first NULL. Without one it reads what the query reads, so an index on the cursor column helps. It is bounded by `statement_timeout_s`; when that runs out, the export is warned about and runs.
 
 A query whose cursor is NULL for some rows has two ways to run:
 

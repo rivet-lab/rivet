@@ -38,7 +38,7 @@ An incremental export never delivers a row whose cursor becomes NULL after the f
 
 Where it is not known, `or_ask` looks for one row with a NULL cursor, on every `check`, `doctor`, `plan` and `run`, within the export's statement timeout. A source that cannot be asked, or does not answer in time, leaves the warning "was not checked", as before this ADR.
 
-Under `incremental_cursor_mode: coalesce` the question is put to the fallback column. Where the catalog does not prove it, the rows are asked for one with NULL in both columns, and only such a row refuses: a fallback that is merely declared nullable does not.
+Under `incremental_cursor_mode: coalesce` the question is put to the fallback column. Where the catalog does not prove it, the rows are asked for one with NULL in both columns, and only such a row refuses: a fallback that is merely declared nullable does not. This reaches all four SQL engines, MySQL included.
 
 ### How the next steps fit
 

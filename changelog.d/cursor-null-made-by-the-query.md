@@ -14,6 +14,8 @@
   <name>` once, which delivers every row again.
 - **`incremental_cursor_mode: coalesce` lost a row that is NULL in both columns.** With a nullable
   `cursor_fallback_column` a row inserted after the first run with NULL in the cursor and in the fallback was never
-  exported, exit 0. 0.35.0 does this. **Now** the export stops with `RIVET_PLAN_CURSOR_NULLABLE` while there is such a
-  row. **What to do:** use a fallback column that is NOT NULL, or leave the rows out with `WHERE COALESCE(<cursor>,
-  <fallback>) IS NOT NULL` as above.
+  exported, exit 0. 0.35.0 does this on PostgreSQL, MySQL, SQL Server and Oracle. **Now** the export stops with
+  `RIVET_PLAN_CURSOR_NULLABLE` while there is such a row. It stops also in the three cases where 0.35.0 lost nothing:
+  the row was there before the first run, is filled in later, or is deleted later; in the last two the export goes on by
+  itself once the NULL is gone. **What to do:** use a fallback column that is NOT NULL, or leave the rows out with
+  `WHERE COALESCE(<cursor>, <fallback>) IS NOT NULL` as above.

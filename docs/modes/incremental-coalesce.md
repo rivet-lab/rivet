@@ -83,7 +83,7 @@ Rivet quotes `cursor_column` and `cursor_fallback_column` using the source diale
 - **`COALESCE` is not indexed** — on very large tables the planner may not use the indexes on `updated_at` or `created_at`. Preflight (`rivet plan`) will flag this in diagnostics.
 - **Monotonicity is best-effort** — if new rows can appear with a `created_at` strictly less than the latest `COALESCE(...)` already seen, they will be skipped. Prefer setting `updated_at` on insert when feasible.
 - **The fallback must be on the cursor's scale** — `COALESCE(updated_at, created_at)` works because both are times of the same clock. An id, or a date far from the cursor's values, gives rows a place behind the stored cursor, and they are skipped with no error.
-- **Both columns NULL is refused** — a row with NULL in the cursor and in the fallback has no place in the order. When the catalog does not prove the fallback NOT NULL, each `check`, `doctor`, `plan` and `run` looks for such a row and stops with `RIVET_PLAN_CURSOR_NULLABLE` (exit 5) while there is one.
+- **Both columns NULL is refused** — a row with NULL in the cursor and in the fallback has no place in the order. When the catalog does not prove the fallback NOT NULL, each `check`, `doctor`, `plan` and `run` looks for such a row and stops with `RIVET_PLAN_CURSOR_NULLABLE` (exit 5) while there is one. That includes a row an earlier run delivered, and one whose NULL is filled in later; the export goes on by itself once no such row is left.
 - **One fallback only** — two-level lexicographic cursors `(a, b)` and more than one fallback are out of scope for v1 (ADR-0007).
 
 ## Trying it locally
