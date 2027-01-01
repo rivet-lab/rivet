@@ -170,8 +170,8 @@ mod load_ledger_tests {
         assert!(msg.contains("TRUNCATE TABLE `p.d.t__changes`"));
         let sf = rebaseline_refusal("d.s.t", &crate::snowflake::Snowflake);
         assert!(
-            sf.contains("TRUNCATE TABLE d.s.t__changes;") && !sf.contains("TRUNCATE TABLE `"),
-            "the pasted remedy must parse on Snowflake (bare fqtn in the STATEMENT): {sf}"
+            sf.contains("TRUNCATE TABLE d.s.\"T__CHANGES\";") && !sf.contains("TRUNCATE TABLE `"),
+            "the pasted remedy must parse on Snowflake (no back-ticks in the STATEMENT): {sf}"
         );
         assert!(msg.contains("re-run this same"));
         assert!(msg.contains("Nothing was consumed"));
