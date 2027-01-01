@@ -599,7 +599,7 @@ pub(crate) fn names_its_missing_marker(stderr: &str) -> bool {
     ends_on(stderr, DELIVERED_UNMARKED)
 }
 
-/// Drop what an export that recorded success left when the exit may not be its own (`may`: a sibling failed in a multi-export invocation, or the test declared [`Leftover::DeliveredRun`]); returns those exports.
+/// Drop what an export that recorded success left when the exit may not be its own (`may`: a sibling failed in a multi-export invocation, or the test declared [`Leftover::DeliveredRun`]), a split export when none of its parts failed; returns those exports.
 pub(crate) fn without_delivering_siblings(
     found: Vec<Finding>,
     may: bool,
@@ -609,10 +609,19 @@ pub(crate) fn without_delivering_siblings(
         .filter(|f| f.kind == Leftover::SuccessRecord && may)
         .filter_map(|f| f.export.clone())
         .collect();
+    let split = |unit: &str| unit.split_once('#').map(|(whole, _)| whole.to_string());
+    let partly: BTreeSet<String> = found
+        .iter()
+        .filter(|f| f.kind == Leftover::FailureRecord)
+        .filter_map(|f| f.export.as_deref())
+        .filter(|e| !delivered.contains(*e))
+        .filter_map(split)
+        .collect();
+    let whole: BTreeSet<String> = delivered.iter().filter_map(|e| split(e)).collect();
     let kept = found
         .into_iter()
         .filter(|f| match &f.export {
-            Some(e) => !delivered.contains(e),
+            Some(e) => !delivered.contains(e) && (partly.contains(e) || !whole.contains(e)),
             None => delivered.is_empty(),
         })
         .collect();
@@ -1295,6 +1304,13 @@ mod tests {
             (found, 0),
             "a single export that recorded success is a finding"
         );
+        let marked = f(Leftover::SuccessMarker, "cut");
+        let mut parts = vec![f(Leftover::SuccessRecord, "cut#0"), marked.clone()];
+        assert_eq!(without_delivering_siblings(parts.clone(), true).0, []);
+        let failed = f(Leftover::FailureRecord, "cut#1");
+        parts.push(failed.clone());
+        let (kept, _) = without_delivering_siblings(parts, true);
+        assert_eq!(kept, [marked, failed], "the split is not whole");
     }
 
     #[test]

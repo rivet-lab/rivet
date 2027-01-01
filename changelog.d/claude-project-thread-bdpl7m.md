@@ -12,7 +12,11 @@
   A column that only an older run waiting for the same load has is loaded from it. A run that died
   and is continued (`--resume`, or the next run of a checkpointed export) counts the columns it read
   before it died; until now a column retyped in between was loaded with wrong values, integers as
-  dates of 1970. `rivet repair --execute` stops with the same code when the source columns are no
+  dates of 1970. The same holds for the parts of one `rivet apply --split`: continued with `--resume`
+  after a column changed its type, it left parts of two types, and the full load that joins them wrote
+  wrong values at exit 0. That load now stops with `RIVET_LOAD_COLUMN_TYPE_CHANGED` (exit 5) and writes
+  nothing; run the split again without `--resume`. A column only the earlier parts have is loaded from
+  them. `rivet repair --execute` stops with the same code when the source columns are no
   longer the ones the run recorded, and leaves that run as it was. **What to do:**
   nothing for new runs. A run that died under an older version kept no columns, so its
   pages are judged by the columns of the last finished run; if the export never finished a run,

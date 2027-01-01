@@ -132,7 +132,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_SOURCES_SHARED` | refusal | 5 | give each export and each source its own destination prefix and its own target table |
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |
 | `RIVET_LOAD_COLUMN_UNIT_CHANGED` | refusal | 5 | declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written |
-| `RIVET_LOAD_COLUMN_TYPE_CHANGED` | refusal | 5 | drop the tables the message names where they exist and deliver the whole table again under a new `destination.prefix`, as the message describes; nothing was written |
+| `RIVET_LOAD_COLUMN_TYPE_CHANGED` | refusal | 5 | deliver the whole table again as the message describes: a split runs again without `--resume`, another export goes under a new `destination.prefix` with the tables the message names dropped; nothing was written |
 | `RIVET_LOAD_TARGET_OBJECT_CONFLICT` | refusal | 5 | drop or rename the warehouse object the message names, or align the config with it; nothing was written |
 | `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes |
 | `RIVET_LOAD_CHANGELOG_PARTITION_CHANGED` | refusal | 5 | keep the change log's partitioning in the config, or rebuild it as the message names (`rivet load --rebuild-changelog`, or by hand where policies must be kept) |
@@ -205,7 +205,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_RUN_QUALITY_FAILED` | integrity | 3 | check the rows the message names at the source, or change the export's `quality:` rule if it is wrong; `rivet load` does not read the run |
 | `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet reconcile` to see what was delivered, then run the export again into a clean prefix, or use a mode with a checkpoint |
 | `RIVET_RUN_SCHEMA_DRIFT` | drift | 4 | review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back |
-| `RIVET_RUN_COLUMN_TYPE_CHANGED` | drift | 4 | let the change at the source finish, then run the export again: it reads the rows again under the types the columns have then; `rivet load` does not read the failed run, and a refused `rivet repair` changes nothing in the run it was to repair |
+| `RIVET_RUN_COLUMN_TYPE_CHANGED` | drift | 4 | let the change at the source finish, then run the export again, a split without `--resume`: it reads the rows again under the types the columns have then; `rivet load` does not read the failed run, and a refused `rivet repair` changes nothing in the run it was to repair |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
 | `RIVET_RUN_QUALITY_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it |
 | `RIVET_INTERNAL_RUN_INVARIANT` | internal | 6 | a run invariant did not hold — a bug; report it with the message |

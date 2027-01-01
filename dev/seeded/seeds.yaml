@@ -13566,16 +13566,20 @@ seeds:
     engines:
       postgres:
         cells:
+          - a_split_continued_over_a_changed_column_postgres
           - a_column_only_an_older_waiting_run_read_is_loaded_postgres
           - "lib:a_load_takes_the_columns_only_an_older_run_recorded"
       mysql:
         cells:
+          - a_split_continued_over_a_changed_column_mysql
           - a_column_only_an_older_waiting_run_read_is_loaded_mysql
       mssql:
         cells:
+          - a_split_continued_over_a_changed_column_mssql
           - a_column_only_an_older_waiting_run_read_is_loaded_mssql
       oracle:
         cells:
+          - a_split_continued_over_a_changed_column_oracle
           - a_column_only_an_older_waiting_run_read_is_loaded_oracle
       mongo:
         na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
@@ -13588,14 +13592,17 @@ seeds:
     engines:
       postgres:
         cells:
+          - a_split_continued_over_a_changed_column_postgres
           - a_changed_column_type_stops_an_incremental_load_postgres
           - a_changed_column_type_stops_a_stream_load_postgres
           - columns_turned_text_stop_a_load_into_clickhouse_postgres
           - columns_turned_text_stop_a_load_into_iceberg_postgres
           - bytes_declared_text_stop_a_stream_load_into_iceberg_postgres
           - "lib:a_changed_column_type_stops_a_load_on_every_cycle"
+          - "lib:a_split_of_two_types_stops_the_full_load_that_joins_it"
       mysql:
         cells:
+          - a_split_continued_over_a_changed_column_mysql
           - a_changed_column_type_stops_an_incremental_load_mysql
           - a_changed_column_type_stops_a_stream_load_mysql
           - columns_turned_text_stop_a_load_into_clickhouse_mysql
@@ -13603,6 +13610,7 @@ seeds:
           - bytes_declared_text_stop_a_stream_load_into_iceberg_mysql
       mssql:
         cells:
+          - a_split_continued_over_a_changed_column_mssql
           - a_changed_column_type_stops_an_incremental_load_mssql
           - a_changed_column_type_stops_a_stream_load_mssql
           - columns_turned_text_stop_a_load_into_clickhouse_mssql
@@ -13610,6 +13618,7 @@ seeds:
           - bytes_declared_text_stop_a_stream_load_into_iceberg_mssql
       oracle:
         cells:
+          - a_split_continued_over_a_changed_column_oracle
           - a_changed_column_type_stops_an_incremental_load_oracle
           - a_changed_column_type_stops_a_stream_load_oracle
           - columns_turned_text_stop_a_load_into_clickhouse_oracle

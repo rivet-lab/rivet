@@ -262,7 +262,7 @@ pub fn runs_older_than<'a>(
         .unwrap_or_default()
 }
 
-/// The older runs this load will read alongside the pinned one.
+/// The older runs this load will read alongside the pinned one: those not loaded before, or the other parts of the split a full load reads whole.
 pub fn runs_loaded_with_the_pin<'a>(
     op: &str,
     mode: load::plan::LoadMode,
@@ -270,13 +270,13 @@ pub fn runs_loaded_with_the_pin<'a>(
     pinned: &str,
     loaded: &std::collections::HashSet<String>,
 ) -> Vec<&'a str> {
-    if op == "compact" || mode == load::plan::LoadMode::Full {
+    if op == "compact" {
         return Vec::new();
     }
     runs_older_than(newest_first, pinned)
         .iter()
         .map(|(_, id)| id.as_str())
-        .filter(|id| !loaded.contains(*id))
+        .filter(|id| mode == load::plan::LoadMode::Full || !loaded.contains(*id))
         .collect()
 }
 

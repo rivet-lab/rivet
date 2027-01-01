@@ -6983,6 +6983,18 @@ define_scenarios! {
             stem: "a_split_export_of_an_unchanged_table_reads_no_drift",
         }),
     };
+    ContractSplitContinuedOverAChangedColumn => {
+        matrix: OperatorContract,
+        id: "split_continued_over_a_changed_column",
+        what: "2027-01-01 finding: a part of `apply --pool --split` died, a column changed its type, and `--resume` read that part again beside the one that had ended: the load joined both under the newer type, exit 0, and left out a column the source had dropped; now RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads into ClickHouse and Iceberg, exit 5, the split run again without `--resume` delivers the source, and a dropped column keeps the values read before",
+        codes: &[codes::LOAD_COLUMN_TYPE_CHANGED, codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_refusals.rs",
+            body: "a_split_continued_over_a_changed_column",
+            stem: "a_split_continued_over_a_changed_column",
+        }),
+    };
     ContractSplitExportLoadsItsColumns => {
         matrix: OperatorContract,
         id: "split_export_loads_the_columns_it_delivered",

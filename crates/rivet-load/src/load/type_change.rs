@@ -67,13 +67,19 @@ fn renamed(mut columns: Vec<LoadSpecColumn>, name: impl Fn(&str) -> String) -> V
 /// The refusal text: each column with both types, what would go wrong, and the way on.
 fn refusal(fqtn: &str, plan: &LoadPlan, changes: &[Retyped]) -> String {
     let told: Vec<String> = changes.iter().map(Retyped::told).collect();
+    let drop = format!(
+        "drop `{fqtn}__changes` and `{fqtn}` where they exist and deliver the whole table again:"
+    );
     let again = match plan.mode {
-        LoadMode::Full | LoadMode::Incremental => format!(
-            "set a new `destination.prefix` for this export, not one inside the old prefix, then {}",
+        LoadMode::Full => "let the change at the source finish, then run the split again without \
+             `--resume`, so that every part of it is read again, then `rivet load`"
+            .to_string(),
+        LoadMode::Incremental => format!(
+            "{drop} set a new `destination.prefix` for this export, not one inside the old prefix, then {}",
             remedy(plan.mode, &plan.export_name)
         ),
         LoadMode::Cdc => format!(
-            "give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, \
+            "{drop} give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, \
              then {}",
             remedy(plan.mode, &plan.export_name)
         ),
@@ -81,8 +87,7 @@ fn refusal(fqtn: &str, plan: &LoadPlan, changes: &[Retyped]) -> String {
     format!(
         "`{fqtn}`: {}. Values written under the older type are not the same values under the new \
          one, so the table would hold wrong or differently written values beside right ones. \
-         Nothing was written. To go on, drop `{fqtn}__changes` and `{fqtn}` where they exist and \
-         deliver the whole table again: {again}",
+         Nothing was written. To go on, {again}",
         told.join("; ")
     )
 }
@@ -101,7 +106,7 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
     Ok(false)
 }
 
-/// Refuse to build one table from values of two types: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
+/// Refuse to build one table from values of two types, a split a full load joins included: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
     state: Option<&StateStore>,
@@ -111,7 +116,7 @@ pub(crate) fn refuse_retyped_columns(
     let (Some(state), Some((pinned, _))) = (state, &plan.pinned_run) else {
         return Ok(());
     };
-    if plan.mode == LoadMode::Full || seeded!("load-over-a-changed-type", true, false) {
+    if seeded!("load-over-a-changed-type", true, false) {
         return Ok(());
     }
     let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
@@ -151,7 +156,12 @@ pub(crate) fn refuse_retyped_columns(
     }
     let mut held = Vec::new();
     let mut compared = BTreeSet::new();
-    let loaded = before_write(specs.loaded_columns(&plan.export_name, unit, target))?;
+    let loaded = match plan.mode {
+        LoadMode::Full => Vec::new(),
+        LoadMode::Incremental | LoadMode::Cdc => {
+            before_write(specs.loaded_columns(&plan.export_name, unit, target))?
+        }
+    };
     for (older_loads, columns) in loaded.into_iter().enumerate() {
         let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
         columns.retain(|c| compared.insert(c.name.clone()));

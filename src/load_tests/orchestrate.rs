@@ -2140,6 +2140,59 @@ mod load_ledger_tests {
         }
     }
 
+    /// A full load joins every part of its split: parts read under two types stop it, their columns recorded under the export or, by 0.35.0, under the part, and parts of one type do not.
+    #[test]
+    fn a_split_of_two_types_stops_the_full_load_that_joins_it() {
+        use crate::types::RivetType::{Date, Text};
+        const TABLE: &str = "type_split";
+        let cycles = |recorded: fn(&str) -> String, types: [Typed; 2]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let way = (
+                load::plan::LoadMode::Full,
+                load::plan::CdcLayout::LogAndView,
+            );
+            let plan = retyped_plan(&dir, TABLE, way, "r-2");
+            for (i, of) in types.into_iter().enumerate() {
+                let (run, unit) = (format!("r-{}", i + 1), format!("{}#{i}", plan.export_name));
+                stage_ended(&dir, &run, "batch", u32::try_from(i).unwrap(), None);
+                split_part(&dir, &run, &unit, i == 0);
+                let mut of_the_part = plan.clone();
+                of_the_part.export_name = recorded(&unit);
+                typed(&state, &of_the_part, &run, of);
+            }
+            ["L1", "L2"].map(|id| cycle(&dir, &state, &plan, id, crate::load_tests::fake_loader(2)))
+        };
+        let parent = |unit: &str| unit.split('#').next().unwrap().to_string();
+        let said = "run r-1 wrote column `v` as date (date), now it is text (text)";
+        let (day, text) = (v("date", Date), v("text", Text));
+        for recorded in [parent, str::to_string] {
+            for seen in cycles(recorded, [day.clone(), text.clone()]) {
+                assert_eq!(not_stopped(&seen, said), None);
+                let told = seen.refusal.unwrap();
+                assert!(told.contains("without `--resume`"), "{told}");
+            }
+            for seen in cycles(recorded, [text.clone(), text.clone()]) {
+                assert!(!seen.refusal.unwrap_or_default().contains("wrote column"));
+            }
+        }
+    }
+
+    /// The staged run `run` read the part `unit` of a split, the first one below key 500 or the last one from it.
+    fn split_part(dir: &tempfile::TempDir, run: &str, unit: &str, first: bool) {
+        let at = format!("p/manifest-{run}.json");
+        let held = std::fs::read(dir.path().join(&at)).unwrap();
+        let mut m: crate::manifest::RunManifest = serde_json::from_slice(&held).unwrap();
+        m.export_name = unit.into();
+        let bound = Some("500".to_string());
+        m.split_window = Some(crate::manifest::SplitWindow {
+            key_column: "id".into(),
+            lo: bound.clone().filter(|_| !first),
+            hi: bound.filter(|_| first),
+        });
+        live_only_decisions::write_at(dir, &at, &serde_json::to_vec(&m).unwrap());
+    }
+
     /// A column the last load did not have is compared with the newest load that had it, while a table of the warehouse still has the column or the warehouse does not say.
     #[test]
     fn a_column_added_again_is_compared_with_the_last_load_that_had_it() {
@@ -4532,10 +4585,10 @@ mod live_only_decisions {
             runs_loaded_with_the_pin("load", LoadMode::Cdc, &runs, "r3", &Default::default()),
             ["r2", "r1"]
         );
-        assert!(
-            runs_loaded_with_the_pin("load", LoadMode::Full, &runs, "r3", &Default::default())
-                .is_empty(),
-            "a full load reads only the newest run"
+        assert_eq!(
+            runs_loaded_with_the_pin("load", LoadMode::Full, &runs, "r3", &loaded),
+            ["r2", "r1"],
+            "a full load reads every part of its split again"
         );
         assert!(
             runs_loaded_with_the_pin("compact", LoadMode::Cdc, &runs, "r3", &Default::default())
