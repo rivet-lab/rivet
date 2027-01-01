@@ -13,10 +13,10 @@ pub struct Spelling {
     pub parts: [String; 3],
     /// The variables, a mark of the value by a mark of the name.
     pub variables: BTreeMap<String, String>,
-    /// The variables whose value is a date, by a mark of the name; known of the config that runs alone.
-    pub dated: BTreeSet<String>,
-    /// Whether `cdc.checkpoint` names one file for every value, so the values are places of one stream; known of the config that runs alone.
-    pub one_position: bool,
+    /// The variables, by a mark of the name, whose next value goes on from the one before: a date, and any the `cdc.checkpoint` of the config does not take; known of the config that runs alone.
+    pub followed: BTreeSet<String>,
+    /// The variables `cdc.checkpoint` takes, no date among them: each value has a position of its own; known of the config that runs alone.
+    pub apart: BTreeSet<String>,
 }
 
 /// A mark that tells `text` from another.
@@ -36,11 +36,13 @@ fn is_a_date(value: &str) -> bool {
         })
 }
 
-/// Whether the masked `text` takes no variable.
-fn takes_no_variable(text: &str) -> bool {
-    let mut none = true;
-    resolve::each_var(&resolve::unmasked(text), |_| none = false);
-    none
+/// The variables the masked `text` takes, by a mark of the name.
+fn taken_by(text: &str) -> BTreeSet<String> {
+    let mut taken = BTreeSet::new();
+    resolve::each_var(&resolve::unmasked(text), |name| {
+        taken.insert(mark(name));
+    });
+    taken
 }
 
 impl Spelling {
@@ -52,24 +54,24 @@ impl Spelling {
     ) -> Self {
         let spelled = parts.map(|part| serde_yaml_ng::to_string(&part).unwrap_or_default());
         let [name, _, destination] = &spelled;
-        let (mut taken, mut dated) = (BTreeMap::new(), BTreeSet::new());
+        let kept_by = checkpoint.and_then(Value::as_str).map(taken_by);
+        let (mut taken, mut followed) = (BTreeMap::new(), BTreeSet::new());
         resolve::each_var(
             &resolve::unmasked(&format!("{name}{destination}")),
             |name| {
                 let value = resolve::value_of(name, params).unwrap_or_default();
                 taken.insert(mark(name), mark(&value));
-                if is_a_date(&value) {
-                    dated.insert(mark(name));
+                let in_no_file = |files: &BTreeSet<String>| !files.contains(&mark(name));
+                if is_a_date(&value) || kept_by.as_ref().is_some_and(in_no_file) {
+                    followed.insert(mark(name));
                 }
             },
         );
         Self {
             parts: spelled.each_ref().map(|part| mark(part)),
             variables: taken,
-            dated,
-            one_position: checkpoint
-                .and_then(Value::as_str)
-                .is_some_and(takes_no_variable),
+            apart: &kept_by.unwrap_or_default() - &followed,
+            followed,
         }
     }
 
@@ -79,13 +81,22 @@ impl Spelling {
         self.variables.iter().any(differs)
     }
 
-    /// Whether whatever `other` named is named by this spelling now: it takes no variable `other` did not, and gives each the same value or one that comes after: a date, or any where the config keeps one position for all.
+    /// Whether this config keeps the stream `other` names a position of its own, beside the one of this spelling.
+    pub fn keeps_apart(&self, other: &Self) -> bool {
+        let differs = |name| {
+            let (ours, theirs) = (self.variables.get(name), other.variables.get(name));
+            ours.is_some() && theirs.is_some() && ours != theirs
+        };
+        self.apart.iter().any(differs)
+    }
+
+    /// Whether whatever `other` named is named by this spelling now: it takes no variable `other` did not, and gives each the same value or one that comes after.
     pub fn takes_all_of(&self, other: &Self) -> bool {
         self.variables.iter().all(|(name, value)| {
             other
                 .variables
                 .get(name)
-                .is_some_and(|was| was == value || self.one_position || self.dated.contains(name))
+                .is_some_and(|was| was == value || self.followed.contains(name))
         })
     }
 }
@@ -94,6 +105,35 @@ impl Spelling {
 mod tests {
     use crate::config::Config;
     use crate::config::spelling::Spelling;
+
+    /// The variables the checkpoint takes keep their values apart, a date follows wherever it stands, and without a checkpoint a date alone does.
+    #[test]
+    fn the_checkpoint_says_which_variables_tell_streams_apart() {
+        let of = |checkpoint: Option<&str>, tenant: &str, run: &str| {
+            let [name, out] = ["o", "./${T}/${RUN}"].map(serde_yaml_ng::Value::from);
+            let kept = checkpoint.map(serde_yaml_ng::Value::from);
+            let params = [("T", tenant), ("RUN", run)].map(|(k, v)| (k.into(), v.into()));
+            let params = params.into_iter().collect();
+            Spelling::of(
+                [Some(&name), None, Some(&out)],
+                kept.as_ref(),
+                Some(&params),
+            )
+        };
+        for (checkpoint, tenant, run, apart, follows) in [
+            (Some("./ck_${T}"), "b", "1", true, false),
+            (Some("./ck_${T}"), "a", "2", false, true),
+            (Some("./ck_${T}"), "2027-01-02", "1", false, true),
+            (Some("./ck"), "b", "2", false, true),
+            (None, "b", "1", false, false),
+            (None, "a", "2", false, false),
+            (None, "a", "2027-01-02", false, true),
+        ] {
+            let (was, is) = (of(checkpoint, "a", "1"), of(checkpoint, tenant, run));
+            let said = (is.keeps_apart(&was), is.takes_all_of(&was));
+            assert_eq!(said, (apart, follows), "{checkpoint:?}, {tenant}, {run}");
+        }
+    }
 
     /// The spelling of the one export of a config that delivers to `out`, whose comment is `said`.
     fn spelled(said: &str, out: &str, tenant: &str) -> Spelling {

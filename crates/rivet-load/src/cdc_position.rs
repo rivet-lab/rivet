@@ -303,11 +303,18 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(row != first && !stands_before(first.json(), row.json()))
     }
 
-    /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config; through another slot under another value of a variable it is a stream beside this one.
+    /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config; through another slot under another value of a variable it is a stream beside this one, and so it is under another value of one the checkpoint takes.
     fn was_read_here(&self, row: &CdcPositionRow) -> bool {
         let same_log = |was: &CdcReader| {
             let here = was.config == self.reader.config;
-            was.slot == self.reader.slot || (here && !was.spelling.is_beside(&self.reader.spelling))
+            let (ours, theirs) = (&self.reader.spelling, &was.spelling);
+            !(here
+                && seeded!(
+                    "cdc-checkpoint-variable-not-told-apart",
+                    false,
+                    ours.keeps_apart(theirs)
+                ))
+                && (was.slot == self.reader.slot || (here && !theirs.is_beside(ours)))
         };
         seeded!(
             "cdc-position-taken-from-another-stream",
@@ -1206,7 +1213,7 @@ mod tests {
                 };
                 let (a, b) = (("D", "a"), ("D", "b"));
                 let eu = ("R", "eu");
-                for (case, first, then) in [("ab", a, b), ("ba", b, a)] {
+                for (case, first, then) in [("a_first", a, b), ("b_first", b, a)] {
                     save(case, "${D}", &[a], 1);
                     save(case, "${D}", &[b], 2);
                     save(case, "${D}", &[a], 5);
@@ -1235,6 +1242,42 @@ mod tests {
                     save("late", "${D}", &[("D", value)], n);
                 }
                 stands("late", "${D}", &[("D", "a2")], 1);
+            }
+        });
+    }
+
+    /// A variable the checkpoint takes keeps its values apart from the first run on, and any other only follows: a place new in each run goes on from the one before it, of its own value.
+    #[test]
+    fn a_variable_of_the_checkpoint_keeps_its_values_apart() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED.into_iter().chain([PINNED]) {
+                let dir = dir.join(engine);
+                std::fs::create_dir_all(&dir).unwrap();
+                let path = dir.join("c.yaml").display().to_string();
+                let of = Of {
+                    engine,
+                    out: "${R}/${RUN}",
+                    ..O
+                };
+                let yaml = yaml_of(&dir, of).replace("./o.ckpt", "'./ck_${R}'");
+                std::fs::write(&path, yaml).unwrap();
+                let mut last = [None; 2];
+                for run in 0..8_i64 {
+                    let place = usize::from(run > 2 && run % 2 == 1);
+                    let region = ["eu", "us"][place].to_string();
+                    let params = [("R", region), ("RUN", format!("r{run}"))];
+                    let params = params.map(|(k, v)| (k.to_string(), v));
+                    let params = params.into_iter().collect();
+                    let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                    let one = StreamPosition::of(&config, &config.exports[0], &path, Some(state));
+                    assert_eq!(
+                        one.load().unwrap(),
+                        last[place].map(at),
+                        "{engine}, run {run}"
+                    );
+                    one.save(&at(run + 1)).unwrap();
+                    last[place] = Some(run + 1);
+                }
             }
         });
     }

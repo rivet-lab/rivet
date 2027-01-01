@@ -221,6 +221,59 @@ fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
     });
 }
 
+/// A place new in each run goes on from the one before it, of its own value of the variable the checkpoint takes: each value gets each change once, and another value moves neither.
+fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_apart", url);
+        let values = ["rivet_apart_a", "rivet_apart_b"].map(unique_name);
+        let _slots = (kind == SourceType::Postgres).then(|| values.each_ref().map(Slot::new));
+        let out = scn.rig.out_dir();
+        scn.rig.rebuilt(|mut rig| {
+            let lines = rig.take_cdc_lines();
+            let rig = rig.dest_path(out.join("${D}").join("${RUN}"));
+            lines.iter().fold(rig, |rig, line| {
+                let (key, _) = line.split_once(':').unwrap_or((line, ""));
+                match key {
+                    "checkpoint" | "__CKPT__" => rig.cdc_line("checkpoint: './ck_${D}'"),
+                    "slot" => rig.cdc_line("slot: \"${D}\""),
+                    _ => rig.cdc_line(line),
+                }
+            })
+        });
+        let run = |scn: &CdcScenario, value: &str, run: i64| {
+            let ran = scn
+                .rig
+                .cli_env(&["run"], &[("D", value), ("RUN", &format!("r{run}"))]);
+            assert!(
+                ran.status.success(),
+                "{kind:?}, {value}, run {run}: {ran:?}"
+            );
+        };
+        let [a, b] = values.each_ref().map(String::as_str);
+        run(&scn, a, 0);
+        run(&scn, b, 0);
+        for id in 1..5 {
+            scn.insert(id);
+            scn.settle();
+            for value in [a, b]
+                .into_iter()
+                .filter(|value| *value == a || id % 2 == 0)
+            {
+                run(&scn, value, id);
+            }
+        }
+        for value in [a, b] {
+            let runs = (0..5).map(|n| out.join(value).join(format!("r{n}")));
+            let ids: Vec<_> = runs
+                .filter(|d| d.is_dir())
+                .flat_map(|d| delivered(kind, &d))
+                .collect();
+            assert_eq!(ids, [1, 2, 3, 4], "{kind:?}, {value}");
+        }
+    });
+}
+
 /// A state that takes no position fails the run that has parts to account for, and the run after it delivers them.
 fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
@@ -622,6 +675,42 @@ fn two_values_of_a_variable_are_two_streams_oracle() {
 fn two_values_of_a_variable_are_two_streams_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     two_values_of_a_variable_are_two_streams(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variable_of_the_checkpoint_keeps_its_values_apart_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Mongo)
 }
 
 #[test]

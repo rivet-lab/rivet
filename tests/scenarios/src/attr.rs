@@ -9636,6 +9636,13 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "two_values_of_a_variable_are_two_streams", stem: "two_values_of_a_variable_are_two_streams" }),
     };
+    SabotageCdcPositionOfACheckpointVariable => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_checkpoint_variable",
+        what: "one CDC config whose cdc.checkpoint takes one variable and whose place takes that one and another that is new in each run: each value of the first gets each change once, over all its places",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_variable_of_the_checkpoint_keeps_its_values_apart", stem: "a_variable_of_the_checkpoint_keeps_its_values_apart" }),
+    };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,
         id: "takeaway_state_refuses_a_cdc_position",

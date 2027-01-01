@@ -155,7 +155,10 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   of them stands at, so a place may get a change twice and never skips one. A place that is named anew
   each day should use `{date}`, which is one stream; a variable whose value begins with a date
   (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
-  any variable of a config whose `cdc.checkpoint` names one file for all values.
+  any variable `cdc.checkpoint` does not take. A variable it does take (`checkpoint: ./ck_${REGION}`)
+  keeps a position for each value: a new value starts as a new stream does, and with a destination
+  `out/${REGION}/${RUN}` each run goes on from the last one of its region. So keep a `checkpoint:` line
+  that takes a variable, also once its files are moved into the state.
   A table moved out of an export that keeps its name (`shop: [t1, t2]` becomes `shop: [t1]` and
   `moved: [t2]`) is not covered: its new export starts at the current position with a warning, so the
   changes to that table since the last run of `shop` are not delivered. Run `shop` once more before the

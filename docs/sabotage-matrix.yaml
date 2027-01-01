@@ -1626,6 +1626,14 @@ scenarios:
     oracle: { test: two_values_of_a_variable_are_two_streams_oracle }
     mongo: { test: two_values_of_a_variable_are_two_streams_mongo }
 
+  - id: cdc_position_of_a_checkpoint_variable
+    what: "one CDC config whose cdc.checkpoint takes one variable and whose place takes that one and another that is new in each run: each value of the first gets each change once, over all its places"
+    postgres: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_postgres }
+    mysql: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_mysql }
+    mssql: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_mssql }
+    oracle: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_oracle }
+    mongo: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_mongo }
+
   - id: takeaway_state_refuses_a_cdc_position
     what: "the state refuses the position of a CDC run (a trigger on its table, SQLite and PostgreSQL) after its parts are written: the run fails, and the next one delivers every change"
     postgres: { test: a_position_that_is_not_stored_fails_the_run_and_loses_nothing_postgres }

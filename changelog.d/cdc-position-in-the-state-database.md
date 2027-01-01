@@ -13,7 +13,8 @@
   stays two streams. `rivet state reset` clears it. A position that stands before the one kept is never written over it, on any source. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
-  every stream ran once. **Check one thing:** the state database must outlive the run. A pod whose
+  every stream ran once, and for good where it takes a variable (`./ck_${REGION}`), as it then says which
+  values are streams of their own. **Check one thing:** the state database must outlive the run. A pod whose
   only volume held the checkpoint file needs the state there too, or `RIVET_STATE_URL`.
 - **A CDC stream that lost the whole state database stops instead of starting again at the current
   position.** The state now holds the position, so a MySQL, SQL Server, Oracle or MongoDB stream without

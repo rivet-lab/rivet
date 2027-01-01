@@ -579,6 +579,14 @@ defects:
     oracle: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
     mongo: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
 
+  - id: cdc-checkpoint-variable-not-told-apart
+    what: "one config whose cdc.checkpoint takes a variable, a file for each value: the first run of a new value is taken for the old one moved elsewhere and starts where that one stopped, so on SQL Server it never gets the changes captured before, exit 0"
+    postgres: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
+    mysql: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
+    mssql: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
+    oracle: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
+    mongo: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
+
   - id: cdc-variables-edited-goes-on-from-the-last-row
     what: "one config read into two places by a variable, and an edit changes which variables the place takes: no earlier row takes the new set, so the last one written is gone on from, and a value that stood behind it skips the changes between, exit 0"
     postgres: { na: "each value reads a slot of its own there, and the slot holds the log for it" }
