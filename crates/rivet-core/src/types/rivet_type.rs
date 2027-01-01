@@ -169,7 +169,7 @@ impl RivetType {
             RivetType::Binary => ValueKind::Bytes,
             RivetType::Uuid => ValueKind::Uuid,
             RivetType::Interval => ValueKind::Interval,
-            RivetType::List { inner } => ValueKind::List(Box::new(inner.kind())),
+            RivetType::List { inner } | RivetType::PlainList { inner } => ValueKind::List(Box::new(inner.kind())),
             RivetType::Unsupported { .. } => ValueKind::Unknown,
         }
     }
@@ -204,6 +204,7 @@ impl RivetType {
             | RivetType::Enum
             | RivetType::Interval
             | RivetType::List { .. }
+            | RivetType::PlainList { .. }
             | RivetType::Unsupported { .. } => None,
         }
     }

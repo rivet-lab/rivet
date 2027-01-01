@@ -1245,11 +1245,12 @@ where
 fn build_pg_decimal_list(
     precision: u8,
     scale: i8,
+    field_ref: &arrow::datatypes::FieldRef,
     col_idx: usize,
     rows: &[Row],
 ) -> Result<Arc<dyn Array>> {
     let item = Decimal128Builder::new().with_data_type(DataType::Decimal128(precision, scale));
-    let mut lists = ListBuilder::new(item);
+    let mut lists = ListBuilder::new(item).with_field(field_ref.clone());
     for row in rows {
         let cell = row
             .try_get::<_, Option<Vec<Option<PgNumericWire<'_>>>>>(col_idx)
@@ -1374,7 +1375,7 @@ fn build_pg_list_array(
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
         DataType::Utf8 => build_pg_utf8_list(pg_type, field_ref, col_idx, rows),
-        DataType::Decimal128(p, s) => build_pg_decimal_list(*p, *s, col_idx, rows),
+        DataType::Decimal128(p, s) => build_pg_decimal_list(*p, *s, field_ref, col_idx, rows),
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(
                 chrono::NaiveDate,
