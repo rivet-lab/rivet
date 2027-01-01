@@ -520,17 +520,87 @@ impl MongoSource {
     }
 
     /// Guard the order of the pages of `collection` once an export, and keep the span for the pages after.
-    fn vet_pages(&mut self, collection: &str, asked: Option<IdSpan>) -> Result<()> {
+    fn vet_pages(&mut self, collection: &str, asked: Option<IdSpan>, limit_s: u64) -> Result<()> {
         let span = self.ensure_uniform_id_type(collection, asked)?;
+        if let Some((_, hi)) = &span
+            && !self.vetted.contains_key(collection)
+            && !self.has_uuid(collection)
+        {
+            self.refuse_an_unfound_id(collection, hi, limit_s)?;
+        }
         self.vetted.insert(collection.to_string(), span);
         Ok(())
     }
 
     /// Whether `collection` can give one `_id` in several documents: only the unique index of an unsharded collection rules it out. A view and a time series collection are listed without a UUID, and behind a `mongos` the index holds one shard alone.
     fn ids_may_repeat(&self, collection: &str) -> bool {
-        let uuid = self.started_as.get(collection);
-        let one_index = uuid.is_some_and(|uuid| !uuid.is_empty()) && !self.behind_mongos();
+        let one_index = self.has_uuid(collection) && !self.behind_mongos();
         seeded!("mongo-repeated-ids-paged", false, !one_index)
+    }
+
+    /// Whether `collection` is listed with a UUID, as neither a view nor a time series collection is.
+    fn has_uuid(&self, collection: &str) -> bool {
+        let uuid = self.started_as.get(collection);
+        uuid.is_some_and(|uuid| !uuid.is_empty())
+    }
+
+    /// Refuse `collection` where the server does not find, by its `_id`, the document it gave last, `hi`, and a read without a filter still gives it: MongoDB before 7.0 finds no document by an `_id` a view builds with `$set`, so every page after the first would be empty.
+    fn refuse_an_unfound_id(&self, collection: &str, hi: &Document, limit_s: u64) -> Result<()> {
+        let Some(id) = hi.get("_id") else {
+            return Ok(());
+        };
+        let found = self.count_id(collection, id, 1, limit_s)? > 0;
+        if seeded!("mongo-unfound-id-paged", true, found)
+            || !self.gives_id(collection, id, limit_s)?
+        {
+            return Ok(());
+        }
+        crate::rivet_bail!(
+            codes::SOURCE_KEYSET_KEY_UNORDERED,
+            "'{collection}' gives a document with the `_id` {} that this MongoDB server does not \
+             find by it, as versions before 7.0 do with an `_id` a view builds by `$set`: every \
+             page after the first would be empty. Remove `page_size`, `resume` and `parallel` to \
+             read it with a single cursor, or build the `_id` of the view with `$project`.",
+            id.clone().into_relaxed_extjson()
+        );
+    }
+
+    /// How many documents of `collection` the server finds by `id`, counted up to `most`.
+    fn count_id(&self, collection: &str, id: &Bson, most: usize, limit_s: u64) -> Result<usize> {
+        let coll = self.documents(collection);
+        let found = coll
+            .find(doc! { "_id": { "$eq": id.clone() } })
+            .projection(doc! { "_id": 1 })
+            .limit(to_i64(most))
+            .optional(server_limit(limit_s), |read, t| read.max_time(t));
+        let found = self
+            .session
+            .block_on(async { found.await?.try_collect::<Vec<_>>().await });
+        Ok(found.within(limit_s)?.len())
+    }
+
+    /// Whether a read of all of `collection` gives a document with `id`, compared here.
+    fn gives_id(&self, collection: &str, id: &Bson, limit_s: u64) -> Result<bool> {
+        let coll = self.documents(collection);
+        let all = coll
+            .find(doc! {})
+            .projection(doc! { "_id": 1 })
+            .optional(server_limit(limit_s), |read, t| read.max_time(t));
+        self.session.block_on(async {
+            let mut all = all.await.within(limit_s)?;
+            while let Some(given) = all.try_next().await.within(limit_s)? {
+                if id_of(&given)?.as_ref() == Some(id) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// The documents of `collection`, as the server sends them.
+    fn documents(&self, collection: &str) -> mongodb::Collection<RawDocumentBuf> {
+        let db = self.session.client().database(self.session.db());
+        db.collection(collection)
     }
 
     /// Whether a `mongos` answers, or the server does not say; asked once.
@@ -549,21 +619,8 @@ impl MongoSource {
         (last, taken): (&Bson, usize),
         limit_s: u64,
     ) -> Result<()> {
-        let coll = self
-            .session
-            .client()
-            .database(self.session.db())
-            .collection::<RawDocumentBuf>(collection);
-        let sharing = coll
-            .find(doc! { "_id": { "$eq": last.clone() } })
-            .projection(doc! { "_id": 1 })
-            .limit(to_i64(taken + 1))
-            .optional(server_limit(limit_s), |read, t| read.max_time(t));
-        let sharing = self
-            .session
-            .block_on(async { sharing.await?.try_collect::<Vec<_>>().await })
-            .within(limit_s)?;
-        if sharing.len() <= taken {
+        let sharing = self.count_id(collection, last, taken + 1, limit_s)?;
+        if sharing <= taken {
             return Ok(());
         }
         crate::rivet_bail!(
@@ -623,9 +680,9 @@ impl MongoSource {
     }
 
     /// Refuse once per source a collection whose `_id`s no range read can seek whole.
-    fn guard_id_type(&mut self, collection: &str) -> Result<()> {
+    fn guard_id_type(&mut self, collection: &str, limit_s: u64) -> Result<()> {
         if !self.vetted.contains_key(collection) {
-            self.vet_pages(collection, None)?;
+            self.vet_pages(collection, None, limit_s)?;
         }
         Ok(())
     }
@@ -713,7 +770,7 @@ impl KeySampler for MongoSource {
         limit_s: u64,
     ) -> Result<Option<String>> {
         self.confirm_collection(relation)?;
-        self.guard_id_type(relation)?;
+        self.guard_id_type(relation, limit_s)?;
         let after = anchor.map(decode_id_cursor).transpose()?;
         let coll = self
             .session
@@ -743,7 +800,7 @@ impl KeySampler for MongoSource {
         limit_s: u64,
     ) -> Result<Vec<String>> {
         self.confirm_collection(relation)?;
-        self.guard_id_type(relation)?;
+        self.guard_id_type(relation, limit_s)?;
         if parts < 2 {
             return Ok(Vec::new());
         }
@@ -1268,12 +1325,12 @@ impl Source for MongoSource {
         let after_id = token.map(decode_id_cursor).transpose()?;
         let last_id = request.upper_bound.map(decode_id_cursor).transpose()?;
 
+        let limit_s = request.tuning.statement_timeout_s;
         match page_limit {
-            Some(_) => self.vet_pages(coll_name, span)?,
+            Some(_) => self.vet_pages(coll_name, span, limit_s)?,
             None => self.warn_if_heterogeneous_id(coll_name, span),
         }
 
-        let limit_s = request.tuning.statement_timeout_s;
         let ends_past =
             page_limit.filter(|_| request.edge.is_none() && self.ids_may_repeat(coll_name));
         let (total, last_read) = self.session.block_on(async {
@@ -2419,6 +2476,37 @@ mod collection_identity_tests {
         assert_eq!(rows, 2);
     }
 
+    /// A find by `_id` on `fake` gives `held` documents, and every other find all it holds now.
+    fn finds_by_id(fake: &FakeMongo, held: usize) {
+        let all = fake.shelf.lock().unwrap().docs.clone();
+        fake.shelf.lock().unwrap().on_find = Some(Box::new(move |shelf, asked| {
+            let filter = asked.get_document("filter");
+            let by_id = filter.and_then(|f| f.get_document("_id"));
+            shelf.docs = match by_id.is_ok_and(|id| id.contains_key("$eq")) {
+                true => vec![doc! { "_id": 2 }; held],
+                false => all.clone(),
+            };
+        }));
+    }
+
+    /// A view is not paged where the server does not find by its `_id` a document it gives; one that is gone stops nothing, nor does a collection.
+    #[test]
+    fn a_view_whose_ids_the_server_does_not_find_is_not_paged() {
+        let asked = |view: bool, hi: i32| {
+            let fake = FakeMongo::serving(&FIRST, documents(3));
+            fake.shelf.lock().unwrap().view = view;
+            finds_by_id(&fake, 0);
+            let mut source = source(&fake);
+            source.confirm_collection("t").unwrap();
+            let span = Some((doc! { "_id": 0 }, doc! { "_id": hi }));
+            source.vet_pages("t", Some(span), 0)
+        };
+        let refused = asked(true, 2);
+        assert_eq!(code(refused), Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
+        asked(true, 9).expect("the document is gone");
+        asked(false, 2).expect("a collection is not asked");
+    }
+
     /// A page of a view goes on to the last document of the `_id` it ends on and no further; so does a page through a `mongos`; a page of another collection is limited by the server.
     #[test]
     fn a_page_of_a_view_ends_after_the_last_document_of_an_id() {
@@ -2427,13 +2515,7 @@ mod collection_identity_tests {
             let fake = FakeMongo::serving(&FIRST, docs);
             fake.shelf.lock().unwrap().view = view;
             fake.shelf.lock().unwrap().mongos = mongos;
-            fake.shelf.lock().unwrap().on_find = Some(Box::new(move |shelf, asked| {
-                let filter = asked.get_document("filter");
-                let by_id = filter.and_then(|f| f.get_document("_id"));
-                if by_id.is_ok_and(|id| id.contains_key("$eq")) {
-                    shelf.docs = vec![doc! { "_id": 2 }; held];
-                }
-            }));
+            finds_by_id(&fake, held);
             let (outcome, rows) = read(&mut source(&fake), Some(limit));
             (outcome.map_err(|e| crate::error::error_code(&e)), rows)
         };
@@ -2441,7 +2523,7 @@ mod collection_identity_tests {
         assert_eq!(paged((false, true), docs.clone(), 2, 3), (Ok(()), 4));
         assert_eq!(paged((true, false), docs.clone(), 2, 3), (Ok(()), 4));
         assert_eq!(paged((true, false), docs.clone(), 4, 3), (Ok(()), 4));
-        assert_eq!(paged((true, false), docs.clone(), 7, 0), (Ok(()), 6));
+        assert_eq!(paged((true, false), docs.clone(), 7, 1), (Ok(()), 6));
         assert_eq!(paged((false, false), docs.clone(), 2, 9), (Ok(()), 6));
         let refused = Err(Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
         assert_eq!(paged((true, false), docs, 2, 4), (refused, 4));

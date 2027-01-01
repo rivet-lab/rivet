@@ -703,4 +703,6 @@ Deliberately **N/A** (not gaps):
   page read through `mongos`, goes on to the last document of the `_id` it ends on, so it can hold more documents than
   `page_size` says, and one more read by `_id` follows each full page. Ids that differ and that
   MongoDB holds equal (`1` and `1.0`, or `a` and `A` under the collation of a view) stop the run
-  with `RIVET_SOURCE_KEYSET_KEY_UNORDERED`; omit `page_size` to read those.
+  with `RIVET_SOURCE_KEYSET_KEY_UNORDERED`; omit `page_size` to read those. So does a view that builds its `_id` with
+  `$set` on MongoDB before 7.0, which finds no document by such an `_id`: build it with
+  `$project`, or omit `page_size`.
