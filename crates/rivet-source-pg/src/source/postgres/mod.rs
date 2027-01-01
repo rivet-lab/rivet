@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
+use postgres::error::SqlState;
 use postgres::fallible_iterator::FallibleIterator as _;
 use postgres::types::Type;
 use postgres::{Client, GenericClient, Transaction};
@@ -117,7 +118,7 @@ fn filled_without_a_change_sql(table: TableName<'_>) -> String {
     )
 }
 
-/// Whether a row of `table` holds a value in each of `columns`, read from the rows where their file is not the one the table was created with.
+/// Whether a row of `table` may hold a value in each of `columns`: read from the rows where their file is not the one the table was created with, and taken as true where a policy hides rows from this login.
 fn held_in_rows_sql(table: TableName<'_>, columns: &[&String]) -> String {
     let named = table.as_written();
     let relation = format!(
@@ -132,8 +133,11 @@ fn held_in_rows_sql(table: TableName<'_>, columns: &[&String]) -> String {
         })
         .collect();
     format!(
-        "SELECT CASE WHEN pg_catalog.pg_relation_filenode({relation}) IS DISTINCT FROM {relation} \
-                     THEN ARRAY[{}] END",
+        "SELECT CASE WHEN pg_catalog.pg_relation_filenode({relation}) IS NOT DISTINCT FROM {relation} \
+                     THEN NULL \
+                     WHEN pg_catalog.row_security_active({relation}) THEN ARRAY[{}] \
+                     ELSE ARRAY[{}] END",
+        vec!["true"; asked.len()].join(", "),
         asked.join(", ")
     )
 }
@@ -270,7 +274,7 @@ fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
 }
 
 impl PostgresSource {
-    /// The ones among `columns` of a `table` written anew that a row holds a value in; all of them where the server stops the read at its time limit.
+    /// The ones among `columns` of a `table` written anew that a row may hold a value in; all of them where the server stops the read at its time limit or refuses it to this login.
     fn held_in_rows(&mut self, table: TableName<'_>, columns: &[&String]) -> Result<Vec<Filled>> {
         if columns.is_empty() {
             return Ok(Vec::new());
@@ -281,9 +285,10 @@ impl PostgresSource {
                 .query_one(&sql, &[])?
                 .try_get::<_, Option<Vec<bool>>>(0)
         });
+        let untold = [SqlState::QUERY_CANCELED, SqlState::INSUFFICIENT_PRIVILEGE];
         let held = match read {
             Ok(held) => held.unwrap_or_else(|| vec![false; columns.len()]),
-            Err(e) if e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED) => {
+            Err(e) if e.code().is_some_and(|code| untold.contains(code)) => {
                 vec![true; columns.len()]
             }
             Err(e) => return Err(e).pg(),

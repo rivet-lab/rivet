@@ -1405,7 +1405,8 @@ carries it. That is so when:
   nullable column), and the server no longer keeps that value apart from the rows. MySQL and Oracle tell it by the
   statements in the log. PostgreSQL logs none: when the table was rewritten since the last run, rivet asks the rows
   whether one holds a value in the new column. That reads the table at most once for each such column, within
-  `statement_timeout_s`, and a read that does not end in that time stops the stream too. A value written to the
+  `statement_timeout_s`, and a read that does not end in that time, or that the login may not do (no `SELECT`, a row
+  security policy), stops the stream too. A value written to the
   column since then counts as well, so a healthy stream can stop here once: `state accept` is right;
 - the column was placed among the others (`AFTER`, `FIRST` on MySQL), is retyped by `columns:`, or the MySQL
   table has a name outside ASCII;

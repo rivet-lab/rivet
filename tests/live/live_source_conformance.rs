@@ -911,6 +911,14 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
             "ALTER TABLE {table} ALTER COLUMN chance DROP DEFAULT"
         ));
         assert_eq!(in_rows(s, table, "chance"), ["chance"]);
+        let role = crate::common::PgRole::on(postgres_url(), "conf_role", "");
+        let mut limited = Noted::connect(SourceType::Postgres, &role.url(postgres_url()));
+        assert_eq!(in_rows(&mut limited, table, "bare"), ["bare"], "no SELECT");
+        engine.exec(&format!("GRANT SELECT ON {table} TO {}", role.name));
+        assert!(in_rows(&mut limited, table, "bare").is_empty());
+        engine.exec(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"));
+        let hidden = in_rows(&mut limited, table, "bare");
+        assert_eq!(hidden, ["bare"], "a policy hides the rows");
         let slow = engine.view("conf_slow", "SELECT pg_sleep(9) IS NULL AS c");
         s.limit_statements(StatementLimits {
             statement_timeout_s: 1,

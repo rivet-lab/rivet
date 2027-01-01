@@ -174,7 +174,17 @@ fn columns(toks: &[Token], at: usize) -> Vec<&[Token]> {
 /// Whether the definition of an added column gives the rows there are a value: a default other than NULL or a generated value.
 fn fills(column: &[Token]) -> bool {
     let is = |i: usize, word: &str| words_at(column, i, &[word]);
+    let mut depth = 0_u32;
+    let outside = |i: &usize| {
+        if column.get(*i) == Some(&Token::Mark('(')) {
+            depth += 1;
+        } else if column.get(*i) == Some(&Token::Mark(')')) && depth > 0 {
+            depth -= 1;
+        }
+        depth == 0
+    };
     (1..column.len())
+        .filter(outside)
         .any(|i| is(i, "GENERATED") || is(i, "AS") || (is(i, "DEFAULT") && !is(i + 1, "NULL")))
 }
 
@@ -353,6 +363,8 @@ mod tests {
                 "ADD (c NUMBER GENERATED ALWAYS AS IDENTITY, v INT AS (k + 1))",
                 "C;V",
             ),
+            ("ADD (c NUMBER(9) CHECK (CAST(c AS NUMBER) > 0))", ""),
+            ("ADD (c NUMBER(9) CHECK (c > 0) DEFAULT 7)", "C"),
             ("MODIFY (c DEFAULT 7)", ""),
         ] {
             let told = alter_of(&format!("ALTER TABLE t {sql}"));
