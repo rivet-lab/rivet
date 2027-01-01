@@ -23,6 +23,9 @@ pub(crate) trait Mongo<T> {
     /// The value, or the driver's error as a failed query.
     fn mongo(self) -> Result<T>;
 
+    /// The value, or the statement timeout's error when the server cut a read limited to `limit_s` seconds.
+    fn within(self, limit_s: u64) -> Result<T>;
+
     /// The value, or the driver's error under `code`.
     fn mongo_as(self, code: &'static Code) -> Result<T>;
 }
@@ -32,9 +35,27 @@ impl<T> Mongo<T> for std::result::Result<T, mongodb::error::Error> {
         self.mongo_as(&codes::SOURCE_QUERY_FAILED)
     }
 
+    fn within(self, limit_s: u64) -> Result<T> {
+        const MAX_TIME_MS_EXPIRED: i32 = 50;
+        match self {
+            Err(e) if limit_s > 0 && command_code(&e) == Some(MAX_TIME_MS_EXPIRED) => {
+                Err(crate::error::StatementDurationTimeout::mongo(limit_s).into())
+            }
+            other => other.mongo(),
+        }
+    }
+
     fn mongo_as(self, code: &'static Code) -> Result<T> {
         self.map_err(|e| anyhow::Error::met(code, &MONGO, e))
     }
+}
+
+/// The number of the command error `e` is, if it is one.
+fn command_code(e: &mongodb::error::Error) -> Option<i32> {
+    let mongodb::error::ErrorKind::Command(refused) = &*e.kind else {
+        return None;
+    };
+    Some(refused.code)
 }
 
 /// Classify a MongoDB driver error by its kind and the retryable-read command codes of the MongoDB spec.

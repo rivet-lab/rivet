@@ -166,12 +166,12 @@ fn cdc_has_no_batch_plan(export: &str) -> anyhow::Error {
     )
 }
 
-/// The settings of a batch read, whose batch is the engine's own default where the config names none.
+/// The settings of a batch read, whose batch is the engine's own default where the config names none; a read of whole documents has no time limit then.
 fn batch_tuning(config: &Config, merged: Option<&crate::tuning::TuningConfig>) -> SourceTuning {
     let tuning = SourceTuning::from_config(merged);
     match SqlEngine::try_from(config.source.source_type) {
         Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
-        Err(_) => tuning,
+        Err(_) => tuning.without_a_default_limit(merged),
     }
 }
 
@@ -319,6 +319,7 @@ pub fn build_plan_on(
         compression,
         compression_level,
         max_file_size_bytes: export.max_file_size_bytes(),
+        upload_parallelism: export.upload_parallelism,
         skip_empty: export.skip_empty,
         meta_columns: export.meta_columns.clone(),
         destination,

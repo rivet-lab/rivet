@@ -116,7 +116,7 @@ pub(super) fn drive_unit(
     let (parts, wrote) = commit::write_sink_parts(
         dest.as_ref(),
         &mut sink,
-        plan.validate.then_some(plan.format),
+        commit::Uploads::of(plan),
         |idx, count| part_file_name(&plan.export_name, &stamp, idx, count, ext),
     );
     let checksums = wrote.map(|()| sink.take_checksums());
@@ -377,12 +377,10 @@ impl ReadChunk {
         };
         let base =
             commit::chunk_part_filename(chunk.run_mark, &plan.export_name, chunk.index, &ext);
-        let (parts, wrote) = commit::write_sink_parts(
-            dest,
-            &mut sink,
-            plan.validate.then_some(plan.format),
-            |idx, count| commit::part_indexed_name(&base, idx, count),
-        );
+        let (parts, wrote) =
+            commit::write_sink_parts(dest, &mut sink, commit::Uploads::of(plan), |idx, count| {
+                commit::part_indexed_name(&base, idx, count)
+            });
         let shape = sink.take_shape();
         Ok(SealedChunk {
             rows,
@@ -523,12 +521,10 @@ impl ReadPage {
         let mut sink = self.sink;
         let rows = sink.total_rows;
         let observed = sink.take_observations();
-        let (parts, wrote) = commit::write_sink_parts(
-            dest,
-            &mut sink,
-            plan.validate.then_some(plan.format),
-            |idx, count| commit::part_indexed_name(part_base, idx, count),
-        );
+        let (parts, wrote) =
+            commit::write_sink_parts(dest, &mut sink, commit::Uploads::of(plan), |idx, count| {
+                commit::part_indexed_name(part_base, idx, count)
+            });
         let page = wrote.map(|()| {
             Some(KeysetPage {
                 rows,
