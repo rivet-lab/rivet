@@ -5345,7 +5345,7 @@ dependencies = [
 [[package]]
 name = "tiberius"
 version = "0.13.0"
-source = "git+https://github.com/rivet-lab/tiberius?rev=3630ffbc9e5b06379f8dda3f5db72b01fdfaebea#3630ffbc9e5b06379f8dda3f5db72b01fdfaebea"
+source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
 dependencies = [
  "async-trait",
  "asynchronous-codec",
@@ -5375,7 +5375,7 @@ dependencies = [
 [[package]]
 name = "tiberius-macros"
 version = "0.1.0"
-source = "git+https://github.com/rivet-lab/tiberius?rev=3630ffbc9e5b06379f8dda3f5db72b01fdfaebea#3630ffbc9e5b06379f8dda3f5db72b01fdfaebea"
+source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
 dependencies = [
  "proc-macro2",
  "quote",
