@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 
 RUNS_FILE = "recall-runs.jsonl"
@@ -16,12 +16,14 @@ def seeded_dir() -> Path:
 
 
 def append_run(path: Path, *, sha: str, complete: bool, green: bool, dirty: bool,
-               seeds: Collection[str] = (), not_graded_here: int = 0) -> None:
-    """Append one recall run's record: the seeds it covered and how many of its rows were NOT-GRADED-HERE."""
+               seeds: Collection[str] = (), not_graded_here: int = 0,
+               catches: Mapping[str, Mapping[str, str]] | None = None) -> None:
+    """Append one recall run's record: the seeds it covered and how many of its rows were NOT-GRADED-HERE, and for each caught row (`seed × engine`) the catching cells with their panic lines."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
+    with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"sha": sha, "complete": complete, "green": green, "dirty": dirty,
-                            "seeds": sorted(seeds), "not_graded_here": not_graded_here}, sort_keys=True) + "\n")
+                            "seeds": sorted(seeds), "not_graded_here": not_graded_here,
+                            "catches": dict(catches or {})}, sort_keys=True, ensure_ascii=False) + "\n")
 
 
 def ledger_seeds(manifest: Path | None = None) -> list[str]:

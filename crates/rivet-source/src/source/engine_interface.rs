@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, ReadableColumns,
 };
 use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
@@ -275,18 +275,18 @@ impl RecordedKeyTypes for NoKeyTypes {
 /// The last position rivet confirmed on a stream's slot, kept beside the export's checkpoint and read where that file holds none.
 pub trait SlotPosition {
     /// The position rivet confirmed last, `None` when none is recorded or the stream starts anew.
-    fn confirmed(&self) -> Result<Option<String>>;
+    fn confirmed(&self) -> Result<Option<Position>>;
 
     /// Record `position`, asked before the slot is moved to it.
-    fn record(&self, position: &str) -> Result<()>;
+    fn record(&self, position: &Position) -> Result<()>;
 }
 
 impl<T: SlotPosition + ?Sized> SlotPosition for std::sync::Mutex<T> {
-    fn confirmed(&self) -> Result<Option<String>> {
+    fn confirmed(&self) -> Result<Option<Position>> {
         self.lock().unwrap_or_else(|p| p.into_inner()).confirmed()
     }
 
-    fn record(&self, position: &str) -> Result<()> {
+    fn record(&self, position: &Position) -> Result<()> {
         self.lock()
             .unwrap_or_else(|p| p.into_inner())
             .record(position)

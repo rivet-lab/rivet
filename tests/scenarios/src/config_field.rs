@@ -81,6 +81,7 @@ fields! {
     ExportConfig.target => audit_check_unknown_config_target_errors_loudly_contrast;
     ExportConfig.time_column => stand_time_window_postgres;
     ExportConfig.time_column_type => a_unix_time_column_takes_the_rows_of_the_window;
+    ExportConfig.upload_parallelism => several_files_of_one_read_are_uploaded_at_once;
     ExportConfig.verify => an_unmeetable_content_verify_is_refused_before_the_run_postgres;
     ExportConfig.wave => plan_wave_column_is_the_wave_apply_reads;
     LoadOverride.allow_source_drift => a_source_drift_is_loaded_only_where_it_is_allowed;

@@ -1025,6 +1025,7 @@ mod tests {
             list: true,
             text: false,
             text_elems: true,
+            settled: false,
         };
         let ev = elems(text_list.clone());
         assert!(ev.poison.is_none());

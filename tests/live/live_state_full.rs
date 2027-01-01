@@ -44,7 +44,9 @@ fn a_full_state_disk_stops_the_run_as_retryable(kind: SourceType) {
             ("RIVET_TEST_BLOCK_MS", "1500"),
         ];
         let mut live = rig.spawn_mid_run(&held, |r| r.has_a_part());
+        let held = rig.held_still(live.id(), &url);
         db.fill_up();
+        drop(held);
         let status = std::process::Child::wait(&mut live).expect("reap the run");
         let out = live.reaped_beside_a_delivery(status);
         assert_refused(&out, Refused::by_code(code, 2));
@@ -76,7 +78,8 @@ fn a_run_whose_end_is_not_stored_does_not_exit_zero(kind: SourceType) {
         &[Leftover::DeliveredRun],
         "the run delivered; only its end is not in the state",
     );
-    drop(rivet::state::StateStore::open_at_ref(&rig.state_db(&[]).at().state_ref()).unwrap());
+    let made = rig.cli(&["state", "show"]);
+    assert!(made.status.success(), "the state is made: {made:?}");
     let db = rig.state_db(&[]);
     db.refuse_the_end_of_runs();
     let out = rig.run();

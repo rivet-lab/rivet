@@ -848,6 +848,66 @@ fn incremental_login_picks_another_schema(e: SqlEngine) {
     }
 }
 
+/// Only the letter case of the database in the URL changes: where the server holds two such databases the other one is another stream, refused twice and walked out; elsewhere it is the same database and the run continues from the cursor.
+fn incremental_database_differs_only_in_case(e: SqlEngine) {
+    e.alive();
+    let Some([upper, lower]) = e.databases_apart_by_case("mt_case") else {
+        let (table, _guard, dest, rig) = ready_to_run(e);
+        rig.run_ok();
+        let before = dest.added();
+        assert_eq!(
+            delivered_ids(e, before.path()),
+            (1..=10).collect::<Vec<_>>()
+        );
+        let (server, database) = e.url().rsplit_once('/').expect("a database path");
+        let rig = rig.source_url(&format!("{server}/{}", database.to_uppercase()));
+        e.insert(&table, 11..=13, 170, Some(10));
+        return delivers_only(e, &rig, &dest, [11, 12, 13], "the same database");
+    };
+    let view = unique_name("mode_transition");
+    upper.view_with(&view, 1..=10);
+    lower.view_with(&view, 1..=7);
+    let dest = Stages::fresh();
+    let rig = staged_for(e, e.rig(&view), &INCREMENTAL_ID, dest.path()).source_url(&upper.url());
+    rig.run_ok();
+    assert_eq!(
+        delivered_ids(e, dest.added().path()),
+        (1..=10).collect::<Vec<_>>()
+    );
+    let (elsewhere, full) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut rig = rig.source_url(&lower.url());
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        STREAM_REFUSED,
+        vec![
+            reset_remedy(&view, Some(full.path())),
+            crate::common::Remedy::wrong(
+                "pointed the export at another destination",
+                Then::Refuses(STREAM_REFUSED),
+                |r| r.rebuilt(|r| r.dest_path(elsewhere.path().to_path_buf())),
+            ),
+            crate::common::Remedy::new(RESTORE, Then::DeliversTheSource, |r| {
+                r.rebuilt(|r| r.source_url(&upper.url()))
+            }),
+            accept_remedy(&view, || lower.insert(&view, 8..=12)),
+        ],
+    );
+    for name in [&upper.name, &lower.name] {
+        assert!(said.contains(name), "the refusal names {name}:\n{said}");
+    }
+    if said.every_remedy_applied() {
+        let all = delivered_ids(e, full.path());
+        assert_eq!(
+            all,
+            (1..=7).collect::<Vec<_>>(),
+            "the reset delivers in full"
+        );
+        let delta = delivered_ids(e, dest.added().path());
+        assert_eq!(delta, vec![11, 12], "the accepted run keeps the cursor");
+    }
+}
+
 /// An interrupted range-chunk run resumed under a login that finds the bare table name in a schema of its own: refused twice, finished by the first login or abandoned by `state reset-chunks`. On MySQL the resume finishes the run.
 fn an_interrupted_run_login_picks_another_schema(e: SqlEngine) {
     e.alive();
@@ -2900,6 +2960,35 @@ fn incremental_login_picks_another_schema_mssql() {
 fn incremental_login_picks_another_schema_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     incremental_login_picks_another_schema(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_database_differs_only_in_case_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    incremental_database_differs_only_in_case(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_database_differs_only_in_case_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    incremental_database_differs_only_in_case(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_database_differs_only_in_case_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    incremental_database_differs_only_in_case(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn incremental_database_differs_only_in_case_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    incremental_database_differs_only_in_case(sql(SourceType::Oracle))
 }
 
 #[test]
