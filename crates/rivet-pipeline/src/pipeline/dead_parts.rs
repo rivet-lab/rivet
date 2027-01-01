@@ -173,7 +173,18 @@ fn read_manifest(
     })
 }
 
-/// Fold the manifest at `key` into the evidence; a `running` manifest publishes nothing.
+/// Whether a manifest of `status` tells a reader that the parts it names are delivered.
+pub(super) fn publishes(status: ManifestStatus) -> bool {
+    match status {
+        ManifestStatus::Success => true,
+        ManifestStatus::Failed | ManifestStatus::Interrupted => {
+            seeded!("failed-manifest-keeps-its-parts", true, false)
+        }
+        ManifestStatus::Running => false,
+    }
+}
+
+/// Fold the manifest at `key` into the evidence; only the manifest of a run that succeeded publishes.
 fn record_manifest(
     dest: &dyn Destination,
     key: &str,
@@ -181,7 +192,7 @@ fn record_manifest(
     evidence: &mut Evidence,
 ) {
     match read_manifest(dest, key) {
-        Ok(m) if m.status == ManifestStatus::Running => {}
+        Ok(m) if !publishes(m.status) => {}
         Ok(m) => {
             evidence.published.insert(m.run_id);
             evidence
@@ -386,7 +397,7 @@ impl Debris {
 }
 
 /// Whether a run of `strategy` reads the rows of an unfinished earlier run again; a time window has moved on since, so what it read before is kept.
-fn reads_a_dead_runs_rows_again(strategy: &ExtractionStrategy) -> bool {
+pub(super) fn reads_a_dead_runs_rows_again(strategy: &ExtractionStrategy) -> bool {
     match strategy {
         ExtractionStrategy::Snapshot => !seeded!("dead-snapshot-parts-kept", true, false),
         ExtractionStrategy::Incremental(_)
@@ -1049,7 +1060,7 @@ mod tests {
         let own = crate::manifest::run_unique_manifest_name(&dead);
         std::fs::write(
             dir.path().join(&own),
-            manifest(&dead, ManifestStatus::Failed, &[]),
+            manifest(&dead, ManifestStatus::Success, &[]),
         )
         .unwrap();
         std::fs::write(
@@ -1067,6 +1078,27 @@ mod tests {
         let mut kept = vec!["manifest.json".to_string(), own, part];
         kept.sort();
         assert_eq!(names(dir.path()), kept);
+    }
+
+    /// A failed or interrupted manifest delivers nothing, whether it is the canonical one or the run's own.
+    #[test]
+    fn a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed() {
+        for status in [ManifestStatus::Failed, ManifestStatus::Interrupted] {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = plan_into(dir.path());
+            let (state, dead, part) = dead_run_with_a_part(dir.path(), &plan);
+            let own = crate::manifest::run_unique_manifest_name(&dead);
+            for name in ["manifest.json", &own] {
+                let body = manifest(&dead, status, &[&part]);
+                std::fs::write(dir.path().join(name), body).unwrap();
+            }
+
+            remove(&state, &plan).unwrap();
+
+            let mut left = vec!["manifest.json".to_string(), own];
+            left.sort();
+            assert_eq!(names(dir.path()), left);
+        }
     }
 
     #[test]

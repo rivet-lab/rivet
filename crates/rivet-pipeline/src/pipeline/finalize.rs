@@ -894,7 +894,10 @@ pub(super) fn warn_if_prefix_has_completed_run(plan: &ResolvedRunPlan) {
         Ok(None) => match dest.head(MANIFEST_FILENAME) {
             Ok(Some(_)) => dest
                 .read(MANIFEST_FILENAME)
-                .map_or(true, |b| manifest_describes_completed_parts(&b))
+                .map_or(true, |b| {
+                    manifest_describes_completed_parts(&b)
+                        && !the_run_removes_what_it_describes(plan, &b)
+                })
                 .then_some(MANIFEST_FILENAME),
             Ok(None) => None,
             Err(e) => {
@@ -1046,6 +1049,15 @@ pub(super) fn success_manifests(
 fn manifest_describes_completed_parts(bytes: &[u8]) -> bool {
     serde_json::from_slice::<crate::manifest::RunManifest>(bytes)
         .map_or(true, |m| m.committed_part_count() > 0)
+}
+
+/// Whether `bytes` is the manifest of this export's failed run over no successful one: the run about to start removes its parts.
+fn the_run_removes_what_it_describes(plan: &ResolvedRunPlan, bytes: &[u8]) -> bool {
+    use crate::pipeline::dead_parts::{publishes, reads_a_dead_runs_rows_again};
+    serde_json::from_slice::<crate::manifest::RunManifest>(bytes)
+        .is_ok_and(|m| m.export_name == plan.export_name && !publishes(m.status))
+        && reads_a_dead_runs_rows_again(&plan.strategy)
+        && success_manifests(&plan.destination, &plan.export_name).is_empty()
 }
 
 /// The operator-facing body of the rerun-accumulation warning.
@@ -2287,6 +2299,31 @@ pub(crate) mod tests {
             said[0].contains("already has parts from a prior run (_SUCCESS present)"),
             "{said:?}"
         );
+    }
+
+    /// The double-count warning is silent over a failed run whose parts the next run removes, and stays over a successful run's.
+    #[test]
+    fn a_run_over_a_failed_runs_parts_is_warned_only_when_they_stay() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let warned = |export: &str, before: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = fin_plan(dir.path());
+            plan.export_name = export.into();
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            for (n, status) in before.into_iter().chain(["failed"]).enumerate() {
+                let mut summary = fin_summary(&plan, status);
+                summary.run_id = format!("{export}_{n}");
+                finalize_manifest(&plan, export, &state, &summary, "export");
+            }
+            warn_if_prefix_has_completed_run(&plan);
+            captured_warnings_mentioning(&format!("export '{export}'"))
+                .iter()
+                .filter(|w| w.contains("double-count"))
+                .count()
+        };
+        assert_eq!(warned("rerun_guard_failed", None), 0);
+        assert_eq!(warned("rerun_guard_failed_over_done", Some("success")), 1);
     }
 
     #[test]

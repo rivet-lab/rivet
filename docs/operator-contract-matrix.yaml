@@ -361,6 +361,14 @@ scenarios:
     oracle: { test: a_run_that_lost_its_source_after_a_file_keeps_the_cause_oracle }
     mongo: { test: a_run_that_lost_its_source_after_a_file_keeps_the_cause_mongo }
 
+  - id: failed_run_parts_go
+    what: "the parts of a run that failed, named by its failed manifest, are removed by the next run that reads their rows again, so the files hold each row once"
+    postgres: { test: the_parts_of_a_failed_run_go_with_the_next_run_postgres }
+    mysql: { test: the_parts_of_a_failed_run_go_with_the_next_run_mysql }
+    mssql: { test: the_parts_of_a_failed_run_go_with_the_next_run_mssql }
+    oracle: { test: the_parts_of_a_failed_run_go_with_the_next_run_oracle }
+    mongo: { test: the_parts_of_a_failed_run_go_with_the_next_run_mongo }
+
   - id: temp_files_of_a_killed_run
     what: "the temp files a run killed while it read left in `TMPDIR` are removed by the next run"
     postgres: { test: the_temp_files_of_a_killed_run_go_with_the_next_run_postgres }

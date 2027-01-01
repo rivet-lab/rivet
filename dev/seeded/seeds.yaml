@@ -14313,6 +14313,23 @@ seeds:
       mongo:
         cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mongo]
 
+  - name: failed-manifest-keeps-its-parts
+    class: "the parts of a run that failed stay beside the next delivery because the failed manifest names them, so a reader of every file sees their rows twice"
+    history: "2027-01-01 - asked by the owner on PR 2177: a failed run of any batch mode but time_window left its parts for good (PostgreSQL: 408 to 800 rows for 400)"
+    scope: source
+    switch: failed-manifest-keeps-its-parts
+    engines:
+      postgres:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_postgres, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mysql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mysql, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mssql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mssql, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      oracle:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mongo:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mongo, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+
   - name: unit-read-refused-as-duplicate
     class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"
     history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: sequential chunked and keyset runs exit 3 where the parallel ones exit 2, five engines"

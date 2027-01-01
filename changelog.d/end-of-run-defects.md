@@ -23,3 +23,10 @@
   removed. **What to do:** delete those once by hand.
 - **A resumed run was recorded as two successful runs in `run_status`.** **Now** it is one.
   **What to do:** nothing.
+- **Behaviour change: the files of a failed run are removed by the next run.** A run that failed after it wrote
+  files left them for good, because its own manifest (status `failed`) named them: a reader of `*.parquet` saw
+  those rows twice, while `manifest.json` was right. **Now** the next run that reads the same rows again
+  (`full`, `incremental`, `chunked`) removes them first, as it already did for a killed run. The files of a
+  successful run and those `--resume` goes on with stay; a `time_window` or `cdc` run removes nothing.
+  The start of such a run no longer warns that it adds to those files.
+  **What to do:** copy the files of a failed run away before the next run if you want to look at them.

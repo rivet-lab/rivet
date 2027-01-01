@@ -6072,6 +6072,18 @@ define_scenarios! {
             stem: "a_run_that_lost_its_source_after_a_file_keeps_the_cause",
         }),
     };
+    ContractFailedRunPartsGo => {
+        matrix: OperatorContract,
+        id: "failed_run_parts_go",
+        what: "the parts of a run that failed, named by its failed manifest, are removed by the next run that reads their rows again, so the files hold each row once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_parts_of_a_failed_run_go_with_the_next_run",
+            stem: "the_parts_of_a_failed_run_go_with_the_next_run",
+        }),
+    };
     ContractTempFilesOfAKilledRun => {
         matrix: OperatorContract,
         id: "temp_files_of_a_killed_run",
