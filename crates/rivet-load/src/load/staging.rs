@@ -9,13 +9,13 @@ type RunIds = std::collections::HashSet<String>;
 type Keyed = [(String, crate::manifest::RunManifest)];
 
 /// The runs the run-status ledger says are writing into `prefix`.
-fn ledger_writers(state: Option<&StateStore>, prefix: &str) -> Option<Result<RunIds>> {
-    state.map(|s| s.runs().active_run_ids_on_prefix(prefix))
+fn ledger_writers(state: &StateStore, prefix: &str) -> Result<RunIds> {
+    state.runs().active_run_ids_on_prefix(prefix)
 }
 
 /// The ledger's writers sampled before the manifests are read.
-pub(crate) fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> Option<RunIds> {
-    ledger_writers(state, prefix).and_then(|r| match r {
+pub(crate) fn writers_before_fetch(state: &StateStore, prefix: &str) -> Option<RunIds> {
+    match ledger_writers(state, prefix) {
         Ok(a) => Some(a),
         Err(e) => {
             log::warn!(
@@ -25,20 +25,20 @@ pub(crate) fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> 
             );
             None
         }
-    })
+    }
 }
 
-/// The writers at record time: ledger plus bucket, every selected run when the ledger cannot answer, `None` when stateless.
+/// The writers at record time: ledger plus bucket, and every selected run when the ledger cannot answer.
 pub(crate) fn writers_at_record(
-    state: Option<&StateStore>,
+    state: &StateStore,
     prefix: &str,
     bucket: &RunIds,
     selected: &[String],
-) -> Option<RunIds> {
-    match ledger_writers(state, prefix)? {
+) -> RunIds {
+    match ledger_writers(state, prefix) {
         Ok(mut a) => {
             a.extend(bucket.iter().cloned());
-            Some(a)
+            a
         }
         Err(e) => {
             log::warn!(
@@ -46,13 +46,13 @@ pub(crate) fn writers_at_record(
                  recording any run as consumed this cycle, so nothing they write later is \
                  stranded. The next load re-evaluates them."
             );
-            Some(selected.iter().cloned().collect())
+            selected.iter().cloned().collect()
         }
     }
 }
 
 /// The runs the bucket says may be writing: live `running` markers, and the CDC runs no ledger row accounts for.
-pub fn bucket_writers(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
+pub fn bucket_writers(state: &StateStore, keyed: &Keyed) -> RunIds {
     let mut writers = load::reconcile::active_running_run_ids(keyed);
     writers.extend(seeded!(
         "load-consumes-cdc-run-without-ledger-row",
@@ -63,10 +63,7 @@ pub fn bucket_writers(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
 }
 
 /// CDC runs with a manifest under the prefix, no ledger row, and no newer CDC run of their family.
-fn unlisted_cdc_runs(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
-    let Some(state) = state else {
-        return RunIds::new();
-    };
+fn unlisted_cdc_runs(state: &StateStore, keyed: &Keyed) -> RunIds {
     let census = crate::manifest::census::ManifestCensus::new(keyed);
     let started =
         |m: &crate::manifest::RunManifest| chrono::DateTime::parse_from_rfc3339(&m.started_at).ok();
@@ -92,34 +89,21 @@ fn unlisted_cdc_runs(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
         .collect()
 }
 
-/// The runs that may still be writing into the prefix, or `None` when a stateful load could not tell.
-pub fn still_writing(
-    active_at_fetch: &Option<RunIds>,
-    bucket: &RunIds,
-    stateful: bool,
-) -> Option<RunIds> {
-    match (active_at_fetch, stateful) {
-        (None, true) => None,
-        (at_fetch, _) => {
-            let mut writing = at_fetch.clone().unwrap_or_default();
-            writing.extend(bucket.iter().cloned());
-            Some(writing)
-        }
-    }
+/// The runs that may still be writing into the prefix, or `None` when the ledger could not tell.
+pub fn still_writing(active_at_fetch: &Option<RunIds>, bucket: &RunIds) -> Option<RunIds> {
+    let mut writing = active_at_fetch.clone()?;
+    writing.extend(bucket.iter().cloned());
+    Some(writing)
 }
 
 /// Whether the run-status ledger says any run is writing into `prefix`, folded for the delete guards by [`ledger_says_active`].
-fn ledger_says_writing(state: Option<&StateStore>, prefix: &str) -> bool {
-    ledger_says_active(state.map(|s| s.runs().has_active_run_on_prefix(prefix)))
+fn ledger_says_writing(state: &StateStore, prefix: &str) -> bool {
+    ledger_says_active(state.runs().has_active_run_on_prefix(prefix))
 }
 
-/// What the run-status LEDGER says about a prefix, folded from the three answers it can give.
-pub fn ledger_says_active(answer: Option<Result<bool>>) -> bool {
-    match answer {
-        None => false,
-        Some(Ok(active)) => active,
-        Some(Err(_)) => true,
-    }
+/// What the run-status LEDGER says about a prefix, and active when it cannot answer.
+pub fn ledger_says_active(answer: Result<bool>) -> bool {
+    answer.unwrap_or(true)
 }
 
 /// Fold the two INDEPENDENT activity signals into one verdict.
@@ -131,7 +115,7 @@ pub fn prefix_is_active(ledger_active: bool, manifest_active: bool) -> bool {
 pub fn prefix_has_active_run(
     store: &crate::destination::gcs::GcsStore,
     prefix: &str,
-    state: Option<&StateStore>,
+    state: &StateStore,
 ) -> bool {
     let ledger_active = ledger_says_writing(state, prefix);
     if ledger_active {
@@ -174,7 +158,7 @@ pub fn cleanup_verdict(requested: bool, active: impl FnOnce() -> bool) -> Cleanu
 pub fn cleanup_target<'a>(
     plan: &'a load::plan::LoadPlan,
     store: &'a crate::destination::gcs::GcsStore,
-    state: Option<&StateStore>,
+    state: &StateStore,
 ) -> Option<(&'a crate::destination::gcs::GcsStore, &'a str)> {
     match cleanup_verdict(plan.load.cleanup_source, || {
         prefix_has_active_run(store, &plan.gcs_prefix, state)
@@ -201,7 +185,7 @@ pub fn cleanup_target<'a>(
 pub fn cleanup_target_leased<'a>(
     plan: &'a load::plan::LoadPlan,
     store: &'a crate::destination::gcs::GcsStore,
-    state: Option<&'a StateStore>,
+    state: &'a StateStore,
     runs: &[(String, crate::manifest::RunManifest)],
     writing: Option<&std::collections::HashSet<String>>,
 ) -> (
@@ -237,7 +221,7 @@ impl<'a> StagedCleanup<'a> {
     pub(crate) fn planned(
         plan: &'a load::plan::LoadPlan,
         store: &'a GcsStore,
-        state: Option<&'a StateStore>,
+        state: &'a StateStore,
         inputs: &load::orchestrate::LoadInputs,
     ) -> Self {
         if plan.load.target.keeps_the_exported_files() {
@@ -248,11 +232,7 @@ impl<'a> StagedCleanup<'a> {
                 _prefix_lease: None,
             };
         }
-        let writing = still_writing(
-            &inputs.active_at_fetch,
-            &inputs.marker_active,
-            state.is_some(),
-        );
+        let writing = still_writing(&inputs.active_at_fetch, &inputs.marker_active);
         let (target, lease) =
             cleanup_target_leased(plan, store, state, &inputs.cleanable, writing.as_ref());
         Self {
@@ -350,7 +330,7 @@ pub fn cleanup_keys(
 fn prefix_target_leased<'a>(
     plan: &'a load::plan::LoadPlan,
     store: &'a crate::destination::gcs::GcsStore,
-    state: Option<&'a StateStore>,
+    state: &'a StateStore,
 ) -> (
     Option<(&'a crate::destination::gcs::GcsStore, &'a str)>,
     Option<crate::state::LoadLease<'a>>,
@@ -359,10 +339,7 @@ fn prefix_target_leased<'a>(
     if target.is_none() {
         return (None, None);
     }
-    let Some(s) = state else {
-        return (target, None);
-    };
-    match s.leases().try_load_lease(&plan.gcs_prefix) {
+    match state.leases().try_load_lease(&plan.gcs_prefix) {
         Ok(Some(lease)) => (target, Some(lease)),
         Ok(None) => {
             eprintln!(
@@ -401,7 +378,7 @@ fn lease_skip_message(table: &str, prefix: &str, lease_error: Option<&str>) -> S
 pub fn maybe_gc_orphans(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
 ) {
     let keyed = match load::reconcile::fetch_manifests_keyed(store, &plan.gcs_prefix) {
         Ok(k) => k,
@@ -422,20 +399,17 @@ pub fn maybe_gc_orphans(
             !bucket_writers(state, &keyed).is_empty()
         ),
     );
-    let dead_marker_run_ids: std::collections::HashSet<String> = match state {
-        Some(s) => keyed
-            .iter()
-            .filter(|(_, m)| m.status == crate::manifest::ManifestStatus::Running)
-            .filter(|(_, m)| {
-                matches!(
-                    s.runs().run_status_of(&m.run_id),
-                    Ok(Some(status)) if status != "running"
-                )
-            })
-            .map(|(_, m)| m.run_id.clone())
-            .collect(),
-        None => Default::default(),
-    };
+    let dead_marker_run_ids: std::collections::HashSet<String> = keyed
+        .iter()
+        .filter(|(_, m)| m.status == crate::manifest::ManifestStatus::Running)
+        .filter(|(_, m)| {
+            matches!(
+                state.runs().run_status_of(&m.run_id),
+                Ok(Some(status)) if status != "running"
+            )
+        })
+        .map(|(_, m)| m.run_id.clone())
+        .collect();
     match load::reconcile::gc_orphans(
         store,
         &plan.gcs_prefix,
