@@ -765,7 +765,7 @@ mod load_ledger_tests {
                 let state = StateStore::open_in_memory().unwrap();
                 let mut plan = cdc_plan(&dir, "orders_lists");
                 plan.mode = mode;
-                plan.specs = declared.clone().map(&list_spec).into_iter().collect();
+                plan.specs = declared.clone().map(list_spec).into_iter().collect();
                 let m = live_only_decisions::success_manifest("r-l", "part-0.parquet");
                 live_only_decisions::write_at(
                     &dir,

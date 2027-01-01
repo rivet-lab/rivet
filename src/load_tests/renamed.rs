@@ -120,7 +120,7 @@ fn a_list_is_checked_under_the_name_its_part_holds() {
     ];
     let renames = Renames::of(&now, &runs).unwrap();
     let uris = owned(&["gs://b/p/a1", "gs://b/p/b1"]);
-    let mut check = |element: &str, items: &[Option<i32>]| {
+    let check = |element: &str, items: &[Option<i32>]| {
         write("a1", "w", element, items);
         write("b1", "x", "element", &[Some(1)]);
         rivet_load::facade::load::target_range::refuse_unholdable_parts(

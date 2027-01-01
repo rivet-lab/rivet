@@ -397,12 +397,10 @@ mod tests {
     #[test]
     fn a_list_declaration_leaves_the_element_to_the_source() {
         for spelled in ["list", "LIST", " list "] {
-            match parse_type_str(spelled).unwrap() {
-                RivetType::PlainList { inner } => {
-                    assert!(matches!(*inner, RivetType::Unsupported { .. }), "{inner:?}")
-                }
-                other => panic!("{spelled}: {other:?}"),
-            }
+            let RivetType::PlainList { inner } = parse_type_str(spelled).unwrap() else {
+                panic!("{spelled} is no plain list");
+            };
+            assert!(matches!(*inner, RivetType::Unsupported { .. }), "{inner:?}");
         }
     }
 
