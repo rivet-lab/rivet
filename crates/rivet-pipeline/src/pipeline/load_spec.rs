@@ -48,7 +48,13 @@ pub(crate) fn refuse_recorded_microseconds(
         Some(tables) => tables.iter().cloned().map(Some).collect(),
         None => vec![None],
     };
-    let recorded = recorded_microseconds(&config.source, &export.name, units, state, overrides)?;
+    let recorded = recorded_microseconds(
+        &config.source,
+        &recorded_as(export),
+        units,
+        state,
+        overrides,
+    )?;
     if recorded.is_empty() {
         return Ok(());
     }
@@ -72,7 +78,7 @@ pub(crate) fn refuse_recorded_microseconds(
     if changed.is_empty() {
         return Ok(());
     }
-    Err(unit_changed(&export.name, &changed))
+    Err(unit_changed(&recorded_as(export), &changed))
 }
 
 /// Whether a probed unit now delivers the recorded column at nanoseconds, as the same kind of value.
@@ -336,6 +342,15 @@ pub(super) fn record_after_run(
     }
 }
 
+/// The export a load reads the columns of this run under: a split unit answers with its parent.
+fn recorded_as(export: &ExportConfig) -> String {
+    seeded!(
+        "split-unit-records-its-own-name",
+        export.name.clone(),
+        export.family()
+    )
+}
+
 /// The spec from what the run itself resolved — no second source connection.
 fn record_from_run(
     config_source_key: &str,
@@ -354,7 +369,7 @@ fn record_from_run(
         "load-spec-not-recorded-from-the-run",
         Ok(()),
         state.load_specs().record_load_spec(
-            &export.name,
+            &recorded_as(export),
             None,
             config_source_key,
             &columns,
@@ -390,7 +405,7 @@ fn capture_and_record(
             .map(|m| LoadSpecColumn::from_mapping(m).marked_finer(&unit.finer_than_microsecond))
             .collect();
         state.load_specs().record_load_spec(
-            &export.name,
+            &recorded_as(export),
             unit.table.as_deref(),
             &config.source.state_key(),
             &columns,
@@ -459,6 +474,61 @@ pub(crate) mod tests {
             assert_eq!(names, [column], "{source}");
             assert_eq!(spec.primary_key, Some(vec![column.to_string()]), "{source}");
             assert_eq!(spec.run_id.as_deref(), Some("run-1"), "{source}");
+        }
+    }
+
+    /// Every unit of a split export records its columns under the export the load names.
+    #[test]
+    fn a_split_unit_records_the_spec_of_its_parent() {
+        let config = Config::from_yaml(&yaml_of("postgres", "", "mode: full", "")).unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let units =
+            crate::pipeline::split::synthesize(&config.exports[0], "id", &["5".to_string()]);
+        for (unit, column) in units.iter().zip(["id", "added"]) {
+            let run_id = format!("{}_run", unit.name);
+            let mut summary = RunSummary::stub_for_testing(&run_id, &unit.name);
+            summary.open_mappings = Some(vec![TypeMapping::from_source(
+                &SourceColumn::simple(column, "bigint", false),
+                RivetType::Int64,
+            )]);
+            record_after_run(
+                crate::pipeline::TEST_ENGINES,
+                &config,
+                unit,
+                &state,
+                Path::new("."),
+                None,
+                &summary,
+            );
+            let specs = state.load_specs();
+            let newest = specs
+                .load_spec("orders", None, &config.source.state_key())
+                .unwrap()
+                .expect("the parent has a spec");
+            assert_eq!(newest.columns[0].name, column);
+            let own = specs.load_spec_of_run("orders", None, &run_id).unwrap();
+            assert_eq!(
+                own.expect("the unit's run has a spec").columns[0].name,
+                column
+            );
+        }
+    }
+
+    /// A split unit is held to the microseconds its parent recorded.
+    #[test]
+    fn a_split_unit_reads_the_microseconds_its_parent_recorded() {
+        let (_, config, state) = kept_microseconds();
+        for unit in crate::pipeline::split::synthesize(&config.exports[0], "id", &["5".into()]) {
+            let err = refuse_recorded_microseconds(
+                crate::pipeline::TEST_ENGINES,
+                &config,
+                &unit,
+                &state,
+                Path::new("."),
+                None,
+                &declared_overrides(&config, &unit).unwrap(),
+            );
+            assert!(err.is_err(), "{}: the source is probed", unit.name);
         }
     }
 
