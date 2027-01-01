@@ -173,7 +173,11 @@ fn task_9_2_chunked_parallelism_exports_all_rows_without_duplicates() {
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(expected.len() as i64, ROWS, "the source holds the ids read");
+    assert_eq!(
+        i64::try_from(expected.len()),
+        Ok(ROWS),
+        "the source holds the ids read"
+    );
     assert_eq!(
         ids, expected,
         "parallel chunked must export each id exactly once"
