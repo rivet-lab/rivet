@@ -103,6 +103,17 @@ impl<'a> RunTail<'a> {
             split_quality: opts.split_quality,
         }
     }
+
+    /// What the runner of `plan` reads from: the config, the export's name there (an apply has only the plan's own) and its chunks.
+    fn source_of<'n>(
+        &'n self,
+        config: &'n str,
+        chunks: chunked::ChunkSource,
+        plan: &'n ResolvedRunPlan,
+    ) -> ((&'n str, &'n str), chunked::ChunkSource) {
+        let name = self.configured_as.as_deref();
+        ((config, name.unwrap_or(&plan.export_name)), chunks)
+    }
 }
 
 /// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one; the run copy and `_SUCCESS` earlier runs left missing are written first, because this run replaces the `manifest.json` that names them.
@@ -401,8 +412,7 @@ pub(super) fn execute_resolved_plan(
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
     let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
-    let configured_as = run.configured_as.as_deref().unwrap_or(&plan.export_name);
-    let source = ((tail.runner_config_path, configured_as), tail.chunk_source);
+    let source = run.source_of(tail.runner_config_path, tail.chunk_source, plan);
     let claimed = (&progress, &run_lease);
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
@@ -583,13 +593,21 @@ mod tests {
             hi: Some("9".into()),
         });
         export.name = "orders#0".into();
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.export_name = "applied".into();
+        let named = |tail: &RunTail<'_>| {
+            let detect = chunked::ChunkSource::Detect;
+            let ((config, name), _) = tail.source_of("c.yaml", detect, &plan);
+            format!("{config} {name}")
+        };
         for force in [false, true] {
             let opts =
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, force, false);
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, force, false);
             let tail = RunTail::of(&export, &config, &[], &opts);
-            assert_eq!(tail.configured_as.as_deref(), Some("orders"));
+            assert_eq!(named(&tail), "c.yaml orders");
             assert_eq!(tail.force, force);
         }
+        assert_eq!(named(&RunTail::default()), "c.yaml applied");
     }
 
     /// A run whose source cannot be reached ends FAILED.
