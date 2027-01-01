@@ -29,7 +29,7 @@ None of this changes what the harness asserts about old-vs-new. It changes
 what happens when the harness cannot assert anything, which is the failure
 mode a gate actually meets.
 
-* **Preflight, before a single row is seeded.** The harness needs docker, a
+* **Preflight, before a binary runs.** The harness needs docker, a
   RUNNING and ACCEPTING Postgres publishing the URL's port, `duckdb` on PATH,
   and two distinct executable binaries that answer `--version`. Each of those
   absent produced a different confusing symptom (a traceback from
@@ -37,16 +37,9 @@ mode a gate actually meets.
   both sides that compared equal and PASSED). `preflight` names what is missing
   and refuses to start.
 
-* **Concurrency: NAMESPACE, not a lock.** Every fixture this harness owns is
-  suffixed with a per-run tag (`ab_src_<pid>` and a workdir under it), because
-  nothing it asserts is perturbed by a co-tenant: it makes no timing claim, and
-  each run reads only its own table into its own output. Two of these can run
-  side by side, which is what you want of a step a developer may need to
-  re-run while a release job holds the stand. The MySQL sibling
-  (`field_replay.py`) takes an exclusive LOCK instead, for the two reasons that
-  do not apply here: it mutates SERVER-WIDE globals, and its verdict includes a
-  wall-clock comparison that a co-tenant invalidates. The table is dropped on
-  the way out; a namespaced fixture that leaks is a worse mess than a fixed one.
+* **Concurrency: nothing is written to the source.** Every case reads `rivet_perf`, the
+  stand's one performance table (dev/release_oracle/perf_table.py), into a workdir named by
+  this process, and nothing asserted is a timing, so two of these can run side by side.
 
 * **A cell that graded NOTHING fails; a cell that graded PART of itself warns.**
   Both sides producing zero output files compared two empty runs and read as
@@ -79,19 +72,17 @@ from pathlib import Path
 
 from .shell import Fail, have, main as shell_main, run, tcp_open
 from .duckcli import ARGV as DUCKDB
+from dev.release_oracle import perf_table
 from dev.release_oracle.parquet_content import content_differs, parts_under
 
 # ── the stand this harness talks to ────────────────────────────────────────────
 PG = os.environ.get("RIVET_AB_PG_URL", "postgresql://rivet:rivet@127.0.0.1:5432/rivet")
 PG_CONTAINER = os.environ.get("RIVET_AB_PG_CONTAINER", "rivet-postgres-1")
-SEED_ROWS = 50_000
+TABLE, ROWS = perf_table.table(), perf_table.row_count()
 
-# ── per-run namespace (see the "Concurrency" note above) ───────────────────────
-_TAG = re.sub(r"[^A-Za-z0-9_]", "_", os.environ.get("RIVET_AB_TAG") or str(os.getpid()))
-TABLE = f"ab_src_{_TAG}"
 # An explicitly-set workdir is honoured verbatim (the operator chose it); the
-# default gets the tag, so two default runs cannot rmtree each other's output.
-ROOT = Path(os.environ.get("RIVET_AB_WORKDIR") or f"/tmp/rivet-ab-regression/{_TAG}")
+# default is named by this process, so two default runs cannot rmtree each other's output.
+ROOT = Path(os.environ.get("RIVET_AB_WORKDIR") or f"/tmp/rivet-ab-regression/{os.getpid()}")
 
 # Long enough that a genuinely slow binary is not mistaken for a hung one, short
 # enough that a hang ends the step instead of the CI job. A timeout surfaces as
@@ -113,13 +104,6 @@ CRASH_RESUME_RUNS = 2   # the injected crash, then the resume
 SURFACE_RUNS = 2        # the deliberately-broken config, then `plan --format json`
 # RIVET_RUNS_PER_SIDE / RIVET_RUNS_TOTAL are defined just below SCENARIOS, which
 # they count.
-
-# How long the fixture teardown may take. The release-oracle wrapper's SIGINT
-# grace period is derived from it: SIGINT unwinds `main`'s `finally`, which runs
-# this DROP, and a SIGKILL before it lands leaves a 50 000-row `ab_src_<pid>`
-# table behind — the leak the SIGINT-first runner exists to prevent.
-TEARDOWN_TIMEOUT = 600.0
-TEARDOWN_WORST_CASE = TEARDOWN_TIMEOUT
 
 # Empty means "SQLite beside the config" — see the state-isolation note above.
 # `run()` merges over os.environ, so CLEARING an inherited value needs the empty
@@ -158,18 +142,6 @@ def duckdb_rows(d: Path) -> int:
         return -1
 
 
-def seed():
-    pg(f"DROP TABLE IF EXISTS {TABLE};"
-       f"CREATE TABLE {TABLE} (id bigint PRIMARY KEY, payload text, updated_at timestamptz NOT NULL DEFAULT now());"
-       f"INSERT INTO {TABLE} (id, payload) SELECT g, repeat('x', 256) FROM generate_series(1, {SEED_ROWS}) g;")
-    # A seed that half-worked would surface later as a row-count difference
-    # attributed to the BINARIES. Check it here, where it is still a fixture bug.
-    got = pg(f"SELECT count(*) FROM {TABLE};")
-    if got != str(SEED_ROWS):
-        raise Fail(f"fixture seed wrote {got!r} rows into {TABLE}, expected {SEED_ROWS}")
-    print(f"== fixture {TABLE} seeded ({SEED_ROWS} rows) on {PG_CONTAINER}; workdir {ROOT}")
-
-
 SCENARIOS = {
     # name: (yaml body template, expected_rows)
     "full": ("""
@@ -180,7 +152,7 @@ exports:
     mode: full
     format: parquet
     destination: {{ type: local, path: {out} }}
-""", SEED_ROWS),
+""", ROWS),
     "chunked_parallel": ("""
 source:
   type: postgres
@@ -191,11 +163,11 @@ exports:
     table: {table}
     mode: chunked
     chunk_column: id
-    chunk_size: 5000
+    chunk_size: 30000
     parallel: 4
     format: parquet
     destination: {{ type: local, path: {out} }}
-""", SEED_ROWS),
+""", ROWS),
     "keyset_parallel": ("""
 source:
   type: postgres
@@ -206,11 +178,11 @@ exports:
     table: {table}
     mode: chunked
     chunk_by_key: id
-    chunk_size: 5000
+    chunk_size: 30000
     parallel: 4
     format: parquet
     destination: {{ type: local, path: {out} }}
-""", SEED_ROWS),
+""", ROWS),
     # The runner this work MODIFIED — the highest regression risk in the diff.
     "chunk_checkpoint": ("""
 source:
@@ -222,22 +194,22 @@ exports:
     table: {table}
     mode: chunked
     chunk_column: id
-    chunk_size: 5000
+    chunk_size: 30000
     parallel: 4
     chunk_checkpoint: true
     format: parquet
     destination: {{ type: local, path: {out} }}
-""", SEED_ROWS),
+""", ROWS),
     "incremental": ("""
 source: {{ type: postgres, url: "{pg}" }}
 exports:
   - name: ab
-    query: "SELECT id, payload, updated_at FROM {table}"
+    query: "SELECT id, c_text_long, updated_at FROM {table}"
     mode: incremental
     cursor_column: updated_at
     format: parquet
     destination: {{ type: local, path: {out} }}
-""", SEED_ROWS),
+""", ROWS),
     "csv_format": ("""
 source: {{ type: postgres, url: "{pg}" }}
 exports:
@@ -466,11 +438,11 @@ def _binary(label: str, raw: str, problems: list[str]) -> Path:
 
 
 def preflight(old_raw: str, new_raw: str) -> tuple[Path, Path]:
-    """Everything this harness needs, checked BEFORE it seeds or runs anything.
+    """Everything this harness needs, checked BEFORE it runs anything.
 
     Each of these was a confusing failure: a missing `duckdb` was a bare
     FileNotFoundError three scenarios in; a Postgres container that was up but
-    still recovering answered nothing and the seed silently wrote no rows; a
+    still recovering answered nothing; a
     mistyped binary path ran the whole matrix against `exit 127` on one side.
     """
     print("== preflight")
@@ -500,8 +472,7 @@ def preflight(old_raw: str, new_raw: str) -> tuple[Path, Path]:
                     f"{PG_CONTAINER} is up but not accepting queries yet "
                     f"({(probe.stderr or probe.stdout).strip().splitlines()[-1:] or ['no output']})")
             # The binaries connect over TCP to the URL, NOT through docker exec.
-            # If those are two different servers, the seed lands where nothing
-            # reads it — a whole matrix of empty exports with no explanation.
+            # Those must be one server.
             m = re.search(r"@([^:/]+):(\d+)/", PG)
             if m and not tcp_open(m.group(1), int(m.group(2))):
                 problems.append(f"nothing is listening on {m.group(1)}:{m.group(2)} "
@@ -509,70 +480,33 @@ def preflight(old_raw: str, new_raw: str) -> tuple[Path, Path]:
             elif m and f":{m.group(2)}" not in run(["docker", "port", PG_CONTAINER],
                                                    timeout=60).stdout:
                 problems.append(
-                    f"{PG_CONTAINER} does not publish port {m.group(2)} — the fixture would be "
-                    f"seeded into a different server than {PG} points at")
+                    f"{PG_CONTAINER} does not publish port {m.group(2)} — it is a different "
+                    f"server than {PG} points at")
+            elif why := perf_table.unfit("postgres", PG):
+                problems.append(why)
     if problems:
         raise Fail("preflight failed — " + str(len(problems)) + " missing prerequisite(s):\n"
                    + "\n".join(f"      - {p}" for p in problems),
-                   hint="nothing was seeded and no binary was run")
+                   hint="no binary was run")
     print("   docker + duckdb present, "
           f"{PG_CONTAINER} accepting queries, both binaries answer --version")
     return old, new
-
-
-@contextlib.contextmanager
-def fixture():
-    """Seed the fixture table and DROP it on every way out — including a Ctrl-C
-    that lands INSIDE `seed()`.
-
-    The seed used to sit one line ABOVE the `try:` whose `finally` dropped it, so
-    a SIGINT between the `CREATE TABLE` and that `try` left a 50 000-row
-    `ab_src_<pid>` behind. Narrow under the release-oracle wrapper (which sends
-    SIGINT deliberately, at a moment of its choosing), WIDE under a terminal
-    Ctrl-C: the child shares the process group, so the interrupt lands wherever
-    the harness happens to be — and the seed is minutes of the run, not an
-    instant. Inside the `try`, the window does not exist: `DROP TABLE IF EXISTS`
-    is safe against a table that was never created.
-    """
-    try:
-        seed()
-        yield
-    finally:
-        # A namespaced fixture MUST be cleaned up or the dev database collects one
-        # table per run forever. A teardown failure must not mask the verdict, so
-        # it is reported rather than raised.
-        drop = sh(["docker", "exec", "-i", PG_CONTAINER, "psql", "-U", "rivet", "-d", "rivet",
-                   "-tAc", f"DROP TABLE IF EXISTS {TABLE};"], timeout=TEARDOWN_TIMEOUT)
-        if not drop.ok:
-            print(f"   ! could not drop the fixture {TABLE}: "
-                  f"{(drop.stderr or drop.stdout).strip()[:160]} — drop it by hand")
 
 
 def _usage() -> str:
     return ("usage: python3 -m dev.pytools.ab_regression <old-binary> <new-binary>\n"
             "         python3 -m dev.pytools.ab_regression --self-test\n"
             "  env: RIVET_AB_PG_URL / RIVET_AB_PG_CONTAINER / RIVET_AB_WORKDIR /\n"
-            "       RIVET_AB_TAG (fixture namespace) / RIVET_AB_TIMEOUT")
+            "       RIVET_AB_TIMEOUT")
 
 
-# ── self-test: the two facts a live run cannot check about itself ──────────────
+# ── self-test: the fact a live run cannot check about itself ──────────────
 def _self_test() -> int:
-    """No docker, no Postgres, no binaries — the two things about this harness
-    that a GREEN live run is structurally unable to grade.
+    """No docker, no Postgres, no binaries: the derived run count is the real one.
 
-    1. THE TEARDOWN SURVIVES AN INTERRUPT INSIDE THE SEED. A live run reaches
-       `compare()`, so it never exercises the window between the `CREATE TABLE`
-       and the `try` that dropped it; the leak only appears when someone hits
-       Ctrl-C during the seed, and then it appears as a stray table nobody
-       attributes to this harness.
-    2. THE DERIVED RUN COUNT IS THE REAL ONE. `RIVET_RUNS_TOTAL` sizes the
-       release-oracle's whole-harness timeout. Nothing about a passing run says
-       whether that number still matches how many times the binaries are
-       invoked — so it is COUNTED here, by running `compare()` with the process
-       runner stubbed out.
-
-    Its call site is `tests/offline/release_oracle_entrypoint_guard.rs`, so it
-    runs in the offline suite rather than waiting for someone to remember it.
+    `RIVET_RUNS_TOTAL` sizes the release-oracle's whole-harness timeout, so it is COUNTED
+    here, by running `compare()` with the process runner stubbed out. Called from
+    `tests/offline/release_oracle_entrypoint_guard.rs`.
     """
     import io
     import tempfile
@@ -584,36 +518,13 @@ def _self_test() -> int:
         if not cond:
             failures.append(name)
 
-    global sh, seed, duckdb_rows, ROOT
-    real_sh, real_seed, real_duckdb, real_root = sh, seed, duckdb_rows, ROOT
+    global sh, duckdb_rows, ROOT
+    real_sh, real_duckdb, real_root = sh, duckdb_rows, ROOT
 
     class _P:
         returncode, stdout, stderr, ok = 0, "", "", True
 
     try:
-        # ── 1. the fixture is dropped even when the SEED is interrupted ──
-        dropped: list[str] = []
-
-        def stub_sh(cmd, **kw):
-            if "DROP TABLE" in " ".join(str(c) for c in cmd):
-                dropped.append(" ".join(str(c) for c in cmd))
-            return _P()
-
-        def exploding_seed():
-            # …exactly where the real one is when a terminal Ctrl-C lands: the
-            # CREATE has run, the harness has not reached `compare` yet.
-            raise KeyboardInterrupt
-
-        sh, seed = stub_sh, exploding_seed
-        try:
-            with fixture():
-                want("unreachable: the interrupted seed must not yield", False)
-        except KeyboardInterrupt:
-            pass
-        want("a Ctrl-C inside seed() still DROPs the fixture table",
-             any(TABLE in d for d in dropped), f"drops seen: {len(dropped)}")
-
-        # ── 2. RIVET_RUNS_TOTAL is what `compare()` actually invokes ──
         old, new = Path("/nonexistent/old-rivet"), Path("/nonexistent/new-rivet")
         invocations: list[str] = []
 
@@ -633,23 +544,8 @@ def _self_test() -> int:
         want("…and both binaries are run the same number of times",
              invocations.count(str(old)) == invocations.count(str(new)) == RIVET_RUNS_PER_SIDE,
              f"old={invocations.count(str(old))} new={invocations.count(str(new))}")
-
-        # ── 3. every incremental scenario's cursor column is seeded NOT NULL ──
-        seen: list[str] = []
-        sh, seed = real_sh, real_seed
-        global pg
-        real_pg = pg
-        pg = lambda sql, **kw: (seen.append(sql), str(SEED_ROWS))[1]
-        try:
-            seed()
-        finally:
-            pg = real_pg
-        cursors = {m.group(1) for body, _ in SCENARIOS.values() for m in re.finditer(r"cursor_column: (\w+)", body)}
-        want("the cursor column of every incremental scenario is seeded NOT NULL",
-             bool(cursors) and all(re.search(rf"\b{c} \w+ NOT NULL\b", seen[0]) for c in cursors),
-             f"cursors {sorted(cursors)}")
     finally:
-        sh, seed, duckdb_rows, ROOT = real_sh, real_seed, real_duckdb, real_root
+        sh, duckdb_rows, ROOT = real_sh, real_duckdb, real_root
 
     print(f"\nself-test: {len(failures)} failed" if failures else "\nself-test ok")
     return 1 if failures else 0
@@ -671,8 +567,7 @@ def main() -> int:
     old, new = preflight(argv[0], argv[1])
 
     ROOT.mkdir(parents=True, exist_ok=True)
-    with fixture():
-        return compare(old, new)
+    return compare(old, new)
 
 
 def compare(old: Path, new: Path) -> int:

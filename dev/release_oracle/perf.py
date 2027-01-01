@@ -20,9 +20,8 @@ release's MEDIAN run did not reach its floor, and is not a regression.
          source counters
   loss   a worked harm metric      ≥ prev / RIVET_LOSS_RATIO (4; 10 on a LOSS_RATIO_CELL cell), else the counter is read as having lost the run
 
-`batch-conns-full` / `batch-conns-chunked` do the same for one batch run on the previous
-release's init config (ceiling 2 / 3: one metadata connection, the data read, chunked's plan
-probe).
+`batch-conns-full` / `batch-conns-keyset` do the same for one batch run on the previous
+release's init config.
 
 `cdc-conns` counts the connections one steady-state CDC run opens on the source, through
 a loopback proxy the harness owns (a server counter also counts the stand's healthchecks):
@@ -40,8 +39,9 @@ binaries; the compacted base must hold every source id.
 `--parallel-exports` — the concurrency a generated config offers (init never writes
 `parallel:` for a keyset table, so the per-export parallel runners are unreachable from it).
 
-Paths: batch `full`, keyset (`chunked`), an incremental delta and a crash→resume per SQL
-engine; per CDC engine a drain of a large change set (one big transaction plus many small),
+Paths: batch `full`, keyset (`chunked`), an incremental delta of a quarter of the table and a
+crash→resume over `rivet_perf` (perf_table.py) per source engine whose `init` writes the mode;
+per CDC engine a drain of a large change set (one big transaction plus many small),
 the same drain with the transaction buffer capped so it spills, and a resume after a crash
 between flush and ack. Configs for batch come from the previous release's `rivet init`.
 """
@@ -76,7 +76,7 @@ from .regression import (
     _require_prev_binary,
     _tolerance,
 )
-from . import perf_matrix
+from . import perf_matrix, perf_table
 from .engines import rows, sql as _sql
 from .upgrade import _declared, _seed
 from .upgrade_cdc_load import isolated
@@ -84,10 +84,9 @@ from .upgrade_cdc_load import isolated
 __all__ = ["verify_perf_regression"]
 
 SCEN = perf_matrix.SCENARIO
-ROWS = 200_000
-DELTA = 20_000
+ROWS = perf_table.row_count()
+DELTA = ROWS // 4
 CDC_CHANGES = 20_000
-BIG_ROWS = 2_000_000
 REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
@@ -429,53 +428,41 @@ def _fresh(d: Path) -> None:
         f.unlink()
 
 
-def _batch_path(binary: Path, d: Path, url: str, engine: str, table: str, path: str,
-                rows: int = ROWS, idc: str = "id") -> Sample | None:
-    """Warm up, then the minimum of `measured_reps` measured runs of one batch path."""
+def _batch_path(binary: Path, d: Path, url: str, engine: str, table: str, path: str) -> Sample | None:
+    """Warm up, then the minimum of `measured_reps` measured runs of one batch path; every `incremental` run reads the same appended rows, from the state its `_baseline` kept."""
     env = {"RIVET_PERF_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
     samples: list[Sample] = []
     reps, i = REPS, -1
     while (i := i + 1) <= reps:
+        _fresh(d)
         if path == "incremental":
-            if i == 0:
-                _fresh(d)
-                run([str(binary), "run", "-c", "c.yaml"], env=env, cwd=d, timeout=None)
-            base = ROWS + i * DELTA
-            _sql(engine, url, _grow_sql(engine, table, base + 1, base + DELTA))
-        else:
-            _fresh(d)
-            if path == "resume":
-                run([str(binary), "run", "-c", "c.yaml"], cwd=d, timeout=None,
-                    env={**env, "RIVET_TEST_PANIC_AT": "after_keyset_page:0"})
+            shutil.copytree(d / "before", d, dirs_exist_ok=True)
+        if path == "resume":
+            run([str(binary), "run", "-c", "c.yaml"], cwd=d, timeout=None,
+                env={**env, "RIVET_TEST_PANIC_AT": "after_keyset_page:0"})
         s = _timed(binary, d, env, "run", "-c", "c.yaml", probe=harness_read(engine, url), own=table)
         if i:
             samples.append(s)
         else:
             reps = measured_reps(s.wall)
     # A fast run that read nothing is not a measurement: the last output holds every row.
-    got = _declared(d / "output", f"SELECT count(DISTINCT {idc}) FROM {{parts}}")
-    want = rows + (reps + 1) * DELTA if path == "incremental" else rows
+    got, want = _declared(d / "output", f"SELECT count(DISTINCT {perf_table.key(engine)}) FROM {{parts}}"), DELTA if path == "incremental" else ROWS
     if not got or got[0][0] != want:
-        return None
+        return _failed(f"{got[0][0] if got else 0} of {want} ids delivered")
     return _best(samples)
 
 
-def _grow_sql(engine: str, table: str, lo: int, hi: int) -> str:
-    """Insert ids lo..hi with a newer cursor than any existing row."""
-    if engine == "postgres":
-        return (f"INSERT INTO {table} SELECT g, g, TIMESTAMPTZ '2027-01-01' + g * INTERVAL '1 second' "
-                f"FROM generate_series({lo}, {hi}) g;")
-    if engine == "mysql":
-        return ("SET SESSION cte_max_recursion_depth = 1000000; "
-                f"INSERT INTO {table} WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
-                f"WHERE n < {hi}) SELECT n, n, TIMESTAMP('2027-01-01') + INTERVAL n SECOND FROM g;")
-    return (f"INSERT INTO {table} SELECT n, n, DATEADD(SECOND, n, CAST('2027-01-01' AS DATETIME2)) FROM "
-            f"(SELECT TOP ({hi - lo + 1}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} AS n "
-            "FROM sys.all_objects a CROSS JOIN sys.all_objects b) q;")
+def _baseline(binary: Path, d: Path, url: str) -> bool:
+    """The first incremental run of `binary`, its state kept beside the config as `before`."""
+    ok = run([str(binary), "run", "-c", "c.yaml"], env={"RIVET_PERF_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}, cwd=d, timeout=None).ok
+    (d / "before").mkdir()
+    for f in d.glob(".rivet_state.db*"):
+        shutil.copy2(f, d / "before")
+    return ok
 
 
 def _cells(led: Ledger, stage: str, matrix: dict[str, dict[str, perf_matrix.Cell]] | None = None):
-    """The (engine, url) cells of `stage` to measure; every other cell is recorded: a gap or an unset URL as an env skip, a declared N/A as N/A, an engine the matrix lacks as a failure."""
+    """The (engine, url) cells of `stage` to measure; every other cell is recorded: an unset URL as an env skip, a declared N/A as N/A, an engine the matrix lacks as a failure."""
     matrix = perf_matrix.PERF_MATRIX if matrix is None else matrix
     scen, store = perf_matrix.key(stage)
     for engine in SOURCE_ENGINES:
@@ -485,87 +472,93 @@ def _cells(led: Ledger, stage: str, matrix: dict[str, dict[str, perf_matrix.Cell
         cell = matrix[stage][engine]
         if isinstance(cell, perf_matrix.NotApplicable):
             led.not_applicable(engine, "-", scen, store, cell.reason)
-        elif isinstance(cell, perf_matrix.Gap):
-            led.skipped(engine, "-", scen, store, f"perf[{engine}/{stage}]: {cell.text()}", cell.reason, cause=SkipCause.ENV)
         elif url := os.environ.get(var := perf_matrix.url_var(stage, engine), ""):
             yield engine, url
         else:
             led.skipped(engine, "-", scen, store, f"perf[{engine}/{stage}]: no {var}", "no url", cause=SkipCause.ENV)
 
 
+#: The `init` mode each batch path runs.
+MODE = {"full": "full", "keyset": "chunked", "incremental": "incremental", "resume": "chunked"}
+
+
 def _batch(led: Ledger, prev: Path, root: Path) -> None:
-    for engine, url in _cells(led, "batch"):
-        for path, mode in (("full", "full"), ("keyset", "chunked"), ("incremental", "incremental"),
-                           ("resume", "chunked")):
-            table = f"perf_{engine[:2]}_{path}_{os.getpid()}"
-            if not _seed(engine, url, table, ROWS, with_cursor=True):
-                led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: seed failed", "seed")
-                continue
-            try:
-                d_prev = _init_dir(prev, root, f"{engine}_{path}_prev", url, table, mode)
-                if d_prev is None:
-                    led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: previous init failed", "init")
-                    continue
-                d_cur = root / f"{engine}_{path}_cur"
-                d_cur.mkdir()
-                shutil.copy(d_prev / "c.yaml", d_cur / "c.yaml")
-                p = _batch_path(prev, d_prev, url, engine, table, path)
-                if path == "incremental":
-                    _seed(engine, url, table, ROWS, with_cursor=True)
-                c = _batch_path(rivet_bin(), d_cur, url, engine, table, path)
-                _grade(led, engine, path, p, c)
-            finally:
-                _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
+    """The batch paths over `rivet_perf`, one loop per path over the matrix's engines."""
+    for path in perf_matrix.GROUPS["batch"]:
+        for engine, url in _cells(led, path):
+            if why := perf_table.unfit(engine, url):
+                led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: {why}", "perf table")
+            elif path != "incremental":
+                _pair(led, prev, root, engine, url, path, path)
+            else:
+                clone = registry.mint("perf")
+                try:
+                    if why := perf_table.run(engine, url, perf_table.create(engine, clone, ROWS)):
+                        led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: seed failed: {why}", "seed")
+                    else:
+                        _pair(led, prev, root, engine, url, path, path, table=clone)
+                finally:
+                    _sql(engine, url, perf_table.drop(engine, clone))
 
 
-def _pair(led: Ledger, prev: Path, root: Path, engine: str, url: str, table: str, mode: str,
-          label: str, rows: int = ROWS, idc: str = "id", init_url: str | None = None) -> None:
-    """Grade one path: the previous release's init config, run by both binaries."""
-    d_prev = _init_dir(prev, root, f"{engine}_{label}_prev".replace("@", "_"), init_url or url, table, mode)
+def _pair(led: Ledger, prev: Path, root: Path, engine: str, url: str, path: str, label: str, table: str = "") -> None:
+    """Grade one path: the previous release's init config, run by both binaries; an incremental path's rows are appended once, after both read the table."""
+    table = perf_table.native(engine, table or perf_table.table())
+    d_prev = _init_dir(prev, root, f"{engine}_{label}_prev".replace("@", "_"), url, table, MODE[path])
     if d_prev is None:
         led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: previous init failed", "init")
         return
     d_cur = root / f"{engine}_{label}_cur".replace("@", "_")
     d_cur.mkdir()
     shutil.copy(d_prev / "c.yaml", d_cur / "c.yaml")
-    path = "keyset" if mode == "chunked" else "full"
-    _grade(led, engine, label, _batch_path(prev, d_prev, url, engine, table, path, rows, idc),
-           _batch_path(rivet_bin(), d_cur, url, engine, table, path, rows, idc))
+    sides = ((prev, d_prev), (rivet_bin(), d_cur))
+    if path == "incremental":
+        why = [f"{n} first run failed" for n, side in zip(("prev", "this"), sides) if not _baseline(*side, url)]
+        why = why or [w for w in [perf_table.run(engine, url, perf_table.append(engine, table, ROWS + 1, ROWS + DELTA))] if w]
+        if why:
+            led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {'; '.join(why)}", "first run")
+            return
+    _grade(led, engine, label, *(_batch_path(binary, d, url, engine, table, path) for binary, d in sides))
 
 
 MULTI_TABLES = 8
-MULTI_ROWS = 50_000
 
 
-def _multi_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sample | None:
-    """The previous init over MULTI_TABLES tables, run by `binary` with `--parallel-exports`:
+def _multi_side(binary: Path, prev: Path, root: Path, url: str, tag: str, pre: str) -> Sample | None:
+    """The previous init over the tables named `pre`1..MULTI_TABLES, run by `binary` with `--parallel-exports`:
     the minimum of REPS timed runs after a warm-up. None when any table came back short."""
-    pre = f"pmulti_{os.getpid()}_{tag}_"
-    tables = [f"{pre}{i}" for i in range(1, MULTI_TABLES + 1)]
-    _sql("postgres", url, "".join(
-        f"DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, v TEXT); "
-        f"INSERT INTO {t} SELECT g, md5(g::text) FROM generate_series(1, {MULTI_ROWS}) g;" for t in tables))
     d = root / f"multi_{tag}"
     d.mkdir()
     env = {"RIVET_PERF_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
-    try:
-        p = run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--include", f"{pre}*",
-                 "--mode", "full", "-o", "c.yaml"], env=env, cwd=d)
-        if not p.ok:
+    p = run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--include", f"{pre}*",
+             "--mode", "full", "-o", "c.yaml"], env=env, cwd=d)
+    if not p.ok:
+        return None
+    samples = []
+    for i in range(REPS + 1):
+        _fresh(d)
+        s = _timed(binary, d, env, "run", "-c", "c.yaml", "--parallel-exports", probe=harness_read("postgres", url))
+        if i:
+            samples.append(s)
+    for t in range(1, MULTI_TABLES + 1):
+        got = _declared(d / "output" / f"{pre}{t}", "SELECT count(DISTINCT id) FROM {parts}")
+        if not got or got[0][0] != ROWS // MULTI_TABLES:
             return None
-        samples = []
-        for i in range(REPS + 1):
-            _fresh(d)
-            s = _timed(binary, d, env, "run", "-c", "c.yaml", "--parallel-exports", probe=harness_read("postgres", url))
-            if i:
-                samples.append(s)
-        for t in tables:
-            got = _declared(d / "output" / t, "SELECT count(DISTINCT id) FROM {parts}")
-            if not got or got[0][0] != MULTI_ROWS:
-                return None
-        return _best(samples)
+    return _best(samples)
+
+
+def _multi(led: Ledger, prev: Path, root: Path, url: str) -> None:
+    """The parallelism an operator gets from a generated config: many exports at once, together as many rows as `rivet_perf`."""
+    pre = registry.mint("pmulti") + "_"
+    names = [f"{pre}{i}" for i in range(1, MULTI_TABLES + 1)]
+    try:
+        if why := perf_table.run("postgres", url, [s for t in names for s in perf_table.create("postgres", t, ROWS // MULTI_TABLES)]):
+            led.failed("postgres", "-", SCEN, "parallel-exports-8", f"perf[postgres/parallel-exports-8]: seed failed: {why}", "seed")
+            return
+        _grade(led, "postgres", "parallel-exports-8", _multi_side(prev, prev, root, url, "prev", pre),
+               _multi_side(rivet_bin(), prev, root, url, "cur", pre))
     finally:
-        _sql("postgres", url, "".join(f"DROP TABLE IF EXISTS {t};" for t in tables))
+        _sql("postgres", url, "".join(perf_table.drop("postgres", t) for t in names))
 
 
 def _load_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> dict[str, Sample] | None:
@@ -641,51 +634,28 @@ def _load(led: Ledger, prev: Path, root: Path) -> None:
 
 
 def _off_happy_path(led: Ledger, prev: Path, root: Path) -> None:
-    """A 50 ms link, a table ten times larger, and a document store — the paths a lab never sees."""
+    """A 50 ms link and eight exports at once: the paths a lab never sees."""
     from .failure import PG_TOXI_UPSTREAM, PG_TOXI_URL, TOXI_PROXY, _toxi, _toxi_lock
 
     url = os.environ.get("RIVET_ORACLE_POSTGRES_URL", "")
-    if url:
-        table = f"perf_pg_lat_{os.getpid()}"
-        if _seed("postgres", url, table, ROWS, with_cursor=False):
-            try:
-                with _toxi_lock():
-                    _toxi("POST", "/proxies", {"name": TOXI_PROXY, "listen": "0.0.0.0:15432",
-                                               "upstream": PG_TOXI_UPSTREAM, "enabled": True})
-                    code = _toxi("POST", f"/proxies/{TOXI_PROXY}/toxics",
-                                 {"name": "perf_latency", "type": "latency", "stream": "downstream",
-                                  "attributes": {"latency": 50}})
-                    try:
-                        if code != 200:
-                            led.failed("postgres", "-", SCEN, "latency", f"perf[postgres/@50ms]: "
-                                       f"toxiproxy refused the latency toxic (HTTP {code})", "toxi")
-                        else:
-                            for mode, label in (("full", "full@50ms"), ("chunked", "keyset@50ms")):
-                                _pair(led, prev, root, "postgres", PG_TOXI_URL, table, mode, label)
-                    finally:
-                        _toxi("DELETE", f"/proxies/{TOXI_PROXY}/toxics/perf_latency")
-            finally:
-                _sql("postgres", url, f"DROP TABLE IF EXISTS {table};")
-        # The parallelism an operator gets from a generated config: many exports at once.
-        _grade(led, "postgres", "parallel-exports-8", _multi_side(prev, prev, root, url, "prev"),
-               _multi_side(rivet_bin(), prev, root, url, "cur"))
-        big = f"perf_pg_big_{os.getpid()}"
-        if _seed("postgres", url, big, BIG_ROWS, with_cursor=False):
-            try:
-                _pair(led, prev, root, "postgres", url, big, "chunked", "keyset-2M", rows=BIG_ROWS)
-            finally:
-                _sql("postgres", url, f"DROP TABLE IF EXISTS {big};")
-    murl = os.environ.get("RIVET_ORACLE_MONGO_URL", "")
-    if murl:
-        from .cdc import _mongosh
-
-        coll = f"perf_mg_{os.getpid()}"
-        _mongosh(murl, f"db.{coll}.drop(); db.{coll}.insertMany(Array.from({{length: {ROWS}}}, "
-                       f"(_, i) => ({{_id: i + 1, v: i, meta: {{k: i}}}})));")
+    if not url:
+        return
+    with _toxi_lock():
+        _toxi("POST", "/proxies", {"name": TOXI_PROXY, "listen": "0.0.0.0:15432",
+                                   "upstream": PG_TOXI_UPSTREAM, "enabled": True})
+        code = _toxi("POST", f"/proxies/{TOXI_PROXY}/toxics",
+                     {"name": "perf_latency", "type": "latency", "stream": "downstream",
+                      "attributes": {"latency": 50}})
         try:
-            _pair(led, prev, root, "mongo", murl, coll, "full", "full", idc="CAST(_id AS BIGINT)")
+            if code != 200:
+                led.failed("postgres", "-", SCEN, "latency", f"perf[postgres/@50ms]: "
+                           f"toxiproxy refused the latency toxic (HTTP {code})", "toxi")
+            else:
+                for path in ("full", "keyset"):
+                    _pair(led, prev, root, "postgres", PG_TOXI_URL, path, f"{path}@50ms")
         finally:
-            _mongosh(murl, f"db.{coll}.drop();")
+            _toxi("DELETE", f"/proxies/{TOXI_PROXY}/toxics/perf_latency")
+    _multi(led, prev, root, url)
 
 
 PERF_PROBE = {"oracle": "ORC_PERF_PROBE"}
@@ -756,6 +726,8 @@ class _CountingProxy:
             except OSError:
                 down.close()
                 continue
+            for sock in (down, up):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             for a, b in ((down, up), (up, down)):
                 threading.Thread(target=self._pipe, args=(a, b), daemon=True).start()
 
@@ -853,44 +825,39 @@ def _conns_side(binary: Path, engine: str, url: str) -> int | None:
         proxy.close()
 
 
+def _grade_conns(led: Ledger, engine: str, label: str, p: int | None, c: int | None) -> None:
+    """Record one connection count: under the engine's ceiling and never above the previous release."""
+    if p is None or c is None:
+        led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: a run failed or "
+                   f"captured nothing (prev={p}, this={c})", "run failed")
+        return
+    worse = conns_verdict(engine, p, c)
+    shown = f"connections this/prev {c}/{p}, ceiling {CONN_CEILING[engine]}"
+    if worse:
+        led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {'; '.join(worse)}", shown)
+    else:
+        led.passed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {shown}", shown)
+
+
 def _conns(led: Ledger, prev: Path) -> None:
-    """Source connections per steady-state CDC run, per engine: ceiling, and never above prev."""
+    """Source connections per steady-state CDC run, per engine."""
     for engine, url in _cells(led, "cdc-conns"):
-        p, c = _conns_side(prev, engine, url), _conns_side(rivet_bin(), engine, url)
-        if p is None or c is None:
-            led.failed(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]: a run failed or "
-                       f"captured nothing (prev={p}, this={c})", "run failed")
-            continue
-        worse = conns_verdict(engine, p, c)
-        shown = f"connections this/prev {c}/{p}, ceiling {CONN_CEILING[engine]}"
-        if worse:
-            led.failed(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]: {'; '.join(worse)}", shown)
-        else:
-            led.passed(engine, "-", SCEN, "cdc-conns", f"perf[{engine}/cdc-conns]: {shown}", shown)
-
-
-# A batch run needs one metadata connection plus the data read; the chunk planner probes on the first.
-BATCH_CONN_CEILING = {  # ratchet-pin: batch-connection-ceiling (review 2027-02-01) sum
-    "full": 2, "chunked": 2,
-}  # ratchet-pin: end
+        _grade_conns(led, engine, "cdc-conns", _conns_side(prev, engine, url), _conns_side(rivet_bin(), engine, url))
 
 
 def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: str, mode: str,
                       tag: str) -> int | None:
-    """Connections ONE batch run of `binary` opens on the previous release's init config, counted
-    through a proxy after a warm-up run. None when a run failed."""
+    """Connections ONE batch run of `binary` over `rivet_perf` opens on the previous release's init config,
+    counted through a proxy after a warm-up run. None when a run failed."""
     import urllib.parse
 
-    table = f"perf_bc_{engine[:2]}_{mode[:2]}_{os.getpid()}_{tag}"
-    if not _seed(engine, url, table, ROWS, with_cursor=True):
-        return None
     u = urllib.parse.urlsplit(url)
     proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0))
     host = u.netloc.rsplit("@", 1)
     via = urllib.parse.urlunsplit(u._replace(netloc=(host[0] + "@" if len(host) == 2 else "")
                                              + f"127.0.0.1:{proxy.port}"))
     try:
-        d = _init_dir(prev, root, f"bconns_{engine}_{mode}_{tag}", via, table, mode)
+        d = _init_dir(prev, root, f"bconns_{engine}_{mode}_{tag}", via, perf_table.native(engine, perf_table.table()), mode)
         if d is None:
             return None
         env = {"RIVET_PERF_URL": via, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
@@ -903,27 +870,15 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
         return proxy.accepted - before
     finally:
         proxy.close()
-        _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
 
 
 def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
-    """Source connections per batch run, per engine and mode: ceiling, and never above prev."""
-    for engine, url in _cells(led, "batch-conns"):
-        for mode, ceiling in BATCH_CONN_CEILING.items():
-            label = f"batch-conns-{mode}"
-            p = _batch_conns_side(prev, prev, root, engine, url, mode, "prev")
-            c = _batch_conns_side(rivet_bin(), prev, root, engine, url, mode, "cur")
-            if p is None or c is None:
-                led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: a run failed "
-                           f"(prev={p}, this={c})", "run failed")
-                continue
-            worse = [w for w in (f"{c} connections > ceiling {ceiling}" if c > ceiling else "",
-                                 f"{c} connections > {p} for the previous release" if c > p else "") if w]
-            shown = f"connections this/prev {c}/{p}, ceiling {ceiling}"
-            if worse:
-                led.failed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {'; '.join(worse)}", shown)
-            else:
-                led.passed(engine, "-", SCEN, label, f"perf[{engine}/{label}]: {shown}", shown)
+    """Source connections per batch run, per mode and engine: ceiling, and never above prev."""
+    for label in perf_matrix.GROUPS["batch-conns"]:
+        mode = MODE[label.removeprefix("batch-conns-")]
+        for engine, url in _cells(led, label):
+            _grade_conns(led, engine, label, _batch_conns_side(prev, prev, root, engine, url, mode, "prev"),
+                         _batch_conns_side(rivet_bin(), prev, root, engine, url, mode, "cur"))
 
 
 def _cdc_side(binary: Path, engine: str, url: str, path: str = "cdc") -> Sample | None:
@@ -1052,17 +1007,10 @@ def _aa(led: Ledger, prev: Path, root: Path) -> None:
     if not url or not cdc_url:
         led.skipped("postgres", "-", SCEN, "a/a", "perf A/A: no postgres URLs", "no url", cause=SkipCause.ENV)
         return
-    table = f"perf_aa_{os.getpid()}"
-    if not _seed("postgres", url, table, ROWS, with_cursor=True):
-        led.failed("postgres", "-", SCEN, "a/a", "perf A/A: seed failed", "seed")
-        return
-    try:
-        d = _init_dir(prev, root, "aa_full", url, table, "full")
-        pairs = [("full", _batch_path(prev, d, url, "postgres", table, "full") if d else None,
-                  _batch_path(prev, d, url, "postgres", table, "full") if d else None),
-                 ("cdc", _cdc_side(prev, "postgres", cdc_url), _cdc_side(prev, "postgres", cdc_url))]
-    finally:
-        _sql("postgres", url, f"DROP TABLE IF EXISTS {table};")
+    table = perf_table.table()
+    d = _init_dir(prev, root, "aa_full", url, table, "full")
+    pairs = [("full", *(_batch_path(prev, d, url, "postgres", table, "full") if d else None for _ in range(2))),
+             ("cdc", *(_cdc_side(prev, "postgres", cdc_url) for _ in range(2)))]
     for path, a, b in pairs:
         if not (_ran(a) and _ran(b)):
             led.failed("postgres", "-", SCEN, "a/a", f"perf A/A[{path}]: a run failed", "run failed")
