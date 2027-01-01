@@ -466,7 +466,7 @@ pub trait ChangeStream {
     /// `columns_from: grants`: the columns of `configured` this run may deliver; `None` = all.
     fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns>;
 
-    /// After a clean drain, a position past everything read that nothing captured can precede.
+    /// After a clean drain, a position past everything read that nothing captured can precede; never past a change the stream read and did not hand out.
     fn drained_frontier(&self) -> Option<Position>;
 
     /// The checkpoint to persist for `position`; an engine adds what verifies a later resume.

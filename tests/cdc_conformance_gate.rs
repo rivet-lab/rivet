@@ -974,7 +974,8 @@ fn oracle_class_census_is_pinned() {
 // 209 -> 211 (2027-01-01): main and the 0.36 branch together, the two cells of main above beside the generated ones.
 // 211 -> 212 (2027-01-01): the cell of a stream whose relative path moved reads the parts with DuckDB.
 // 212 -> 238 (2027-01-01): the cells of the position a state keeps, one body per case on five engines, read the delivered ids with DuckDB.
-const PIN_INDEPENDENT: usize = 238; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 238 -> 240 (2027-01-01): the two MongoDB cells of main, an event over 16 MB and a position on a collection no longer captured.
+const PIN_INDEPENDENT: usize = 240; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
