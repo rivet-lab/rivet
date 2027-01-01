@@ -335,8 +335,8 @@ fn migrate_upgrade_labels(
     moved.then_some(out)
 }
 
-/// Deep core (private): judge `columns` for `export_name` and hold any new baseline in the summary, stored only when the run ends clean.
-fn check_and_persist(
+/// Deep core: judge `columns` for `export_name` and hold any new baseline in the summary, stored only when the run ends clean.
+pub(super) fn check_and_persist(
     state: &StateStore,
     export_name: &str,
     columns: &[SchemaColumn],

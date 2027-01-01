@@ -98,10 +98,12 @@ pub(crate) struct Observations {
     pub(in crate::pipeline) column_max_bytes: std::collections::BTreeMap<String, u64>,
     /// What the sink measured against the `quality:` rules; graded once at the seam.
     pub(in crate::pipeline) quality: crate::quality::QualityTracker,
+    /// The columns each page or chunk described.
+    pub(in crate::pipeline) columns: crate::pipeline::unit_columns::UnitColumns,
 }
 
 impl Observations {
-    /// Fold another sink's observations in: first schema wins, shape max-merges, quality sums.
+    /// Fold another sink's observations in: first schema wins, shape max-merges, quality sums, columns join.
     pub(in crate::pipeline) fn merge(&mut self, other: Observations) {
         if self.drift_schema.is_none() {
             self.drift_schema = other.drift_schema;
@@ -111,6 +113,7 @@ impl Observations {
             *e = (*e).max(len);
         }
         self.quality.merge(other.quality);
+        self.columns.merge(other.columns);
     }
 }
 

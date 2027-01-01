@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::load::key_change::keeps_older_rows;
 use crate::load::missing_tables::remedy;
 use crate::load::plan::{LoadMode, LoadPlan};
-use crate::load::renamed::Renames;
+use crate::load::renamed::{Renames, oldest_first};
 use crate::load::{TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
 use crate::state::{LoadSpecColumn, StateStore, TargetTable};
@@ -114,11 +114,12 @@ pub(crate) fn refuse_retyped_columns(
             None => s.columns,
         }))
     };
-    let Some(now) = columns_of(pinned)? else {
+    let Some(mut now) = columns_of(pinned)? else {
         return Ok(());
     };
     let mut changes = Vec::new();
-    for (_, run) in runs.iter().filter(|(_, m)| m.run_id != *pinned) {
+    let newest_first = before_write(oldest_first(runs))?.into_iter().rev();
+    for (_, run) in newest_first.filter(|(_, m)| m.run_id != *pinned) {
         let older = columns_of(&run.run_id)?.unwrap_or_default();
         changes.extend(retyped(
             Some(&run.run_id),
@@ -126,6 +127,9 @@ pub(crate) fn refuse_retyped_columns(
             &now,
             LoadSpecColumn::reads_equal_as,
         ));
+        let gone = |was: &LoadSpecColumn| !now.iter().any(|n| n.name == was.name);
+        let gone: Vec<_> = older.into_iter().filter(gone).collect();
+        now.extend(gone);
     }
     let warehouse = ExportTarget::parse(plan.load.target.name());
     let loaded = before_write(specs.last_loaded_columns(&plan.export_name, unit, target))?;

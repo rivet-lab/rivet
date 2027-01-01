@@ -297,6 +297,7 @@ pub const PHASES: &[(&str, Phase)] = &[
     ("RIVET_RUN_RECONCILE_MISMATCH", Phase::Later(By::Flag)),
     ("RIVET_RUN_QUALITY_FAILED", Phase::Later(By::Value)),
     ("RIVET_RUN_RETRY_WOULD_DUPLICATE", Phase::Later(By::Run)),
+    ("RIVET_RUN_COLUMN_TYPE_CHANGED", Phase::Later(By::Run)),
     ("RIVET_RUN_SCHEMA_DRIFT", Phase::Before(Cell::Row(Scenario::ContractPreRunVerdictMatrix))),
 ];
 

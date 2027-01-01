@@ -9160,6 +9160,33 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_changed_source_key_stops_a_stream_load", stem: "a_changed_source_key_stops_a_stream_load" }),
     };
+    SabotageRunChangedColumnAdded => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_added_while_a_run_reads",
+        what: "a column is added at the source and filled while a `keyset_incremental` run is held after its first page: the run exits 0 and records the column, and `rivet load` delivers its values into ClickHouse, for that run and for the next one",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_added_while_a_run_reads_is_loaded", stem: "a_column_added_while_a_run_reads_is_loaded" }),
+    };
+    SabotageRunChangedColumnRetyped => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_run_column_type_changed",
+        what: "RIVET_RUN_COLUMN_TYPE_CHANGED: a column of times becomes one of numbers while a `keyset_incremental` run is held after its first page: the run exits 4, `rivet load` loads nothing of it, and the next run and load deliver the source under the new type",
+        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_while_a_run_reads_stops_it", stem: "a_column_retyped_while_a_run_reads_stops_it" }),
+    };
+    SabotageRunChangedColumnOlder => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_only_an_older_waiting_run_read",
+        what: "a column one run read is dropped at the source, and another run ends before the load of both: `rivet load` delivers the values of the older run into ClickHouse",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_only_an_older_waiting_run_read_is_loaded", stem: "a_column_only_an_older_waiting_run_read_is_loaded" }),
+    };
     SabotageRefusalLoadColumnTypeChangedIncremental => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

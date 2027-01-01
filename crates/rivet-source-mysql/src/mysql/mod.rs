@@ -989,6 +989,21 @@ fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
     e
 }
 
+/// Whether the table was altered after the connection prepared its cached statement: the server answers with other columns than the statement holds.
+fn altered_since_prepared(prepared: &[mysql::Column], answered: &[mysql::Column]) -> bool {
+    let shape = |c: &mysql::Column| {
+        (
+            c.name_str().into_owned(),
+            c.column_type(),
+            c.flags(),
+            c.character_set(),
+            c.column_length(),
+            c.decimals(),
+        )
+    };
+    !prepared.iter().map(shape).eq(answered.iter().map(shape))
+}
+
 /// Execute the MySQL query and stream results to sink.
 fn mysql_run_export(
     conn: &mut mysql::PooledConn,
@@ -1007,16 +1022,23 @@ fn mysql_run_export(
     };
 
     let statement = conn.prep(sql).map_err(wrap_timeout)?;
-    request.tell(
-        &|declared| mappings_of(&statement.columns(), declared),
-        Some(crate::source::Finer::default()),
-    )?;
+    let tell = |columns: &[mysql::Column]| {
+        request.tell(
+            &|declared| mappings_of(columns, declared),
+            Some(crate::source::Finer::default()),
+        )
+    };
+    let prepared = statement.columns();
+    tell(&prepared)?;
     let mut result = match cursor_param {
         Some(val) => conn.exec_iter(&statement, (val,)),
         None => conn.exec_iter(&statement, ()),
     }
     .map_err(wrap_timeout)?;
     let columns = result.columns().as_ref().to_vec();
+    if altered_since_prepared(&prepared, &columns) {
+        tell(&columns)?;
+    }
 
     let (schema, arrow_types) = mysql_schema_and_arrow_types(&columns, column_overrides)?;
     let schema = Arc::new(schema);
@@ -1386,6 +1408,26 @@ fn read_no_rows(total_rows: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A statement the connection prepared before a column was added, renamed or retyped answers with other columns than it holds.
+    #[test]
+    fn a_table_altered_after_the_statement_was_prepared_is_seen() {
+        use crate::mysql::altered_since_prepared;
+        use mysql::consts::ColumnType::{self, MYSQL_TYPE_LONG, MYSQL_TYPE_LONGLONG};
+        let column = |name: &str, of: ColumnType| mysql::Column::new(of).with_name(name.as_bytes());
+        let held = [column("id", MYSQL_TYPE_LONG)];
+        assert!(!altered_since_prepared(&held, &held.clone()));
+        let long = column("id", MYSQL_TYPE_LONG);
+        for now in [
+            vec![long.clone(), column("c2", MYSQL_TYPE_LONG)],
+            vec![column("key", MYSQL_TYPE_LONG)],
+            vec![column("id", MYSQL_TYPE_LONGLONG)],
+            vec![long.with_column_length(9)],
+            vec![],
+        ] {
+            assert!(altered_since_prepared(&held, &now), "{now:?}");
+        }
+    }
+
     /// A read takes the lock limit of the export and the statement limit it names itself.
     #[test]
     fn a_read_keeps_the_exports_lock_limit_under_its_own_statement_limit() {

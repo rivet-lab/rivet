@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::load;
-use crate::state::StateStore;
+use crate::state::{LoadSpec, LoadSpecColumn, StateStore};
 use anyhow::Context as _;
 
 /// Order `(finished_at, run_id)` pairs newest first, equal times by run id.
@@ -17,31 +17,68 @@ fn newest_first_order(a: &(String, String), b: &(String, String)) -> std::cmp::O
     }
 }
 
-/// Refuse a pin that spells a column otherwise than an older run loaded with it.
-fn refuse_respelled_columns(
+/// The specs of the runs one load reads beside the run it is pinned to, newest first; a run without a readable one is left out.
+fn specs_loaded_with_the_pin<'a>(
     plan: &load::plan::LoadPlan,
     s: &StateStore,
     op: &str,
-    (run_id, spec): (&str, &crate::state::LoadSpec),
-    newest_first: &[(String, String)],
-    loaded: &std::collections::HashSet<String>,
-) -> Result<()> {
-    let pinned_names: Vec<&str> = spec.columns.iter().map(|c| c.name.as_str()).collect();
-    let mut respelled: Vec<(String, String, String)> = Vec::new();
-    for older in runs_loaded_with_the_pin(op, plan.mode, newest_first, run_id, loaded) {
-        if let Ok(Some(o)) = s.load_specs().load_spec_of_run_with_init_key(
+    pinned: &str,
+    (newest_first, loaded): (&'a [(String, String)], &std::collections::HashSet<String>),
+) -> Vec<(&'a str, LoadSpec)> {
+    let spec_of = |run: &'a str| {
+        let spec = s.load_specs().load_spec_of_run_with_init_key(
             &plan.export_name,
             plan.unit.as_deref(),
             &plan.source_key,
-            older,
-        ) {
-            let names: Vec<&str> = o.columns.iter().map(|c| c.name.as_str()).collect();
-            for (was, now) in load::plan::lookalike_spelling_changes(&pinned_names, &names) {
-                respelled.push((older.to_string(), was, now));
-            }
+            run,
+        );
+        Some((run, spec.ok()??))
+    };
+    runs_loaded_with_the_pin(op, plan.mode, newest_first, pinned, loaded)
+        .into_iter()
+        .filter_map(spec_of)
+        .collect()
+}
+
+/// Refuse a pin that spells a column otherwise than an older run loaded with it.
+fn refuse_respelled_columns(
+    table: &str,
+    (run_id, spec): (&str, &LoadSpec),
+    older: &[(&str, LoadSpec)],
+) -> Result<()> {
+    let names =
+        |s: &LoadSpec| -> Vec<String> { s.columns.iter().map(|c| c.name.clone()).collect() };
+    let pinned = names(spec);
+    let pinned: Vec<&str> = pinned.iter().map(String::as_str).collect();
+    let mut respelled: Vec<(String, String, String)> = Vec::new();
+    for (run, o) in older {
+        let held = names(o);
+        let held: Vec<&str> = held.iter().map(String::as_str).collect();
+        for (was, now) in load::plan::lookalike_spelling_changes(&pinned, &held) {
+            respelled.push((run.to_string(), was, now));
         }
     }
-    respelled_stop(&plan.table, run_id, &respelled)
+    respelled_stop(table, run_id, &respelled)
+}
+
+/// Add to `spec` each column an `older` run recorded and the pinned run no longer has, NULL in the rows read without it; a column a run states `renamed` is the one of its new name.
+pub fn keep_columns_of_older_runs(
+    spec: &mut LoadSpec,
+    older: Vec<(&str, LoadSpec)>,
+    renamed: &[String],
+) {
+    if seeded!("load-omits-a-column-of-an-older-run", true, false) {
+        return;
+    }
+    for column in older.into_iter().flat_map(|(_, o)| o.columns) {
+        let named = |c: &LoadSpecColumn| c.name.to_lowercase() == column.name.to_lowercase();
+        if !spec.columns.iter().any(named) && !renamed.contains(&column.name) {
+            spec.columns.push(LoadSpecColumn {
+                nullable: true,
+                ..column
+            });
+        }
+    }
 }
 
 /// `plan` retyped from the spec of the NEWEST loadable run under its own prefix.
@@ -75,6 +112,12 @@ pub fn pin_plan_to_its_run(
         Ok(runs) => runs,
         Err(e) => return unpinned(&format!("could not list its runs ({e:#})")),
     };
+    let renamed: Vec<String> = runs
+        .iter()
+        .filter_map(|(_, m)| m.renamed_columns.as_deref())
+        .flatten()
+        .map(|r| r.from.clone())
+        .collect();
     let mut newest_first: Vec<(String, String)> = runs
         .into_iter()
         .map(|(_, m)| (m.finished_at.clone(), m.run_id))
@@ -83,7 +126,7 @@ pub fn pin_plan_to_its_run(
         return unpinned("no run left to load under its prefix");
     }
     newest_first.sort_by(newest_first_order);
-    let mut pinned: Option<(String, crate::state::LoadSpec)> = None;
+    let mut pinned: Option<(String, LoadSpec)> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for (_, run_id) in &newest_first {
         match s.load_specs().load_spec_of_run_with_init_key(
@@ -102,7 +145,7 @@ pub fn pin_plan_to_its_run(
             }
         }
     }
-    let Some((run_id, spec)) = pinned else {
+    let Some((run_id, mut spec)) = pinned else {
         return unpinned(&format!(
             "none of its {} loadable run(s) recorded a per-run spec (runs older than this \
              release, baseline legs only, a run that crashed after its manifest and before \
@@ -128,7 +171,9 @@ pub fn pin_plan_to_its_run(
             ));
         }
     };
-    refuse_respelled_columns(plan, s, op, (&run_id, &spec), &newest_first, &loaded)?;
+    let older = specs_loaded_with_the_pin(plan, s, op, &run_id, (&newest_first, &loaded));
+    refuse_respelled_columns(&plan.table, (&run_id, &spec), &older)?;
+    keep_columns_of_older_runs(&mut spec, older, &renamed);
     let Some(target) = crate::types::target::ExportTarget::parse(plan.load.target.name()) else {
         return unpinned("unknown load target");
     };

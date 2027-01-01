@@ -2067,6 +2067,25 @@ mod load_ledger_tests {
         assert!(!stopped(seen), "a full export loads its newest run alone");
     }
 
+    /// A column only two older waiting runs hold, under types that do not read equal, stops the load as one of the newest run does.
+    #[test]
+    fn a_column_gone_from_the_newest_run_is_compared_between_the_older_ones() {
+        use crate::types::RivetType::{Date, Int64, Text};
+        use load::plan::{CdcLayout::LogAndView, LoadMode::Incremental};
+        let gone = |source, of| Some(("gone", source, of));
+        let cycles = |runs: &[Typed]| {
+            cycles_after_a_type_change("type_gone", (Incremental, LogAndView), None, [0, 0], runs)
+        };
+        let said = "run r-1 wrote column `gone` as date (date), now it is text (text)";
+        let now = v("int8", Int64);
+        for seen in cycles(&[gone("date", Date), gone("text", Text), now.clone()]) {
+            assert_eq!(not_stopped(&seen, said), None);
+        }
+        for seen in cycles(&[gone("date", Date), gone("date", Date), now]) {
+            assert!(!seen.refusal.unwrap_or_default().contains("wrote column"));
+        }
+    }
+
     /// A column the source renamed is followed by its type: the same one is no stop, another one is told under the new name, loaded or waiting.
     #[test]
     fn a_renamed_column_is_compared_under_its_new_name() {
@@ -4012,8 +4031,8 @@ mod live_only_decisions {
     use crate::load::ledger::{closing_status, ledger_load_id, ledger_status};
     use crate::load::partition_budget::budgeted_uris;
     use crate::load::pin::{
-        late_runs_refusal, late_runs_stop, respelled_refusal, respelled_stop,
-        runs_loaded_with_the_pin, runs_older_than, skipped_runs_note,
+        keep_columns_of_older_runs, late_runs_refusal, late_runs_stop, respelled_refusal,
+        respelled_stop, runs_loaded_with_the_pin, runs_older_than, skipped_runs_note,
     };
     use crate::load::staging::{
         CleanupVerdict, cleanup_target, cleanup_target_leased, cleanup_verdict, ledger_says_active,
@@ -4377,6 +4396,51 @@ mod live_only_decisions {
                 .is_empty(),
             "compact merges the landed buffer and reads no pending run"
         );
+    }
+
+    /// A load takes each column an older waiting run recorded, the newest record of it first and NULL allowed, and neither one the pinned run spells in another case nor one a run renamed.
+    #[test]
+    fn a_load_takes_the_columns_only_an_older_run_recorded() {
+        use crate::state::{LoadSpec, LoadSpecColumn};
+        use crate::types::RivetType::{self, Int32, Int64};
+        let spec = |columns: &[(&str, RivetType)]| LoadSpec {
+            export_name: "orders".into(),
+            unit: None,
+            columns: columns
+                .iter()
+                .map(|(name, of)| LoadSpecColumn {
+                    name: name.to_string(),
+                    source_type: "native".into(),
+                    rivet_type: of.clone(),
+                    fidelity: crate::types::TypeFidelity::Exact,
+                    nullable: false,
+                    warnings: Vec::new(),
+                    finer_than_microsecond: false,
+                })
+                .collect(),
+            primary_key: None,
+            run_id: None,
+            origin: String::new(),
+            captured_at: String::new(),
+        };
+        let mut pinned = spec(&[("id", Int64)]);
+        let older = vec![
+            ("r2", spec(&[("ID", Int32), ("c2", Int64), ("was", Int64)])),
+            ("r1", spec(&[("c2", Int32), ("c1", Int32)])),
+        ];
+        keep_columns_of_older_runs(&mut pinned, older, &["was".to_string()]);
+        let held: Vec<_> = pinned
+            .columns
+            .into_iter()
+            .map(|c| (c.name, c.rivet_type, c.nullable))
+            .collect();
+        let want = [
+            ("id", Int64, false),
+            ("c2", Int64, true),
+            ("c1", Int32, true),
+        ]
+        .map(|(name, of, nullable)| (name.to_string(), of, nullable));
+        assert_eq!(held, want);
     }
 
     #[test]

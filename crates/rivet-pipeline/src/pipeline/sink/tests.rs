@@ -710,6 +710,7 @@ fn a_batch_with_non_json_text_in_a_declared_json_column_is_refused_before_any_wr
 
 fn minimal_sink() -> ExportSink {
     ExportSink {
+        columns: Default::default(),
         parts: PartWriter {
             writer: None,
             format: PartFormat {
@@ -763,6 +764,7 @@ fn minimal_sink_with_quality(null_cols: Vec<String>, unique_cols: Vec<String>) -
         null_ratio_max.insert(col.clone(), 0.5);
     }
     ExportSink {
+        columns: Default::default(),
         quality: QualityTracker::new(Some(crate::config::QualityConfig {
             row_count_min: None,
             row_count_max: None,

@@ -47,6 +47,8 @@ pub(crate) struct ExportSink {
     pub(in crate::pipeline) shared: RunCounters,
     /// The declared quality rules and everything accumulated against them.
     pub(in crate::pipeline) quality: QualityTracker,
+    /// The columns the read of this sink's rows described.
+    pub(in crate::pipeline) columns: crate::pipeline::unit_columns::UnitColumns,
     pub(in crate::pipeline) total_rows: usize,
 }
 
@@ -458,6 +460,7 @@ impl ExportSink {
             drift_schema: self.shape.schema.as_deref().cloned(),
             column_max_bytes: std::mem::take(&mut self.evidence.max_bytes),
             quality: std::mem::take(&mut self.quality),
+            columns: std::mem::take(&mut self.columns),
         }
     }
 
@@ -467,6 +470,7 @@ impl ExportSink {
             drift_schema: None,
             column_max_bytes: std::mem::take(&mut self.evidence.max_bytes),
             quality: std::mem::take(&mut self.quality),
+            columns: std::mem::take(&mut self.columns),
         }
     }
 
@@ -513,6 +517,7 @@ impl ExportSink {
             evidence: ColumnEvidence::default(),
             shared,
             quality: QualityTracker::new(plan.quality.clone()),
+            columns: Default::default(),
             total_rows: 0,
         })
     }

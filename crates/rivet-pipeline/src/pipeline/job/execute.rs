@@ -38,6 +38,7 @@ use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunOptions, chunked, finalize, frame, incarnation, run};
 use crate::plan::ResolvedRunPlan;
 use crate::state::{ProgressClaim, StateStore};
+use crate::types::policy::TypePolicy;
 
 /// What a caller of [`execute_resolved_plan`] decides about the run around the read (ADR-0028).
 pub(super) struct TailPolicy<'a> {
@@ -402,7 +403,13 @@ pub(super) fn execute_resolved_plan(
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
     let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
+        Ok(()) => finalize::finalize_export(
+            plan,
+            Some(state),
+            run.split_quality,
+            &TypePolicy::from_strict(run.strict),
+            &mut summary,
+        ),
         Err(e) => {
             finalize::finalize_export_records(&mut summary);
             Err(coded_read_failure(e, plan, run.cdc_leg, &meta))

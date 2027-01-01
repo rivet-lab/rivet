@@ -1,0 +1,204 @@
+//! An export whose source columns change while a run reads them, or between two runs that wait for one load.
+
+use crate::common::*;
+use crate::live_load_missing_table::{Feed, Served};
+use rivet::config::SourceType;
+
+const RETYPED: Refused<'_> = Refused::by_code("RIVET_RUN_COLUMN_TYPE_CHANGED", 4);
+/// The last key of the first page a second run reads.
+const FIRST_PAGE: i64 = 11;
+
+/// A `keyset_incremental` export of `kind` whose first row is loaded and whose next round waits at the source.
+fn with_a_round_to_read(kind: SourceType) -> Option<(Served, SqlEngine)> {
+    let mut s = Served::keyset_export(kind, "parallel: 1")?;
+    s.keep_staged_files();
+    s.add_a_round();
+    s.export_rig().run_ok();
+    s.w.load(s.export_rig());
+    let Feed::Batch(e, _) = s.feed else {
+        panic!("a batch export");
+    };
+    s.add_a_round();
+    Some((s, e))
+}
+
+/// Run the export with the statements `change` made at its source once its first page is read.
+fn run_over(s: &Served, e: SqlEngine, change: &[String]) -> std::process::Output {
+    let rig = s.export_rig();
+    let (envs, is_held) = rig.held_at("after_keyset_page:1", 4000);
+    let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let alter = |_: &Rig| change.iter().for_each(|sql| e.exec(sql));
+    rig.beside_a_live_run(&envs, is_held, alter).run
+}
+
+/// The warehouse holds every key of the source once, `column` NULL up to the key `since` and seven times the key after it.
+fn serves_sevens(s: &mut Served, e: SqlEngine, column: &str, since: i64, when: &str) {
+    let (key, db) = (s.key_column(), s.w.database().to_string());
+    assert_eq!(s.served_by(&db), s.source_keys(), "{when}");
+    let column = e.col(column);
+    let told = clickhouse_run_sql_json(&format!(
+        "SELECT toString(countIf(({column} IS NULL) != ({key} <= {since}))) AS nulls, toString(countIf({column} != {key} * 7)) AS other FROM {db}.{}",
+        s.landed()
+    ));
+    let (nulls, other) = (told[0]["nulls"].as_str(), told[0]["other"].as_str());
+    assert_eq!((nulls, other), (Some("0"), Some("0")), "{when}: `{column}`");
+}
+
+/// A column added while a run reads, and filled in the rows of its later pages, is loaded with them and with the next round.
+fn a_column_added_while_a_run_reads_is_loaded(kind: SourceType) {
+    let Some((mut s, e)) = with_a_round_to_read(kind) else {
+        return;
+    };
+    let table = s.table.clone();
+    let fill = format!("UPDATE {table} SET c2 = id * 7 WHERE id > {FIRST_PAGE}");
+    let add = format!("ALTER TABLE {table} ADD c2 {}", e.int64());
+    let run = run_over(&s, e, &[add, fill.clone()]);
+    exited_0("the run that met a new column", &run);
+    s.w.load(s.export_rig());
+    serves_sevens(&mut s, e, "c2", FIRST_PAGE, "the run that met it");
+    s.add_a_round();
+    e.exec(&fill);
+    s.export_rig().run_ok();
+    s.w.load(s.export_rig());
+    serves_sevens(&mut s, e, "c2", FIRST_PAGE, "the round after it");
+}
+
+/// A column one run reads as a time and as a number stops that run with nothing of it loaded; the next run delivers the rows under the type the column has then.
+fn a_column_retyped_while_a_run_reads_stops_it(kind: SourceType) {
+    let Some((mut s, e)) = with_a_round_to_read(kind) else {
+        return;
+    };
+    let table = s.table.clone();
+    let noon = e.timestamp_literal("2026-01-02 12:00:00.000001");
+    e.exec(&format!("ALTER TABLE {table} ADD c2 {}", e.timestamp()));
+    e.exec(&format!("UPDATE {table} SET c2 = {noon}"));
+    let change = [
+        format!("ALTER TABLE {table} DROP COLUMN c2"),
+        format!("ALTER TABLE {table} ADD c2 {}", e.int64()),
+        format!("UPDATE {table} SET c2 = id * 7"),
+    ];
+    assert_refused(&run_over(&s, e, &change), RETYPED);
+    s.w.load(s.export_rig());
+    let db = s.w.database().to_string();
+    assert_eq!(s.served_by(&db), ["1"], "the stopped run is not loaded");
+    s.export_rig().run_ok();
+    s.w.load(s.export_rig());
+    serves_sevens(&mut s, e, "c2", 1, "the run after the stopped one");
+}
+
+/// A column dropped at the source after a run read it, before the load of that run and of the next one, is loaded with its values.
+fn a_column_only_an_older_waiting_run_read_is_loaded(kind: SourceType) {
+    let Some((mut s, e)) = with_a_round_to_read(kind) else {
+        return;
+    };
+    let table = s.table.clone();
+    e.exec(&format!("ALTER TABLE {table} ADD c2 {}", e.int64()));
+    e.exec(&format!("UPDATE {table} SET c2 = id * 7"));
+    s.export_rig().run_ok();
+    e.exec(&format!("ALTER TABLE {table} DROP COLUMN c2"));
+    s.add_a_round();
+    s.export_rig().run_ok();
+    s.w.load(s.export_rig());
+    let (db, landed, c2) = (s.w.database().to_string(), s.landed(), e.col("c2"));
+    assert_eq!(s.served_by(&db), s.source_keys());
+    let key = s.key_column();
+    let held = clickhouse_run_sql_json(&format!(
+        "SELECT toString(count()) AS rows FROM {db}.{landed} WHERE {c2} = {key} * 7 AND {key} BETWEEN 2 AND 21"
+    ));
+    assert_eq!(
+        held[0]["rows"].as_str(),
+        Some("20"),
+        "the older run's values"
+    );
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_added_while_a_run_reads_is_loaded_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_added_while_a_run_reads_is_loaded(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_reads_stops_it_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_retyped_while_a_run_reads_stops_it(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_reads_stops_it_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_retyped_while_a_run_reads_stops_it(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_reads_stops_it_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_retyped_while_a_run_reads_stops_it(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_while_a_run_reads_stops_it_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_retyped_while_a_run_reads_stops_it(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_only_an_older_waiting_run_read_is_loaded_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_only_an_older_waiting_run_read_is_loaded(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_only_an_older_waiting_run_read_is_loaded_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_only_an_older_waiting_run_read_is_loaded(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_only_an_older_waiting_run_read_is_loaded_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_only_an_older_waiting_run_read_is_loaded(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_only_an_older_waiting_run_read_is_loaded_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_only_an_older_waiting_run_read_is_loaded(SourceType::Oracle)
+}
+
+// @generated end
