@@ -1595,8 +1595,7 @@ fn introspect_oracle_on(
 mod tests {
     use crate::source::oracle;
     use crate::source::oracle::{
-        SeekBind, SeekKey, described_columns, object_sql, owner_and_table, schema_answer,
-        seek_bind, synonym_owner_sql,
+        SeekBind, SeekKey, described_columns, owner_and_table, schema_answer, seek_bind,
     };
 
     /// The synonyms are asked only for a name the objects do not hold, and the first answer counts.
@@ -1610,15 +1609,18 @@ mod tests {
         ] {
             let mut seen = Vec::new();
             let found = schema_answer(|sql| {
-                seen.push(sql.to_string());
-                let is_object = sql == object_sql();
-                Ok(match is_object {
-                    true => vec![vec![object.clone(), some("2027-01-01:00:00:00"), some("Y")]],
-                    false => vec![vec![synonym.clone()]],
+                assert!(sql.contains(":own") && sql.contains(":tab"), "{sql}");
+                let view = ["all_synonyms", "all_objects"]
+                    .into_iter()
+                    .find(|view| sql.contains(&format!("FROM {view} ")));
+                seen.extend(view);
+                Ok(match view {
+                    Some("all_objects") => vec![vec![object.clone(), some("s"), some("Y")]],
+                    _ => vec![vec![synonym.clone()]],
                 })
             });
             assert_eq!(found.unwrap(), answer);
-            assert_eq!(seen, [object_sql(), synonym_owner_sql()][..asked]);
+            assert_eq!(seen, ["all_objects", "all_synonyms"][..asked]);
         }
     }
 
