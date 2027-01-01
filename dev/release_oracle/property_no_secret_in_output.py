@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover
     import readiness  # type: ignore
     from core import Ledger, SkipCause, Status, rivet_bin  # type: ignore
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools import registry  # noqa: E402
 from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
@@ -53,7 +54,7 @@ SPECIALS = "@:/?#&%é"
 EXPORT = "canary_orders"
 TIMEOUT_S = 90
 CONNECT_VARIANTS = (("plain", {}, ()), ("trace-json", {"RUST_LOG": "trace"}, ("--json-errors",)))
-SCHEME = {"postgres": "postgresql", "mysql": "mysql", "mssql": "sqlserver", "oracle": "oracle", "mongo": "mongodb"}
+SCHEME = {e: registry.url_of(registry.stand_entries()[e]).partition("://")[0] for e in source_keys()}
 AMBIENT_ECOSYSTEM = ("PGPASSWORD", "MYSQL_PWD", "MSSQL_SA_PASSWORD", "SNOWSQL_PWD", "AWS_SECRET_ACCESS_KEY",
                      "AWS_SESSION_TOKEN", "AZURE_STORAGE_KEY", "AZURE_STORAGE_SAS_TOKEN", "DATABASE_URL")
 SECRET_ENV_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|URL")

@@ -22,7 +22,10 @@ import yaml
 from ..pytools import stand_lock
 from . import cdc, core
 from . import property_no_silent_null as nsn
+from dev.pytools import registry
+
 from .core import Ledger, SkipCause
+from .engines import SOURCES
 from . import type_edges as te
 from .property_no_silent_null import CDC_DIFFERS, DELIVERED, EMPTY, IGNORED, NOT_GRADED, NULLED, REFUSED, WRONG, Col, Result
 
@@ -30,11 +33,9 @@ SCENARIO = "no_silent_null_cdc"
 TABLE = "pm_no_silent_null_c"
 TEXT_REPL = "max text repl size (B)"
 CDC_STAND = {
-    "postgres": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
+    **{e: registry.database_url(s) for e, s in registry.cdc_services().items()},
     "mysql": "mysql://root:rivet@127.0.0.1:3307/rivet",
-    "mssql": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
     "oracle": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
-    "mongo": "mongodb://127.0.0.1:27018/rivet?directConnection=true",
 }
 DML_STAND = {"oracle": nsn.STAND["oracle"]}
 STAND_DROPPED = re.compile(r"DPY-600[05]|Listener refused|Login timeout|Lost connection|Can't connect", re.I)
@@ -46,8 +47,7 @@ WORKERS = 6
 INSERT_AT, DDL_AT = 1000, 2000
 DDL_SQL = {
     "added": {"mssql": "ALTER TABLE dbo.{t} ADD nsn_add INT", "oracle": "ALTER TABLE {t} ADD (nsn_add NUMBER(9))", "": "ALTER TABLE {t} ADD COLUMN nsn_add INT"},
-    "type_changed": {"postgres": "ALTER TABLE {t} ALTER COLUMN nsn_mid TYPE BIGINT", "mysql": "ALTER TABLE {t} MODIFY nsn_mid BIGINT",
-                     "mssql": "ALTER TABLE dbo.{t} ALTER COLUMN nsn_mid BIGINT", "oracle": "ALTER TABLE {t} MODIFY (nsn_mid NUMBER(18))"},
+    "type_changed": {e: sql.replace("{c}", "nsn_mid") for e, sql in registry.spelled("widen_column").items()},
     "removed": {"mssql": "ALTER TABLE dbo.{t} DROP COLUMN nsn_mid", "": "ALTER TABLE {t} DROP COLUMN nsn_mid"},
 }
 
@@ -924,7 +924,7 @@ def self_test() -> None:
     assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
     assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
     assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
-    assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
+    assert not any(declared_stop(e, k, "") for e in SOURCES if e != "mssql" for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
     assert rs[0].klass == CDC_DIFFERS and rs[0].verdict == REFUSED, rs[0]
     rs = grade_unit("mysql", none, [gone_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")

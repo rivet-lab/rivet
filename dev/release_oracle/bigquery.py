@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import gcp, property_no_silent_null as psn, scenarios, stand_health, type_edges, type_matrix as tm, typed_seed
+from .engines import SQL_SOURCES
 from .core import (
     Ledger, SkipCause,
     docker,
@@ -31,7 +32,7 @@ from .core import (
 
 # Ports this stage owns, distinct from the main engine loop's so a BQ run can
 # share a machine with one.
-_PORTS = {"postgres": 55099, "mysql": 55098, "mssql": 55097, "oracle": 55096}
+_PORTS = {e: 55099 - i for i, e in enumerate(SQL_SOURCES)}
 
 _TAG = "bq"
 

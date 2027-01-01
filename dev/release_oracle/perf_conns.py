@@ -20,7 +20,7 @@ from .perf import _cells, _CountingProxy
 STAGE = "cdc-conns-tables"
 TABLES = 4
 ROWS = 3
-BINARY = {"postgres": ("BYTEA", "'\\x00ff'"), "mysql": ("BLOB", "x'00ff'"), "mssql": ("VARBINARY(MAX)", "0x00ff"), "oracle": ("RAW(200)", "HEXTORAW('00ff')")}
+BYTES, BYTES_00FF = registry.spelled("bytes"), registry.spelled("bytes_00ff")
 
 
 def _must(engine: str, url: str, statement: str) -> None:
@@ -40,7 +40,7 @@ def _create(engine: str, url: str, table: str) -> None:
     if engine == "mongo":
         return _must(engine, url, f"db.createCollection('{table}');")
     key = "NUMBER(9)" if engine == "oracle" else "INT"
-    _must(engine, url, f"CREATE TABLE {table} (id {key} PRIMARY KEY, b {BINARY[engine][0]});")
+    _must(engine, url, f"CREATE TABLE {table} (id {key} PRIMARY KEY, b {BYTES[engine]});")
     if engine == "oracle":
         _must(engine, url, f"ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; GRANT SELECT ON {table} TO \"C##RIVETCDC\";")
     if engine == "mssql":
@@ -52,7 +52,7 @@ def _insert(engine: str, url: str, table: str, lo: int) -> None:
     """ROWS rows from id `lo`."""
     if engine == "mongo":
         return perf_table.append(engine, url, table, lo - 1, lo - 1 + ROWS)
-    return _must(engine, url, " ".join(f"INSERT INTO {table} VALUES ({i}, {BINARY[engine][1]});" for i in range(lo, lo + ROWS)))
+    return _must(engine, url, " ".join(f"INSERT INTO {table} VALUES ({i}, {BYTES_00FF[engine]});" for i in range(lo, lo + ROWS)))
 
 
 def _drop(engine: str, url: str, tables: list[str], slot: str) -> None:

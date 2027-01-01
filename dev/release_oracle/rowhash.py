@@ -44,11 +44,16 @@ from pathlib import Path
 try:
     from .core import Ledger, SkipCause, Status, have, rivet, run
     from .scenarios import NO_TIMEOUT, _duckdb_list, _failed, _passed, _skipped, Scope, cell_export, work_dir
+    from ..pytools import registry
     from ..pytools.duckcli import ARGV as DUCKDB
+    from .engines import SQL_SOURCES
 except ImportError:  # pragma: no cover - depends on how the driver is invoked
     from core import Ledger, SkipCause, Status, have, rivet, run  # type: ignore
     from scenarios import NO_TIMEOUT, _duckdb_list, _failed, _passed, _skipped, Scope, cell_export, work_dir  # type: ignore
     DUCKDB = [__import__("sys").executable, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "pytools" / "duckcli.py")]
+    __import__("sys").path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import registry  # type: ignore[no-redef]
+    from dev.release_oracle.engines import SQL_SOURCES  # type: ignore[no-redef]
 
 __all__ = ["verify_row_hash", "canonical_image", "row_hash_of"]
 
@@ -61,7 +66,7 @@ TAG_PRESENT = 0x01
 KNOWN_RENDER = "xxh3-128-i64-arrow-display-us-v2"
 
 #: The probe table the golden seed carries, per engine's schema convention.
-PROBE = {"postgres": "public.row_hash_probe", "mysql": "row_hash_probe", "mssql": "dbo.row_hash_probe"}
+PROBE = {e: registry.qualified(e, "row_hash_probe") for e in SQL_SOURCES}
 
 
 def canonical_image(cells: list[str | None]) -> bytes:
@@ -165,13 +170,13 @@ def _rows(dest: Path, cols: list[str]) -> list[dict]:
     q = f"SELECT {sel} FROM read_parquet('{dest}/**/*.parquet') ORDER BY 1"
     p = subprocess.run([*DUCKDB, "-json", "-c", q], capture_output=True, text=True)
     try:
-        return json.loads(p.stdout)
+        return [{k.lower(): v for k, v in row.items()} for row in json.loads(p.stdout)]
     except json.JSONDecodeError:
         return []
 
 
 def verify_row_hash(led: Ledger, engine: str, tag: str, url: str) -> None:
-    """Check A (digest parity) and Check B (injectivity) on the seeded probe."""
+    """Check A (digest parity) and Check B (injectivity) on the seeded probe; Oracle stores an empty string as NULL, so two of its four rows hold one value."""
     table = PROBE.get(engine)
     if table is None:
         _skipped(
@@ -233,6 +238,11 @@ def verify_row_hash(led: Ledger, engine: str, tag: str, url: str) -> None:
             "bad fixture",
         )
         return
+    held = {r["id"]: (r["a"], r["b"]) for r in rows}
+    distinct = len(set(held.values()))
+    if distinct != (3 if engine == "oracle" else 4):
+        _failed(led, engine, tag, "row_hash", "-", f"row_hash[{engine}]: the probe holds {distinct} distinct (a, b) values: {held}", "bad fixture")
+        return
     mismatched = [
         f"id={r['id']}: rivet={r['_rivet_row_hash']} independent={row_hash_of([str(r['id']), r['a'], r['b']])}"
         for r in rows
@@ -241,12 +251,13 @@ def verify_row_hash(led: Ledger, engine: str, tag: str, url: str) -> None:
 
     # ── Check B: injectivity, with the primary key OUT of the coverage ──
     pair = base / "pair"
-    if not _export(engine, url, table, pair, "[a, b]"):
+    if not _export(engine, url, table, pair, "[A, B]" if engine == "oracle" else "[a, b]"):
         _failed(led, engine, tag, "row_hash", "-", f"row_hash[{engine}]: [a,b] export failed", "export")
         return
     prows = _rows(pair, ["id"])
     hashes = [r["_rivet_row_hash"] for r in prows]
-    collisions = {h: [r["id"] for r in prows if r["_rivet_row_hash"] == h] for h in set(hashes) if hashes.count(h) > 1}
+    collisions = {h: [r["id"] for r in prows if r["_rivet_row_hash"] == h] for h in set(hashes)}
+    collisions = {h: ids for h, ids in collisions.items() if len({held.get(i, i) for i in ids}) > 1}
 
     if mismatched or collisions or len(prows) != 4:
         detail = []
@@ -265,5 +276,5 @@ def verify_row_hash(led: Ledger, engine: str, tag: str, url: str) -> None:
     _passed(
         led, engine, tag, "row_hash", "-",
         f"row_hash[{engine}]: 4/4 reproduced by an independent implementation, "
-        f"4/4 distinct with the key out of coverage",
+        f"{distinct}/{distinct} distinct with the key out of coverage",
     )

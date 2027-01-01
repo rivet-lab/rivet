@@ -5312,6 +5312,38 @@ seeds:
         cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_mongo", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
       oracle:
         cells: ["a_dead_run_closed_by_the_operator_leaves_no_part_beside_the_next_full_run_oracle", "a_dead_run_closed_by_a_time_window_run_leaves_no_part_beside_the_next_full_run_oracle", "lib:the_parts_of_a_dead_run_another_closed_are_removed_by_the_next_re_reading_run", "lib:a_dead_run_closed_at_another_destination_is_looked_for_where_it_wrote"]
+  - name: failed-run-counts-as-cleaned
+    class: "a run that closed a dead run's row and failed counts as the one that removed its parts, also when it never reached the destination; no later run looks for them, so they stay beside every later delivery"
+    history: "2027-01-01 - a killed full run, a run while the local folder was away (RIVET_DEST_MANIFEST_NOT_WRITTEN), a healthy run: 80 rows in the folder for 40; fixed by counting only a run that succeeded"
+    scope: source
+    switch: failed-run-counts-as-cleaned
+    engines:
+      postgres:
+        cells: ["a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_postgres", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      mysql:
+        cells: ["a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mysql", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      mssql:
+        cells: ["a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mssql", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      mongo:
+        cells: ["a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_mongo", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      oracle:
+        cells: ["a_dead_run_closed_while_its_folder_was_away_leaves_no_part_beside_the_next_full_run_oracle", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+  - name: failed-runs-parts-forgotten
+    class: "a run that recorded its own failure leaves parts no manifest names (the destination went away before the manifest), or a killed run is taken up and fails; only runs closed as dead are looked for, so those parts stay beside every later delivery"
+    history: "2027-01-01 - a folder gone in the middle of a full run, then a healthy run: 140333 rows in the folder for 100000; MongoDB `resume` with `parallel: 2`, a kill, a run without the folder, a healthy run: 112000 for 100000"
+    scope: source
+    switch: failed-runs-parts-forgotten
+    engines:
+      postgres:
+        cells: ["a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_postgres", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      mysql:
+        cells: ["a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_mysql", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      mssql:
+        cells: ["a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_mssql", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      mongo:
+        cells: ["a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_mongo", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
+      oracle:
+        cells: ["a_run_that_failed_at_its_manifest_leaves_no_part_beside_the_next_full_run_oracle", "lib:sqlite_state_names_closed_dead_runs_until_a_run_removes_their_parts", "lib:a_dead_run_closed_before_a_re_reading_run_is_not_looked_for_again"]
   - name: resume-keeps-a-part-of-an-unfinished-chunk
     class: "a resumed checkpoint run reads an unfinished chunk again and leaves the part the crashed run wrote for it in the prefix, so a reader that globs the prefix counts the chunk twice"
     history: "2026-12-24 - #1477 (a run killed after a chunk's file was written, then --resume: 121 rows in the prefix for 101)"

@@ -884,8 +884,8 @@ mod iceberg {
             RivetType::Time {
                 unit: TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Nanosecond,
             } => Resolved::fail(
-                "an Iceberg time counts microseconds: declare the column `time` or `text` under \
-                 `columns:`",
+                "an Iceberg time counts microseconds: declare the column `time` under `columns:`, or \
+                 CAST it to text in the export's `query:`",
             ),
             RivetType::Timestamp { unit, timezone } => match (unit, timezone.is_some()) {
                 (TimeUnit::Microsecond, false) => Resolved::ok(IceType::Timestamp),
