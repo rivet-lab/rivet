@@ -36,7 +36,7 @@
 - **A reader has 5 days.** A query over a version replaced earlier fails once its files are gone, and time travel reaches back no further.
 - **Stores.** Local disk, S3 and GCS. Azure is refused.
 - **Dependencies.** `roaring` for the vectors. The Avro container is written by rivet: `apache-avro` would bring about 19 crates, one of them in a second version.
-- **Readers.** Checked with DuckDB 1.5.5 and 2.0.1 and ClickHouse 26.10 and 26.12. ClickHouse 25.8 and 26.3 refuse a table with deletion vectors.
+- **Readers.** Checked with DuckDB 1.5.5 and 2.0.1 and ClickHouse 26.10 and 26.12, and with BigQuery over real GCS. ClickHouse 25.8 and 26.3 refuse a table with deletion vectors.
 
 ## Sources
 

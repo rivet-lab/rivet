@@ -85,16 +85,23 @@ SELECT count(*) FROM iceberg_scan('/data/raw/orders');
 
 -- ClickHouse
 SELECT count() FROM icebergLocal('/var/lib/clickhouse/user_files/orders');
+
+-- BigQuery: the address of one version, the newest `v<N>.metadata.json`
+CREATE EXTERNAL TABLE ds.orders
+OPTIONS (format = 'ICEBERG', uris = ['gs://bucket/raw/orders/metadata/v3.metadata.json']);
 ```
+
+BigQuery stays on the version the table was created with: point it at the new file after a `rivet load`
+or a `rivet compact`. With `cleanup_source: true` a version's files are gone 5 days after it was replaced.
 
 | Reader | Checked |
 |---|---|
 | DuckDB 1.5.5, 2.0.1 | reads every mode |
 | ClickHouse 26.10, 26.12 | reads every mode; a NULL list reads as `[]` |
+| BigQuery, from real GCS (2027-01-01) | reads a change stream's table with deletion vectors, before and after `rivet compact`; eleven common column types compared, no lists or nanoseconds |
 | ClickHouse 25.8, 26.3 | refuse a table with deletion vectors; do not use them for a full export either: 25.8 cannot read a `uuid` column and 26.3 returns its bytes in the wrong order without an error |
 
-A reader needs Iceberg v3. Others have not been tried, nor have cloud services: S3 and GCS were checked on
-local emulators.
+A reader needs Iceberg v3. Others have not been tried. S3 was checked on a local emulator only.
 
 ## Known limits
 
