@@ -491,17 +491,22 @@ impl Runs<'_> {
         )
     }
 
-    /// The runs of `scope` closed as dead at the destination `prefix`, by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every dead run before it.
-    pub fn dead_runs_nobody_cleaned_after(
+    /// The runs of `scope` at the destination `prefix` that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
+    pub fn unfinished_runs_nobody_cleaned_after(
         &self,
         scope: RunScope<'_>,
         prefix: &str,
         keeps_parts: &[&str],
     ) -> Result<Vec<RecordedRun>> {
+        let ended = seeded!(
+            "failed-runs-parts-forgotten",
+            "'interrupted'",
+            "'interrupted', 'failed'"
+        );
         let closed = self.store.db.query(
             &format!(
                 "SELECT run_id, stops_on_lost_lease, started_at FROM run_status \
-                 WHERE {} AND prefix = ?3 AND status = 'interrupted'",
+                 WHERE {} AND prefix = ?3 AND status IN ({ended})",
                 own_runs()
             ),
             &[scope.export.into(), scope.source.into(), prefix.into()],
@@ -1885,7 +1890,7 @@ mod tests {
             .unwrap();
     }
 
-    /// Closed dead runs are named until a run of a mode that removes parts succeeds at their destination, and from the newest such run on.
+    /// Failed runs and closed dead ones are named until a run of a mode that removes parts succeeds at their destination, and from the newest such run on.
     fn assert_closed_dead_runs_are_named_until_a_run_removes_their_parts(s: &StateStore, t: &str) {
         let (here, there) = (format!("file:///{t}/a"), format!("file:///{t}/b"));
         let run = |n: u8| format!("{t}_{n}");
@@ -1893,7 +1898,7 @@ mod tests {
             let scope = RunScope::new(t, "pg://a/db");
             let runs = s
                 .runs()
-                .dead_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
+                .unfinished_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
                 .unwrap();
             let mut ids: Vec<String> = runs.into_iter().map(|r| r.run_id).collect();
             ids.sort();
@@ -1910,7 +1915,7 @@ mod tests {
         assert_eq!(named(&here), [run(1), run(5)]);
         for (n, status) in [(7, "failed"), (8, "skipped")] {
             closed_run(s, &run(n), t, &here, "full", status);
-            assert_eq!(named(&here), [run(1), run(5)], "{status}");
+            assert_eq!(named(&here), [run(1), run(5), run(7)], "{status}");
         }
         closed_run(s, &run(9), t, &here, "full", "success");
         assert!(named(&here).is_empty());

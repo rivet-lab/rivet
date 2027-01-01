@@ -1,4 +1,4 @@
-//! The parts a dead run left in the destination, removed where the next run reads their rows again and no published manifest names them.
+//! The parts a dead or failed run left in the destination, removed where the next run reads their rows again and no published manifest names them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -337,12 +337,12 @@ impl Debris {
             }
             if let Err(e) = state.parts().forget_parts(run_id, &removed) {
                 log::warn!(
-                    "export '{}': forgetting the removed parts of dead run {run_id}: {e:#}",
+                    "export '{}': forgetting the removed parts of unfinished run {run_id}: {e:#}",
                     plan.export_name
                 );
             }
             log::warn!(
-                "export '{}': removed {} part(s) of dead run {run_id} before this run re-reads the same rows",
+                "export '{}': removed {} part(s) of unfinished run {run_id} before this run re-reads the same rows",
                 plan.export_name,
                 removed.len()
             );
@@ -382,12 +382,12 @@ const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
     crate::pipeline::cdc_job::MODE_LABEL,
 ];
 
-/// The runs of the plan's export that died and whose parts no run has looked for since: those still recorded as running, and those a run that keeps parts or an operator closed.
+/// The runs of the plan's export that died or failed and whose parts no run has looked for since: those still recorded as running, those that recorded a failure, and those a run that keeps parts or an operator closed.
 fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedRun>> {
     let source = plan.source.state_key();
     let mut dead = state.runs().dead_runs(&plan.export_name, &source)?;
     if !seeded!("dead-run-closed-by-another-forgotten", true, false) {
-        dead.extend(state.runs().dead_runs_nobody_cleaned_after(
+        dead.extend(state.runs().unfinished_runs_nobody_cleaned_after(
             RunScope::new(&plan.export_name, &source),
             &crate::manifest::destination_uri_for_manifest(&plan.destination),
             &KEEP_A_DEAD_RUNS_PARTS,
@@ -879,10 +879,12 @@ mod tests {
         };
         assert_eq!(ids(&state), ["orders_dead"]);
         whole_run(&state, &plan, "orders_cut_off", "failed");
-        assert_eq!(ids(&state), ["orders_dead"], "a failed run cleaned nothing");
+        let mut both = ids(&state);
+        both.sort();
+        assert_eq!(both, ["orders_cut_off", "orders_dead"], "cleaned nothing");
         whole_run(&state, &plan, "orders_next", "success");
         assert!(ids(&state).is_empty());
-        whole_run(&state, &plan, "orders_later", "interrupted");
+        whole_run(&state, &plan, "orders_later", "failed");
         assert_eq!(ids(&state), ["orders_later"]);
     }
 
