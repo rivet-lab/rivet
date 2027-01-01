@@ -523,8 +523,9 @@ fn parse(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) -> Option<C
             }
             let days = days_root(&e);
             resolve_placeholders(&mut e, &date);
-            if let Some(root) = days {
+            if let Some([root, inside]) = days {
                 e[DAYS] = root.into();
+                e[INSIDE] = inside.into();
             }
             per_table(&e)
         })
@@ -1387,7 +1388,10 @@ impl Case {
         };
         let (mut root, _) = split_partition(s(dest, field).unwrap_or(""), e)?;
         if let Some(days) = s(e, DAYS).filter(|_| self.is_delta(e)) {
-            root = days.to_string();
+            root = match s(dest, "type") {
+                Some("local") => days.to_string(),
+                _ => format!("{days}/"),
+            };
         }
         if s(dest, "type") == Some("local") {
             // As rivet anchors it: the config's directory, unless only the working directory holds it (a run of a release before 0.32).
@@ -1445,6 +1449,9 @@ impl Case {
                     other.unwrap_or("?")
                 ));
             }
+        }
+        if let Some(inside) = s(e, INSIDE).filter(|i| !i.is_empty() && self.is_delta(e)) {
+            lift_days(&into, inside);
         }
         Ok(into)
     }
@@ -1516,15 +1523,36 @@ fn split_partition(template: &str, e: &Value) -> Result<(String, Option<String>)
 /// The key an export with one folder per day carries the root of those folders under.
 const DAYS: &str = "__days";
 
-/// The root of a local destination whose last component is `{date}`: a delta's rows lie over the folders of several days.
-fn days_root(e: &Value) -> Option<String> {
-    let dest = e
-        .get("destination")
-        .filter(|d| s(d, "type") == Some("local"))?;
-    let root = s(dest, "path")?
-        .trim_end_matches('/')
-        .strip_suffix("/{date}")?;
-    (!root.contains('{') && e.get("partition_by").is_none()).then(|| root.to_string())
+/// The key of the folder such an export delivers to inside a day.
+const INSIDE: &str = "__inside_a_day";
+
+/// The root of a local destination that ends in `{date}`, or of a GCS one with a folder per day, and the folder inside a day: a delta's rows lie over several days.
+fn days_root(e: &Value) -> Option<[String; 2]> {
+    let dest = e.get("destination")?;
+    let (root, inside) = match s(dest, "type")? {
+        "local" => (
+            s(dest, "path")?
+                .trim_end_matches('/')
+                .strip_suffix("/{date}")?,
+            "",
+        ),
+        "gcs" => s(dest, "prefix")?.split_once("/{date}/")?,
+        _ => return None,
+    };
+    let plain = !root.contains('{') && !inside.contains('{') && e.get("partition_by").is_none();
+    plain.then(|| [root, inside.trim_end_matches('/')].map(str::to_string))
+}
+
+/// Lift the folder `inside` of every day under `root` to that day itself, and drop what else the day holds.
+fn lift_days(root: &Path, inside: &str) {
+    for day in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let (day, lifted) = (day.path(), root.join(".lifted"));
+        let held = std::fs::rename(day.join(inside), &lifted).is_ok();
+        std::fs::remove_dir_all(&day).expect("drop the rest of a pulled day");
+        if held {
+            std::fs::rename(&lifted, &day).expect("put the lifted day back");
+        }
+    }
 }
 
 /// The names of the Success manifests in every folder of a day under `root`, relative to it.
