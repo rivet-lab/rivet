@@ -154,9 +154,13 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             return Ok(Vec::new());
         };
         let mut rows = Vec::new();
+        let written = state.of_config(self.me.config())?;
+        let has_ended = |row: &CdcPositionRow| still_read(row).is_none();
+        let mut ended: Vec<CdcPositionRow> = written.clone();
+        ended.retain(has_ended);
         if let Some(own) = own {
-            rows = Self::made_from(&own, state.of_config(self.me.config())?);
-            rows.retain(|row| self.edited(row) && still_read(row).is_none());
+            rows = Self::made_from(&own, written);
+            rows.retain(|row| self.edited(row) && has_ended(row));
             rows.push(own);
         }
         rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -173,7 +177,8 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             });
             rows.extend(before);
         }
-        let of_table = |table: &String| self.of_table(table, &rows);
+        ended.extend(rows.iter().cloned());
+        let of_table = |table: &String| self.of_table(table, &rows, &ended);
         let mut of_tables: Vec<usize> = self.reader.tables.iter().flat_map(of_table).collect();
         of_tables.sort_unstable();
         of_tables.dedup();
@@ -189,11 +194,16 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(from)
     }
 
-    /// The rows of `rows`, the latest first, the stream may be one of for `table`: of those no later stream is known to be now, the ones of its variables and values, else the ones that take some of them more or less, else all. The first of them in the log is gone on from, so whichever it was, no change is skipped.
-    fn of_table(&self, table: &str, rows: &[CdcPositionRow]) -> Vec<usize> {
+    /// The rows of `rows`, the latest first, the stream may be one of for `table`: of those none of `ended`, the streams no config reads any more, is known to have been later, the ones of its variables and values, else the ones that take some of them more or less, else all. The first of them in the log is gone on from, so whichever it was, no change is skipped.
+    fn of_table(
+        &self,
+        table: &str,
+        rows: &[CdcPositionRow],
+        ended: &[CdcPositionRow],
+    ) -> Vec<usize> {
         let gone_on = |row: &CdcPositionRow| {
             let to = |later: &CdcPositionRow| reads(later, table) && later.went_on_from(row);
-            rows.iter().any(to)
+            ended.iter().any(to)
         };
         let ours = &self.reader.spelling.variables;
         let taken = |row: &CdcPositionRow| {
@@ -1127,6 +1137,43 @@ mod tests {
             assert_eq!(beside, None, "a value with a slot of its own");
             let edited = stream(of("v", "other"), "a").load().unwrap();
             assert_eq!(edited, Some(at(1)), "another slot of the same value");
+        });
+    }
+
+    /// Name, place and address are edited one after another and taken back one after another: every stream goes on from the one before it and repeats nothing.
+    #[test]
+    fn edits_taken_back_one_by_one_repeat_nothing() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED {
+                let mut given = None;
+                for (n, (export, out, host)) in (1..).zip([
+                    ("o", "first", "h"),
+                    ("renamed", "first", "h"),
+                    ("renamed", "second", "h"),
+                    ("renamed", "second", "h2"),
+                    ("renamed", "first", "h2"),
+                    ("renamed", "first", "h"),
+                    ("o", "first", "h"),
+                ]) {
+                    let dir = dir.join(engine);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let of = Of {
+                        engine,
+                        host,
+                        export,
+                        out,
+                        ..O
+                    };
+                    let stream = position(&dir, of, state);
+                    assert_eq!(
+                        stream.load().unwrap(),
+                        given,
+                        "{engine}, {n}: {export} {out} {host}"
+                    );
+                    given = Some(at(n));
+                    stream.save(&at(n)).unwrap();
+                }
+            }
         });
     }
 
