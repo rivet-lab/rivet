@@ -22,6 +22,7 @@ stacks:
   cdc-soak: {wait: false}
   compat: {wait: false}
   mysql-stmt: {wait: true}
+  lakehouse: {wait: true}
   smoke-postgres: {wait: true}
   smoke-mysql: {wait: true}
   smoke-mssql: {wait: true}

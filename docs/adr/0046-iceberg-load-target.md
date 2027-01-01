@@ -36,7 +36,7 @@
 - **A reader has 5 days.** A query over a version replaced earlier fails once its files are gone, and time travel reaches back no further.
 - **Stores.** Local disk, S3 and GCS. Azure is refused.
 - **Dependencies.** `roaring` for the vectors. The Avro container is written by rivet: `apache-avro` would bring about 19 crates, one of them in a second version.
-- **Readers.** Checked with DuckDB 1.5.5 and 2.0.1 and ClickHouse 26.10 and 26.12, with Trino 484 and Spark 3.5, 4.0 and 4.1, and with BigQuery over real GCS. Spark refuses a table with a `time` or a nanosecond column. ClickHouse 25.8 and 26.3 refuse a table with deletion vectors.
+- **Readers.** Checked with DuckDB 1.5.5 and 2.0.1 and ClickHouse 26.10 and 26.12, with Trino 484 and Spark 3.5, 4.0 and 4.1, and with BigQuery over real GCS. Spark refuses a table with a `time` or a nanosecond column. ClickHouse 25.8 and 26.3 refuse a table with deletion vectors. `tests/iceberg_readers.rs` keeps Trino and Spark checked every night. Each snapshot's summary carries the table's totals, which Spark's `register_table` requires.
 
 ## Sources
 

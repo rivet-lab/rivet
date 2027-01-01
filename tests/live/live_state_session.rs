@@ -81,8 +81,16 @@ fn a_run_whose_state_server_falls_silent_stops_and_runs_again() {
     let mut live = rig.spawn_mid_run(&held_at_each_part(&url), |r| r.has_a_part());
     front.hold_answers_after(0);
     let silent = Instant::now();
-    let status = std::process::Child::wait(&mut live).expect("reap the run");
-    let took = silent.elapsed();
+    let status = loop {
+        if let Some(status) = std::process::Child::try_wait(&mut live).expect("try_wait") {
+            break status;
+        }
+        if silent.elapsed() > Duration::from_secs(400) {
+            live.kill().expect("end the run");
+            panic!("the run still waits for a silent state after 400 s");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let said = live.reaped_beside_a_delivery(status);
     let said = String::from_utf8_lossy(&said.stderr).into_owned();
     front.let_answers_through();
@@ -90,10 +98,6 @@ fn a_run_whose_state_server_falls_silent_stops_and_runs_again() {
         status.code(),
         Some(2),
         "a silent state is retryable:\n{said}"
-    );
-    assert!(
-        took < Duration::from_secs(400),
-        "the run waited {took:?} for a silent state"
     );
     assert!(
         !rig.out_dir().join("manifest.json").exists(),
@@ -111,6 +115,56 @@ fn a_run_whose_state_server_falls_silent_stops_and_runs_again() {
     let mut expected = ids.clone();
     expected.sort_unstable();
     assert_eq!(delivered, expected, "the ids delivered");
+}
+
+/// A chunk claim that is open holds the row of its chunk alone: with the row of the run held beside it, the workers of a parallel run still claim every chunk. Fix cell of #2146.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_workers_of_a_parallel_run_claim_past_a_held_run_row() {
+    needs_source::<PostgresState>(SourceType::Postgres);
+    let (table, _guard) = SqlEngine::Pg.create("claim_held", "id BIGINT PRIMARY KEY, v INT");
+    SqlEngine::Pg.insert_rows(&table, "id, v", 1..=80, |i| format!("({i}, {i})"));
+    let lines = [
+        "chunk_column: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+        "parallel: 2",
+    ];
+    let rig = SqlEngine::Pg.staged(Rig::pg_batch(&table), "chunked", &lines);
+    let db = ScratchStateDb::new("claim_held");
+    let url = db.url();
+    let mut live = rig.spawn_mid_run(&held_at_each_part(&url), |r| r.has_a_part());
+    let mut other = db.client();
+    let mut open = other.transaction().expect("begin");
+    let held = open
+        .query("SELECT run_id FROM chunk_run FOR UPDATE", &[])
+        .expect("hold the row of the run");
+    assert_eq!(held.len(), 1, "one chunked run");
+    let left = || -> i64 {
+        db.client()
+            .query_one(
+                "SELECT count(*) FROM chunk_task WHERE status <> 'completed'",
+                &[],
+            )
+            .expect("chunk_task")
+            .get(0)
+    };
+    let since = Instant::now();
+    while left() > 0 && since.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let unclaimed = left();
+    open.rollback().expect("let the row go");
+    let status = std::process::Child::wait(&mut live).expect("reap the run");
+    let said = live.reaped_beside_a_delivery(status);
+    assert_eq!(
+        unclaimed,
+        0,
+        "chunks nobody did while the row was held: {}",
+        String::from_utf8_lossy(&said.stderr)
+    );
+    assert!(status.success());
+    assert_eq!(total_parquet_rows(&rig.out_dir()), 80);
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
