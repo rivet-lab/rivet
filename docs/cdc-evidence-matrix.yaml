@@ -1732,7 +1732,7 @@ defects:
     mongo: { na: "a BSON string is UTF-8 by the format, on the change stream as in a read" }
 
   - id: mysql-cdc-question-connection-per-table
-    what: "the change stream opens one more source connection for every captured table with a BLOB, BINARY or non-UTF-8 text column, so a run over 8 such tables opens 10 connections instead of 3"
+    what: "the change stream opens one more source connection for every captured table with a BLOB, BINARY or non-UTF-8 text column, so a run over 8 such tables opens 10 connections instead of 2"
     postgres: { na: "the server converts every value it decodes to the client encoding, UTF-8; the stream asks nothing about a column's character set" }
     mysql: { caught_by: ["a_mysql_cdc_run_opens_a_fixed_number_of_source_connections", "lib:the_questions_about_table_maps_share_one_connection_reopened_when_the_server_closed_it"] }
     mssql: { na: "the capture of a column in another code page than the database's is refused at the start; the stream asks nothing about a column's character set" }

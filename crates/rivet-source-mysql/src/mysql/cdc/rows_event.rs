@@ -4,7 +4,8 @@ use crate::error::Result;
 use crate::mysql::cdc::routing::undecodable_event_is_ours;
 use crate::mysql::cdc::session::Dial;
 use crate::mysql::column_charset::{
-    Charset, ColumnCharsets, HeldNow, foreign_collations, held_now, into_utf8, read_by,
+    Charset, ColumnCharsets, HeldByTable, HeldNow, foreign_collations, foreign_in, held_by_table,
+    held_now, into_utf8, read_by,
 };
 use crate::mysql::table_map_labels;
 use crate::source::cdc::ChangeOp;
@@ -64,6 +65,8 @@ pub(super) struct TableMaps {
     pub(super) foreign_text: HashMap<u64, ColumnCharsets>,
     /// What the text and binary columns of a captured table are now, by the id of the table map.
     held_now: HashMap<u64, HashMap<String, HeldNow>>,
+    /// The same, read as the stream was opened: it answers for what was written before.
+    at_open: HeldByTable,
     /// The server's time zone is UTC.
     utc: bool,
     /// The connection the questions about the table maps are asked on, kept for the run.
@@ -78,9 +81,31 @@ impl TableMaps {
             charsets: HashMap::new(),
             foreign_text: HashMap::new(),
             held_now: HashMap::new(),
+            at_open: HeldByTable::new(),
             utc,
             asked_on: None,
         }
+    }
+
+    /// No table map yet, with what the columns of `tables` are and the character sets they read by asked on `conn`.
+    pub(super) fn asked_at_open(
+        conn: &mut mysql::Conn,
+        tables: &[(String, String)],
+        utc: bool,
+    ) -> Result<Self> {
+        let at_open = held_by_table(conn, tables)?;
+        let mut maps = Self::new(utc);
+        for collation in foreign_in(&at_open) {
+            let read = std::sync::Arc::new(Charset::read(conn, collation)?);
+            maps.charsets.insert(collation, read);
+        }
+        maps.at_open = at_open;
+        Ok(maps)
+    }
+
+    /// Forgets what was read at the open: a table may have been altered since.
+    pub(super) fn forget_the_open(&mut self) {
+        self.at_open.clear();
     }
 
     /// Keeps `tme` for the rows that follow under its id, with the character sets they read by.
@@ -115,6 +140,7 @@ impl TableMaps {
         let names = table_map_labels::column_names(tme).unwrap_or_default();
         if seeded!("mysql-cdc-question-connection-per-table", true, false) {
             self.asked_on = None;
+            self.at_open.clear();
         }
         if !seeded!("mysql-cdc-foreign-label-from-the-catalog", true, false) {
             for collation in table_map_labels::foreign_label_collations(tme, &names) {
@@ -129,11 +155,11 @@ impl TableMaps {
             return Ok(());
         }
         if let Entry::Vacant(unread) = self.held_now.entry(id) {
-            unread.insert(held_now(
-                dial.question(&mut self.asked_on)?,
-                &schema,
-                &table,
-            )?);
+            let known = self.at_open.get(&(schema.to_string(), table.to_string()));
+            unread.insert(match known {
+                Some(held) => held.clone(),
+                None => held_now(dial.question(&mut self.asked_on)?, &schema, &table)?,
+            });
         }
         let mut columns = vec![None; last + 1];
         for (at, written) in foreign {
@@ -552,6 +578,32 @@ mod tests {
             crate::error::code_of(&err),
             Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
         );
+    }
+
+    /// What the open read answers for the table maps written before it without another connection, and for none written after.
+    #[test]
+    fn a_table_map_written_before_the_open_asks_nothing_more() {
+        use crate::mysql::table_map_labels::tests::{table_map, tlv};
+        let url = crate::mysql::fake_server::scripted(&[(
+            "c.COLUMN_NAME",
+            Ok(&["db", "t", "c", "blob", "63"]),
+        )]);
+        let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+        let nowhere = cdc::Dial::of("mysql://root@127.0.0.1:1/db", None);
+        let of = [("db".to_string(), "t".to_string())];
+        for (altered_since, noted) in [(false, true), (true, false)] {
+            let mut maps = cdc::TableMaps::asked_at_open(&mut conn, &of, true).unwrap();
+            if altered_since {
+                maps.forget_the_open();
+            }
+            let blob = table_map("v", [tlv(2, vec![63]), tlv(4, vec![1, b'c'])].concat());
+            let told = maps.note_foreign_text(&blob, &["db.t".to_string()], &nowhere);
+            assert_eq!(
+                told.is_ok(),
+                noted,
+                "altered since the open: {altered_since}"
+            );
+        }
     }
 
     /// The questions about every table map are asked on one connection, opened again only once the server has closed it.

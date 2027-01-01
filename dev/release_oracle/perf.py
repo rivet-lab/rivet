@@ -99,11 +99,10 @@ REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
 MIB = 1024 * 1024
-# What a bounded CDC run needs: one metadata connection plus the change stream, and on MySQL
-# one that asks for the charset of a table with a binary column. A MongoDB
+# What a bounded CDC run needs: one metadata connection plus the change stream. A MongoDB
 # driver client adds its own monitoring connections (3 per client, measured).
 CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
-    **dict.fromkeys(SOURCE_ENGINES, 2), "mysql": 3, "mongo": 6,
+    **dict.fromkeys(SOURCE_ENGINES, 2), "mongo": 6,
 }  # ratchet-pin: end
 # A batch run needs one metadata connection plus the data read; the chunk planner probes on the first.
 BATCH_CONN_CEILING = {  # ratchet-pin: batch-connection-ceiling (review 2027-02-01) sum

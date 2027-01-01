@@ -115,7 +115,7 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
             .unwrap();
         row.1.parse().unwrap()
     };
-    for (tables, column, needed) in [(1, "INT", 2), (4, "BLOB", 3)] {
+    for (tables, column, needed) in [(1, "INT", 2), (4, "BLOB", 2)] {
         let own: Vec<_> = (0..tables)
             .map(|_| mysql_cdc_table(&mut c, column))
             .collect();
@@ -145,7 +145,7 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
         );
         assert!(
             opened <= needed,
-            "a bounded CDC run over {tables} tables of {column} opened {opened} MySQL connections; it needs {needed}: metadata, binlog, and one for the questions about a BLOB column"
+            "a bounded CDC run over {tables} tables of {column} opened {opened} MySQL connections; it needs {needed}: metadata and binlog"
         );
     }
 }

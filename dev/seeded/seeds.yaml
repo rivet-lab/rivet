@@ -12599,7 +12599,7 @@ seeds:
       oracle:
         na: "the server converts every value it mines to the client character set, UTF-8"
   - name: mysql-cdc-question-connection-per-table
-    class: "the change stream opens one more source connection for every captured table with a BLOB, BINARY or non-UTF-8 text column, so a run over 8 such tables opens 10 connections instead of 3"
+    class: "the change stream opens one more source connection for every captured table with a BLOB, BINARY or non-UTF-8 text column, so a run over 8 such tables opens 10 connections instead of 2"
     history: "2026-12-27 performance comparison with 0.34.0: #1793 asks what such a column is now on a connection of its own per table map; the connection cell read one plain table and missed it"
     scope: source
     switch: mysql-cdc-question-connection-per-table

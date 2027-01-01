@@ -17,6 +17,8 @@ pub(super) struct Scope {
     pub(super) databases: Vec<String>,
     /// Whether the server folds identifier case (`lower_case_table_names` other than 0).
     pub(super) fold_names: bool,
+    /// The server's time zone is UTC.
+    pub(super) utc: bool,
 }
 
 impl Scope {
@@ -24,7 +26,7 @@ impl Scope {
     pub(super) fn read(conn: &mut Conn, tables: Vec<String>) -> Result<Self> {
         let own_db = crate::mysql::cdc_names::own_db_on(conn)?;
         let bare_db = crate::mysql::cdc_names::bare_name_databases(conn, &own_db, &tables)?;
-        let fold_names = crate::mysql::cdc_server::folds_names_on(conn)?;
+        let (fold_names, utc) = crate::mysql::cdc_server::case_and_clock_on(conn)?;
         let databases = captured_databases(&tables, &bare_db, &own_db);
         Ok(Self {
             tables,
@@ -32,7 +34,17 @@ impl Scope {
             bare_db,
             databases,
             fold_names,
+            utc,
         })
+    }
+
+    /// The schema and name of every captured table whose schema is known.
+    pub(super) fn named(&self) -> Vec<(String, String)> {
+        let named = |cfg: &String| match cfg.split_once('.') {
+            Some((schema, table)) => Some((schema.to_string(), table.to_string())),
+            None => Some((self.bare_db.get(cfg)?.clone(), cfg.clone())),
+        };
+        self.tables.iter().filter_map(named).collect()
     }
 
     /// Whether a rows event that cannot be read, of the table `named`, touches a captured one.
@@ -278,6 +290,7 @@ mod tests {
             bare_db: [("found".to_string(), "db".to_string())].into(),
             databases: Vec::new(),
             fold_names: false,
+            utc: true,
         };
         for (schema, table, read) in [
             ("db", "found", true),

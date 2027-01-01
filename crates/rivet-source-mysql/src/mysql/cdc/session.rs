@@ -425,18 +425,25 @@ mod tests {
     fn the_clock_and_the_case_rule_are_what_the_server_says() {
         use crate::mysql::fake_server::scripted;
         let conn = |url: String| crate::mysql::dial_conn(&url, None).unwrap();
-        let utc = |url| crate::mysql::cdc_server::keeps_utc(&mut conn(url));
+        let both = |url| crate::mysql::cdc_server::case_and_clock_on(&mut conn(url));
         let folds = |url| crate::mysql::cdc_server::folds_names_on(&mut conn(url));
-        assert!(utc(scripted(&[("system_time_zone", Ok(&["SYSTEM", "UTC"]))])).unwrap());
-        assert!(!utc(scripted(&[("system_time_zone", Ok(&["CET", "UTC"]))])).unwrap());
+        let here = both(scripted(&[(
+            "system_time_zone",
+            Ok(&["0", "SYSTEM", "UTC"]),
+        )]));
+        let there = both(scripted(&[("system_time_zone", Ok(&["1", "CET", "UTC"]))]));
+        assert_eq!(
+            (here.unwrap(), there.unwrap()),
+            ((false, true), (true, false))
+        );
         assert!(folds(scripted(&[("lower_case_table_names", Ok(&["1"]))])).unwrap());
         assert!(!folds(scripted(&[("lower_case_table_names", Ok(&["0"]))])).unwrap());
-        let clock = utc(scripted(&[("system_time_zone", Err(PRIVILEGE_MISSING))]));
+        let clock = both(scripted(&[("system_time_zone", Err(PRIVILEGE_MISSING))]));
         let case = folds(scripted(&[(
             "lower_case_table_names",
             Err(PRIVILEGE_MISSING),
         )]));
-        for refused in [clock, case] {
+        for refused in [clock.map(drop), case.map(drop)] {
             crate::error::assert_coded(&refused.unwrap_err(), "RIVET_SOURCE_QUERY_FAILED", 1);
         }
     }

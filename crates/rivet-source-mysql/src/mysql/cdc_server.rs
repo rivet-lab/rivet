@@ -140,15 +140,24 @@ pub(crate) fn row_image_on(conn: &mut mysql::Conn) -> Result<crate::source::cdc:
     Ok(row_image_verdict(image.as_deref()))
 }
 
-/// Whether the server's time zone is UTC, so a TIMESTAMP turned into another type reads as rivet reads it.
-pub(crate) fn keeps_utc(conn: &mut mysql::Conn) -> Result<bool> {
-    let zones: Option<(String, String)> = conn
-        .query_first("SELECT @@global.time_zone, @@global.system_time_zone")
+/// Whether the server folds identifier case, and whether its time zone is UTC, so a TIMESTAMP turned into another type reads as rivet reads it.
+pub(crate) fn case_and_clock_on(conn: &mut mysql::Conn) -> Result<(bool, bool)> {
+    let said: Option<(i64, String, String)> = conn
+        .query_first(
+            "SELECT @@global.lower_case_table_names, @@global.time_zone, @@global.system_time_zone",
+        )
         .my()?;
-    Ok(zones.is_some_and(|(zone, system)| {
-        let of = if zone == "SYSTEM" { system } else { zone };
-        ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str())
-    }))
+    let (folds, zone, system) = said.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::SOURCE_QUERY_FAILED,
+            "mysql cdc: the server reported no lower_case_table_names".to_string(),
+        )
+    })?;
+    let of = if zone == "SYSTEM" { system } else { zone };
+    Ok((
+        folds != 0,
+        ["UTC", "Etc/UTC", "+00:00"].contains(&of.as_str()),
+    ))
 }
 
 /// Whether the server folds identifier case: `lower_case_table_names` other than 0.

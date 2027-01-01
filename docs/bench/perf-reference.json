@@ -68,9 +68,9 @@
     "peak_rss_mb": 72
    },
    "cdc": {
-    "connections": 3,
-    "at_once": 3,
-    "requests": 65,
+    "connections": 2,
+    "at_once": 2,
+    "requests": 57,
     "mysql_innodb_rows_read": 0,
     "mysql_handler_read_rnd_next": 65,
     "mysql_created_tmp_disk_tables": 0,

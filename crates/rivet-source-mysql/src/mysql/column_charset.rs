@@ -79,18 +79,53 @@ pub(super) fn held_now(
     schema: &str,
     table: &str,
 ) -> Result<HashMap<String, HeldNow>> {
-    let columns: Vec<(String, String, Option<u16>)> = conn
-        .exec(
-            "SELECT c.COLUMN_NAME, LOWER(c.DATA_TYPE), l.ID FROM information_schema.COLUMNS c \
-         LEFT JOIN information_schema.COLLATIONS l ON l.COLLATION_NAME = c.COLLATION_NAME \
-         WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?",
-            (schema, table),
+    let named = (schema.to_string(), table.to_string());
+    let held = held_by_table(conn, std::slice::from_ref(&named))?;
+    Ok(held.into_values().next().unwrap_or_default())
+}
+
+/// The columns of each table of a question, by schema and name.
+pub(super) type HeldByTable = HashMap<(String, String), HashMap<String, HeldNow>>;
+
+/// The most tables one question names.
+const TABLES_IN_A_QUESTION: usize = 50;
+
+/// What each binary or text column of `tables` is now; a table the server does not show is absent.
+pub(super) fn held_by_table(
+    conn: &mut mysql::Conn,
+    tables: &[(String, String)],
+) -> Result<HeldByTable> {
+    let verbatim = conn.no_backslash_escape();
+    let of = |(schema, table): &(String, String)| {
+        let [schema, table] = [schema, table].map(|n| mysql::Value::from(n).as_sql(verbatim));
+        format!(
+            "(SELECT c.TABLE_SCHEMA, c.TABLE_NAME, c.COLUMN_NAME, LOWER(c.DATA_TYPE), l.ID \
+             FROM information_schema.COLUMNS c \
+             LEFT JOIN information_schema.COLLATIONS l ON l.COLLATION_NAME = c.COLLATION_NAME \
+             WHERE c.TABLE_SCHEMA = {schema} AND c.TABLE_NAME = {table})"
         )
-        .my()?;
-    let held = |(name, kind, collation): (String, String, _)| {
-        HeldNow::of(&kind, collation).map(|now| (name, now))
     };
-    Ok(columns.into_iter().filter_map(held).collect())
+    let mut held = HeldByTable::new();
+    for asked in tables.chunks(TABLES_IN_A_QUESTION) {
+        let sql = asked.iter().map(of).collect::<Vec<_>>().join(" UNION ALL ");
+        let columns: Vec<(String, String, String, String, Option<u16>)> = conn.query(sql).my()?;
+        for (schema, table, name, kind, collation) in columns {
+            let now = HeldNow::of(&kind, collation).map(|now| (name, now));
+            held.entry((schema, table)).or_default().extend(now);
+        }
+    }
+    Ok(held)
+}
+
+/// The collations in `held` whose text is not UTF-8 as it is stored.
+pub(super) fn foreign_in(held: &HeldByTable) -> std::collections::BTreeSet<u16> {
+    let columns = held.values().flat_map(HashMap::values);
+    columns
+        .filter_map(|now| match now {
+            HeldNow::Text(id) => is_foreign(*id).then_some(*id),
+            HeldNow::Bytes => None,
+        })
+        .collect()
 }
 
 /// The collation the bytes of a column written under `written` read by, `None` where they are delivered as they are.
@@ -271,7 +306,7 @@ mod tests {
         ] {
             assert_eq!(HeldNow::of(kind, collation), want, "{kind}");
         }
-        let url = crate::mysql::fake_server::answering_counts("1");
+        let url = crate::mysql::fake_server::scripted(&[("c.COLUMN_NAME", Err(1142))]);
         let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
         assert!(held_now(&mut conn, "db", "t").is_err());
     }
