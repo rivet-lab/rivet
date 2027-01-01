@@ -9,7 +9,7 @@ use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
 use crate::pipeline::commit;
 use crate::pipeline::finalize;
-use crate::pipeline::manifest_reconcile::{PartPresence, presence_of};
+use crate::pipeline::manifest_reconcile::PartPresence;
 use crate::pipeline::restore;
 use crate::pipeline::validate_manifest;
 use crate::plan::ResolvedRunPlan;
@@ -196,7 +196,7 @@ pub(crate) fn incomplete_runs(
             && run.files.iter().all(|f| {
                 let found = listed.get(f.file_name.as_str()).copied();
                 let part = commit::logged_part(0, f.clone());
-                matches!(presence_of(&part, found), PartPresence::Present { .. })
+                matches!(part.presence_of(found), PartPresence::Present { .. })
             })
     };
     let mut incomplete = Vec::new();

@@ -1,3 +1,4 @@
+use crate::destination::ObjectMeta;
 use crate::destination::azure;
 use crate::destination::cloud;
 use crate::destination::s3;
@@ -30,6 +31,16 @@ pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
     }
 }
 
+/// Whether the MD5 a listing of `config`'s store reports is the object's own.
+pub(crate) fn lists_md5(config: &DestinationConfig) -> bool {
+    match config.destination_type {
+        DestinationType::S3 => s3::S3Backend::LIST_MD5_IS_TRUSTWORTHY,
+        DestinationType::Azure => azure::AzureBackend::LIST_MD5_IS_TRUSTWORTHY,
+        DestinationType::Gcs => GcsBackend::LIST_MD5_IS_TRUSTWORTHY,
+        DestinationType::Local | DestinationType::Stdout => false,
+    }
+}
+
 /// The directory the keys of a local destination are relative to.
 const LOCAL_ROOT: &str = "/";
 
@@ -56,6 +67,8 @@ pub struct GcsStore {
     async_op: Operator,
     /// The directory its keys are relative to, when the store is one.
     local: Option<PathBuf>,
+    /// Whether the MD5 a listing reports is the object's own.
+    lists_md5: bool,
 }
 
 /// Retries the object-store retry layer gives one load-store request.
@@ -116,10 +129,11 @@ impl GcsStore {
             | DestinationType::Azure
             | DestinationType::Stdout => None,
         };
-        Self::wrap(operator_for(config)?.layer(load_budget()), local)
+        let op = operator_for(config)?.layer(load_budget());
+        Self::wrap(op, local, lists_md5(config))
     }
 
-    fn wrap(async_op: Operator, local: Option<PathBuf>) -> Result<Self> {
+    fn wrap(async_op: Operator, local: Option<PathBuf>, lists_md5: bool) -> Result<Self> {
         let runtime = cloud::io_runtime()?;
         let _guard = runtime.enter();
         let async_op = async_op.layer(crate::destination::cloud::retry_layer(
@@ -133,11 +147,21 @@ impl GcsStore {
             op,
             async_op,
             local,
+            lists_md5,
         })
     }
 
     /// Bucket-root-relative keys of every FILE recursively under `path`.
     pub fn list_files(&self, path: &str) -> Result<Vec<String>> {
+        Ok(self
+            .list_objects(path)?
+            .into_iter()
+            .map(|o| o.key)
+            .collect())
+    }
+
+    /// Every FILE recursively under `path`, keyed from the bucket root, with its size and, where the listing gives the object's own, its MD5.
+    pub fn list_objects(&self, path: &str) -> Result<Vec<ObjectMeta>> {
         let dir = dir_boundary(path);
         let listed = self
             .op
@@ -152,7 +176,15 @@ impl GcsStore {
         Ok(listed
             .into_iter()
             .filter(|e| e.metadata().mode() == opendal::EntryMode::FILE)
-            .map(|e| e.path().to_string())
+            .map(|e| ObjectMeta {
+                key: e.path().to_string(),
+                size_bytes: e.metadata().content_length(),
+                content_md5: e
+                    .metadata()
+                    .content_md5()
+                    .filter(|_| self.lists_md5)
+                    .map(str::to_string),
+            })
             .collect())
     }
 
@@ -303,6 +335,7 @@ impl GcsStore {
             Operator::new(opendal::services::Fs::default().root(root))
                 .or_code(&codes::DEST_REQUEST_FAILED)?,
             Some(PathBuf::from(root)),
+            false,
         )
     }
 
