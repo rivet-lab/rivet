@@ -13,6 +13,7 @@ mod duckdb;
 mod env;
 mod forward;
 mod held_lock;
+mod made_query;
 mod mongo;
 mod mongo_hold;
 mod mssql;
@@ -53,6 +54,7 @@ pub use driven::{Driven, drove, drove_key, drove_url, reach_second_service, requ
 pub use duckdb::*;
 pub use env::*;
 pub use forward::*;
+pub use made_query::{From as QueryFrom, MadeQuery};
 pub use mongo::*;
 pub use mongo_hold::*;
 pub use mssql::*;
