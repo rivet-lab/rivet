@@ -9275,7 +9275,7 @@ seeds:
 
   - name: ca-file-second-trust-anchor
     class: "`tls.ca_file` is trusted beside the system store instead of alone, so a server certificate any system-trusted CA signed is accepted under `verify-ca` or `verify-full` although the config names one CA"
-    history: "issue #789; RED on main 2026-11-06 on Linux (a certificate from a CA installed through SSL_CERT_FILE was accepted with ca_file naming another CA, PostgreSQL, MySQL and SQL Server); the cell reads the system store through SSL_CERT_FILE, so it runs on Linux stands only; the mysql and mssql seeds restore the registry driver in place of the rivet-lab fork"
+    history: "issue #789; RED on main 2026-11-06 on Linux (a certificate from a CA installed through SSL_CERT_FILE was accepted with ca_file naming another CA, PostgreSQL, MySQL and SQL Server); the cell reads the system store through SSL_CERT_FILE, so it runs on Linux stands only; the mysql and mssql seeds restore the registry driver in place of the rivet-lab fork, and the mssql one drops the fork's `InvalidText` from the reader"
     scope: source
     platform: linux
     engines:
@@ -11904,6 +11904,64 @@ seeds:
         na: "Oracle has no MONEY type, so no Oracle column reaches the SQL Server money decode"
       mongo:
         na: "BSON has no MONEY type, so no MongoDB value reaches the SQL Server money decode"
+  - name: mssql-broken-text-unnamed
+    class: "a SQL Server text that is not valid in its own encoding (an nvarchar with half of a surrogate pair) stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `nvarchar: invalid UTF-16 sequence`; the driver now carries the column as a typed error"
+    scope: source
+    switch: mssql-broken-text-unnamed
+    engines:
+      mssql:
+        cells:
+          - "lib:a_text_no_encoding_reads_is_a_refused_value"
+          - "lib:a_captured_text_no_encoding_reads_is_refused_with_the_rebaseline"
+          - a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column
+          - a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the SQL Server reader; 2027-01-01: a text that is not UTF-8 in a SQL_ASCII database is still a failed query without its column, a follow-up; every other encoding refuses it at the write"
+      mysql:
+        na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
+      oracle:
+        na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
+      mongo:
+        na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: oracle-cdc-broken-text-replaced
+    class: "an Oracle CDC run delivers a captured NVARCHAR2 with half of a surrogate pair with U+FFFD in place of it, exit 0: the SQL text of the change is taken for one of an unknown shape and the value is asked of MINE_VALUE, which converts it to the database character set"
+    history: "found 2027-01-01 on 0.35.0: D83D0078 in the table, U+FFFD and x in the file, exit 0"
+    scope: source
+    switch: oracle-cdc-broken-text-replaced
+    engines:
+      oracle:
+        cells:
+          - "lib:half_of_a_surrogate_pair_has_no_utf8_form"
+          - oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mysql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mssql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mongo:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+  - name: mongo-broken-text-unnamed
+    class: "a BSON string or field name that is not valid UTF-8 stops a batch export or a CDC stream as a failed query that names no document and no field, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 (batch) and exit 2 (CDC) with the driver's words `utf-8 encoding error`"
+    scope: source
+    switch: mongo-broken-text-unnamed
+    engines:
+      mongo:
+        cells:
+          - "lib:a_text_that_is_not_utf8_is_refused_by_its_field"
+          - a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field
+          - a_document_id_that_is_not_utf8_is_refused_by_name
+          - a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
+      mysql:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
+      mssql:
+        na: "the switch is in the MongoDB reader; the SQL Server reader has mssql-broken-text-unnamed"
+      oracle:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
   - name: ch-date-footer-guard-skips-dates
     class: "the ClickHouse load reads the footer statistics of a timestamp column only, so a Date32 column is never checked: 2300-01-01 is stored as 2299-12-31 silently, and a date before 1900-01-01 or after 2300-01-01 is refused by ClickHouse as RIVET_LOAD_WAREHOUSE_REJECTED instead of by rivet's coded range refusal"
     history: "owner-approved 2026-11-20 (DEFECT_CH_DATE_CLAMP); RED on main 2026-11-20 by the type matrix (PostgreSQL, MySQL, SQL Server DATE 2300-01-01 read back 2299-12-31) and by the offline footer cell"
