@@ -362,10 +362,9 @@ def _ask_self_test() -> None:
     assert ask(flaky, {}, [("", "t")], {}, **quiet).refusal == "" and len(naps) == 1, "a server that answers on the retry is up"
     mute = ask(_fake(cells, mute={"mysql"}), {}, [("", "t")], {}, **quiet)
     assert "answered nothing for mysql" in mute.refusal, f"a missing answer is read as up: {mute}"
-    service = "clickhouse"
-    bare = ask(lambda a, e: (_ for _ in ()).throw(AssertionError("no cell is listed")), {}, [], {service: ["perf"]},
+    bare = ask(lambda a, e: (_ for _ in ()).throw(AssertionError("no cell is listed")), {}, [], {"minio": ["perf"]},
                is_down=lambda s: "gone", **quiet)
-    assert "clickhouse: gone; needed by perf" in bare.refusal, bare.refusal
+    assert "minio: gone; needed by perf" in bare.refusal, bare.refusal
     group = {"live_a::t": "mssql-ag-primary,mssql-ag-secondary"}
     assert "no reply" in ask(_fake(group), {}, [("", "t")], {}, **quiet).refusal, "a group whose roles cannot be read starts a run"
     roles = lambda: dict(readiness.AG_ROLES)  # noqa: E731
