@@ -1954,13 +1954,15 @@ mod type_table;
 
 #[cfg(test)]
 mod type_map_tests {
+    use crate::source::postgres::PostgresEngine;
     use crate::source::postgres::arrow_convert;
     use crate::source::postgres::arrow_convert::{
         bare_numeric, pg_column_rivet_type, pg_common_kind, pg_type_to_rivet, unmapped_column_line,
     };
+    use crate::types::EngineTypes as _;
     use crate::types::kind::CommonKind;
     use crate::types::{RivetType, TimeUnit as RivetTimeUnit};
-    use postgres::types::Type;
+    use postgres::types::{Kind, Type};
     use std::collections::HashMap;
 
     /// Every arm of `pg_type_to_rivet`, in one table.
@@ -2050,6 +2052,16 @@ mod type_map_tests {
             &arrow_convert::common_kinds(),
             rows,
         );
+    }
+
+    /// A composite keeps its own reason, so its text is never read as JSON even under a name whose text can be a document.
+    #[test]
+    fn a_composite_named_as_a_type_with_json_text_is_never_json() {
+        let named = |kind| Type::new("citext".into(), 90_202, kind, "public".into());
+        let composite = pg_type_to_rivet(&named(Kind::Composite(vec![])));
+        let plain = pg_type_to_rivet(&named(Kind::Simple));
+        assert!(PostgresEngine.is_never_json_unmapped(&composite));
+        assert!(!PostgresEngine.is_never_json_unmapped(&plain));
     }
 
     /// A catalog hint types a `numeric` column of that name and nothing else.

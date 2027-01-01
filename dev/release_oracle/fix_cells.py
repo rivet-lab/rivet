@@ -6,7 +6,9 @@ green before the fix and it will be green after a regression.
 
 The set is derived, never listed: every `fix…` commit since the baseline's tag
 (the tag is the downloaded binary's own `--version`) that touches `src/`, and in
-it every `#[test]` of `tests/live/` whose text is new or changed. Each is run
+it every `#[test]` of `tests/live/` whose text is new or changed. A pull request is one commit however it was
+merged: a squash, or a merge commit read against its first parent and named by the title in its body, whose branch
+commits then count no more on their own. Each is run
 through the downloaded previous-release binary (`RIVET_BIN_OVERRIDE`) and must
 FAIL there. One that passes is a VACUOUS FIX CELL and fails the stage, unless
 GREEN_ON_PREV names it with a reason. `open_defect_*` cells are known_red's.
@@ -22,8 +24,8 @@ through a helper) proves nothing on the previous release: it is NOT PROVEN and f
 names the test that sees its defect, with a dated reason; that row is a SKIP, never a PASS.
 A selection on the command line that matches no fix cell fails, naming what it did not match.
 
-A test that names its fix in its docstring, `Fix cell of #1935.`, is a cell of the commit whose subject ends in that
-number, whenever the test was written. The docstring is the test's own or that of the shared body it calls directly;
+A test that names its fix in its docstring, `Fix cell of #1935.`, is a cell of the commit that landed that pull
+request, whenever the test was written. The docstring is the test's own or that of the shared body it calls directly;
 `Fix cell of #1959 (mysql, oracle).` keeps the tests of those engines; of a `state_cells!` pair the SQLite one is the
 cell. A number that no commit carries, or a marker no test comes from, fails the derivation. A cell credited only by
 its marker that skips itself proves nothing: its commit stays NOT PROVEN.
@@ -63,6 +65,8 @@ SCEN = "fix_cells"
 V = TypeVar("V")
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else "git"
 FIX = re.compile(r"fix[(:!]")
+SQUASHED = re.compile(r"\(#(\d+)\)$")
+MERGED = re.compile(r"Merge pull request #(\d+) from ")
 TEST = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\n)*(?:pub )?fn (\w+)\(\) \{\n(.*?)^\}", re.M | re.S)
 MARK = re.compile(r"Fix cell of ((?:#\d+(?:, )?)+)(?: \(([a-z, ]+)\))?\.")
 DOCUMENTED = re.compile(r"((?:^///[^\n]*\n)+)(?:^#\[[^\n]*\n)*(?:pub(?:\([^)]*\))? )?fn (\w+)\(", re.M)
@@ -469,13 +473,28 @@ def product_fix(subject: str, files: list[str], roots: tuple[str, ...]) -> bool:
     return bool(FIX.match(subject)) and any(is_product(f, roots) for f in files)
 
 
+def landed(subject: str, body: str = "") -> tuple[int, str]:
+    """(PR number, title) of the pull request a commit lands, by a squash subject ending in `(#N)` or GitHub's merge subject with the title first in `body`; number 0 and the subject for any other commit."""
+    if m := MERGED.match(subject):
+        return int(m.group(1)), f"{(body.strip().splitlines() or [subject])[0]} (#{m.group(1)})"
+    m = SQUASHED.search(subject)
+    return (int(m.group(1)) if m else 0), subject
+
+
+def units(log: list[tuple[str, list[str], str, str]], between: Callable[[str, str], list[str]]) -> list[tuple[str, str]]:
+    """(sha, title) of every change in `log` rows of (sha, parents, subject, body): each landed pull request once, and each plain commit no merged pull request brought; `between` lists the commits of its second argument that its first lacks."""
+    inner = {c for _, parents, subject, body in log if len(parents) > 1 and landed(subject, body)[0] for c in between(parents[0], parents[1])}
+    return [(sha, landed(subject, body)[1]) for sha, parents, subject, body in log
+            if landed(subject, body)[0] or (len(parents) < 2 and sha not in inner)]
+
+
 def fixes(tag: str) -> list[tuple[str, str, list[str]]]:
-    """(full sha, subject, files) of every `fix` commit since `tag` that touches a workspace member's `src/`."""
+    """(full sha, subject, files) of every `fix` change since `tag` that touches a workspace member's `src/`."""
     out, roots = [], product_src(ROOT)
-    for line in git("log", "--no-merges", "--reverse", "--format=%H%x02%s", f"{tag}..HEAD").splitlines():
-        sha, subject = line.split("\x02", 1)
-        files = git("diff-tree", "--no-commit-id", "--name-only", "-r", sha).split()
-        if product_fix(subject, files, roots):
+    rows = [r.strip("\n").split("\x02") for r in git("log", "--reverse", "--format=%H%x02%P%x02%s%x02%b%x03", f"{tag}..HEAD").split("\x03") if r.strip()]
+    log = [(sha, parents.split(), subject, body) for sha, parents, subject, body in rows]
+    for sha, subject in units(log, lambda old, new: git("rev-list", f"{old}..{new}").split()):
+        if FIX.match(subject) and product_fix(subject, files := git("diff", "--name-only", f"{sha}^1", sha).split(), roots):
             out.append((sha, subject, files))
     return out
 
@@ -511,12 +530,7 @@ def marks_in(text: str) -> list[tuple[int, str, list[str]]]:
 
 def marked(fixed: list[tuple[str, str, list[str]]], marks: list[tuple[int, str, list[str]]], subjects: list[str]) -> list[tuple[str, str, str]]:
     """(full sha, subject, cell) for every test a marker gives to one of the `fixed` commits; a marker for no commit of `subjects`, or with no cell, is a ValueError."""
-    def number(subject: str) -> int:
-        """The PR number a squash subject ends in, or 0."""
-        m = re.search(r"\(#(\d+)\)$", subject)
-        return int(m.group(1)) if m else 0
-
-    known, by_number = {number(s) for s in subjects}, {number(subject): (sha, subject) for sha, subject, _ in fixed}
+    known, by_number = {landed(s)[0] for s in subjects}, {landed(subject)[0]: (sha, subject) for sha, subject, _ in fixed}
     wrong = [f"`Fix cell of #{n}` on {fn} names no commit" for n, fn, _ in marks if n not in known]
     wrong += [f"`Fix cell of #{n}` on {fn} reaches no live test" for n, fn, cells in marks if not cells]
     if wrong:
@@ -762,6 +776,28 @@ def verify_fix_cells(led: Ledger, only: list[str] | None = None, part: str | Non
             led.failed("all", "-", SCEN, "-", f"fix commit · {sha} — {line}")
 
 
+def _a_merged_pull_request_is_one_change() -> None:
+    """A pull request counts once by its title, squashed or merged; its branch commits do not, a commit of no pull request and a squash that a merge brought do."""
+    log = [("s1", ["p"], "fix(a): squashed (#1)", ""), ("b1", ["s1"], "fix: first try", ""), ("b2", ["b1", "s1"], "Merge branch 'main' into x", ""),
+           ("m2", ["s1", "b2"], "Merge pull request #2 from o/x", "fix(b): merged\n\nbody"), ("s3", ["s1"], "fix(c): of main (#3)", ""),
+           ("m4", ["m2", "s3"], "Merge pull request #4 from o/main", "Merge main"), ("m5", ["m4", "b5"], "fix(d): merged under its title (#5)", ""),
+           ("b5", ["m4"], "fix: inner", ""), ("w1", ["m5"], "fix: not in a pull request yet", "")]
+    brought = {("s1", "b2"): ["b1", "b2"], ("m2", "s3"): ["s3"], ("m4", "b5"): ["b5"]}
+    got = units(log, lambda old, new: brought[old, new])
+    assert got == [("s1", "fix(a): squashed (#1)"), ("m2", "fix(b): merged (#2)"), ("s3", "fix(c): of main (#3)"), ("m4", "Merge main (#4)"),
+                   ("m5", "fix(d): merged under its title (#5)"), ("w1", "fix: not in a pull request yet")], got
+    fixed = [(sha, title, []) for sha, title in got if FIX.match(title)]
+    subjects = [subject for _, _, subject, _ in log]
+    assert marked(fixed, [(2, "f", ["cell"])], subjects) == [("m2", "fix(b): merged (#2)", "cell")]
+    assert marked(fixed, [(4, "f", ["cell"])], subjects) == [], "a pull request that is no fix gets no cell"
+    try:
+        marked(fixed, [(6, "f", ["cell"])], subjects)
+    except ValueError as e:
+        assert "#6" in str(e) and "names no commit" in str(e), e
+    else:
+        raise AssertionError("a marker of a number that nothing landed must fail the derivation")
+
+
 def _self_test() -> None:
     """The derivation and the grade on fixtures: a vacuous fix cell is the one row that fails."""
     before = '#[test]\n#[ignore = "live"]\nfn kept() {\n    a();\n}\n\n#[test]\nfn edited() {\n    assert!(x);\n}\n\nfn helper() {\n}\n'
@@ -772,6 +808,7 @@ def _self_test() -> None:
     assert all(product_fix("fix(state): x", [f"{r}a.rs"], roots) for r in roots) and "crates/rivet-state/src/" in roots, roots
     assert not product_fix("fix(state): x", ["tests/a.rs", "docs/a.md"], roots) and not product_fix("docs: x", ["src/a.rs"], roots)
     assert FIX.match("fix(cdc): x") and FIX.match("fix: x") and not FIX.match("fixture: x") and not FIX.match("test(fix): x")
+    _a_merged_pull_request_is_one_change()
     cells = {"red": "a1 fix(x): one", "green": "a1 fix(x): one", "control": "b2 fix(y): two", "skipped": "b2 fix(y): two", "gone": "b2 fix(y): two"}
     on_prev = {"red": "FAIL", "green": "PASS", "control": "LEAK", "skipped": "PASS"}
     rows = {c: (s, line) for s, c, line in grade(cells, on_prev, {"skipped": "no RIVET_TEST_STATE_URL"}, {"control": "a control"}, "v1.2.3")}
