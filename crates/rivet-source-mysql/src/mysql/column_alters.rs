@@ -612,6 +612,7 @@ mod tests {
             ("double(10,2)", "double(12,2)"),
             ("float(10,2)", "float(12,4)"),
             ("float unsigned", "float"),
+            ("float", "float(10)"),
             ("json", "json"),
             ("double", "double"),
         ] {
