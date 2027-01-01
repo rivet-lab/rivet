@@ -111,13 +111,12 @@ pub fn pin_plan_to_its_run(
     if let Some(note) = skipped_runs_note(&plan.table, &run_id, &skipped) {
         eprintln!("{note}");
     }
-    let loaded = match state
-        .loads()
-        .loaded_source_run_ids(&crate::load::ledger::target_of(
-            &*plan.targets.build_loader(plan, op, &Default::default()),
-            state,
-            &plan.table,
-        )) {
+    let target = crate::load::ledger::target_of(
+        &*plan.targets.build_loader(plan, op, &Default::default()),
+        state,
+        &plan.table,
+    )?;
+    let loaded = match state.loads().loaded_source_run_ids(&target) {
         Ok(loaded) => loaded,
         Err(e) => {
             return unpinned(&format!(

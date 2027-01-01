@@ -321,7 +321,7 @@ fn base_was_never_built(
     if !(plan.mode == load::plan::LoadMode::Cdc && plan.layout.compacts()) {
         return Ok(false);
     }
-    let target = target_of(loader, state, &plan.table);
+    let target = target_of(loader, state, &plan.table)?;
     Ok(state.loads().loaded_baseline_legs(&target)? == (1, 0)
         && !state.loads().has_merged_rows(&target)?
         && loader.object_kind(&plan.table)? == load::ObjectKind::Absent
@@ -1380,7 +1380,7 @@ pub fn execute_load<R>(
 ) -> Result<Option<R>> {
     let store = &job.store;
     let loader = &job.loader;
-    let target = target_of(&**loader, job.state, &job.plan.table);
+    let target = target_of(&**loader, job.state, &job.plan.table)?;
     let lease = take_table_lease(
         job.state,
         &target,
@@ -2332,7 +2332,7 @@ fn load_one_incremental(
         journal: journal.clone(),
         view_order: None,
     };
-    let target = target_of(&*job.loader, state, &plan.table);
+    let target = target_of(&*job.loader, state, &plan.table)?;
     let fqtn = &target.table;
     let loads = match state.loads().recent_loads_of(&target, 50) {
         Ok(rows) => rows,

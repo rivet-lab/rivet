@@ -4485,12 +4485,16 @@ mod live_only_decisions {
         let on = |server: &str| crate::load_tests::fake_loader(1).at(server);
         let folds = |server: &str| on(server).speaking(&crate::snowflake::Snowflake);
         let named = |loader: &crate::load_tests::FakeLoader, table: &str| {
-            target_of(loader, &state, table).table
+            target_of(loader, &state, table).unwrap().table
         };
         assert_eq!(named(&folds("a"), "orders"), "db.ORDERS");
         assert_eq!(named(&folds("a"), "ORDERS"), "db.ORDERS");
         assert_eq!(named(&folds("a"), "other"), "db.other", "no history");
         assert_eq!(named(&on("a"), "orders"), "db.orders", "told apart by case");
+        let lost = StateStore::open_in_memory().unwrap();
+        lost.exec_for_test("DROP TABLE load_run");
+        let unread = target_of(&folds("a"), &lost, "orders").unwrap_err();
+        assert!(unread.is::<load::Refused>(), "{unread:#}");
 
         let mut elsewhere = ctx_for(&state, "L2", "db.Parts");
         elsewhere.target = crate::state::TargetTable::new("b", "db.Parts");
