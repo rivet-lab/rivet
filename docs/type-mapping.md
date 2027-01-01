@@ -514,8 +514,7 @@ Each BSON type is a value inside `document`, not a column of its own: the ledger
 in CDC and after `rivet load`; the 16 MB document is graded in CDC and after `rivet load` only.
 
 Per-field typing is deferred to the warehouse (`PARSE_JSON` → `VARIANT` on
-Snowflake, native `JSON` on BigQuery / DuckDB, `Nullable(String)` on ClickHouse). The exported text is lossless
-(a warehouse's own JSON type may [round a long number](#long-numbers-inside-json)) and
+Snowflake, native `JSON` on BigQuery / DuckDB, `Nullable(String)` on ClickHouse). This is lossless and
 schema-drift-proof: a new field in a document never breaks a load. Schema
 inference / auto-discovery into typed columns is deliberately out of OSS scope.
 CDC (change streams) emits the same two-column shape prefixed with the
@@ -627,22 +626,6 @@ Bare `--autodetect` infers `decimal` text as `FLOAT` (precision-lossy) and every
 semantic type (`uuid` / `json` / `bytea`) as `STRING`; declare `NUMERIC` / `JSON`
 in the load schema, or recover post-load with `PARSE_JSON` / `FROM_HEX` as for
 Parquet.
-
-### Long numbers inside JSON
-
-rivet writes the JSON text as the source gives it, every digit included. The warehouse's own JSON type
-may round a long number when it stores it, with no error:
-
-- **BigQuery** `JSON` holds integers from -9223372036854775808 to 18446744073709551615 and `FLOAT64`.
-  A longer integer, or a fraction of more than about 17 significant digits, is rounded:
-  `12345678901234567890123456789` is stored as `1.2345678901234568e+28`.
-- **Snowflake** `VARIANT` holds a fixed-point number of up to 38 digits; one past that, or one in scientific
-  notation, is stored as a `DOUBLE`.
-- **ClickHouse** keeps every digit: `rivet load` delivers JSON as `String`.
-
-A number in quotes is a string and is never rounded. To keep the digits of a bare one, declare the
-column `text` under `columns:` (`columns: { payload: text }`) before the first run: it is then loaded as
-a string, and a query reads it with the warehouse's JSON functions for strings.
 
 ## Downstream targets (autoload vs native)
 
