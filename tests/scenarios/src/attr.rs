@@ -4308,7 +4308,7 @@ define_scenarios! {
     CdcMysqlAPartitionRemovedFromACapturedTableStopsTheStream => {
         matrix: Cdc,
         id: "cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream",
-        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table, and a tablespace imported into one, are refused with RIVET_SOURCE_CDC_TRUNCATED.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
