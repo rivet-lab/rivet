@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, DestinationConfig, ExportConfig};
 use crate::error::Result;
 use crate::manifest::{
     ManifestPart, PartStatus, QUARANTINE_PREFIX, RunManifest, SCHEMA_FINGERPRINT_UNAVAILABLE,
@@ -45,6 +45,8 @@ struct Broken {
     units: Vec<Unit>,
     /// The objects at the prefix besides the parts the verdict found missing.
     held: BTreeSet<String>,
+    /// Where the run delivered: the folder of its own day where the destination names one.
+    dest: DestinationConfig,
 }
 
 /// The finished runs of an export that the prefix does not hold whole, oldest first.
@@ -54,8 +56,9 @@ pub(super) struct Restore {
     goes_on: bool,
 }
 
-/// The verdict over the delivery a restore is about to publish, told to the summary.
-pub(super) type Grade<'g> = &'g mut dyn FnMut(&RunManifest, &mut RunSummary) -> Result<()>;
+/// The verdict over the delivery a restore is about to publish under its plan, told to the summary.
+pub(super) type Grade<'g> =
+    &'g mut dyn FnMut(&ResolvedRunPlan, &RunManifest, &mut RunSummary) -> Result<()>;
 
 /// One keyset page a run logged: the key it starts after (`None` when no record tells), its last key and its files.
 pub(super) struct LoggedPage {
@@ -91,6 +94,13 @@ pub(super) fn pages_of(
         }
     }
     pages
+}
+
+/// Whether `current`, the prefix's `manifest.json`, gives way to the restored `manifest`: it is of the same run or of an older one of the export.
+fn gives_way(current: &RunManifest, manifest: &RunManifest) -> bool {
+    let older =
+        current.export_name == manifest.export_name && current.started_at < manifest.started_at;
+    current.run_id == manifest.run_id || older
 }
 
 /// The rows the whole of `run` read past a cursor, where its manifest records both ends.
@@ -347,10 +357,10 @@ impl Work<'_> {
         Ok(manifest)
     }
 
-    /// Publish `manifest`: as the prefix's current one where that is this run's, else as the run's own copy alone.
+    /// Publish `manifest`: as the prefix's current one where that is this run's or an older run's of the export, else as the run's own copy alone.
     fn publish(&self, manifest: &RunManifest) -> Result<()> {
         let dest = self.frame.dest.as_ref();
-        let current = read_manifest(dest)?.is_some_and(|m| m.run_id == manifest.run_id);
+        let current = read_manifest(dest)?.is_some_and(|m| gives_way(&m, manifest));
         match current {
             true => write_manifest(dest, manifest)?.stop(),
             false => write_manifest_as(dest, manifest, Commit::RunCopyOnly)?.stop(),
@@ -444,6 +454,15 @@ impl Restore {
         Ok(broken?.map(|runs| Self { runs, goes_on }))
     }
 
+    /// The restores of an export's folders as one, in their order; `None` of none.
+    pub(super) fn joined(folders: impl IntoIterator<Item = Self>) -> Option<Self> {
+        folders.into_iter().reduce(|mut all, next| {
+            all.runs.extend(next.runs);
+            all.goes_on |= next.goes_on;
+            all
+        })
+    }
+
     /// Whether the run reads the source after the restore.
     pub(super) fn goes_on(&self) -> bool {
         self.goes_on
@@ -461,7 +480,11 @@ impl Restore {
     ) -> Result<()> {
         for broken in &self.runs {
             summary.run_id.clone_from(&broken.run.run_id);
-            broken.perform(engines, (state, lease), plan, summary, grade)?;
+            let own = ResolvedRunPlan {
+                destination: broken.dest.clone(),
+                ..plan.clone()
+            };
+            broken.perform(engines, (state, lease), &own, summary, grade)?;
         }
         summary.status = "success".into();
         Ok(())
@@ -495,6 +518,7 @@ impl Broken {
             run: run.clone(),
             units,
             held,
+            dest: plan.destination.clone(),
         }))
     }
 
@@ -505,7 +529,7 @@ impl Broken {
         (state, lease): (&StateStore, &LoadLease<'_>),
         plan: &ResolvedRunPlan,
         summary: &mut RunSummary,
-        grade: &mut dyn FnMut(&RunManifest, &mut RunSummary) -> Result<()>,
+        grade: Grade<'_>,
     ) -> Result<()> {
         let run = &self.run;
         if matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
@@ -522,7 +546,7 @@ impl Broken {
         let done = work.read_all(engines, &self.units)?;
         let manifest = work.manifest(&done)?;
         if seeded!("restored-delivery-ungraded", false, !done.is_empty()) {
-            grade(&manifest, summary).inspect_err(|_| work.forget(&done))?;
+            grade(plan, &manifest, summary).inspect_err(|_| work.forget(&done))?;
         }
         work.set_aside(&done, &self.held);
         publish_under_lease(lease, state, plan, &run.run_id, || work.publish(&manifest))??;
@@ -588,7 +612,9 @@ impl std::fmt::Display for Window {
 mod tests {
     use crate::manifest::{ExtractionMetadata, RunManifest};
     use crate::pipeline::commit::chunk_index_of;
-    use crate::pipeline::restore::{pages_of, pages_with, restored_base, run_window};
+    use crate::pipeline::restore::{
+        Broken, Restore, gives_way, pages_of, pages_with, restored_base, run_window,
+    };
     use crate::plan::ExtractionStrategy;
 
     /// A manifest of a run of `strategy` between `low` and `high`.
@@ -609,6 +635,50 @@ mod tests {
             from_first_key: first,
         });
         m
+    }
+
+    /// The prefix's manifest gives way to the same run's and to a newer run's of its export, and to nothing else.
+    #[test]
+    fn an_older_manifest_of_the_export_gives_way_to_a_restored_run() {
+        let of = |run: &str, export: &str, started: &str| {
+            let mut m = crate::pipeline::finalize::tests::split_unit_success(run, export);
+            m.started_at = started.into();
+            m
+        };
+        let restored = of("r2", "orders", "2027-01-02");
+        for (current, want) in [
+            (of("r2", "orders", "2027-01-02"), true),
+            (of("r1", "orders", "2027-01-01"), true),
+            (of("r1", "orders", "2027-01-02"), false),
+            (of("r3", "orders", "2027-01-03"), false),
+            (of("r1", "users", "2027-01-01"), false),
+        ] {
+            let said = (&current.run_id, &current.export_name, &current.started_at);
+            assert_eq!(gives_way(&current, &restored), want, "{said:?}");
+        }
+    }
+
+    /// The restores of several folders keep their order and go on where one of them does.
+    #[test]
+    fn restores_of_several_folders_are_one_in_their_order() {
+        let of = |ids: &[&str], goes_on| Restore {
+            runs: ids
+                .iter()
+                .map(|id| Broken {
+                    run: crate::pipeline::finalize::tests::split_unit_success(id, "orders"),
+                    units: Vec::new(),
+                    held: Default::default(),
+                    dest: Default::default(),
+                })
+                .collect(),
+            goes_on,
+        };
+        assert!(Restore::joined([]).is_none());
+        for (first, last) in [(false, true), (true, true), (true, false)] {
+            let all = Restore::joined([of(&["r1", "r2"], first), of(&["r3"], last)]).unwrap();
+            let ids: Vec<&str> = all.runs.iter().map(|b| b.run.run_id.as_str()).collect();
+            assert_eq!((ids, all.goes_on()), (vec!["r1", "r2", "r3"], true));
+        }
     }
 
     fn logged(rows: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {

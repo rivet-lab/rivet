@@ -4,7 +4,9 @@
   **earlier** run of an `incremental`, `keyset_incremental` or MongoDB `resume: true` export was not looked for at
   all: the run ended with exit 0 and the rows stayed missing. **Now** `--resume` reads what is missing, whichever run
   delivered it: the chunk, the page, or the rows of that one run, as the source holds them now. A cursor export then
-  goes on with its new rows. It does so also where every file of a run is gone with its manifest. The `quality:`
+  goes on with its new rows. It does so also where every file of a run is gone with its manifest, or
+  where the bucket was set back to an older version, and in the folders of earlier days where the destination is
+  written with `{date}`. The `quality:`
   rules, `--validate` and `--reconcile` are checked over the restored delivery. The refusal stays where no record
   tells which rows the file held, for example `mode: full`. **What to do:** after a file is lost, run
   `rivet run --resume`. A row deleted from the source since is then absent, and a row changed since has its new

@@ -140,15 +140,10 @@ fn claim_export_run<'s>(
             close_a_delivered_run(state, plan, tail.family, &progress)?
         )
     );
-    seeded!(
-        "cursor-past-manifest-continued",
-        (),
-        refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
-    );
     Ok((progress, lease, recovered))
 }
 
-/// [`claim_export_run`], then the gone parts of finished runs read again under that claim and graded; the told summary where the run ends with them.
+/// [`claim_export_run`], then the gone parts of finished runs read again under that claim and graded; the told summary where the run ends with them, else the claim, once the destination names a delivery up to its stored cursor.
 fn claim_and_restore<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
@@ -156,23 +151,38 @@ fn claim_and_restore<'s>(
     meta: &mut MetaConn<'_>,
 ) -> Result<ControlFlow<Box<RunSummary>, Claim<'s>>> {
     let claim = claim_export_run(state, plan, tail)?;
-    let Some(restore) = &tail.run.restore else {
-        return Ok(ControlFlow::Continue(claim));
-    };
-    let mut summary = RunSummary::new(plan);
-    let count = should_reconcile(tail.run.allow_reconcile, plan.reconcile, restore.goes_on());
-    let engines = meta.engines();
-    restore.before_run(
-        engines,
-        state,
-        plan,
-        &claim.1,
-        &mut summary,
-        &mut |m, graded| grade_restored(plan, count, m, meta, graded),
-    )?;
-    if restore.goes_on() {
-        return Ok(ControlFlow::Continue(claim));
+    if let Some(restore) = &tail.run.restore {
+        let mut summary = RunSummary::new(plan);
+        let goes_on = restore.goes_on();
+        let count = should_reconcile(tail.run.allow_reconcile, plan.reconcile, goes_on);
+        let engines = meta.engines();
+        restore.before_run(
+            engines,
+            state,
+            plan,
+            &claim.1,
+            &mut summary,
+            &mut |own, m, graded| grade_restored(own, count, m, meta, graded),
+        )?;
+        if !goes_on {
+            return told_restore(plan, tail, summary);
+        }
     }
+    let (progress, _, recovered) = &claim;
+    seeded!(
+        "cursor-past-manifest-continued",
+        (),
+        refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), progress)?
+    );
+    Ok(ControlFlow::Continue(claim))
+}
+
+/// The end of a run that only restored: its `--validate` verdict, then its `summary` printed, reported and notified.
+fn told_restore<C>(
+    plan: &ResolvedRunPlan,
+    tail: &TailPolicy<'_>,
+    mut summary: RunSummary,
+) -> Result<ControlFlow<Box<RunSummary>, C>> {
     if plan.validate {
         summary.validated = Some(true);
         finalize::finalize_validate_manifest(plan, &mut summary, tail.kind);

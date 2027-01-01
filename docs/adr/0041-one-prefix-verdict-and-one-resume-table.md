@@ -137,6 +137,10 @@ Owner decision 2 (earlier runs' parts are not checked) is replaced by the owner'
 
 The price, accepted with the rule: a consumer that takes the files of a cursor export away by itself and always runs with `--resume` gets those rows again. Files removed by `cleanup_source` belong to loaded runs and are not due.
 
+Where the destination is written with `{date}`, each earlier day's folder a due run delivered to gets its own verdict, and its runs are restored into it. A due run at any other destination is not looked for.
+
+The stored cursor is held to the destination's `manifest.json` after the restore, not before it. Where that file is of an older run of the export, as in a bucket set back to an older version, the restored run's manifest takes its place.
+
 Before it is published, a restored delivery is graded as the run that delivered it was: the `quality:` rules, and `--reconcile` where the run ends with the restore. One that does not pass keeps nothing that was read again.
 
 ---

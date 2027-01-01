@@ -7964,6 +7964,59 @@ fn resume_delivers_a_gone_part_after_a_killed_run(rig: Rig, grow: impl FnOnce(),
     delivers_again(&rig, &part);
 }
 
+/// The last run is gone with its manifests and `manifest.json` is the one before it, as a bucket set back to an older version holds it: the rows of that run are read again before the stored cursor is held to the manifest.
+fn resume_delivers_the_last_run_of_a_prefix_set_back(rig: Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let older = files_under(&rig.out_dir());
+    let alias = rig.out_dir().join("manifest.json");
+    let named = std::fs::read(&alias).expect("the first manifest");
+    grow();
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    for file in files_under(&rig.out_dir()) {
+        if !older.contains(&file) {
+            std::fs::remove_file(rig.out_dir().join(&file)).expect("remove the last run's file");
+        }
+    }
+    std::fs::write(&alias, named).expect("put the older manifest back");
+    delivers_again(&rig, &part);
+}
+
+/// A run lost its file in the folder of the day before, under a destination written with `{date}`: its rows are read again into that folder.
+fn resume_delivers_a_gone_part_of_an_earlier_day(rig: Rig, grow: impl FnOnce()) {
+    let root = tempfile::tempdir().expect("a destination root");
+    let day = |ago: u64| {
+        let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
+        root.path().join(day.format("%Y-%m-%d").to_string())
+    };
+    let mut rig = rig.dest_path(day(1));
+    rig.run_ok();
+    let part = a_declared_part(&day(1));
+    let held = total_parquet_rows(&day(1));
+    std::fs::remove_file(day(1).join(&part)).expect("remove the earlier day's part");
+    grow();
+    rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
+    delivers_again(&rig, &part);
+    assert_eq!(
+        total_parquet_rows(&day(1)),
+        held,
+        "the earlier day is whole"
+    );
+    assert!(
+        day(0).join("manifest.json").is_file(),
+        "the new rows are today's"
+    );
+    for entry in std::fs::read_dir(day(1))
+        .expect("the earlier day")
+        .flatten()
+    {
+        let name = entry.file_name();
+        if name.to_string_lossy().ends_with(".parquet") {
+            std::fs::rename(entry.path(), day(0).join(name)).expect("gather both days");
+        }
+    }
+}
+
 /// A later run killed once its cursor is stored hides no run before it: the gone part of the first run is read again.
 fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: impl FnOnce()) {
     rig.run_ok();
@@ -7988,6 +8041,22 @@ fn resume_killed_sql(engine: SqlEngine) {
     resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig, || {
         insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
     });
+    let (table, _guard) = range_table(engine, "oc_vsetback", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_delivers_the_last_run_of_a_prefix_set_back(rig, || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    });
+    let (table, _guard) = range_table(engine, "oc_vday", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_delivers_a_gone_part_of_an_earlier_day(rig, || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    });
     let (table, _guard) = range_table(engine, "oc_vkilled", ROWS);
     let rig = engine
         .rig(&table)
@@ -8007,6 +8076,12 @@ fn resume_killed_mongo() {
         .source_url(&url)
         .mongo("page_size: 10, resume: true");
     resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig, || m.append_objectid("t", 5));
+    let (url, m, _guard) = mongo_db("oc_vsetback", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_delivers_the_last_run_of_a_prefix_set_back(rig, || m.append_objectid("t", 5));
     let (url, m, _guard) = mongo_db("oc_vkilled", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")
