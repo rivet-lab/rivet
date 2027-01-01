@@ -4375,7 +4375,6 @@ dependencies = [
 name = "rivet-cli-plan"
 version = "0.35.0"
 dependencies = [
- "arrow",
  "chrono",
  "log",
  "proptest",
