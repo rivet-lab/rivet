@@ -1152,7 +1152,7 @@ fn a_compact_or_rebaseline_flag_on_a_warehouse_that_never_compacts_is_an_interna
     let mut plan = crate::load_tests::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
     let never: Vec<_> = crate::targets::tests::every_target()
         .into_iter()
-        .filter(|t| !t.compacts())
+        .filter(|t| !t.base_support().compacts())
         .collect();
     assert!(!never.is_empty(), "a warehouse that never compacts");
     for target in never {
@@ -2420,7 +2420,7 @@ fn probed_with(
     use crate::bq_rest::stand::{Stand, json};
     let stand = Arc::new(Stand::start(move |_, _| json(status, body)));
     let api = Arc::clone(&stand);
-    let ask: Arc<Ask> = Arc::new(move |_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(move |_, _| {
         Ok(bigquery::refused_bigquery_dataset(
             api.api().dataset_state("d")?,
             "p",
@@ -2444,7 +2444,7 @@ fn counted(
 ) -> (Result<()>, usize) {
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&count);
-    let ask: Arc<Ask> = Arc::new(move |_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(move |_, _| {
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         answer()
     });
@@ -2599,7 +2599,7 @@ fn a_snowflake_place_the_login_cannot_see_is_refused_by_check() {
 #[test]
 fn a_warehouse_that_never_answers_costs_the_budget_and_is_not_a_refusal() {
     let cfg = probe_config(SF_LOAD, None);
-    let ask: Arc<Ask> = Arc::new(|_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(|_, _| {
         std::thread::sleep(std::time::Duration::from_secs(30));
         Ok(None)
     });
@@ -2621,7 +2621,7 @@ fn the_budget_is_shared_by_every_question_of_the_check() {
     let cfg = probe_config(BQ_LOAD, Some("/k.json"));
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&count);
-    let ask: Arc<Ask> = Arc::new(move |_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(move |_, _| {
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_secs(30));
         Ok(None)

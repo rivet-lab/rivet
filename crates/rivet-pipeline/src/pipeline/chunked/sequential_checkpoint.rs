@@ -149,7 +149,7 @@ fn settled_tasks(
 
 /// Read the chunks of a checkpointed run one after another and publish what they landed.
 pub(crate) fn run_chunked_sequential_checkpoint(
-    Reader { engines, src, .. }: Reader<'_>,
+    Reader { assembly, src, .. }: Reader<'_>,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -166,7 +166,8 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         ensure_chunk_checkpoint_plan(state, plan, cp, summary, &chunks, config_path, progress)?;
 
     if plan.resume {
-        let stats = chunked::apply_m8_resume_decisions(state, &run_id, plan, summary)?;
+        let stats =
+            chunked::apply_m8_resume_decisions(assembly.warehouses, state, &run_id, plan, summary)?;
         crate::pipeline::finalize::record_where_it_goes_on(state, plan, &run_id)?;
         summary.resumed = stats.adopted_prior_work();
         crate::test_hook::maybe_transient_once("after_resume_adopt")?;
@@ -175,7 +176,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
     let planned = state.chunk_tasks().count_chunk_tasks_total(&run_id)?;
     let pb = ChunkProgress::new(&plan.export_name, planned);
     let reads = SequentialReads {
-        idle: chunked::IdleSources::new(engines),
+        idle: chunked::IdleSources::new(assembly.engines),
         tally: attempt::RetryTally::default(),
         pb: pb.handle(),
         streamed_rows: std::sync::atomic::AtomicI64::new(0).into(),

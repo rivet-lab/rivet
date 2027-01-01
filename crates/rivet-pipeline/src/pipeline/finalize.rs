@@ -596,6 +596,7 @@ pub(super) fn should_downgrade_validated(
 
 /// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
 pub(super) fn finalize_validate_manifest(
+    warehouses: crate::load::target::Warehouses,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     kind: &str,
@@ -608,7 +609,7 @@ pub(super) fn finalize_validate_manifest(
         if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
             return Ok(None);
         }
-        verify_at_destination(&*dest, "", ValidateDepth::Full).map(Some)
+        verify_at_destination(warehouses, &*dest, "", ValidateDepth::Full).map(Some)
     });
     let mut v = match read_back {
         Ok(Some(v)) => v,
@@ -886,6 +887,83 @@ pub(super) fn published_manifest(
     Ok(None)
 }
 
+/// Where the delivered `run` stands, by URI and by a time of that day, when it is the folder of a later day than the one it recorded; `on` names the folder of a day. A release before 0.36 finished a killed run there and kept its first folder on record. Its success manifest tells, since a cloud store keeps a `running` one where the run was killed; without one, the folder that holds the most of its parts.
+pub(crate) fn stands_on_a_later_day(
+    run: &crate::state::DueRun,
+    on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
+) -> Result<Option<(String, String)>> {
+    let day = |at: &str| -> Result<chrono::NaiveDate> {
+        let at =
+            chrono::DateTime::parse_from_rfc3339(at).or_code(&codes::STATE_RECORD_UNREADABLE)?;
+        Ok(at.to_utc().date_naive())
+    };
+    let (began, ended) = (day(&run.started_at)?, day(&run.finished_at)?);
+    if began >= ended {
+        return Ok(None);
+    }
+    let days: Vec<chrono::NaiveDate> = began.pred_opt().into_iter().chain([began]).collect();
+    let Some(own) = days
+        .into_iter()
+        .map(&on)
+        .find(|dest| run.is_at(&destination_uri_for_manifest(dest)))
+    else {
+        return Ok(None);
+    };
+    let holds = |dest: &crate::config::DestinationConfig| -> Result<(bool, usize)> {
+        Ok((
+            published_manifest(dest, &run.run_id)?.is_some(),
+            crate::pipeline::prefix_gate::recorded_files_at(dest, run)?,
+        ))
+    };
+    let mut most = holds(&own)?;
+    let mut stands = None;
+    let first = run.files.iter().map(|f| f.created_at.as_str()).min();
+    for later in began.iter_days().take_while(|d| *d <= ended) {
+        if most.0 {
+            break;
+        }
+        let dest = on(later);
+        let held = holds(&dest)?;
+        if held > most {
+            let last = format!("{later}T23:59:59+00:00");
+            let at = first.map_or(last.as_str(), |at| at.min(last.as_str()));
+            stands = Some((destination_uri_for_manifest(&dest), at.to_string()));
+            most = held;
+        }
+    }
+    Ok(stands)
+}
+
+/// Record every due run of the export that stands in the folder of a later day than its record says where it stands.
+fn record_where_runs_stand(
+    plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
+    state: &StateStore,
+) -> Result<()> {
+    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let Some(as_written) = plan.destination_written.as_deref() else {
+        return Ok(());
+    };
+    let (written, family) = (
+        plan.destination.written_as(Some(as_written)),
+        export.family(),
+    );
+    let on = |day| expand_destination(written.clone(), &PlaceholderContext::for_date(day, &family));
+    let source = plan.source.state_key();
+    let history = state.history(crate::state::RunScope::new(&export.name, &source));
+    for run in history.due_runs()? {
+        if let Some((uri, at)) = stands_on_a_later_day(&run, on)? {
+            log::info!(
+                "export '{}': run {} stands at {uri}, where it was finished",
+                export.name,
+                run.run_id
+            );
+            history.goes_on_at(&run.run_id, &uri, &at)?;
+        }
+    }
+    Ok(())
+}
+
 /// The other folders of the destination of `plan` that runs of its export have to be whole in, oldest first: those of earlier days, where the destination is written with `{date}`.
 fn earlier_folders(
     plan: &ResolvedRunPlan,
@@ -926,9 +1004,13 @@ pub(super) fn check_success_gate_for_resume(
     if plan.is_split_unit {
         return Ok(None);
     }
+    let of_cursor = mode_class(config, export) == ModeClass::Cursor;
+    if of_cursor {
+        record_where_runs_stand(plan, export, state)?;
+    }
     let here = check_folder_for_resume(config, plan, export, state, force)?;
     let mut restores = Vec::new();
-    if mode_class(config, export) == ModeClass::Cursor {
+    if of_cursor {
         for destination in earlier_folders(plan, export, state)? {
             let own = ResolvedRunPlan {
                 destination,
@@ -959,20 +1041,15 @@ fn check_folder_for_resume(
             export.name
         )));
     }
-    let gone = || refusal_error(export, &v.inspection.verdict, Refusal::PartsGone, None);
+    let gone = || refusal_error(export, &v.verdict, Refusal::PartsGone, None);
     match v.action {
-        ResumeAction::Restore => Restore::of(config, export, plan, state, &v.inspection)?
+        ResumeAction::Restore => Restore::of(config, export, plan, state, &v.verdict)?
             .map(Some)
             .ok_or_else(gone),
-        ResumeAction::Refuse(why) => Err(refusal_error(
-            export,
-            &v.inspection.verdict,
-            why,
-            v.read_cause,
-        )),
+        ResumeAction::Refuse(why) => Err(refusal_error(export, &v.verdict, why, v.read_cause)),
         ResumeAction::Skip if !force => Err(refusal_error(
             export,
-            &v.inspection.verdict,
+            &v.verdict,
             Refusal::AlreadyComplete,
             None,
         )),
@@ -1092,7 +1169,7 @@ pub(crate) fn needs_run(
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
     let v = prefix_gate::resume_verdict(config, &expanded, export, None, state, false);
     let finished = v.state_error.is_none()
-        && v.inspection.verdict.kind() == VerdictKind::Complete
+        && v.verdict.kind() == VerdictKind::Complete
         && matches!(
             prefix_gate::mode_class(config, export),
             ModeClass::Snapshot | ModeClass::CheckpointedPaging
@@ -1278,6 +1355,7 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::pipeline::finalize;
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::test_support::test_plan;
 
     /// A single export names its report on stderr; one of several, and one whose report was not written, do not.
@@ -1485,7 +1563,8 @@ pub(crate) mod tests {
         mark_before_a_run, mark_unmarked_runs_of, may_replace_the_manifest, needs_run,
         note_an_unmarked_prefix, prefix_guard_applies, release_held_marker,
         repair_missing_split_marker, rerun_warning_message, run_put_nothing_at_the_destination,
-        seal_an_unmarked_run, should_downgrade_validated, warn_if_prefix_has_completed_run,
+        seal_an_unmarked_run, should_downgrade_validated, stands_on_a_later_day,
+        warn_if_prefix_has_completed_run,
     };
     use crate::pipeline::manifest_writer::{Delivery, Marker};
     use crate::pipeline::quality_readback::SplitQuality;
@@ -2273,7 +2352,7 @@ pub(crate) mod tests {
         let mut summary = fin_summary(&plan, "success");
         summary.validated = Some(true);
 
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         assert_eq!(
             summary.validated,
             Some(true),
@@ -2283,7 +2362,7 @@ pub(crate) mod tests {
         finalize_manifest(&plan, "e", &state, &summary, "export");
         assert!(dir.path().join("manifest.json").is_file());
         assert!(!dir.path().join("part-000001.parquet").exists());
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         assert_eq!(
             summary.validated,
             Some(false),
@@ -2314,7 +2393,7 @@ pub(crate) mod tests {
             let mut summary = fin_summary(&plan, "success");
             summary.validated = Some(true);
 
-            finalize_validate_manifest(&plan, &mut summary, "export");
+            finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
 
             let v = summary.manifest_verification.expect("a verdict");
             assert_eq!(summary.validated, Some(false), "{case}");
@@ -2346,10 +2425,11 @@ pub(crate) mod tests {
             .unwrap();
 
         let dest = crate::destination::create_destination(&plan.destination).unwrap();
-        let command = verify_at_destination(&*dest, "", ValidateDepth::Full).unwrap();
+        let command =
+            verify_at_destination(TEST_WAREHOUSES, &*dest, "", ValidateDepth::Full).unwrap();
         assert!(command.could_not_verify() && !command.passed, "{command:?}");
 
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         let v = summary.manifest_verification.expect("a verdict");
         assert_eq!(summary.validated, Some(true), "{v:?}");
         assert!(v.passed && !v.could_not_verify(), "{v:?}");
@@ -2369,7 +2449,7 @@ pub(crate) mod tests {
                 std::fs::write(dir.path().join("part-000001.parquet"), bytes).unwrap();
             }
             finalize_manifest(&plan, "e", &state, &summary, "export");
-            finalize_validate_manifest(&plan, &mut summary, "export");
+            finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
             let verdict = summary.manifest_verification.expect("a verdict");
             let fatal = verdict.failures.iter().filter(|f| f.is_fatal()).count();
             (summary.validated, fatal)
@@ -2504,6 +2584,70 @@ pub(crate) mod tests {
         );
         plan.destination_written = Some(at("{date}"));
         assert_eq!(folders(&plan), [at("2026-03-05"), at("2026-03-07")]);
+    }
+
+    /// A run another day finished is looked for where its manifest copy is, else where the most of its parts are; the folder it recorded wins a tie, and a run of one day or of another destination is left alone.
+    #[test]
+    fn a_run_stands_in_the_folder_that_holds_it() {
+        use crate::state::{DueRun, FileRecord};
+        let root = tempfile::tempdir().unwrap();
+        let day = |n: u8| format!("2026-03-0{n}");
+        let on = |d: chrono::NaiveDate| fin_plan(&root.path().join(d.to_string())).destination;
+        let uri = |n| format!("file://{}/{}", root.path().display(), day(n));
+        let ran = |from: u8, to: u8, at: u8| DueRun {
+            run_id: "r".into(),
+            prefix: uri(at),
+            started_at: format!("{}T23:00:00+00:00", day(from)),
+            finished_at: format!("{}T01:00:00+00:00", day(to)),
+            strategy: None,
+            cursor_low: None,
+            cursor_high: None,
+            schema_fingerprint: None,
+            files: ["a.parquet", "b.parquet"]
+                .map(|file| FileRecord {
+                    run_id: "r".into(),
+                    export_name: "orders".into(),
+                    file_name: file.into(),
+                    row_count: 1,
+                    bytes: 1,
+                    format: "parquet".into(),
+                    compression: None,
+                    created_at: format!("{}T00:30:00+00:00", day(4)),
+                    content_fingerprint: String::new(),
+                    content_md5: String::new(),
+                })
+                .to_vec(),
+        };
+        let found = |run: &DueRun| stands_on_a_later_day(run, on).unwrap();
+        let put = |n, file: &str| {
+            std::fs::create_dir_all(root.path().join(day(n))).unwrap();
+            std::fs::write(root.path().join(day(n)).join(file), "x").unwrap();
+        };
+        let run = ran(1, 4, 1);
+        let moved = |n, at: &str| Some((uri(n), at.to_string()));
+        assert_eq!(found(&run), None, "nothing stands anywhere");
+        put(1, "a.parquet");
+        put(3, "a.parquet");
+        assert_eq!(found(&run), None, "a tie is the recorded folder's");
+        put(3, "b.parquet");
+        assert_eq!(found(&run), moved(3, "2026-03-03T23:59:59+00:00"));
+        let copy = |n, status| {
+            let m = crate::manifest::RunManifest {
+                status,
+                ..crate::manifest::RunManifest::for_test("r", &[("a.parquet", 1)])
+            };
+            put(n, "a.parquet");
+            let name = crate::manifest::run_unique_manifest_name("r");
+            let to = root.path().join(day(n)).join(name);
+            std::fs::write(to, serde_json::to_vec(&m).unwrap()).unwrap();
+        };
+        copy(1, crate::manifest::ManifestStatus::Running);
+        copy(4, crate::manifest::ManifestStatus::Success);
+        assert_eq!(found(&run), moved(4, "2026-03-04T00:30:00+00:00"));
+        assert_eq!(found(&ran(4, 4, 3)), None, "a run of one day");
+        assert_eq!(found(&ran(1, 4, 9)), None, "another destination");
+        copy(1, crate::manifest::ManifestStatus::Success);
+        assert_eq!(found(&run), None, "the recorded folder holds its manifest");
     }
 
     /// The code `--resume` is refused with, or `None` when it goes on.

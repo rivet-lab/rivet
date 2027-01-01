@@ -5442,6 +5442,12 @@ fn a_sharded_mongo_stream_with_chunks_moving_and_runs_killed_loads_into_clickhou
     let rig = mongo_cdc_into_clickhouse_on(mongo_shard_port(), &mdb, &db, &unique_name("chmshard"))
         .cdc("initial: snapshot")
         .cdc("rollover: 2");
+    let doctor = rig.cli(&["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        doctor.status.success() && said.contains("sharded cluster through mongos"),
+        "doctor must pass the cluster the stream reads: {said}"
+    );
     rig.run_ok();
 
     let mover = ChunkMover::start(mongo_shard_port(), &mdb, "t", vec![5, 25, 45]);

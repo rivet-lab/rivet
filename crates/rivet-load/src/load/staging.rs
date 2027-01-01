@@ -1,5 +1,6 @@
 //! The staged-prefix lifecycle: which runs are writing into an export prefix, and the two deletes gated on that answer.
 
+use crate::config::load::BaseSupport;
 use crate::destination::gcs::GcsStore;
 use crate::error::Result;
 use crate::load;
@@ -224,7 +225,7 @@ impl<'a> StagedCleanup<'a> {
         state: &'a StateStore,
         inputs: &load::orchestrate::LoadInputs,
     ) -> Self {
-        if plan.load.target.keeps_the_exported_files() {
+        if plan.load.target.base_support() == BaseSupport::TheFiles {
             return Self {
                 plan,
                 target: None,

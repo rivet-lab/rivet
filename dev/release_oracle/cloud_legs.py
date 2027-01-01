@@ -116,7 +116,7 @@ SECRET_MANAGER_CELL = ("no_secret_in_output_cloud", "gcp_secret/resolved-value-n
 
 def axes() -> dict:
     """The warehouses and stores read from the product enums; a variant with no leg entry is an error."""
-    wh = nsn._enum_variants("crates/rivet-config/src/config/load.rs", "LoadTarget")
+    wh = nsn._enum_variants("crates/rivet-config/src/config/load_target.rs", "LoadTarget")
     st = nsn._enum_variants("crates/rivet-config/src/config/destination.rs", "DestinationType")
     for found, table, what in ((wh, WAREHOUSES, "LoadTarget"), (st, STORES, "DestinationType")):
         if set(found) != set(table):
