@@ -1642,7 +1642,7 @@ class Beside:
         (*PLAIN_LITERALS, "q'[{head}'{rest}]'"), (f"{row_lock()}; CALL DBMS_SESSION.SLEEP({HOLD_S})", row_lock()))
     mongo = OtherSessions(
         ("'{head}{rest}'",),
-        (f"db.users.find({{{{_id: 1, $where: 'sleep({HOLD_S * 1000}) || true', {{held}}: {{{{$nin: [{{values}}]}}}}}}}}).comment('{{comment}}').toArray()",),
+        (f"db.users.find({{{{_id: 1, $where: 'sleep({HOLD_S * 1000}) || true', {{held}}: {{{{$not: {{{{$in: [{{values}}]}}}}}}}}}}}}).comment('{{comment}}').toArray()",),
         "{literals}, {number}", ", ")
 
 
