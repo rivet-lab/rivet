@@ -1561,8 +1561,8 @@ define_scenarios! {
     RefusalLoadShortPartFull => {
         matrix: FailLoud,
         id: "refusal_load_short_part__full",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Full)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",
@@ -1573,8 +1573,8 @@ define_scenarios! {
     RefusalLoadShortPartChunked => {
         matrix: FailLoud,
         id: "refusal_load_short_part__chunked",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",

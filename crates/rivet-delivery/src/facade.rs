@@ -44,6 +44,9 @@ pub mod manifest {
         parse_success_marker, part_id_after, run_unique_manifest_name, snapshot_family,
         snapshot_leg_name, success_marker_body,
     };
+    pub mod presence {
+        pub use crate::manifest::presence::{PartPresence, md5_digest_bytes};
+    }
     pub mod census {
         pub use crate::manifest::census::{
             CensusRun, ManifestCensus, dedupe_by_run_id, ensure_single_generation, finished_after,

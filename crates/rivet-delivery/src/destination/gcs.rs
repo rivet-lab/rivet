@@ -1,3 +1,4 @@
+use crate::destination::ObjectMeta;
 use crate::destination::azure;
 use crate::destination::cloud;
 use crate::destination::s3;
@@ -138,6 +139,15 @@ impl GcsStore {
 
     /// Bucket-root-relative keys of every FILE recursively under `path`.
     pub fn list_files(&self, path: &str) -> Result<Vec<String>> {
+        Ok(self
+            .list_objects(path)?
+            .into_iter()
+            .map(|o| o.key)
+            .collect())
+    }
+
+    /// Every FILE recursively under `path`, keyed from the bucket root, with the size and MD5 the listing gives.
+    pub fn list_objects(&self, path: &str) -> Result<Vec<ObjectMeta>> {
         let dir = dir_boundary(path);
         let listed = self
             .op
@@ -152,7 +162,11 @@ impl GcsStore {
         Ok(listed
             .into_iter()
             .filter(|e| e.metadata().mode() == opendal::EntryMode::FILE)
-            .map(|e| e.path().to_string())
+            .map(|e| ObjectMeta {
+                key: e.path().to_string(),
+                size_bytes: e.metadata().content_length(),
+                content_md5: e.metadata().content_md5().map(str::to_string),
+            })
             .collect())
     }
 

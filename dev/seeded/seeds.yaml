@@ -13124,6 +13124,25 @@ seeds:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
 
+  - name: load-takes-an-altered-part
+    class: "`rivet load` checks only that the parts a manifest names are listed, so a part written over in the bucket after its run is loaded: exit 0, `integrity` passes on the row count, and the altered values are in the warehouse"
+    history: "2027-01-01 - walk of the hints (g_load_altered): one value altered at the same size, loaded from four SQL engines, while `rivet validate` names the part; in 0.35.0 too"
+    scope: target
+    switch: load-takes-an-altered-part
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      iceberg:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+
   - name: load-takes-the-prefix-listing
     class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"
     history: "2026-12-10 - the whole-prefix fallback of select_load_keys closed with the missing-part refusal: a manifest that declared parts and resolved none returned the whole listing"

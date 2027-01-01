@@ -7,6 +7,8 @@ use crate::config::DestinationConfig;
 
 /// The relations between the runs that live under one prefix.
 pub(crate) mod census;
+/// One part against the object listed at its key.
+pub(crate) mod presence;
 
 /// Current manifest schema version.  See ADR-0012 §Manifest schema.
 pub const MANIFEST_VERSION: u32 = 1;
