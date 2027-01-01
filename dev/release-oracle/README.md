@@ -124,9 +124,8 @@ everything set it is **~125 PASS / ~36 SKIP**. Always read the SKIP count before
 verdict.
 
 ```
-RIVET_PREV_RELEASE_BIN      /path/to/DOWNLOADED release binary   # REQUIRED for a release run: regression + differential + field replay (absent ⇒ FAIL, not SKIP); also the scale baseline
-RIVET_REGRESSION_SOURCE_URL postgresql://…                       # a PG the cell may seed regr_probe into
-RIVET_SCALE_<ENGINE>_URL    …                                    # batch-tier DBs, per engine
+RIVET_PREV_RELEASE_BIN      /path/to/DOWNLOADED release binary   # REQUIRED for a release run: regression + differential + field replay (absent ⇒ FAIL, not SKIP)
+RIVET_REGRESSION_SOURCE_URL postgresql://…                       # the stand PG that holds rivet_perf
 BQ_ORACLE_PROJECT           …   # BigQuery stage; default dev/stand/registry.yaml's, when a Google credential is at hand
 BQ_ORACLE_DATASET           …   # one dataset PER SOURCE is derived from this; default rivet_tmp_gate
 RIVET_SF_CONNECTION         …   # Snowflake live cells; default dev/stand/registry.yaml's `snowflake:` block (with the other RIVET_SF_*), when that `snow` connection logs in and sees the schema (its account, user and key also become RIVET_SNOWFLAKE_ACCOUNT/USER/KEY/ROLE, the login rivet itself signs in with)
@@ -145,12 +144,10 @@ than an error:
 * **The batch and CDC tiers of the dev stand are different servers with different
   auth.** The CDC mongo takes `rivet:rivet` + `authSource=admin`; the BATCH mongo
   (`:27105`) has **no auth at all** and refuses those credentials. Copying the CDC URL
-  shape gave `scale[mongo]` an authentication failure whose dead process measured
-  ~15 MB — and the cell reported `flat×1.01` **PASS**. The batch mongo also has no
-  `users` collection (it holds `orders` 200k / `events` 500k), so
-  `RIVET_SCALE_MONGO_SMALL=orders` is required or the export reads zero rows.
+  shape gave a memory cell an authentication failure whose dead process measured
+  ~15 MB — and the cell reported `flat×1.01` **PASS**.
 * **`--state-url` is process-wide.** `__main__` sets `RIVET_STATE_URL` for every child,
-  which defeats the per-binary state isolation the regression and scale cells build on
+  which defeats the per-binary state isolation the regression cells build on
   purpose: the previous release meets a schema the current tree just migrated and
   refuses to start (`expected schema v19 but reached v20`). Those cells now pin
   `RIVET_STATE_URL=""` themselves. If you add a cell that runs a DIFFERENT binary
@@ -247,7 +244,7 @@ fixture read as dead.
 three stages. This is the one deliberate exception to the gate's "a down service is
 SKIP" contract, and 0.24.4 is the reason: **a check that grades nothing must not
 report a non-failure.** Everything else in `regression.py` keeps the ordinary
-contract — an absent `RIVET_REGRESSION_SOURCE_URL` or `RIVET_SCALE_<ENGINE>_URL` is a
+contract — an absent `RIVET_REGRESSION_SOURCE_URL` is a
 down service, not a missing baseline, and still SKIPs.
 
 The escape is explicit, named after what it costs, and never a default:
@@ -288,11 +285,9 @@ count + slack, with BOTH numbers imported from the harness rather than re-typed)
 They must not be one knob: reading the same variable for both made the wrapper's
 budget the smaller number, so it always fired first and the harness's own graceful
 timeout could never be reached. The wrapper's expiry sends **SIGINT** and waits out a
-grace period before SIGKILL, because both harnesses clean up a SHARED stand on the
-way out (server-wide MySQL tmp-table globals; a seeded fixture table) and no SIGKILLed
-process runs its cleanup. That grace **defaults to the child's OWN cleanup worst
-case** — `field_replay.RESTORE_WORST_CASE` (3 retries × a `SET GLOBAL` + a read-back),
-`ab_regression.TEARDOWN_WORST_CASE` (the fixture `DROP`) — imported, not typed: a flat
+grace period before SIGKILL, because `field_replay` restores a SHARED stand on the
+way out (server-wide MySQL tmp-table globals) and no SIGKILLed process runs its cleanup. That grace **defaults to the child's OWN cleanup worst
+case** — `field_replay.RESTORE_WORST_CASE` (3 retries × a `SET GLOBAL` + a read-back) — imported, not typed: a flat
 300s against a ~3600s restore meant a wedged container (precisely the condition that
 makes the wrapper fire AND the restore slow) was killed mid-restore under a transcript
 asserting the cleanup had not run. `RIVET_ORACLE_CHILD_GRACE` overrides it; `0` is
@@ -333,7 +328,7 @@ the perf check below its slowdown.
 ## The measuring island — its own entry, its own record
 
 The stages that hold the whole machine (release regression, perf, source harm, previous-release
-differential, field symptom replay, scale memory, flat RSS) are the island: the `measured(...)`
+differential, field symptom replay, flat RSS) are the island: the `measured(...)`
 entries in `gate_stages`, derived from the `ALONE` marking and never listed twice. About 57 of a
 327-minute gate. `make release-oracle-full` does not run them; it stays a canonical record.
 

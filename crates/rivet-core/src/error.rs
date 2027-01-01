@@ -908,6 +908,11 @@ pub(crate) mod codes {
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
         );
+        /// A `columns:` override key names no column of any table it applies to.
+        pub const CONFIG_COLUMN_OVERRIDE_UNKNOWN: Code = usage(
+            "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN",
+            "correct the `columns:` key to a column the message lists, or remove it when the column is gone",
+        );
         /// The config file is missing or cannot be read.
         pub const CONFIG_FILE_UNREADABLE: Code = environment(
             "RIVET_CONFIG_FILE_UNREADABLE",
