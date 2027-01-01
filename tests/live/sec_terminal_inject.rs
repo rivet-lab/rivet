@@ -196,8 +196,14 @@ fn a_line_break_in_an_export_name_forges_no_line_of_a_report() {
         dir.path().join("out").display()
     );
     std::fs::write(&cfg, text).expect("write the config");
-    for command in ["check", "run", "metrics"] {
-        let out = run_rivet_env(&[command, "-c", cfg.to_str().unwrap()], &[]);
+    let config = cfg.to_str().unwrap();
+    for argv in [
+        &["check", "-c", config],
+        &["run", "-c", config],
+        &["metrics", "-c", config],
+    ] {
+        let command = argv[0];
+        let out = run_rivet_env(argv, &[]);
         let said = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),

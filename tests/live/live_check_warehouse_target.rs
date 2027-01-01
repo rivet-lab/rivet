@@ -496,10 +496,13 @@ fn check_refuses_a_table_name_the_load_refuses() {
         .export_named(&unique_name("order items"))
         .query("SELECT 1 AS id");
     let envs = [(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
-    let out = rig.cli_env(&["check"], &envs);
-    let err = stderr_of(&out);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert_eq!(code_of(&err), "RIVET_LOAD_IDENTIFIER_UNSAFE", "{err}");
+    let checked = rig.cli_env(&["check"], &envs);
+    rig.run_ok();
+    for out in [checked, rig.load_args_env(&[], &envs)] {
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert_eq!(code_of(&err), "RIVET_LOAD_IDENTIFIER_UNSAFE", "{err}");
+    }
 }
 
 /// Two exports whose tables differ only by letter case are one table in Snowflake, and `check` refuses them. Fix cell of #2108.
@@ -517,10 +520,13 @@ fn check_refuses_two_tables_that_snowflake_files_under_one_name() {
             &lower.to_uppercase(),
             &format!("SELECT * FROM {}", table.name()),
         );
-    let out = rig.cli(&["check"]);
-    let err = stderr_of(&out);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert_eq!(code_of(&err), "RIVET_LOAD_TARGET_COLLISION", "{err}");
+    let checked = rig.cli(&["check"]);
+    rig.run_ok();
+    for out in [checked, rig.load_args_env(&[], &[])] {
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert_eq!(code_of(&err), "RIVET_LOAD_TARGET_COLLISION", "{err}");
+    }
 }
 
 /// A PostgreSQL table under a name that holds a quote, until it is dropped.
