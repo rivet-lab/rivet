@@ -14,7 +14,7 @@ use crate::pipeline::prefix_gate::mode_class;
 use crate::pipeline::prefix_verdict::ModeClass;
 use crate::pipeline::validate_manifest::{Failure, GoneRuns};
 use crate::redact::coded_line;
-use crate::state::{DueRun, FileRecord, RunScope, StateStore};
+use crate::state::{FileRecord, PromisedRun, RunScope, StateStore};
 
 /// How the rows of a lost or damaged delivery come back, by what the export can read again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,15 +131,13 @@ impl DueLedger {
     }
 
     /// The runs of `export` due at `dest` itself.
-    pub(crate) fn at(&self, export: &str, dest: &DestinationConfig) -> Told<Vec<DueRun>> {
+    pub(crate) fn at(&self, export: &str, dest: &DestinationConfig) -> Told<Vec<PromisedRun>> {
         let Some(state) = self.state.as_ref().map_err(String::clone)? else {
             return Ok(Vec::new());
         };
         let uri = dest.uri();
-        let due = state
-            .history(RunScope::new(export, &self.source))
-            .due_runs();
-        let mut due = due.map_err(|e| coded_line(&e))?;
+        let history = state.history(RunScope::new(export, &self.source));
+        let mut due = history.promise().map_err(|e| coded_line(&e))?.due();
         due.retain(|run| run.is_at(&uri));
         Ok(due)
     }
@@ -157,7 +155,7 @@ impl DueLedger {
         let mut days = BTreeSet::new();
         for export in exports {
             let history = state.history(RunScope::new(export, &self.source));
-            for run in history.due_runs().map_err(|e| coded_line(&e))? {
+            for run in history.promise().map_err(|e| coded_line(&e))?.due() {
                 let began = chrono::DateTime::parse_from_rfc3339(&run.started_at);
                 let began = began.ok().map(|at| at.naive_utc().date());
                 let mut around = began.into_iter().flat_map(|day| day.iter_days().take(2));
@@ -176,7 +174,7 @@ impl DueLedger {
         export: &str,
         dest: &DestinationConfig,
         table: &str,
-    ) -> Told<Vec<DueRun>> {
+    ) -> Told<Vec<PromisedRun>> {
         let mut due = self.at(export, dest)?;
         for run in &mut due {
             run.files.retain_mut(|file| {
@@ -194,14 +192,14 @@ impl DueLedger {
 }
 
 /// The parts of `due` as a manifest declares them, each with its file as the state logged it.
-fn logged_parts(due: &DueRun) -> impl Iterator<Item = (ManifestPart, &FileRecord)> {
+fn logged_parts(due: &PromisedRun) -> impl Iterator<Item = (ManifestPart, &FileRecord)> {
     (0u32..)
         .zip(&due.files)
         .map(|(part_id, file)| (commit::logged_part(part_id, file.clone()), file))
 }
 
 /// Whether the parts of `due` stand as logged and none was logged with a checksum: a release older than the run copies wrote them, so no copy is missed.
-fn stands_without_a_copy(due: &DueRun, listed: &Listed<'_>, manifest_dir: &str) -> bool {
+fn stands_without_a_copy(due: &PromisedRun, listed: &Listed<'_>, manifest_dir: &str) -> bool {
     logged_parts(due).all(|(part, _)| {
         let found = listed.get(join_key(manifest_dir, &part.path).as_str());
         part.content_fingerprint.is_empty()
@@ -213,7 +211,11 @@ fn stands_without_a_copy(due: &DueRun, listed: &Listed<'_>, manifest_dir: &str) 
 }
 
 /// When the store last changed the part `file` of `due`, no later than the run wrote it: a changed, replaced or restored part is newer.
-fn unchanged_since_written(due: &DueRun, file: &FileRecord, listed: Option<&ObjectMeta>) -> bool {
+fn unchanged_since_written(
+    due: &PromisedRun,
+    file: &FileRecord,
+    listed: Option<&ObjectMeta>,
+) -> bool {
     let at = |told: &str| -> Option<std::time::SystemTime> {
         let at = chrono::DateTime::parse_from_rfc3339(told).ok()?;
         Some(at.into())
@@ -226,7 +228,7 @@ fn unchanged_since_written(due: &DueRun, file: &FileRecord, listed: Option<&Obje
 /// Whether nothing is left to read the parts of `due` for: `copy` tells the rows the run logged, and the store says of every part that it is as long as logged and either holds the logged bytes, by its MD5, or was not changed since the run wrote it.
 pub(crate) fn stands_as_logged(
     copy: &RunManifest,
-    due: &DueRun,
+    due: &PromisedRun,
     listed: &Listed<'_>,
     manifest_dir: &str,
 ) -> bool {
@@ -258,12 +260,12 @@ pub(crate) fn stands_as_logged(
 pub(crate) fn add_due_parts(
     target: &mut RunManifest,
     census: &ManifestCensus<'_>,
-    due: &[DueRun],
+    due: &[PromisedRun],
     listing: &[ObjectMeta],
     manifest_dir: &str,
 ) -> Option<Failure> {
     let mut seen: BTreeSet<String> = target.parts.iter().map(|p| p.path.clone()).collect();
-    let mut gone: Vec<&DueRun> = Vec::new();
+    let mut gone: Vec<&PromisedRun> = Vec::new();
     let listed = listed_by_key(listing, manifest_dir);
     let copies: BTreeMap<&str, &RunManifest> = census
         .succeeded()
@@ -288,7 +290,7 @@ pub(crate) fn add_due_parts(
 
 /// The finding on due runs that left no manifest at the prefix, `None` when there are none.
 fn recorded_runs_gone(
-    gone: &[&DueRun],
+    gone: &[&PromisedRun],
     listing: &[ObjectMeta],
     manifest_dir: &str,
 ) -> Option<Failure> {
@@ -315,7 +317,7 @@ mod tests {
     use crate::pipeline::due_delivery::{DueLedger, WayBack, add_due_parts, stands_as_logged};
     use crate::pipeline::manifest_reconcile::listed_by_key;
     use crate::pipeline::validate_manifest::{Failure, GoneRuns};
-    use crate::state::{DueRun, FilePart, FileRecord, StateStore};
+    use crate::state::{FilePart, FileRecord, PromisedRun, StateStore};
 
     const MD5: &str = "AAAAAAAAAAAAAAAAAAAAAA==";
     const OTHER_MD5: &str = "AQAAAAAAAAAAAAAAAAAAAA==";
@@ -337,8 +339,10 @@ mod tests {
     }
 
     /// The due run `run` that logged `files`.
-    fn due(run: &str, files: Vec<FileRecord>) -> DueRun {
-        DueRun {
+    fn due(run: &str, files: Vec<FileRecord>) -> PromisedRun {
+        PromisedRun {
+            standing: crate::state::Standing::Own,
+            loaded_into: Vec::new(),
             run_id: run.into(),
             prefix: "file:///out".into(),
             started_at: String::new(),
@@ -438,7 +442,7 @@ mod tests {
             state: Ok(Some(state)),
             source: "s".into(),
         };
-        let names = |runs: Vec<DueRun>| -> Vec<String> {
+        let names = |runs: Vec<PromisedRun>| -> Vec<String> {
             let files = runs.into_iter().flat_map(|r| r.files);
             files.map(|f| f.file_name).collect()
         };
@@ -469,7 +473,7 @@ mod tests {
         let copies = [("manifest-r2.json".to_string(), copy)];
         let census = ManifestCensus::new(&copies);
         let listing = [object("old", 1, None), object("here", 1, None)];
-        let found = |due: &[DueRun]| {
+        let found = |due: &[PromisedRun]| {
             let mut target = RunManifest::for_test("r3", &[("3", 1)]);
             let gone = add_due_parts(&mut target, &census, due, &listing, "");
             let parts: Vec<String> = target.parts.into_iter().map(|p| p.path).collect();

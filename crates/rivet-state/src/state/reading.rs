@@ -140,7 +140,7 @@ mod tests {
                 .query("SELECT run_id FROM run_status", &[], |r| r.text(0));
             assert_eq!(runs.unwrap(), ["r"], "v{old}");
             let scope = RunScope::new("e", "s");
-            assert!(state.history(scope).due_runs().unwrap().is_empty());
+            assert!(state.history(scope).promise().unwrap().due().is_empty());
             assert_eq!(recorded_version(&written).unwrap(), old);
             let files = std::fs::read_dir(dir.path()).unwrap().flatten();
             let names = files.map(|f| f.file_name().into_string().unwrap());

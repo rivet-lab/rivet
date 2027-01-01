@@ -400,7 +400,7 @@ pub(super) fn told_by_state(
     plan: &ResolvedRunPlan,
     export_family: &str,
     state: &StateStore,
-    run: &crate::state::DueRun,
+    run: &crate::state::PromisedRun,
 ) -> crate::manifest::RunManifest {
     use crate::plan::ExtractionStrategy;
     let mut summary = RunSummary::new(plan);
@@ -910,7 +910,7 @@ fn earlier_folders(
     let scope = crate::state::RunScope::new(&export.name, &source);
     let mut seen = vec![destination_uri_for_manifest(&plan.destination)];
     let mut folders = Vec::new();
-    for run in state.history(scope).due_runs()? {
+    for run in state.history(scope).promise()?.due() {
         if seen.iter().any(|uri| run.is_at(uri)) {
             continue;
         }
@@ -2502,7 +2502,10 @@ pub(crate) mod tests {
             state.runs().finish_run(run, "success", &start).unwrap();
         }
         let scope = RunScope::new("orders", &source);
-        assert_eq!(state.history(scope).due_runs().unwrap().len(), ran.len());
+        assert_eq!(
+            state.history(scope).promise().unwrap().due().len(),
+            ran.len()
+        );
         let folders = |plan: &crate::plan::ResolvedRunPlan| -> Vec<String> {
             let found = earlier_folders(plan, &export, &state).unwrap();
             found.iter().map(destination_uri_for_manifest).collect()

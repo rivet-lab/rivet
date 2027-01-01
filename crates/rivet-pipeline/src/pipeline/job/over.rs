@@ -417,7 +417,7 @@ mod tests {
                 .unwrap();
             close_a_delivered_run(&st, &plan, "orders", &claimed(&st, &plan)).unwrap();
             let scope = crate::state::RunScope::new("orders", &source);
-            let due = st.history(scope).due_runs().unwrap().pop();
+            let due = st.history(scope).promise().unwrap().due().pop();
             due.map(|run| [run.cursor_low, run.cursor_high])
         };
         let of = |low: Option<&str>, high: Option<&str>| {

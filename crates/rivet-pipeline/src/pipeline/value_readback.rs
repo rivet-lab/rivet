@@ -174,7 +174,7 @@ fn part_row_count_mismatch(
 pub(crate) fn validate_manifest_checksums(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
-    due: &[crate::state::DueRun],
+    due: &[crate::state::PromisedRun],
 ) -> Result<Readback> {
     use crate::manifest::{MANIFEST_FILENAME, PartStatus, RunManifest, join_key};
 
@@ -216,7 +216,7 @@ fn manifests_to_read(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
     canonical: crate::manifest::RunManifest,
-    due: &[crate::state::DueRun],
+    due: &[crate::state::PromisedRun],
 ) -> Result<Vec<crate::manifest::RunManifest>> {
     use crate::manifest::census::{CensusRun, ManifestCensus};
     use crate::pipeline::due_delivery::stands_as_logged;
@@ -235,7 +235,7 @@ fn manifests_to_read(
     let mut out = vec![canonical];
     let census = ManifestCensus::new(&copies.read);
     let listed = listed_by_key(&listing, prefix);
-    let due: std::collections::BTreeMap<&str, &crate::state::DueRun> =
+    let due: std::collections::BTreeMap<&str, &crate::state::PromisedRun> =
         due.iter().map(|d| (d.run_id.as_str(), d)).collect();
     let is_due = |run: &&CensusRun<'_>| {
         due.get(run.manifest.run_id.as_str())
@@ -861,7 +861,9 @@ mod tests {
                 serde_json::to_vec(&m).unwrap(),
             )
             .unwrap();
-            due.push(crate::state::DueRun {
+            due.push(crate::state::PromisedRun {
+                standing: crate::state::Standing::Own,
+                loaded_into: Vec::new(),
                 run_id: run.into(),
                 prefix: String::new(),
                 started_at: String::new(),
@@ -873,7 +875,7 @@ mod tests {
                 files: Vec::new(),
             });
         }
-        let named = |due: &[crate::state::DueRun]| -> Vec<String> {
+        let named = |due: &[crate::state::PromisedRun]| -> Vec<String> {
             let found = validate_manifest_checksums(&local_prefix(dir.path()), "", due).unwrap();
             assert_eq!(found.parts, found.faults.len());
             let runs = found.faults.into_iter().map(|fault| match fault {

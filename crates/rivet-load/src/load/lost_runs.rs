@@ -5,7 +5,7 @@ use crate::load::before_write;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::reconcile::lost_part_remedy;
 use crate::manifest::RunManifest;
-use crate::state::{DueRun, RunScope, StateStore};
+use crate::state::{PromisedRun, RunScope, StateStore};
 use anyhow::Context as _;
 
 /// A run manifest under its bucket path.
@@ -15,7 +15,7 @@ type Keyed = (String, RunManifest);
 const LOST_SHOWN: usize = 5;
 
 /// Whether `run` delivered a file under the prefix `load` reads: at it, below it, or in the table's folder of a run over several tables.
-fn delivers_to(run: &DueRun, load: &str) -> bool {
+fn delivers_to(run: &PromisedRun, load: &str) -> bool {
     let load = load.trim_end_matches('/');
     let below = load.strip_prefix(run.prefix.trim_end_matches('/'));
     match below.and_then(|rest| rest.strip_prefix('/')) {
@@ -28,7 +28,7 @@ fn delivers_to(run: &DueRun, load: &str) -> bool {
 }
 
 /// The runs a load of `plan` has to find under its prefix, by the state: asked before the prefix is listed, so a run that ends in between is not missed there.
-pub(crate) fn due_at(plan: &LoadPlan, state: &StateStore) -> Result<Vec<DueRun>> {
+pub(crate) fn due_at(plan: &LoadPlan, state: &StateStore) -> Result<Vec<PromisedRun>> {
     let scope = RunScope::new(&plan.export_name, &plan.source_key);
     let mut exports = match plan.mode {
         LoadMode::Cdc => before_write(state.history(scope).baseline_exports())?,
@@ -38,13 +38,13 @@ pub(crate) fn due_at(plan: &LoadPlan, state: &StateStore) -> Result<Vec<DueRun>>
     let mut due = Vec::new();
     for export in &exports {
         let scope = RunScope::new(export, &plan.source_key);
-        let runs = state.history(scope).due_runs().with_context(|| {
+        let runs = state.history(scope).promise().with_context(|| {
             format!(
                 "cannot read which finished runs of `{export}` are not loaded yet; refusing a load \
                  that could pass over one"
             )
         });
-        due.extend(before_write(runs)?);
+        due.extend(before_write(runs)?.due());
     }
     due.retain(|run| delivers_to(run, &plan.gcs_prefix));
     Ok(due)
@@ -63,7 +63,7 @@ fn lost_run_remedy(mode: LoadMode, export: &str) -> String {
 }
 
 /// The refusal text: the lost runs, that no row was written, and the remedy for the mode of `plan`.
-fn lost_runs_refusal(plan: &LoadPlan, lost: &[&DueRun]) -> String {
+fn lost_runs_refusal(plan: &LoadPlan, lost: &[&PromisedRun]) -> String {
     let named: Vec<&str> = lost
         .iter()
         .take(LOST_SHOWN)
@@ -87,10 +87,14 @@ fn lost_runs_refusal(plan: &LoadPlan, lost: &[&DueRun]) -> String {
 }
 
 /// Refuse a load whose prefix `listed` lacks the manifest of a run in `due`.
-pub(crate) fn refuse_lost_runs(plan: &LoadPlan, due: &[DueRun], listed: &[Keyed]) -> Result<()> {
+pub(crate) fn refuse_lost_runs(
+    plan: &LoadPlan,
+    due: &[PromisedRun],
+    listed: &[Keyed],
+) -> Result<()> {
     let staged: std::collections::HashSet<&str> =
         listed.iter().map(|(_, m)| m.run_id.as_str()).collect();
-    let lost: Vec<&DueRun> = due
+    let lost: Vec<&PromisedRun> = due
         .iter()
         .filter(|run| !staged.contains(run.run_id.as_str()))
         .collect();

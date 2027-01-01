@@ -13,7 +13,7 @@ use crate::pipeline::manifest_reconcile::{PartPresence, presence_of};
 use crate::pipeline::restore;
 use crate::pipeline::validate_manifest;
 use crate::plan::ResolvedRunPlan;
-use crate::state::{DueRun, RunScope, RunsAt, StateStore};
+use crate::state::{Promise, PromisedRun, RunScope, RunsAt, Standing, StateStore};
 
 use crate::pipeline::prefix_verdict::{
     Delivered, Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection,
@@ -118,15 +118,16 @@ fn read_evidence(
     if let Read::Done(Some(m)) = &ev.manifest {
         ev.part_ranges = page_ranges(state, m);
     }
-    let newest = match cursor {
-        true => state.runs().newest_delivering_run(scope, &uri),
+    let promised = match cursor {
+        true => state.history(scope).promise().map(Some),
         false => Ok(None),
     };
-    let asked = newest.and_then(|newest| {
-        let due = match plan.filter(|_| cursor) {
-            Some(plan) => due_here(state, scope, &uri, newest.as_deref())?.map(|d| (plan, d)),
-            None => None,
+    let asked = promised.and_then(|promised| {
+        let Some(promise) = promised else {
+            return Ok((None, None));
         };
+        let newest = promise.newest_at(&uri).map(|run| run.run_id.clone());
+        let due = plan.and_then(|plan| Some((plan, due_here(promise, &uri)?)));
         if let (Some(_), Read::Done(Some(m))) = (&due, &ev.manifest) {
             ev.canonical_is_loaded = state.loads().is_loaded(&m.run_id)?;
         }
@@ -154,9 +155,9 @@ fn read_evidence(
     ev.part_ranges.extend(chunk_part_ranges(state, scope));
     ev.listing = read(dest.list_prefix(""), &mut cause);
     if let (Some((plan, due)), Read::Done(listing)) = (due, &ev.listing) {
-        let told = |run: &DueRun| finalize::told_by_state(plan, &ev.export_family, state, run);
+        let told = |run: &PromisedRun| finalize::told_by_state(plan, &ev.export_family, state, run);
         let found = incomplete_runs(dest.as_ref(), due, listing).map(|runs| {
-            let delivered = |(run, held): (DueRun, Option<RunManifest>)| Delivered {
+            let delivered = |(run, held): (PromisedRun, Option<RunManifest>)| Delivered {
                 named: held.is_some(),
                 run: held.map_or_else(|| told(&run), |held| read_past(held, &run)),
             };
@@ -171,27 +172,23 @@ fn read_evidence(
     (ev, cause, state_error)
 }
 
-/// The due runs at `uri`; `None` when they do not account for `newest`, the last run that delivered there and was not loaded.
-fn due_here(
-    state: &StateStore,
-    scope: RunScope<'_>,
-    uri: &str,
-    newest: Option<&str>,
-) -> Result<Option<Vec<DueRun>>> {
-    let mut due = state.history(scope).due_runs()?;
+/// The due runs at `uri`; `None` when they do not account for the last run that delivered there and was not loaded.
+fn due_here(promise: Promise, uri: &str) -> Option<Vec<PromisedRun>> {
+    let newest = promise.newest_at(uri);
+    let told = newest.is_none_or(|run| run.standing == Standing::Own);
+    let mut due = promise.due();
     due.retain(|run| run.is_at(uri));
-    let told = newest.is_none_or(|n| due.iter().any(|d| d.run_id == n));
-    Ok(told.then_some(due))
+    told.then_some(due)
 }
 
 /// The `due` runs the `listing` does not hold whole, each with the success manifest that names it at the prefix; that manifest is read only for them.
 pub(crate) fn incomplete_runs(
     dest: &dyn crate::destination::Destination,
-    due: Vec<DueRun>,
+    due: Vec<PromisedRun>,
     listing: &[ObjectMeta],
-) -> Result<Vec<(DueRun, Option<RunManifest>)>> {
+) -> Result<Vec<(PromisedRun, Option<RunManifest>)>> {
     let listed: BTreeMap<&str, &ObjectMeta> = listing.iter().map(|m| (m.key.as_str(), m)).collect();
-    let whole = |run: &DueRun| {
+    let whole = |run: &PromisedRun| {
         let name = crate::manifest::run_unique_manifest_name(&run.run_id);
         listed.contains_key(name.as_str())
             && run.files.iter().all(|f| {
@@ -215,7 +212,7 @@ pub(crate) fn incomplete_runs(
 }
 
 /// The manifest `m` of `run` with the key the run read past, where a resume left the key of its own page there.
-fn read_past(mut m: RunManifest, run: &DueRun) -> RunManifest {
+fn read_past(mut m: RunManifest, run: &PromisedRun) -> RunManifest {
     if let Some(x) = m.source.extraction.as_mut()
         && x.from_first_key == Some(false)
     {
@@ -671,8 +668,9 @@ mod tests {
             std::fs::write(dir.path().join(file), "x").unwrap();
             let due = state
                 .history(RunScope::new("orders", "s"))
-                .due_runs()
-                .unwrap();
+                .promise()
+                .unwrap()
+                .due();
             due.into_iter().find(|d| d.run_id == run).unwrap()
         };
         let due = [
@@ -686,7 +684,7 @@ mod tests {
             let listing = store.list_prefix("").unwrap();
             let found = incomplete_runs(&*store, due.to_vec(), &listing).unwrap();
             let told = |(d, held): (_, Option<RunManifest>)| {
-                let d: crate::state::DueRun = d;
+                let d: crate::state::PromisedRun = d;
                 (d.run_id, held.map(|m| m.run_id))
             };
             found.into_iter().map(told).collect::<Vec<_>>()

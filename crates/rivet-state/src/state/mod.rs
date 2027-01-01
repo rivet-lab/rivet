@@ -8,13 +8,13 @@ mod cdc_snapshot_store;
 mod checkpoint;
 pub(crate) mod copy;
 mod cursor;
-mod due_runs;
 mod file_log;
 mod journal_store;
 mod keyset_range;
 mod lite;
 mod load_journal_store;
 mod load_lease;
+mod promise;
 pub use cdc_snapshot_store::joins_capture;
 pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source, split_giant};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
@@ -48,7 +48,6 @@ pub use checkpoint::ChunkTasks;
 pub use checkpoint::{ChunkTaskInfo, StrategySnapshot};
 pub use cursor::Cursors;
 pub use cursor::Progress;
-pub use due_runs::{DueRun, History};
 pub use file_log::PartLog;
 #[allow(unused_imports)]
 pub use file_log::{DurablePart, FilePart, FileRecord};
@@ -69,6 +68,7 @@ pub use metrics::{Metrics, ReadRange};
 pub use progression::Progression;
 #[allow(unused_imports)]
 pub use progression::{Boundary, ExportProgression};
+pub use promise::{History, Promise, PromisedRun, Standing};
 #[allow(unused_imports)]
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};

@@ -14,7 +14,7 @@ use crate::pipeline::prefix_verdict::PrefixVerdict;
 use crate::pipeline::run_set::RunSet;
 use crate::pipeline::validate_manifest::ManifestVerification;
 use crate::pipeline::validate_manifest::{Failure, ValidateDepth, verify_with_due};
-use crate::state::DueRun;
+use crate::state::PromisedRun;
 
 /// Output format mirroring the `rivet reconcile` / `rivet repair` pattern.
 pub enum ValidateOutputFormat {
@@ -138,9 +138,9 @@ impl<'a> Asked<'a> {
     /// The due runs `read` finds; a state that does not say them is a finding where the last run is not the whole export.
     fn due(
         &self,
-        read: impl FnOnce(&DueLedger) -> Told<Vec<DueRun>>,
+        read: impl FnOnce(&DueLedger) -> Told<Vec<PromisedRun>>,
         hard_failures: &mut Vec<String>,
-    ) -> Vec<DueRun> {
+    ) -> Vec<PromisedRun> {
         read(self.ledger).unwrap_or_else(|e| {
             let told = format!(
                 "export '{}': only the last run was verified: the state that records the earlier \
@@ -573,7 +573,7 @@ fn verify_cdc_table(
     display_name: String,
     table: &str,
     asked: &Asked<'_>,
-    due: &[DueRun],
+    due: &[PromisedRun],
     has_snapshot: bool,
     all_results: &mut Vec<ExportVerdict>,
     hard_failures: &mut Vec<String>,
@@ -650,7 +650,7 @@ fn grade_part_values(
     dest: &dyn crate::destination::Destination,
     export: &ExportConfig,
     display_name: &str,
-    due: &[DueRun],
+    due: &[PromisedRun],
     all_results: &mut [ExportVerdict],
     hard_failures: &mut Vec<String>,
 ) {
@@ -708,7 +708,7 @@ fn verify_one_prefix(
     display_name: String,
     ran_as: Option<String>,
     asked: &Asked<'_>,
-    due: &[DueRun],
+    due: &[PromisedRun],
     run_cdc_pos_check: bool,
     drop_snapshot_untracked: bool,
     all_results: &mut Vec<ExportVerdict>,

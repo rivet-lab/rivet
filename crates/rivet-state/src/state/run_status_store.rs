@@ -309,29 +309,10 @@ impl Runs<'_> {
         Ok(newest.as_deref() == Some("failed"))
     }
 
-    /// The newest run of `scope` that finished `success` at the destination `uri`.
+    /// The newest run of `scope` that finished `success` at the destination `uri`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
     pub fn newest_success_run(&self, scope: RunScope<'_>, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(scope, uri, "")
-    }
-
-    /// The newest run of `scope` that finished `success` at `uri` and logged at least one part.
-    pub fn newest_delivering_run(&self, scope: RunScope<'_>, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(
-            scope,
-            uri,
-            "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
-        )
-    }
-
-    /// The newest `success` run of `scope` at `uri` that also meets `extra`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
-    fn newest_success_run_where(
-        &self,
-        scope: RunScope<'_>,
-        uri: &str,
-        extra: &str,
-    ) -> Result<Option<String>> {
         let here = RunsAt::new(self.store, scope, uri);
-        match here.newest_where(&format!("AND status = 'success' {extra}"))? {
+        match here.newest_where("AND status = 'success'")? {
             Some((run, _)) if self.was_loaded(&run)? => Ok(None),
             newest => Ok(newest.map(|(run, _)| run)),
         }
@@ -1284,67 +1265,6 @@ mod tests {
                 .last_run_failed(RunScope::new("users", "pg://a/db"))
                 .unwrap()
         );
-    }
-
-    /// The newest delivering run of a scope is the newest success of its own source that logged a part; a newer success that logged none, another source's and a run `rivet load` consumed are not it.
-    #[test]
-    fn the_newest_delivering_run_is_the_newest_success_of_the_scope_that_logged_a_part() {
-        let a = RunScope::new("orders", "pg://a/db");
-        let b = RunScope::new("orders", "pg://b/db");
-        let s = StateStore::open_in_memory().unwrap();
-        let log_part = |run: &str| {
-            s.parts()
-                .record_file(crate::state::FilePart {
-                    run_id: run,
-                    export_name: "orders",
-                    file_name: "p.parquet",
-                    rows: 1,
-                    bytes: 1,
-                    format: "parquet",
-                    compression: None,
-                    cursor_high: None,
-                    content_fingerprint: "",
-                    content_md5: "",
-                })
-                .unwrap();
-        };
-        seed_run(&s, "a1", Some(a.source), "success", "2026-01-01T00:00:00Z");
-        log_part("a1");
-        seed_run(&s, "a2", Some(a.source), "success", "2026-01-02T00:00:00Z");
-        seed_run(&s, "b1", Some(b.source), "success", "2026-01-03T00:00:00Z");
-        log_part("b1");
-        let uri = "file:///out";
-        assert_eq!(
-            s.runs().newest_success_run(a, uri).unwrap().as_deref(),
-            Some("a2")
-        );
-        assert_eq!(
-            s.runs().newest_delivering_run(a, uri).unwrap().as_deref(),
-            Some("a1")
-        );
-        assert_eq!(
-            s.runs().newest_delivering_run(b, uri).unwrap().as_deref(),
-            Some("b1")
-        );
-        assert_eq!(
-            s.runs()
-                .newest_delivering_run(RunScope::new("users", a.source), uri)
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            s.runs()
-                .newest_delivering_run(a, "file:///elsewhere")
-                .unwrap(),
-            None
-        );
-        s.db.execute(
-            "INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at, source_ident) \
-             VALUES ('t', 'a1', 'l1', '2026-01-04T00:00:00Z', 'x')",
-            &[],
-        )
-        .unwrap();
-        assert_eq!(s.runs().newest_delivering_run(a, uri).unwrap(), None);
     }
 
     /// The three queries that decide "is this prefix live?" compose ONE containment fragment and ONE supersession fragment.

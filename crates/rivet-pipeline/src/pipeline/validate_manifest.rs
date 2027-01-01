@@ -14,7 +14,7 @@ use crate::pipeline::due_delivery::add_due_parts;
 use crate::pipeline::manifest_reconcile::{
     PartPresence, Reconciliation, reconcile_manifest_against_listing,
 };
-use crate::state::DueRun;
+use crate::state::PromisedRun;
 
 pub(crate) use crate::manifest::MANIFEST_MAX_BYTES;
 
@@ -707,7 +707,7 @@ fn reconcile_with_run_copies(
     dest: &dyn Destination,
     manifest: &RunManifest,
     manifest_dir: &str,
-    due: &[DueRun],
+    due: &[PromisedRun],
     failures: &mut Vec<Failure>,
 ) -> Option<Reconciliation> {
     let listing = match dest.list_prefix(manifest_dir) {
@@ -737,11 +737,11 @@ fn reconcile_with_run_copies(
     );
     let census = ManifestCensus::new(&copies.read);
     let mut target = merge_split_unit_parts(manifest, &census, manifest_dir);
-    let unread = |run: &DueRun| {
+    let unread = |run: &PromisedRun| {
         let copy = join_key(manifest_dir, &run_unique_manifest_name(&run.run_id));
         copies.unread.iter().any(|(key, _)| *key == copy)
     };
-    let due: Vec<DueRun> = due.iter().filter(|run| !unread(run)).cloned().collect();
+    let due: Vec<PromisedRun> = due.iter().filter(|run| !unread(run)).cloned().collect();
     failures.extend(add_due_parts(
         &mut target,
         &census,
@@ -811,7 +811,7 @@ pub(crate) fn verify_with_due(
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
-    due: &[DueRun],
+    due: &[PromisedRun],
 ) -> Result<ManifestVerification> {
     let mut verdict = verify_unredacted(dest, manifest_dir, depth, due)?;
     for failure in &mut verdict.failures {
@@ -992,7 +992,7 @@ fn verify_unredacted(
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
-    due: &[DueRun],
+    due: &[PromisedRun],
 ) -> Result<ManifestVerification> {
     let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
     let (manifest_bytes, manifest) = match read_manifest(dest, manifest_dir, &success_key) {
@@ -1074,7 +1074,7 @@ mod tests {
         merge_split_unit_parts, preview, read_capped, read_run_copies,
         refuse_unmeetable_content_verify, verify_at_destination, verify_with_due,
     };
-    use crate::state::DueRun;
+    use crate::state::PromisedRun;
     use std::path::Path;
 
     /// Only no manifest, a legacy label and no failure together make the bare absent-manifest verdict.
@@ -2032,7 +2032,9 @@ mod tests {
             let strays_wanted = if rows { &[][..] } else { &undeclared[..] };
             assert!(healthy.passed && strays == strays_wanted, "{healthy:?}");
             let dest = ManifestReadFails(local_dest(dir.path()), "manifest-");
-            let due = DueRun {
+            let due = PromisedRun {
+                standing: crate::state::Standing::Own,
+                loaded_into: Vec::new(),
                 run_id: "r1".into(),
                 prefix: String::new(),
                 started_at: String::new(),
