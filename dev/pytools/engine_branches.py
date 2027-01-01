@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """No Python script decides by the name of a source engine or a warehouse (design rule 19): what differs is answered by a class per engine (`dev/pytools/per_engine.py`).
 
-    engine_branches.py                every branch under HELD, one line each; exit 1 when there is one
-    engine_branches.py PREFIX ...     the same under the prefixes, held or not
-    engine_branches.py --self-test    the reader against each spelling of a branch, then zero branches under HELD
+    engine_branches.py                every branch, one line each; exit 1 when there is one
+    engine_branches.py PREFIX ...     the same under the prefixes
+    engine_branches.py --self-test    the reader against each spelling of a branch, then zero branches in every tracked file
 
 A branch is a compare, a prefix test, a `case`, an `isinstance` or an `is_<engine>` name that names an engine, and a table keyed by one. An `assert` decides nothing.
 """
@@ -21,8 +21,6 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools.engines import Engine  # noqa: E402
 from dev.pytools.warehouses import Warehouse  # noqa: E402
 
-#: The folders that reached zero. The list goes when the last folder joins it.
-HELD = (".github/", "dev/bench/", "dev/cdc-oracle/", "dev/cdc/", "dev/clickhouse/", "dev/correctness/", "dev/docgen/", "dev/mssql/", "dev/pytools/", "docs/", "scripts/")
 SCHEME = re.compile(r"([a-z0-9]+)(?:\+[a-z0-9]+)?:(?://)?")
 
 
@@ -153,7 +151,7 @@ def branches(text: str, names: frozenset[str]) -> list[tuple[int, str]]:
     return Reader(names).read(ast.parse(text))
 
 
-def grade(prefixes: tuple[str, ...], root: Path = ROOT) -> tuple[int, list[str]]:
+def grade(prefixes: tuple[str, ...] = ("",), root: Path = ROOT) -> tuple[int, list[str]]:
     """How many tracked Python files stand under `prefixes`, and every branch in them."""
     listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "*.py"], capture_output=True, text=True, check=True).stdout.split("\0")
     files = [f for f in listed if f and f.startswith(prefixes)]
@@ -162,7 +160,7 @@ def grade(prefixes: tuple[str, ...], root: Path = ROOT) -> tuple[int, list[str]]
 
 
 def self_test() -> int:
-    """Each spelling of a branch is read, what only mentions an engine is not, and the held folders hold none."""
+    """Each spelling of a branch is read, what only mentions an engine is not, and no tracked file holds one."""
     names = backends()
     for text in (
         "if engine == 'postgres': pass", "x = 1 if 'mysql' != e else 2", "if e in ('mongo', 'oracle'): pass", "if e in {*A, 'mssql'}: pass", "if e in A - {'mssql'}: pass", "if e in frozenset(('mssql',)): pass",
@@ -177,11 +175,10 @@ def self_test() -> int:
         "if 'CDC_ORACLE_MYSQL_HOST' in os.environ: pass", "if name == 'oracle_t': pass", "if tool == 'clickhouse-local': pass", "T = {'engine': 'mysql'}", "T = {'id': 'x', 'oracle': 'duckdb'}", "if e.keeps_start: pass", "class A(P):\n    engine = 'mysql'\nif engine in A.keys(): pass", "def f():\n    argv = ['mysql']\ndef g(argv):\n    return argv is None", "if line.startswith('SF:'): pass",
     ):
         assert not branches(text, names), (text, branches(text, names))
-    empty = [p for p in HELD if not grade((p,))[0]]
-    assert not empty, f"HELD names {empty}, which hold no Python file"
-    count, bad = grade(HELD)
+    count, bad = grade()
+    assert count > 200, f"only {count} tracked Python files were read"
     assert not bad, "a script branches on a backend's name; ask a class per engine (dev/pytools/per_engine.py):\n" + "\n".join(bad)
-    print(f"engine_branches self-test: ok ({count} files in {len(HELD)} folders hold no branch)")
+    print(f"engine_branches self-test: ok ({count} files hold no branch)")
     return 0
 
 
@@ -189,7 +186,7 @@ def main(argv: list[str]) -> int:
     """Print the branches under the prefixes, or run the self-test."""
     if argv == ["--self-test"]:
         return self_test()
-    count, bad = grade(tuple(argv) or HELD)
+    count, bad = grade(tuple(argv) or ("",))
     print("\n".join([*bad, f"{len(bad)} branches in {count} files"]))
     return 1 if bad else 0
 
