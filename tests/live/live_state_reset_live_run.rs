@@ -280,7 +280,7 @@ fn has_a_part(dir: &std::path::Path) -> bool {
 }
 
 /// While the run is alive every reset is refused, twice over; it then delivers every row,
-/// and once it has ended the same resets go through.
+/// and once it has ended the same resets go through. Fix cell of #2126.
 fn a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
     engine: SqlEngine,
     key_line: &str,

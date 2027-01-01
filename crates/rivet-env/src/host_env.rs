@@ -1,10 +1,15 @@
 //! The one module of the product that reads the process environment: `EnvVar` names every fixed variable, `operator_var` reads a name the operator chose.
 
+use std::collections::BTreeSet;
 use std::env::VarError;
 use std::ffi::OsString;
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(any(test, feature = "testkit"))]
-use std::{collections::BTreeMap, sync::Mutex};
+use std::collections::BTreeMap;
+
+/// The variables the operator's config names as holding a credential.
+static CREDENTIAL_NAMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 #[cfg(any(test, feature = "testkit"))]
 static OVERLAY: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
@@ -159,7 +164,7 @@ impl EnvVar {
 fn overlay(name: &str) -> Option<Option<String>> {
     OVERLAY
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .get(name)
         .cloned()
 }
@@ -171,6 +176,30 @@ pub fn operator_var(name: &str) -> Result<String, VarError> {
         return shown.ok_or(VarError::NotPresent);
     }
     std::env::var(name)
+}
+
+/// Record that the variable `name` holds a credential of this config.
+pub fn note_credential(name: &str) {
+    CREDENTIAL_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(name.to_string());
+}
+
+/// The variables another vendor's program has no use for: rivet's own, the two that hold a database URL, and every one the config names as a credential.
+pub fn withheld_from_a_child() -> BTreeSet<String> {
+    let own = EnvVar::ALL.into_iter().map(EnvVar::name).filter(|name| {
+        name.starts_with("RIVET_")
+            || [EnvVar::DatabaseUrl, EnvVar::PgbouncerAdminUrl]
+                .iter()
+                .any(|url| url.name() == *name)
+    });
+    let noted = CREDENTIAL_NAMES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    own.map(str::to_string)
+        .chain(noted.iter().cloned())
+        .collect()
 }
 
 /// Why a variable gave no value, never quoting it: the standard library's own text prints a value that is not UTF-8.
@@ -186,7 +215,7 @@ pub fn why_unreadable(e: &VarError) -> &'static str {
 pub fn set(name: impl AsRef<str>, value: impl AsRef<str>) {
     OVERLAY
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .insert(name.as_ref().to_string(), Some(value.as_ref().to_string()));
 }
 
@@ -195,13 +224,15 @@ pub fn set(name: impl AsRef<str>, value: impl AsRef<str>) {
 pub fn remove(name: impl AsRef<str>) {
     OVERLAY
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .insert(name.as_ref().to_string(), None);
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::host_env::{EnvVar, remove, set, why_unreadable};
+    use crate::host_env::{
+        EnvVar, note_credential, remove, set, why_unreadable, withheld_from_a_child,
+    };
     use std::env::VarError;
     use std::ffi::OsString;
 
@@ -215,6 +246,28 @@ mod tests {
     }
 
     /// A set variable that is not text is not called unset, and its bytes are not quoted.
+    #[test]
+    fn a_child_is_denied_rivets_own_and_the_named_credentials_only() {
+        note_credential("RED_NAMED_PASSWORD");
+        let withheld = withheld_from_a_child();
+        for name in [
+            "RED_NAMED_PASSWORD",
+            "RIVET_STATE_URL",
+            "RIVET_BQ_ACCESS_TOKEN",
+            "DATABASE_URL",
+        ] {
+            assert!(withheld.contains(name), "{name} would reach the child");
+        }
+        for name in [
+            "HOME",
+            "PATH",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "XDG_CONFIG_HOME",
+        ] {
+            assert!(!withheld.contains(name), "{name} is what gcloud runs on");
+        }
+    }
+
     #[test]
     fn why_unreadable_tells_unset_from_not_text() {
         assert_eq!(why_unreadable(&VarError::NotPresent), "is not set");

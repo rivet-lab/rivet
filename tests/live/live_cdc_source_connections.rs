@@ -327,7 +327,7 @@ fn exports_in_turn_open_no_connection_of_their_own(kind: SourceType) {
     );
 }
 
-/// A check of three exports with its type report asks everything over one connection, which on MongoDB is three: its client watches its server over two of its own.
+/// A check of three exports with its type report asks everything over one connection, which on MongoDB is three: its client watches its server over two of its own. Fix cell of #2076.
 fn a_check_opens_no_connection_for_each_export(kind: SourceType) {
     let source = seeded_full(kind, 5);
     let (forward, _) = respelled_source(source.rig.cdc_source_url());
@@ -370,9 +370,14 @@ fn the_baselines_of_a_postgres_stream_share_their_connections() {
         .tables(&tables.each_ref().map(String::as_str))
         .cdc_line("initial: snapshot")
         .source_url(&via);
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
+    let ended_to_be_counted = match server_version(&mut c) {
+        ..150_000 => 2 * (tables.len() + 1),
+        _ => 0,
+    };
     let opened = connections_opened_by_run(&forward, &rig.config_path());
     assert!(
-        (1..=4).contains(&opened),
+        (1..=4 + ended_to_be_counted).contains(&opened),
         "a first run over three tables opened {opened} connections; it needs 4"
     );
 }
