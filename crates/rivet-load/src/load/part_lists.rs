@@ -3,6 +3,7 @@
 use crate::destination::gcs::GcsStore;
 use crate::error::codes;
 use crate::load::part_pos::{Chunk, Chunks};
+use crate::load::plan::same_column;
 use crate::source::cdc::ChangeOp;
 use anyhow::{Context, OrCode as _, Result};
 use arrow::array::{Array, AsArray, RecordBatch, StringArray};
@@ -104,13 +105,17 @@ pub fn list_columns(meta: &ParquetMetaData) -> Vec<String> {
         .collect()
 }
 
-/// The name the element of the list `column` has in the part, `None` when the part holds no such list.
+/// The name the element of the list `column` has in the part, its case apart, as a warehouse matches it; `None` when the part holds no such list.
 pub(crate) fn element_name<'m>(meta: &'m ParquetMetaData, column: &str) -> Option<&'m str> {
     let root = meta.file_metadata().schema_descr().root_schema();
-    let list = root
-        .get_fields()
-        .iter()
-        .find(|f| is_list(f) && f.name() == column)?;
+    let list = root.get_fields().iter().find(|f| {
+        is_list(f)
+            && seeded!(
+                "list-part-matched-by-exact-case",
+                f.name() == column,
+                same_column(f.name(), column)
+            )
+    })?;
     let repeated = list.get_fields().first()?;
     let element = repeated
         .is_group()

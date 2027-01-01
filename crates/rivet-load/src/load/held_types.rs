@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::load::missing_tables::remedy;
-use crate::load::plan::{LoadMode, LoadPlan};
+use crate::load::plan::{LoadMode, LoadPlan, same_column};
 use crate::load::renamed::Renames;
 use crate::load::target::TypeClash;
 use crate::load::{HeldType, TargetLoader, before_write, refused};
@@ -33,9 +33,7 @@ fn first_clash<'a>(
     let held = loader.held_types(&tables_written(loader, plan))?;
     Ok(held.into_iter().find_map(|held| {
         let name = renames.name_of_loaded(&held.column);
-        let spec = specs
-            .iter()
-            .find(|s| s.column_name.eq_ignore_ascii_case(&name))?;
+        let spec = specs.iter().find(|s| same_column(&s.column_name, &name))?;
         let clash = loader
             .warehouse()
             .type_clash(&spec.target_type, &held.held)?;

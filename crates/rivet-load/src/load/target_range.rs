@@ -100,7 +100,10 @@ impl<'p> ListCheck<'p> {
 
     /// The list columns of the part, each with what its warehouse column takes.
     fn listed(&self, meta: &ParquetMetaData) -> Vec<ListColumn> {
-        let strict = |name: &String| self.columns.iter().any(|(c, s)| c == name && !s.holds_null);
+        let strict = |name: &str| {
+            let mut columns = self.columns.iter();
+            columns.any(|(c, s)| plan::same_column(c, name) && !s.holds_null)
+        };
         part_lists::list_columns(meta)
             .into_iter()
             .map(|name| ListColumn {

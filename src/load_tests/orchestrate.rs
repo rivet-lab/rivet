@@ -753,10 +753,14 @@ mod load_ledger_tests {
                 other_form,
             ),
         ];
-        for mode in [load::plan::LoadMode::Cdc, load::plan::LoadMode::Full] {
+        for mode in [
+            load::plan::LoadMode::Cdc,
+            load::plan::LoadMode::Incremental,
+            load::plan::LoadMode::Full,
+        ] {
             for (name, declared, bytes, refused) in &cases {
                 let delete_row_in_a_full_load =
-                    *name == "delete row" && mode == load::plan::LoadMode::Full;
+                    *name == "delete row" && mode != load::plan::LoadMode::Cdc;
                 let refused = match delete_row_in_a_full_load {
                     true => null_list,
                     false => *refused,
@@ -1902,6 +1906,146 @@ mod load_ledger_tests {
                     };
                     if !fits {
                         wrong.push(format!("{ty} {held:?} {mode:?} {layout:?} {at}: {seen:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A part of one list `column` whose element is named `element`, holding one value.
+    fn list_part(column: &str, element: &str) -> Vec<u8> {
+        use arrow::array::{Int32Builder, ListBuilder};
+        let field = arrow::datatypes::Field::new(element, arrow::datatypes::DataType::Int32, true);
+        let mut b = ListBuilder::new(Int32Builder::new()).with_field(field);
+        b.values().append_value(1);
+        b.append(true);
+        let column = (column, crate::test_arrow::array_ref(b.finish()));
+        let batch = arrow::record_batch::RecordBatch::try_from_iter([column]).unwrap();
+        let mut buf = Vec::new();
+        let mut w = parquet::arrow::ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        buf
+    }
+
+    /// Stage run `run` of `plan`, the `at`th in time: the whole table or a continuation, holding `part`.
+    fn stage_list_run(
+        dir: &tempfile::TempDir,
+        plan: &load::plan::LoadPlan,
+        (run, at): (&str, u32),
+        whole: bool,
+        part: &[u8],
+    ) {
+        use load::plan::LoadMode;
+        let time = format!("2026-08-22T00:{at:02}:00Z");
+        match plan.mode {
+            LoadMode::Incremental => {
+                stage_incremental_run(dir, run, &time, (!whole).then_some("3"));
+            }
+            LoadMode::Full => stage_ended(dir, run, "full", at, None),
+            LoadMode::Cdc => {
+                let baseline = whole && plan.layout.log_is_disposable();
+                let mode = if baseline { "full" } else { "cdc" };
+                stage_ended(dir, run, mode, at, None);
+            }
+        }
+        live_only_decisions::write_at(dir, &format!("p/part-{run}.parquet"), part);
+    }
+
+    /// No load of any mode, layout or history writes a part holding an array in the other form than its column: BigQuery would answer with an empty array and no error. A try again is stopped too; only a run that a later whole-table run supersedes is left aside, unread. A history is its runs, each as (whole table, in the form of the column), and how many were loaded before.
+    #[test]
+    fn an_array_of_the_other_form_never_reaches_the_warehouse() {
+        use crate::types::target::BqType;
+        use load::plan::{CdcLayout, LoadMode};
+        let one = || Box::new(BqType::Int64);
+        let (nested, plain) = (BqType::Array(one()), BqType::PlainArray(one()));
+        let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
+        let histories = [
+            (vec![(true, true)], 0),
+            (vec![(true, false)], 0),
+            (vec![(true, true), (false, false)], 0),
+            (vec![(true, true), (false, false)], 1),
+            (vec![(true, false), (false, true)], 0),
+            (vec![(true, false), (true, true)], 0),
+            (vec![(true, true), (false, true)], 1),
+        ];
+        let mut wrong = Vec::new();
+        for (mode, layout) in [
+            (LoadMode::Full, log),
+            (LoadMode::Incremental, log),
+            (LoadMode::Incremental, base),
+            (LoadMode::Cdc, log),
+            (LoadMode::Cdc, base),
+        ] {
+            for (ty, own, other) in [(&nested, "item", "element"), (&plain, "element", "item")] {
+                for (history, loaded) in &histories {
+                    for spelled in ["tags", "Tags"] {
+                        let what =
+                            format!("{mode:?} {layout:?} {ty} {history:?} {loaded} {spelled}");
+                        let dir = tempfile::tempdir().unwrap();
+                        let state = StateStore::open_in_memory().unwrap();
+                        let mut plan = plan_of(&dir, "forms", mode, layout);
+                        plan.specs.push(plan.specs[0].clone());
+                        plan.specs[0].column_name = "tags".into();
+                        plan.specs[0].target_type = ty.clone().into();
+                        let load = |id: &str, there: bool| {
+                            let (view, table) = (load::ObjectKind::View, load::ObjectKind::Table);
+                            let mut fake = crate::load_tests::fake_loader(1);
+                            if there {
+                                let whole = mode == LoadMode::Full || layout.log_is_disposable();
+                                let held = if whole { table } else { view };
+                                fake = fake
+                                    .with_kind("forms", held)
+                                    .with_kind("forms__changes", table);
+                            }
+                            match (mode, layout.log_is_disposable()) {
+                                (LoadMode::Incremental, _) => {
+                                    incremental_cycle(&dir, &state, &plan, id, fake)
+                                }
+                                (LoadMode::Cdc, true) => {
+                                    cdc_base_cycle(&dir, &state, &plan, id, fake)
+                                }
+                                (LoadMode::Cdc | LoadMode::Full, _) => {
+                                    cycle(&dir, &state, &plan, id, fake)
+                                }
+                            }
+                        };
+                        for (i, (whole, fits)) in history.iter().enumerate() {
+                            let at = u32::try_from(i).unwrap();
+                            let part = list_part(spelled, if *fits { own } else { other });
+                            stage_list_run(&dir, &plan, (&format!("r-{i}"), at), *whole, &part);
+                            finished_row(&state, &format!("r-{i}"));
+                            if i < *loaded {
+                                let first = load("L0", false);
+                                assert!(!first.writes.is_empty(), "{what}: {first:?}");
+                            }
+                        }
+                        let replaced = |i: usize| match mode {
+                            LoadMode::Full => i + 1 < history.len(),
+                            LoadMode::Incremental => history.iter().skip(i + 1).any(|(w, _)| *w),
+                            LoadMode::Cdc => {
+                                let later = history.iter().skip(i + 1).any(|(w, _)| *w);
+                                later && layout.log_is_disposable()
+                            }
+                        };
+                        let stops = history
+                            .iter()
+                            .enumerate()
+                            .any(|(i, (_, fits))| !fits && !replaced(i));
+                        for id in ["L1", "L2"] {
+                            let seen = load(id, *loaded > 0 || (id == "L2" && !stops));
+                            let coded =
+                                seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+                            let ok = match stops {
+                                true => coded && seen.writes.is_empty(),
+                                false => seen.refusal.is_none(),
+                            };
+                            let wrote = id == "L2" || stops || !seen.writes.is_empty();
+                            if !ok || !wrote {
+                                wrong.push(format!("{what} {id}: {seen:?}"));
+                            }
+                        }
                     }
                 }
             }

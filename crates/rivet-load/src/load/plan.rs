@@ -829,17 +829,21 @@ pub(crate) fn folded(name: &str) -> String {
     crate::load::latin_fold(name).unwrap_or_else(|| name.to_string())
 }
 
+/// Whether a warehouse that is blind to case, as BigQuery is, takes two column names for one.
+pub(crate) fn same_column(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// Columns an older run spelled so that BigQuery (case-blind) cannot match them to the pinned run's, though they fold to one name, as (older, pinned).
 pub fn lookalike_spelling_changes(pinned: &[&str], older: &[&str]) -> Vec<(String, String)> {
-    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     older
         .iter()
-        .filter(|o| !pinned.iter().any(|p| same(p, o)))
+        .filter(|o| !pinned.iter().any(|p| same_column(p, o)))
         .filter_map(|o| {
             let f = folded(o);
             pinned
                 .iter()
-                .find(|p| same(&folded(p), &f))
+                .find(|p| same_column(&folded(p), &f))
                 .map(|p| (o.to_string(), p.to_string()))
         })
         .collect()

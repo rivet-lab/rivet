@@ -763,11 +763,13 @@ the Parquet specification, under `list`. BigQuery drops the wrapper only for `el
 - A BigQuery `ARRAY<T>` cannot hold a NULL element. `rivet load` refuses a part with one before it
   writes anything (`RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE`, exit 5), a deleted row of a change
   stream included.
-- One column cannot take both forms. After `list` is added to an export that was loaded before, or
-  taken out of it, the next `incremental` or `cdc` load stops with
-  `RIVET_LOAD_TARGET_OBJECT_CONFLICT` (exit 5) and writes nothing: drop `<table>__changes` and
-  `<table>`, then deliver the whole table again as the message says. A `mode: full` load replaces
-  the table and needs nothing.
+- One column cannot take both forms, and BigQuery itself does not always say so: it loads a file of
+  the plain form into an `ARRAY<STRUCT<item T>>` column as an empty array, with no error. So
+  `rivet load` compares every staged file and the table with the declaration first. After `list`
+  is added to an export that was loaded before, or taken out of it, the next `incremental` or
+  `cdc` load stops with `RIVET_LOAD_TARGET_OBJECT_CONFLICT` (exit 5) and writes nothing: drop
+  `<table>__changes` and `<table>`, then deliver the whole table again as the message says. A
+  `mode: full` load replaces the table and needs nothing.
 - `list` over a column that is not an array is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`.
 
 `rivet check --type-report --target bigquery` prints the per-column autoload
