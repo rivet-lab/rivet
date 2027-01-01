@@ -478,4 +478,25 @@ mod tests {
         assert_eq!(summary.total_rows, 0);
         assert_eq!(summary.files_produced, 0);
     }
+    /// A chunk no worker could read fails the run, which names it.
+    #[test]
+    fn a_parallel_run_whose_chunk_is_not_read_fails() {
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = chunked_plan_struct();
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        plan.tuning.max_retries = 0;
+        let err = run_chunked_parallel(
+            crate::pipeline::TEST_ENGINES,
+            &StateStore::open_in_memory().unwrap(),
+            &plan,
+            &mut empty_summary(&plan),
+            ChunkSource::Precomputed(vec![(1, 100)]),
+            &mut crate::pipeline::job::meta_conn::MetaConn::holding(
+                &plan.source,
+                ScriptedSource::default().exports_nothing(),
+            ),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("1 chunks failed"), "{err:#}");
+    }
 }

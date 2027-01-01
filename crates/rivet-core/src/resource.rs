@@ -21,11 +21,10 @@ impl RssPeakSampler {
             .name("rivet-rss-peak".into())
             .spawn(move || {
                 let interval = Duration::from_millis(interval_ms);
-                loop {
-                    peak_c.fetch_max(get_rss_mb(), Ordering::Relaxed);
-                    if ended.recv_timeout(interval) != Err(mpsc::RecvTimeoutError::Timeout) {
-                        break;
-                    }
+                let sample = || peak_c.fetch_max(get_rss_mb(), Ordering::Relaxed);
+                sample();
+                while let Err(mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(interval) {
+                    sample();
                 }
             })
             .map_err(|e| {
