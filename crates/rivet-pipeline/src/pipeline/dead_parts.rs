@@ -625,14 +625,16 @@ mod tests {
     use crate::error::Result;
     use crate::manifest::{ManifestStatus, RunManifest};
     use crate::pipeline::dead_parts::{
-        Unreadable, dead_runs, is_quarantined, kept_as_published, kept_beside_an_older_release,
-        place_at, plan_own_parts_removal, publish_under_lease, refuse_a_lost_run_lease,
-        remove_abandoned_parts, remove_dead_parts, settle_run_lease, uploaded_by, uploaders,
+        Unreadable, abort_dead_uploads, dead_runs, is_quarantined, kept_as_published,
+        kept_beside_an_older_release, place_at, plan_own_parts_removal, publish_under_lease,
+        refuse_a_lost_run_lease, remove_abandoned_parts, remove_dead_parts, settle_run_lease,
+        uploaded_by, uploaders,
     };
     use crate::pipeline::{commit, job, summary};
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
     use crate::state::{LoadLease, RunScope, StateStore};
+    use crate::test_stub::http::Stand;
 
     fn plan_into(dir: &std::path::Path) -> ResolvedRunPlan {
         let mut plan = test_plan();
@@ -1514,5 +1516,33 @@ mod tests {
         begin(&state, &other, "of-another-export");
         let found: Vec<_> = of().into_iter().collect();
         assert_eq!(found, [("file:///out".into(), vec![DEAD.to_string()])]);
+    }
+
+    /// Of the uploads in the bucket only the one a dead run began goes, under the prefix that run wrote to.
+    #[test]
+    fn a_dead_runs_upload_is_aborted_and_the_others_stay() {
+        let mut plan = test_plan();
+        let part = |run: &str| format!("/exports/old/{}", part_of(run, &plan, "1a2b"));
+        let open = [(part(DEAD), "dead"), (part(LIVE), "live")];
+        let open = open.each_ref().map(|(path, id)| (path.as_str(), *id));
+        let (stand, held) = Stand::uploads(&open, None);
+        plan.destination = crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Gcs,
+            bucket: Some("exports".into()),
+            prefix: Some("new/".into()),
+            allow_anonymous: true,
+            endpoint: Some(stand.endpoint().into()),
+            ..Default::default()
+        };
+        let state = StateStore::open_in_memory().unwrap();
+        let source = plan.source.state_key();
+        let (export, began) = (plan.export_name.as_str(), "2026-01-01T00:00:00Z");
+        state
+            .runs()
+            .begin_run_under_lease(DEAD, export, &source, "gs://exports/old/", began)
+            .unwrap();
+        abort_dead_uploads(&state, RunScope::new(export, &source), &plan.destination);
+        let left: Vec<_> = held.lock().unwrap().iter().map(|u| u.1.clone()).collect();
+        assert_eq!(left, ["live"]);
     }
 }

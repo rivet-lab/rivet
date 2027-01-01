@@ -11,7 +11,7 @@ use crate::error::{Result, codes};
 use anyhow::OrCode as _;
 
 /// Bytes held back until they are handed to the store's writer.
-const HELD_BYTES: usize = 256 << 10;
+const HELD_BYTES: usize = 262_144;
 
 /// An object sent in pieces; dropped before [`Upload::close`] it is aborted, so the store keeps none of them.
 pub(crate) struct Upload {
@@ -218,12 +218,13 @@ impl Uploads {
 mod tests {
     use crate::config::{DestinationConfig, DestinationType};
     use crate::destination::cloud::{CloudBackend, CloudDestination};
-    use crate::destination::gcs::{GcsBackend, GcsStore};
+    use crate::destination::gcs::{GcsBackend, GcsStore, LOAD_STORE_RETRIES};
     use crate::destination::s3::S3Backend;
     use crate::destination::transport::transporter;
     use crate::destination::uploads::Uploads;
     use crate::destination::{Destination, create_destination};
     use crate::test_stub::http::{Stand, Unfinished};
+    use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
     use std::io::Write as _;
 
     const PIECE: usize = 5 << 20;
@@ -270,6 +271,7 @@ mod tests {
     /// A part whose piece the store refuses leaves no upload and no object, and a part it takes is completed once.
     #[test]
     fn a_failed_upload_is_aborted_and_a_whole_one_is_completed() {
+        install_warn_capture();
         for kind in [DestinationType::S3, DestinationType::Gcs] {
             let write = |stand: &Stand| {
                 if kind == DestinationType::S3 {
@@ -289,6 +291,8 @@ mod tests {
             assert!(write(&stand), "{kind:?}");
             assert_eq!(ids(&held), Vec::<String>::new(), "{kind:?}");
             assert_eq!(completed(&stand), 1, "{kind:?}");
+            let told = captured_warnings_mentioning("could not be aborted");
+            assert_eq!(told, Vec::<String>::new(), "{kind:?}: nothing failed");
         }
     }
 
@@ -384,16 +388,38 @@ mod tests {
         );
     }
 
-    /// A listing the store answers 503 once is asked again.
+    /// What `run/` of the bucket on `stand` answers when every upload there is to be aborted.
+    fn aborted_on(stand: &Stand) -> crate::error::Result<usize> {
+        let http = transporter(&place(DestinationType::Gcs, stand), None).unwrap();
+        Uploads::new(format!("{}/exports", stand.endpoint()), http, "").abort("run/", &|_| true)
+    }
+
+    /// A listing the store answers 503 once is asked again, and one it keeps refusing ends.
     #[test]
-    fn a_passing_failure_is_asked_again() {
-        let stand = Stand::start(|_, nth| match nth {
-            0 => (503, String::new()),
-            _ => (200, "<L></L>".into()),
-        });
-        let http = transporter(&place(DestinationType::Gcs, &stand), None).unwrap();
-        let uploads = Uploads::new(format!("{}/exports", stand.endpoint()), http, "");
-        assert_eq!(uploads.abort("run/", &|_| true).unwrap(), 0);
-        assert_eq!(stand.seen().len(), 2);
+    fn a_passing_failure_is_asked_again_a_few_times() {
+        for (failures, asked) in [(1, 2), (LOAD_STORE_RETRIES + 1, LOAD_STORE_RETRIES + 1)] {
+            let stand = Stand::start(move |_, nth| match nth < failures {
+                true => (503, String::new()),
+                false => (200, "<L></L>".into()),
+            });
+            assert_eq!(aborted_on(&stand).is_ok(), failures == 1);
+            assert_eq!(stand.seen().len(), asked);
+        }
+    }
+
+    /// A listing ends at a page that is the last one by its own word, and at a page that leads to itself.
+    #[test]
+    fn a_listing_ends_at_its_last_page_and_never_turns_in_a_circle() {
+        for (more, pages) in [(false, 1), (true, 2)] {
+            let stand = Stand::start(move |_, nth| {
+                let more = more && nth < 2;
+                let said = format!(
+                    "<L><IsTruncated>{more}</IsTruncated><NextKeyMarker>run/a</NextKeyMarker><NextUploadIdMarker>1</NextUploadIdMarker></L>"
+                );
+                (200, said)
+            });
+            assert_eq!(aborted_on(&stand).unwrap(), 0);
+            assert_eq!(stand.seen().len(), pages, "more: {more}");
+        }
     }
 }
