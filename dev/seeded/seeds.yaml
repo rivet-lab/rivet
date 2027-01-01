@@ -11975,6 +11975,24 @@ seeds:
         na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
       mongo:
         na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+  - name: oracle-cdc-cut-text-delivered
+    class: "an Oracle CDC run delivers a captured VARCHAR2 or CHAR without its last character, exit 0, when the bytes of that character are no whole UTF-8 sequence: LogMiner leaves them out of the SQL text of the change"
+    history: "found 2027-01-01 on 0.35.0: 4A6F73E9 in the table, Jos in the file, exit 0"
+    scope: source
+    switch: oracle-cdc-cut-text-delivered
+    engines:
+      oracle:
+        cells:
+          - "lib:a_value_shorter_than_the_stored_one_or_marked_is_refused"
+          - a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mysql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mssql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mongo:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
   - name: mongo-broken-text-unnamed
     class: "a BSON string or field name that is not valid UTF-8 stops a batch export or a CDC stream as a failed query that names no document and no field, instead of a coded refusal of the value"
     history: "found 2027-01-01 on 0.35.0: exit 1 (batch) and exit 2 (CDC) with the driver's words `utf-8 encoding error`"

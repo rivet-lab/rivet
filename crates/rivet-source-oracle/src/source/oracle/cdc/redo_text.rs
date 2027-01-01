@@ -8,9 +8,14 @@ type Image = Vec<Option<Printed>>;
 /// One value of the SQL text: `Ok(None)` for NULL.
 pub(super) type Printed = Result<Option<String>, NoUtf8>;
 
-/// A text with half of a surrogate pair, which has no UTF-8 form.
+/// Why a text has no UTF-8 form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct NoUtf8;
+pub(super) enum NoUtf8 {
+    /// It holds half of a surrogate pair.
+    HalfPair,
+    /// It holds bytes that are no UTF-8 character.
+    Bytes,
+}
 
 /// The SQL text of a change has a shape this reader does not know.
 #[derive(Debug)]
@@ -116,7 +121,7 @@ impl Rest<'_> {
         }
         whole &= read_into(&mut out, &mut units);
         let whole = seeded!("oracle-cdc-broken-text-replaced", true, whole);
-        Some(whole.then_some(Some(out)).ok_or(NoUtf8))
+        Some(whole.then_some(Some(out)).ok_or(NoUtf8::HalfPair))
     }
 
     /// One quoted text, or the first argument of a conversion LogMiner prints around it.
@@ -253,7 +258,7 @@ fn ends(rest: &Rest<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::oracle::cdc::redo_text::{NoUtf8, images, unistr};
+    use crate::source::oracle::cdc::redo_text::{images, unistr};
     use crate::source::oracle::cdc::statement::Side;
 
     /// Each column of `sql` as `(redo, undo)`: `-` is not named, `NULL` is NULL.
@@ -264,7 +269,7 @@ mod tests {
             None => "-".to_string(),
             Some(Ok(None)) => "NULL".to_string(),
             Some(Ok(Some(text))) => format!("[{text}]"),
-            Some(Err(NoUtf8)) => "no UTF-8".to_string(),
+            Some(Err(_)) => "no UTF-8".to_string(),
         };
         Some(
             (0..columns.len())

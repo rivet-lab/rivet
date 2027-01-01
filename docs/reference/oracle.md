@@ -177,6 +177,10 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   log keeps the old value, so correct it at the source, then
   [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. An update that
   replaces a value broken before the stream began is delivered.
+- A CDC run refuses a `VARCHAR2` or `CHAR` value whose bytes are not UTF-8 in an `AL32UTF8` database
+  in the same way. LogMiner drops an incomplete last character without a word, so rivet asks it for
+  the stored length of every captured text and compares. In a database with another character set,
+  `UTF8` included, the length is not compared.
 - A table of exactly 1000 columns that has LOBs: the server-side empty-value flags
   would exceed Oracle's 1000-column select list, so zero-length LOBs read as NULL,
   with a warning. On 21c an export of such a table by `chunk_by_key` fails with

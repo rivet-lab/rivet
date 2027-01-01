@@ -1,5 +1,6 @@
 //! Oracle change capture through LogMiner (ADR-0037).
 
+mod byte_text;
 pub(crate) mod cell;
 pub(crate) mod ddl_log;
 pub(crate) mod logs;
@@ -18,6 +19,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns,
 };
+use crate::source::oracle::cdc::byte_text::{Stored, Unreadable, legible};
 use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, no_utf8_form, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
 use crate::source::oracle::cdc::logs::{
@@ -27,12 +29,12 @@ use crate::source::oracle::cdc::position::{
     OraIdentity, Scns, frontier_is_due, resumed_from, with_identity,
 };
 use crate::source::oracle::cdc::query::container;
-use crate::source::oracle::cdc::redo_text::{NoUtf8, Printed, UnreadText, images};
+use crate::source::oracle::cdc::redo_text::{Printed, UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
-    Ask, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value, contents_sql, image_sides,
-    joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
-    value_slot,
+    Ask, GOES_ON, SECOND_PIECE, Side, TX_TERMS, Transactions, changes_no_value, contents_sql,
+    image_sides, joins_commit_group, not_decoded, presence_slot, row_move_refusal_message,
+    row_operation, value_slot,
 };
 use crate::source::oracle::cdc::tables::{
     Captured, Grants, keys_of, moved_table, row_identity, vetted_tables,
@@ -255,9 +257,21 @@ impl OracleChangeStream {
                     self.miner.unverified = online;
                     return Ok(());
                 }
+                Err(e) if self.reads_marked(&e) => {}
                 Err(e) => std::thread::sleep(spend_remine(&mut self.miner.remines, e)?),
             }
         }
+    }
+
+    /// Whether the log is to be read again with its broken characters marked, because `e` says the driver cannot read one.
+    fn reads_marked(&mut self, e: &anyhow::Error) -> bool {
+        let marks = e.is::<Unreadable>()
+            && self.miner.ask == Ask::Text
+            && self.tables.iter().any(|t| !t.byte_texts.is_empty());
+        if marks {
+            self.miner.ask = Ask::Marked;
+        }
+        marks
     }
 
     /// The next mined change or captured-table TRUNCATE, or `None` at the end of the window.
@@ -266,7 +280,7 @@ impl OracleChangeStream {
             let Some(row) = self.miner.cursor.as_mut().and_then(Iterator::next) else {
                 return Ok(None);
             };
-            let row = row.ora()?;
+            let row = legible(row)?;
             let text = |i: usize| row.get::<Option<String>>(i).ora();
             if text(3)?.as_deref() == Some("DDL") {
                 let stmt = text(8)?.unwrap_or_default();
@@ -294,7 +308,7 @@ impl OracleChangeStream {
                 continue;
             }
             let printed = match self.miner.ask {
-                Ask::Text => Some(self.printed(&row)?),
+                Ask::Text | Ask::Marked => Some(self.printed(&row)?),
                 Ask::Calls => None,
             };
             return self.mined(&row, printed.as_deref()).map(|m| Some(Ok(m)));
@@ -303,6 +317,7 @@ impl OracleChangeStream {
 
     /// The whole SQL text of the change that starts at `row`.
     fn printed(&mut self, row: &Row) -> Result<String> {
+        let marked = self.miner.ask == Ask::Marked;
         let part = |row: &Row| -> Result<(String, bool)> {
             let text = |i: usize| row.get::<Option<String>>(i).ora();
             let goes_on = seeded!(
@@ -310,7 +325,11 @@ impl OracleChangeStream {
                 false,
                 text(GOES_ON)?.as_deref() == Some("1")
             );
-            Ok((text(8)?.unwrap_or_default(), goes_on))
+            let mut piece = text(8)?.unwrap_or_default();
+            if marked {
+                piece.push_str(&text(SECOND_PIECE)?.unwrap_or_default());
+            }
+            Ok((piece, goes_on))
         };
         let (mut printed, mut goes_on) = part(row)?;
         while goes_on {
@@ -318,7 +337,7 @@ impl OracleChangeStream {
                 break;
             };
             let more;
-            (more, goes_on) = part(&next.ora()?)?;
+            (more, goes_on) = part(&legible(next)?)?;
             printed.push_str(&more);
         }
         Ok(printed)
@@ -381,7 +400,7 @@ impl OracleChangeStream {
             after,
             same,
             unread,
-        } = row_values(t, op, row, printed)?;
+        } = row_values(t, op, row, printed.map(|sql| (sql, self.miner.ask)))?;
         let commit: u64 = text(0)?.and_then(|s| s.parse().ok()).unwrap_or(0);
         let row_id = row_identity(
             text(9)?.as_deref(),
@@ -517,22 +536,29 @@ struct Images {
 }
 
 /// The images of one row change of `t`.
-fn row_values(t: &Captured, op: ChangeOp, row: &Row, printed: Option<&str>) -> Result<Images> {
-    let (owner, table) = (&t.owner, &t.table);
-    let mut read = printed
-        .map(|sql| {
-            images(sql, &t.names).ok_or_else(|| UnreadText {
-                owner: owner.clone(),
-                table: table.clone(),
-            })
-        })
-        .transpose()?;
-    images_of(t, op, |j| match &mut read {
-        Some(images) => Ok((images.take(j, Side::Redo), images.take(j, Side::Undo))),
-        None => {
+fn row_values(
+    t: &Captured,
+    op: ChangeOp,
+    row: &Row,
+    printed: Option<(&str, Ask)>,
+) -> Result<Images> {
+    let Some((sql, ask)) = printed else {
+        return images_of(t, op, |j| {
             let (redo, undo) = called(row, j)?;
             Ok((redo.map(Ok), undo.map(Ok)))
-        }
+        });
+    };
+    let mut read = images(sql, &t.names).ok_or_else(|| UnreadText {
+        owner: t.owner.clone(),
+        table: t.table.clone(),
+    })?;
+    let redo = Stored::of(t, row, Side::Redo, ask)?;
+    let undo = Stored::of(t, row, Side::Undo, ask)?;
+    images_of(t, op, |j| {
+        Ok((
+            redo.whole(j, read.take(j, Side::Redo)),
+            undo.whole(j, read.take(j, Side::Undo)),
+        ))
     })
 }
 
@@ -562,7 +588,7 @@ fn images_of(
             Side::Undo => undo.as_ref(),
         };
         let value = |side: Side| match text(side) {
-            Some(Err(NoUtf8)) => Err(no_utf8_form((owner, table, name))),
+            Some(Err(why)) => Err(no_utf8_form(*why, (owner, table, name))),
             Some(Ok(Some(printed))) => mined_cell(Some(printed), *kind, (owner, table, name)),
             Some(Ok(None)) | None => mined_cell(None, *kind, (owner, table, name)),
         };
@@ -570,14 +596,12 @@ fn images_of(
             same.push(text(old) == text(new));
         }
         if let Some(side) = b {
-            let replaced = op == ChangeOp::Update && matches!(text(side), Some(Err(NoUtf8)));
-            if replaced {
-                unread.get_or_insert(no_utf8_form((owner, table, name)).to_string());
-            }
-            before.push(if replaced {
-                RivetValue::Null
-            } else {
-                value(side)?
+            before.push(match text(side) {
+                Some(Err(why)) if op == ChangeOp::Update => {
+                    unread.get_or_insert(no_utf8_form(*why, (owner, table, name)).to_string());
+                    RivetValue::Null
+                }
+                _ => value(side)?,
             });
         }
         if let Some(side) = a {
@@ -615,9 +639,8 @@ fn start_mining(
         .fetch_array_size(MINED_ROWS)
         .build()
         .ora()?
-        .query(&[])
-        .ora()?;
-    Ok((cursor, reusable))
+        .query(&[]);
+    Ok((legible(cursor)?, reusable))
 }
 
 impl Drop for OracleChangeStream {
@@ -642,6 +665,11 @@ impl ChangeStream for OracleChangeStream {
             match self.fill() {
                 Ok(true) => {}
                 Ok(false) => self.window.exhausted = true,
+                Err(e) if self.reads_marked(&e) => {
+                    if let Err(e) = self.mine() {
+                        return Some(Err(e));
+                    }
+                }
                 Err(e) if e.is::<UnreadText>() => {
                     log::warn!(target: "rivet::source::oracle::cdc", "{e:#}");
                     self.miner.ask = Ask::Calls;
