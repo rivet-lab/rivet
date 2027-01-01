@@ -653,7 +653,9 @@ fn proves_no_column_that_holds_null(s: &mut Noted, engine: SqlEngine) {
     let stamp = match engine {
         SqlEngine::Mysql => "DATETIME(6)",
         SqlEngine::Mssql => "DATETIME2(6)",
-        _ => "TIMESTAMP(6)",
+        SqlEngine::Pg => "TIMESTAMP(6)",
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => "TIMESTAMP(6)",
     };
     let (table, _guard) = engine.create(
         "made",
@@ -713,7 +715,9 @@ fn proves_no_declaration_the_rows_escape(s: &mut Noted, engine: SqlEngine) {
     let child = matches!(engine, SqlEngine::Pg).then(|| engine.create("escaped_child", columns));
     let holder = child.as_ref().map_or(&table, |(name, _)| name);
     let exec = |sql: &str| engine.exec(&sql.replace("{t}", &table).replace("{n}", holder));
-    made.iter().for_each(|sql| exec(sql));
+    for sql in made {
+        exec(sql);
+    }
     engine.insert_rows(holder, "id, c", 1..=1, |id| format!("({id}, NULL)"));
     if engine.folds_upper() {
         exec("ALTER TABLE {t} MODIFY (c NOT NULL ENABLE NOVALIDATE)");

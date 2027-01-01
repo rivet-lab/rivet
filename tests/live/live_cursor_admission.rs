@@ -515,12 +515,12 @@ fn a_null_the_query_makes_is_refused(engine: SqlEngine) {
             );
         }
     }
-    let want = match engine {
-        SqlEngine::Mysql => MadeQuery::one_for_each_null()
+    let want: Vec<_> = match engine.source_type() == SourceType::Mysql {
+        true => MadeQuery::one_for_each_null()
             .iter()
             .map(|q| q[0])
             .collect(),
-        _ => Vec::new(),
+        false => Vec::new(),
     };
     assert_eq!(at_once, want, "refused while the query holds no NULL");
 }

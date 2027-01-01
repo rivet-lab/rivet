@@ -181,7 +181,9 @@ impl MadeQuery {
             Grouping::Rollup => grouped(
                 match engine {
                     SqlEngine::Mysql => "{c} WITH ROLLUP",
-                    _ => "ROLLUP ({c})",
+                    SqlEngine::Pg | SqlEngine::Mssql => "ROLLUP ({c})",
+                    #[cfg(feature = "oracle")]
+                    SqlEngine::Oracle => "ROLLUP ({c})",
                 },
                 " HAVING {c} IS NOT NULL OR MAX(a.id) > 3",
             ),
@@ -207,10 +209,10 @@ impl MadeQuery {
         };
         Some(match self.read {
             Read::AsIs => (whole, None),
-            Read::Distinct => match whole.strip_prefix("SELECT ") {
-                Some(rest) => (format!("SELECT DISTINCT {rest}"), None),
-                None => return None,
-            },
+            Read::Distinct => {
+                let rest = whole.strip_prefix("SELECT ")?;
+                (format!("SELECT DISTINCT {rest}"), None)
+            }
             Read::Derived => (format!("SELECT r.id, r.c, r.d FROM ({whole}) r"), None),
             Read::With if matches!(engine, SqlEngine::Mssql) => return None,
             Read::With => (format!("WITH r AS ({whole}) SELECT id, c, d FROM r"), None),
