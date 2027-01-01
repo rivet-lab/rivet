@@ -13631,6 +13631,23 @@ seeds:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
 
+  - name: busy-warehouse-read-as-rejected
+    class: "an HTTP 429, 502, 503 or 504 of the warehouse, or of a proxy before it, is coded as a rejected statement, so `rivet load` exits 1 and a scheduler does not try again"
+    history: "2027-01-01 - walk of the LOAD codes (answer_down): the INSERT of a load answered 503 gave RIVET_LOAD_WAREHOUSE_REJECTED, exit 1; in 0.35.0 too"
+    scope: target
+    switch: busy-warehouse-read-as-rejected
+    engines:
+      bigquery:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      snowflake:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_that_reaches_no_server_keeps_its_exit
+          - "lib:a_statement_a_busy_server_turned_away_exits_retryable"
+      iceberg:
+        na: "the load writes files itself and talks to no warehouse"
+
   - name: load-takes-the-prefix-listing
     class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"
     history: "2026-12-10 - the whole-prefix fallback of select_load_keys closed with the missing-part refusal: a manifest that declared parts and resolved none returned the whole listing"
