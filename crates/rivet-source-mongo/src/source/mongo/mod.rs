@@ -1050,6 +1050,15 @@ impl Catalog for MongoSource {
         Ok(Vec::new())
     }
 
+    fn same_table(
+        &mut self,
+        _table: &[crate::sql::NamePart],
+        was: &crate::sql::Sighting,
+        now: &crate::sql::Sighting,
+    ) -> Result<Answer<(), crate::source::catalog::Replaced>> {
+        Ok(crate::source::catalog::same_number(was, now))
+    }
+
     fn captured_facts(
         &mut self,
         _tables: &[crate::source::catalog::CapturedTable],

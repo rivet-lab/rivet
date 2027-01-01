@@ -211,7 +211,7 @@ scenarios:
     mongo: { test: source_column_marks_mongo }
 
   - id: source_captured_relations
-    what: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
+    what: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL and MySQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
     postgres: { test: source_captured_relations_postgres }
     mysql: { test: source_captured_relations_mysql }
     mssql: { test: source_captured_relations_mssql }
@@ -219,12 +219,20 @@ scenarios:
     mongo: { test: source_captured_relations_mongo }
 
   - id: source_schemas_of
-    what: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL and MongoDB: an empty list)"
+    what: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL: the second the table was last altered in, and where its log stood then; MongoDB: an empty list)"
     postgres: { test: source_schemas_of_postgres }
     mysql: { test: source_schemas_of_mysql }
     mssql: { test: source_schemas_of_mssql }
     oracle: { test: source_schemas_of_oracle }
     mongo: { test: source_schemas_of_mongo }
+
+  - id: source_same_table
+    what: "the catalog's same_table proves a table altered since it was last seen the same one, and refutes one created again under its name (MySQL by its binary log, the other engines by the catalog's number)"
+    postgres: { test: source_same_table_postgres }
+    mysql: { test: source_same_table_mysql }
+    mssql: { test: source_same_table_mssql }
+    oracle: { test: source_same_table_oracle }
+    mongo: { test: source_same_table_mongo }
 
   - id: source_captured_facts
     what: "the catalog's captured_facts answers of each table what type_mappings, column_marks and primary_key answer of it alone, none for a name that finds nothing, and waits for no lock on a table (MySQL, SQL Server, Oracle and MongoDB: an empty list)"

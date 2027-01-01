@@ -211,7 +211,7 @@ impl<'a> AdmittedStream<'a> {
         }
         if let Some(captured) = &self.captured {
             captured.record_marks(export, state)?;
-            captured.record(state)?;
+            captured.record_at_start(state)?;
         }
         self.legs(anchored_at.as_deref())
     }

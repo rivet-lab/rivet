@@ -958,14 +958,35 @@ fn an_interrupted_run_login_picks_another_schema(e: SqlEngine) {
     assert!(said.contains("source.url") && whole == 10, "{ids:?}");
 }
 
-/// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor. On MySQL, whose catalog shows no number of a table, the run continues.
+/// A table created again under a login that is not told of it: the run warns, continues from the cursor and is quiet after.
+fn a_login_that_cannot_tell_a_new_table_is_warned(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    rig.run_ok();
+    dest.added();
+    e.drop_and_create_again(&table);
+    e.insert(&table, 11..=13, 170, Some(10));
+    for (warned, delta) in [(true, vec![11, 12, 13]), (false, vec![])] {
+        let out = rig.run();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert_eq!(said.contains("altered or created again"), warned, "{said}");
+        assert_eq!(delivered_ids(e, dest.added().path()), delta);
+    }
+}
+
+/// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor; an `ALTER` before it stops nothing. A MySQL login that may not read the log is warned and the run continues.
 fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     e.alive();
+    if !e.numbers_a_new_table() {
+        a_login_that_cannot_tell_a_new_table_is_warned(e);
+    }
     let (table, _guard) = e.range_table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
     let dest = Stages::fresh();
-    let mut rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+    let mut rig = staged_for(e, read, &INCREMENTAL_ID, dest.path());
     rig.run_ok();
+    e.exec(&format!("CREATE INDEX {table}_i ON {table} (time_spent)"));
     rig.run_ok();
     assert_eq!(
         delivered_ids(e, dest.added().path()),
@@ -973,9 +994,6 @@ fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     );
     e.drop_and_create_again(&table);
     e.insert(&table, 11..=13, 170, Some(10));
-    if !e.numbers_a_new_table() {
-        return delivers_only(e, &rig, &dest, [11, 12, 13], "a new table on MySQL");
-    }
     for command in ["check", "plan"] {
         let out = rig.cli(&[command]);
         let said = String::from_utf8_lossy(&out.stderr);
@@ -1031,21 +1049,17 @@ fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     rig.run_ok();
 }
 
-/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run. Fix cell of #1831 (postgres, mssql, oracle).
+/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. Fix cell of #1831 (postgres, mssql, oracle).
 fn an_interrupted_run_table_created_again(e: SqlEngine) {
     e.alive();
     let (table, _guard) = e.range_table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
     let dest = Stages::fresh();
-    let mut rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED, dest.path());
+    let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+    let mut rig = staged_for(e, read, &RANGE_CHUNKED, dest.path());
     let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:1");
     assert_eq!(crash.status.code(), Some(101), "the run is interrupted");
     e.drop_and_create_again(&table);
-    if !e.numbers_a_new_table() {
-        rig.run_ok();
-        let ids = delivered_ids(e, dest.path());
-        return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
-    }
     let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
     let said = rig.refuses_twice_and_walks_out(
         &["run"],

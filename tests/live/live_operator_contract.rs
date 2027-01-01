@@ -5093,6 +5093,41 @@ fn the_table_its_capture_instance_does_not_follow_is_refused() {
     );
 }
 
+/// A table altered with the log turned off is refused until `rivet state accept` keeps the stream; then the changes made since are delivered.
+fn a_table_altered_past_the_log_is_read_on_after_state_accept(mut s: CdcScenario) {
+    s.insert(1);
+    s.rig.run_ok();
+    let table = s.table.clone();
+    s.sql(&format!("ALTER TABLE {table} ENGINE = InnoDB"));
+    s.insert(2);
+    s.rig.run_ok();
+    for statement in [
+        "SET sql_log_bin = 0",
+        &format!("ALTER TABLE {table} ENGINE = InnoDB"),
+        "SET sql_log_bin = 1",
+    ] {
+        s.sql(statement);
+    }
+    s.insert(3);
+    s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        TRUNCATED,
+        vec![
+            moves_the_files_only(TRUNCATED),
+            Remedy::new(
+                "holds the same rows, run `rivet state accept -c",
+                Then::DeliversTheSource,
+                |r| {
+                    let kept = r.cli(&["state", "accept", "--export", r.export_name()]);
+                    assert!(kept.status.success(), "{}", text(&kept));
+                },
+            ),
+        ],
+    );
+    assert_eq!(parquet_rows(&s.rig.out_dir()), 3);
+}
+
 /// The operator-contract row `cdc_table_replaced_code` on the source `kind`.
 fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -5114,8 +5149,15 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
                 }
             }
             LiveSource::Sql(SqlEngine::Mysql) => {
-                let s = CdcScenario::mysql("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
-                rows_gone_unlogged_are_refused_by_code(s, vanish, |_| {});
+                let of = || CdcScenario::mysql("oc_repl", "id BIGINT PRIMARY KEY, v BIGINT");
+                rows_gone_unlogged_are_refused_by_code(of(), vanish, |_| {});
+                let past_the_log = |s: &mut CdcScenario| {
+                    s.sql("SET sql_log_bin = 0");
+                    s.replace_table(7, recreated);
+                    s.sql("SET sql_log_bin = 1");
+                };
+                rows_gone_unlogged_are_refused_by_code(of(), past_the_log, |_| {});
+                a_table_altered_past_the_log_is_read_on_after_state_accept(of());
             }
             LiveSource::Sql(SqlEngine::Mssql) => {
                 return the_table_its_capture_instance_does_not_follow_is_refused();

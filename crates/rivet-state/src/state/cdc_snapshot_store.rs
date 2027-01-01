@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::sql::Sighting;
 use crate::state::cursor;
 use anyhow::OrCode as _;
 
@@ -8,6 +9,32 @@ use crate::state::{ProgressKey, StateStore};
 /// Whether `table` is none of the `captured` tables (a bare name may be the qualified one).
 pub fn joins_capture(captured: &[String], table: &str) -> bool {
     captured.iter().all(|c| cursor::streams_differ(c, table))
+}
+
+/// What the catalog told of a table as its row holds it: the number alone where its log is not read.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Number(String),
+    Seen(Sighting),
+}
+
+impl Kept {
+    /// `seen` as the row holds it.
+    fn of(seen: &Sighting) -> Self {
+        match &seen.log {
+            Some(_) => Self::Seen(seen.clone()),
+            None => Self::Number(seen.number.clone()),
+        }
+    }
+
+    /// What the catalog told.
+    fn seen(self) -> Sighting {
+        match self {
+            Self::Number(number) => Sighting { number, log: None },
+            Self::Seen(seen) => seen,
+        }
+    }
 }
 
 /// What the store knows of the baselines of a change stream.
@@ -115,12 +142,12 @@ impl BaselineLog<'_> {
         })
     }
 
-    /// The catalog's number of each table the CDC stream of `key` read into `destination`; empty when none is recorded.
+    /// What the catalog told of each table the CDC stream of `key` read into `destination`; empty when none is recorded.
     pub fn captured_numbers(
         &self,
         key: &ProgressKey,
         destination: &str,
-    ) -> Result<std::collections::BTreeMap<String, String>> {
+    ) -> Result<std::collections::BTreeMap<String, Sighting>> {
         let row = self.store.db.query_opt(
             "SELECT population FROM export_state \
              WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3",
@@ -131,8 +158,10 @@ impl BaselineLog<'_> {
             ],
             |r| r.opt_text(0),
         )?;
-        let numbers = row.flatten().and_then(|t| serde_json::from_str(&t).ok());
-        Ok(numbers.unwrap_or_default())
+        let kept: Option<std::collections::BTreeMap<String, Kept>> =
+            row.flatten().and_then(|t| serde_json::from_str(&t).ok());
+        let seen = kept.unwrap_or_default().into_iter();
+        Ok(seen.map(|(table, kept)| (table, kept.seen())).collect())
     }
 
     /// Record `numbers` as the tables the stream of `key` reads into `destination`; a stream whose capture is not recorded keeps none.
@@ -140,8 +169,12 @@ impl BaselineLog<'_> {
         &self,
         key: &ProgressKey,
         destination: &str,
-        numbers: &std::collections::BTreeMap<String, String>,
+        numbers: &std::collections::BTreeMap<String, Sighting>,
     ) -> Result<()> {
+        let kept: std::collections::BTreeMap<&String, Kept> = numbers
+            .iter()
+            .map(|(table, seen)| (table, Kept::of(seen)))
+            .collect();
         self.store.db.execute(
             "UPDATE export_state SET population = ?4 \
              WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3 AND stream = ?5",
@@ -149,7 +182,7 @@ impl BaselineLog<'_> {
                 key.export_name.as_str().into(),
                 key.source.as_str().into(),
                 destination.into(),
-                serde_json::to_string(numbers)
+                serde_json::to_string(&kept)
                     .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?
                     .into(),
                 key.stream.as_str().into(),
@@ -228,6 +261,7 @@ impl BaselineLog<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::sql::Sighting;
     use crate::state::cdc_snapshot_store::joins_capture;
     use crate::state::run_status_store::RunScope;
     use crate::state::{ProgressKey, StateStore};
@@ -444,7 +478,14 @@ mod tests {
     fn a_stream_remembers_the_numbers_of_its_tables_until_the_capture_is_forgotten() {
         let s = StateStore::open_in_memory().unwrap();
         let key = |tables: &[&str]| ProgressKey::cdc("e", "pg://h/db", &names(tables));
-        let one = std::collections::BTreeMap::from([("a".to_string(), "16401".to_string())]);
+        let seen = |number: &str, log: Option<&str>| Sighting {
+            number: number.into(),
+            log: log.map(str::to_string),
+        };
+        let one = std::collections::BTreeMap::from([
+            ("a".to_string(), seen("16401", None)),
+            ("b".to_string(), seen("2027-01-01T00:00:00Z", Some("b.1:4"))),
+        ]);
         let none = std::collections::BTreeMap::new();
         let read = |out: &str| s.baselines().captured_numbers(&key(&["a"]), out).unwrap();
         s.baselines()

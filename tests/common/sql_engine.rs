@@ -660,7 +660,12 @@ impl SqlEngine {
         done
     }
 
-    /// Whether the catalog numbers a table anew when it is created again, where a login may read the number (not MySQL).
+    /// [`SqlEngine::url`] by a login that may be told another table took a name: on MySQL one that reads the binary log.
+    pub fn url_that_reads_the_log(self) -> String {
+        self.url().replace("mysql://rivet:", "mysql://root:")
+    }
+
+    /// Whether the login of [`SqlEngine::url`] is told of a table created again: by the catalog's number, which MySQL has none of.
     pub fn numbers_a_new_table(self) -> bool {
         !matches!(self, SqlEngine::Mysql)
     }

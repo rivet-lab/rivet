@@ -2,7 +2,7 @@ use crate::answer::{Answer, Evidence, Why};
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cursor_plan::IncrementalCursorPlan;
-use crate::sql::{FoundRelation, NamePart, TableName};
+use crate::sql::{FoundRelation, NamePart, Sighting, TableName};
 use crate::types::{ColumnOverrides, TypeMapping};
 
 /// Why a column of a query is not free of NULL.
@@ -12,6 +12,23 @@ pub enum HoldsNull {
     Declared,
     /// A row of the query holds NULL in it now.
     Now,
+}
+
+/// Why the table a name finds is not the one it found before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replaced {
+    /// The catalog numbers it anew, which it does for no change of one table.
+    Renumbered,
+    /// The log holds a statement that took the table away from the name.
+    Logged,
+}
+
+/// The answer of a catalog whose number of a table lasts as long as the table: whether the one seen `now` is the one seen as `was`.
+pub fn same_number(was: &Sighting, now: &Sighting) -> Answer<(), Replaced> {
+    match was.number == now.number {
+        true => Answer::proven((), Evidence::Catalog),
+        false => Answer::refuted(Replaced::Renumbered),
+    }
 }
 
 /// A column the source holds a value of in rows its log has no change for.
@@ -173,11 +190,19 @@ pub trait Catalog {
     /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture tells a replaced one, answers with an empty list, and one whose log tells the alters gives marks without a number.
     fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
 
-    /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose log or capture tells that another table took the name answers with an empty list.
+    /// The relation each name of a CDC stream stands for now, in their order and named for [`Catalog::schemas_of`], `None` for a name that finds none; an engine whose capture tells that another table took the name answers with an empty list.
     fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
 
     /// The schema the server finds each name of `relations` (one part or two) in for this login and the number its catalog gives a table, in their order, `None` for a name that finds no relation; an engine whose URL already names what a bare name means answers with an empty list.
     fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
+
+    /// Whether the table [`Catalog::schemas_of`] finds under `table`, seen `now`, is the one it found there when it was seen as `was`, whatever was altered of it since.
+    fn same_table(
+        &mut self,
+        table: &[NamePart],
+        was: &Sighting,
+        now: &Sighting,
+    ) -> Result<Answer<(), Replaced>>;
 
     /// The facts of all of `tables` in one question, in their order, `None` for a table that must be asked about alone; an engine that has no such question answers with an empty list.
     fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>>;

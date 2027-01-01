@@ -1,4 +1,5 @@
 use crate::error::Result;
+use crate::sql::Sighting;
 use crate::state::checkpoint;
 use crate::types::CursorState;
 
@@ -72,6 +73,9 @@ pub struct FoundTable {
     /// The database the server found it in, as the server spells it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    /// What the server told of the table last, where that is more than the number it had at first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Sighting>,
 }
 
 impl FoundTable {
@@ -83,7 +87,31 @@ impl FoundTable {
             written: written.is_some_and(|w| w.eq_ignore_ascii_case(schema)),
             number,
             database: None,
+            seen: None,
         }
+    }
+
+    /// The last look at the table, if the server numbers it.
+    pub fn sighting(&self) -> Option<Sighting> {
+        let first = || {
+            let number = self.number.clone()?;
+            Some(Sighting { number, log: None })
+        };
+        self.seen.clone().or_else(first)
+    }
+
+    /// This table under the number `was` first had: its source says both are one table.
+    pub fn kept_as(self, was: &Self) -> Self {
+        Self {
+            seen: self.sighting(),
+            number: was.number.clone(),
+            ..self
+        }
+    }
+
+    /// Whether both are found under one name.
+    pub fn is_namesake(&self, other: &Self) -> bool {
+        (&self.schema, &self.table) == (&other.schema, &other.table)
     }
 
     /// The table with its schema, a part that is no plain name in double quotes.
@@ -133,9 +161,7 @@ impl Recreated {
         }
         now.iter().find_map(|table| {
             let number = table.number.as_ref()?;
-            let then = was
-                .iter()
-                .filter(|t| (&t.schema, &t.table) == (&table.schema, &table.table));
+            let then = was.iter().filter(|t| t.is_namesake(table));
             let was = then.flat_map(|t| &t.number).find(|was| *was != number)?;
             Some(Self {
                 table: table.name(),
@@ -240,6 +266,16 @@ fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
         || (!numbers(stored) && numbers(now))
         || (!databases(stored) && databases(now));
     lacks && same_rows(stored, now)
+}
+
+/// Whether `now` tells of a later look at the tables of `stored` than `stored` does.
+fn seen_since(stored: &str, now: &str) -> bool {
+    let looks = |p| {
+        let tables = tables_in(p).into_iter();
+        tables.map(|t| t.seen).collect::<Vec<_>>()
+    };
+    let now = looks(now);
+    now.iter().any(Option::is_some) && looks(stored) != now
 }
 
 /// A population split into its rows and the incarnation it names, if any.
@@ -1540,11 +1576,10 @@ impl<'a> Progress<'a> {
         held: &str,
     ) -> Result<()> {
         let (export_name, scope, stream) = (&key.export_name, &key.source, &key.stream);
-        let incarnation_unrecorded = stored
-            .population
-            .as_deref()
-            .is_some_and(|was| lacks_the_incarnation(was, &key.population));
-        if incarnation_unrecorded {
+        let older = stored.population.as_deref().is_some_and(|was| {
+            lacks_the_incarnation(was, &key.population) || seen_since(was, &key.population)
+        });
+        if older {
             self.store.db.execute(
                 "UPDATE export_state SET population = ?3 WHERE export_name = ?1 \
                  AND (prefix = ?2 OR prefix = '')",
@@ -1589,6 +1624,23 @@ impl<'a> Progress<'a> {
             );
         }
         Ok(())
+    }
+
+    /// The tables the stored progress of `key` was written reading, as they were seen last; none when none is recorded.
+    pub fn tables_read(&self, key: &ProgressKey) -> Result<Vec<FoundTable>> {
+        let superseded = key.superseded_source.as_deref().unwrap_or(&key.source);
+        let stored: Vec<Option<String>> = self.store.db.query(
+            "SELECT population FROM export_state WHERE export_name = ?1 AND prefix IN (?2, ?3, '') \
+             ORDER BY CASE prefix WHEN ?2 THEN 0 ELSE 1 END",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                superseded.into(),
+            ],
+            |r| r.opt_text(0),
+        )?;
+        let mut stored = stored.into_iter().flatten().map(|p| tables_in(&p));
+        Ok(stored.find(|t| !t.is_empty()).unwrap_or_default())
     }
 
     /// Claim the stored progress of `key`: refuse progress stored for another stream (relation, schema or rows).

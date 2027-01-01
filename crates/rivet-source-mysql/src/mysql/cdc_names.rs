@@ -11,6 +11,7 @@ use crate::mysql::cdc::session::{
     table_probe_refusal, unanswered,
 };
 use crate::source::cdc::identity::CapturedTable;
+use crate::sql::NamePart;
 
 /// A BARE configured name has matched an event from a schema that is NOT the connection's own database.
 pub(crate) fn bare_name_spans_databases(
@@ -96,6 +97,24 @@ pub(crate) fn bare_name_databases(
         }
     }
     Ok(databases)
+}
+
+/// The database and the table each of `captured` stands for; `None` for a bare name that means no one database.
+pub(super) fn captured_relations(
+    conn: &mut mysql::Conn,
+    own_db: &str,
+    captured: &[String],
+) -> Result<Vec<Option<Vec<NamePart>>>> {
+    let bare = bare_name_databases(conn, own_db, captured)?;
+    let part = |name: &str| NamePart {
+        name: name.to_string(),
+        quoted: true,
+    };
+    let relation = |c: &String| match c.split_once('.') {
+        Some((db, table)) => Some(vec![part(db), part(table)]),
+        None => bare.get(c).map(|db| vec![part(db), part(c)]),
+    };
+    Ok(captured.iter().map(relation).collect())
 }
 
 /// The relation each configured name reads for its baseline.

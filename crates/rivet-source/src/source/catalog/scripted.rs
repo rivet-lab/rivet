@@ -41,6 +41,8 @@ pub struct ScriptedCatalog {
     pub filled_reads: usize,
     finer_in_query: Scripted<Vec<String>>,
     schemas: Scripted<Vec<Option<crate::sql::FoundRelation>>>,
+    /// The answer to `same_table`; `None` goes by the numbers.
+    same: Option<Answer<(), crate::source::catalog::Replaced>>,
     /// How many times `finer_than_microsecond_in_query` was asked.
     pub finer_in_query_reads: usize,
     /// How many tables each `captured_facts` named.
@@ -62,6 +64,7 @@ impl Default for ScriptedCatalog {
             filled_reads: 0,
             finer_in_query: Scripted::default(),
             schemas: Scripted::default(),
+            same: None,
             finer_in_query_reads: 0,
             facts_asked: Vec::new(),
             seen_queries: Vec::new(),
@@ -73,6 +76,12 @@ impl ScriptedCatalog {
     /// Answer `schemas_of` with `schemas` whatever is asked, each as a server joins it with a table's number, an empty one as no relation.
     pub fn schemas(mut self, schemas: &[&str]) -> Self {
         self.schemas.answer = crate::sql::answers_of(&schemas.join("\u{1f}"));
+        self
+    }
+
+    /// Answer `same_table` with `told`, whatever is asked.
+    pub fn same(mut self, told: Answer<(), crate::source::catalog::Replaced>) -> Self {
+        self.same = Some(told);
         self
     }
 
@@ -199,6 +208,7 @@ impl ScriptedCatalog {
                 schema: "s".into(),
                 number: n.map(str::to_string),
                 database: None,
+                log: None,
             })
         };
         self.schemas.answer = numbers.iter().copied().map(found).collect();
@@ -308,6 +318,16 @@ impl Catalog for ScriptedCatalog {
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         failure(&self.schemas.error)?;
         Ok(self.schemas.answer.clone())
+    }
+
+    fn same_table(
+        &mut self,
+        _table: &[crate::sql::NamePart],
+        was: &crate::sql::Sighting,
+        now: &crate::sql::Sighting,
+    ) -> Result<Answer<(), crate::source::catalog::Replaced>> {
+        let by_number = || crate::source::catalog::same_number(was, now);
+        Ok(self.same.clone().unwrap_or_else(by_number))
     }
 
     fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>> {

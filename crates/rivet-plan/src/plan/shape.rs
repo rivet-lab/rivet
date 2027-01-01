@@ -101,7 +101,7 @@ impl ResolvedRunPlan {
             .filter(|name| !NOT_SHAPING.contains(name))
             .chain(SHAPING.iter().copied())
             .collect();
-        let tables = self.tables_found();
+        let tables = &self.found_tables;
         let picked = tables.iter().filter(|t| !t.written);
         let picked: Vec<String> = picked.map(|t| t.name()).collect();
         let found = (!picked.is_empty())
@@ -243,24 +243,6 @@ mod tests {
         assert_eq!(moved.changed_from(&was), ["source.database"]);
         assert!(within(None).changed_from(&was).is_empty());
         assert!(was.changed_from(&within(None)).is_empty());
-    }
-
-    /// On MySQL a name written without a database is bound to the one the URL names, as it is spelled there.
-    #[test]
-    fn a_bare_mysql_name_is_found_in_the_database_of_the_url() {
-        let found = |database: &str, query: &str| {
-            let mut plan = test_plan();
-            plan.source.source_type = crate::config::SourceType::Mysql;
-            plan.source.url = Some(format!("mysql://u:p@h:3306/{database}").into());
-            plan.base_query = query.into();
-            plan.tables_found()
-        };
-        let bare = "SELECT * FROM t JOIN ref.u ON 1 = 1";
-        let t = |database| vec![FoundTable::new(database, None, "t", None)];
-        assert_eq!(found("Shop", bare), t("Shop"));
-        assert_eq!(found("shop?ssl=true", bare), t("shop"));
-        assert_eq!(found("Shop", "SELECT * FROM ref.u"), vec![]);
-        assert_eq!(found("", bare), vec![]);
     }
 
     #[test]

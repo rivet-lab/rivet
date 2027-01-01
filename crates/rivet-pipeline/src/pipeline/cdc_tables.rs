@@ -2,69 +2,115 @@
 
 use std::collections::BTreeMap;
 
+use crate::answer::{No, Why};
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::{cdc_added, cdc_release};
 use crate::source::Source;
-use crate::source::catalog::ColumnMark;
+use crate::source::catalog::{ColumnMark, Replaced};
 use crate::source::engine_interface::{Engines, ReplacedTable};
-use crate::sql::TableName;
+use crate::sql::{NamePart, Sighting, TableName};
 use crate::state::{ProgressKey, StateStore};
 
-/// The numbers the catalog gives the captured tables of one stream now, and where they are recorded.
+/// What the catalog tells of the captured tables of one stream now, and where it is recorded.
 pub(super) struct CapturedNumbers {
     key: ProgressKey,
     destination: String,
     /// Whether the server holds the position of this stream, so no checkpoint file records its capture.
     pinned: bool,
-    now: BTreeMap<String, String>,
+    now: BTreeMap<String, Sighting>,
+    /// What stays recorded until the run succeeds: of a table whose baseline it does not take, what was told to the last one.
+    until_done: BTreeMap<String, Sighting>,
+    /// The first name that stood for another table on the last run.
+    moved: Option<Moved>,
     /// The marks of the columns of each table whose baseline this run takes.
     marks: Vec<(String, Vec<ColumnMark>)>,
 }
 
-/// A captured name that stood for another table on the last run.
+/// A captured name that does not stand for the table the last run read, as far as the source tells.
 #[derive(Debug, PartialEq)]
-struct Replaced<'a> {
-    table: &'a str,
-    was: &'a str,
-    now: &'a str,
+struct Moved {
+    table: String,
+    was: String,
+    now: String,
+    /// Whether the log tells nothing of it, so the table may only have been altered.
+    unlogged: bool,
 }
 
-/// The first name `was` and `now` give different numbers, among those whose baseline this run does not take again.
-fn replaced<'a>(
-    was: &'a BTreeMap<String, String>,
-    now: &'a BTreeMap<String, String>,
+/// The first of the tables `was` recorded that `now` finds replaced, among those whose baseline this run does not take again; one whose log tells the change is left to the stream that reads it.
+fn moved(
+    source: &mut dyn Source,
+    was: &BTreeMap<String, Sighting>,
+    now: &[(String, Vec<NamePart>, Sighting)],
+    export: &str,
     taken_again: impl Fn(&str) -> bool,
-) -> Option<Replaced<'a>> {
-    was.iter()
-        .filter(|(table, _)| !taken_again(table))
-        .find_map(|(table, was)| {
-            let now = now.get(table).filter(|now| *now != was)?;
-            Some(Replaced { table, was, now })
-        })
+) -> Result<Option<Moved>> {
+    for (table, name, now) in now.iter().filter(|(table, ..)| !taken_again(table)) {
+        let Some(was) = was.get(table).filter(|was| was.number != now.number) else {
+            continue;
+        };
+        let unlogged = match source.catalog().same_table(name, was, now)?.settle(|no| no) {
+            Ok(_) | Err(No::Cause(Replaced::Logged)) => continue,
+            Err(No::Cause(Replaced::Renumbered)) => false,
+            Err(No::NotKnown(Why::NotLogged)) => true,
+            Err(No::NotKnown(why)) => {
+                let why = match why {
+                    Why::LogUnread(why) => format!(" ({why})"),
+                    Why::NotLogged | Why::NotSaid | Why::NotListed(_) => String::new(),
+                };
+                log::warn!(
+                    "cdc: export '{export}': the captured table `{table}` was altered or created \
+                     again since the last run, and the server does not tell which{why}. The \
+                     stream goes on. If it was created again with the log turned off, the rows of \
+                     the old table stay in the destination: {}",
+                    crate::source::cdc::checkpoint_identity::RECOVER
+                );
+                continue;
+            }
+        };
+        return Ok(Some(Moved {
+            table: table.clone(),
+            was: was.number.clone(),
+            now: now.number.clone(),
+            unlogged,
+        }));
+    }
+    Ok(None)
 }
 
 /// How many tables one question to the catalog names.
 const TABLES_ASKED: usize = 24;
 
-/// The number the catalog gives the table each name of `captured` stands for now, in their order; empty for an engine whose log tells a replaced table.
-fn numbers_of(source: &mut dyn Source, captured: &[String]) -> Result<Vec<Option<String>>> {
+/// What the catalog tells of the table each name of `captured` stands for now, with the name it is asked by; nothing of a name that finds none.
+fn seen_now(
+    source: &mut dyn Source,
+    captured: &[String],
+) -> Result<Vec<(String, Vec<NamePart>, Sighting)>> {
     let relations = source.catalog().captured_relations(captured)?;
-    let named: Vec<_> = relations.iter().flatten().cloned().collect();
+    let named: Vec<(&String, Vec<NamePart>)> = captured
+        .iter()
+        .zip(relations)
+        .filter_map(|(table, name)| Some((table, name?)))
+        .collect();
+    let names: Vec<Vec<NamePart>> = named.iter().map(|(_, name)| name.clone()).collect();
     let mut found = Vec::new();
-    for asked in named.chunks(TABLES_ASKED) {
+    for asked in names.chunks(TABLES_ASKED) {
         found.extend(source.catalog().schemas_of(asked)?);
     }
-    let mut found = found.into_iter();
-    Ok(relations
-        .iter()
-        .map(|relation| relation.as_ref().and_then(|_| found.next()??.number))
-        .collect())
+    let seen = named
+        .into_iter()
+        .zip(found)
+        .filter_map(|((table, name), found)| {
+            let found = found?;
+            let (number, log) = (found.number?, found.log);
+            Some((table.clone(), name, Sighting { number, log }))
+        });
+    Ok(seen.collect())
 }
 
 impl CapturedNumbers {
-    /// The numbers of the tables `export` captures as the last run recorded them and as the catalog gives them now, asked over `meta`, or over a connection of its own when a run recorded some, with the column marks of the tables whose baseline is `pending`.
+    /// What the catalog tells of the tables `export` captures, beside what the last run recorded, asked over `meta`, or over a connection of its own when a run recorded some, with the column marks of the tables whose baseline is `pending`.
     pub(super) fn read(
         engines: Engines,
         config: &Config,
@@ -72,54 +118,62 @@ impl CapturedNumbers {
         state: &StateStore,
         meta: Option<&mut (dyn Source + 'static)>,
         pending: &[&str],
-    ) -> Result<(BTreeMap<String, String>, Self)> {
-        let unasked = Self::ask(config, export, None, &[])?;
+    ) -> Result<Self> {
+        let mut read = Self::unasked(config, export);
         let was = state
             .baselines()
-            .captured_numbers(&unasked.key, &unasked.destination)?;
+            .captured_numbers(&read.key, &read.destination)?;
         let mut own = match (&meta, was.is_empty()) {
             (None, false) => Some(engines.create_source(&config.source)?),
             _ => None,
         };
-        let now = Self::ask(config, export, meta.or(own.as_deref_mut()), pending)?;
-        Ok((was, now))
+        let Some(source) = meta.or(own.as_deref_mut()) else {
+            return Ok(read);
+        };
+        let now = seen_now(source, &crate::config::cdc_captured_tables(export))?;
+        for table in pending {
+            let of_table = source.catalog().column_marks(TableName::written(table))?;
+            read.marks.push(((*table).to_string(), of_table));
+        }
+        let taken_again = |table: &str| pending.contains(&table);
+        read.moved = moved(source, &was, &now, &export.name, taken_again)?;
+        read.now = now
+            .into_iter()
+            .map(|(table, _, seen)| (table, seen))
+            .collect();
+        read.until_done = read.now.clone();
+        let kept = was.into_iter().filter(|(table, _)| !taken_again(table));
+        read.until_done.extend(kept);
+        Ok(read)
     }
 
-    /// Ask `source` for the numbers of the tables `export` captures and the column marks of the `pending` ones; an engine whose log tells a replaced table has no numbers.
-    fn ask(
-        config: &Config,
-        export: &ExportConfig,
-        source: Option<&mut (dyn Source + 'static)>,
-        pending: &[&str],
-    ) -> Result<Self> {
+    /// The stream of `export` before its source is asked.
+    fn unasked(config: &Config, export: &ExportConfig) -> Self {
         let tables = crate::config::cdc_captured_tables(export);
-        let (mut numbers, mut marks) = (Vec::new(), Vec::new());
-        if let Some(source) = source {
-            numbers = numbers_of(source, &tables)?;
-            for table in pending {
-                let of_table = source.catalog().column_marks(TableName::written(table))?;
-                marks.push(((*table).to_string(), of_table));
-            }
-        }
-        let key = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
-        let known = tables.into_iter().zip(numbers);
-        Ok(Self {
-            key,
+        Self {
+            key: ProgressKey::cdc(&export.name, &config.source.state_key(), &tables),
             destination: export.destination.state_key(),
             pinned: config.source.source_type.pins_log_for_reader(),
-            now: known.filter_map(|(t, n)| Some((t, n?))).collect(),
-            marks,
-        })
+            now: BTreeMap::new(),
+            until_done: BTreeMap::new(),
+            moved: None,
+            marks: Vec::new(),
+        }
     }
 
-    /// Record the numbers of a stream whose capture is recorded.
-    pub(super) fn record(&self, state: &StateStore) -> Result<()> {
-        if self.now.is_empty() {
+    /// Record what a run about to read its stream holds, when its capture is recorded.
+    pub(super) fn record_at_start(&self, state: &StateStore) -> Result<()> {
+        self.record(state, &self.until_done)
+    }
+
+    /// Record `seen` of a stream whose capture is recorded.
+    fn record(&self, state: &StateStore, seen: &BTreeMap<String, Sighting>) -> Result<()> {
+        if seen.is_empty() {
             return Ok(());
         }
         state
             .baselines()
-            .record_captured_numbers(&self.key, &self.destination, &self.now)
+            .record_captured_numbers(&self.key, &self.destination, seen)
     }
 
     /// Record the marks the columns of each table have before the run reads its baseline.
@@ -140,7 +194,7 @@ impl CapturedNumbers {
                 .record_captured_tables(&self.key, &self.destination),
             false => Ok(()),
         };
-        if let Err(e) = capture.and_then(|()| self.record(state)) {
+        if let Err(e) = capture.and_then(|()| self.record(state, &self.now)) {
             log::warn!(
                 "cdc: could not record which tables export '{}' read in the state DB, so a table \
                  replaced before its next run would not be noticed: {e:#}",
@@ -153,20 +207,27 @@ impl CapturedNumbers {
     pub(super) fn accept(
         &self,
         engines: Engines,
-        was: &BTreeMap<String, String>,
         config: &Config,
         export: &ExportConfig,
         state: &StateStore,
         config_path: &str,
     ) -> Result<Option<String>> {
-        let Some(moved) = replaced(was, &self.now, |_| false) else {
+        let Some(moved) = &self.moved else {
             return Ok(None);
         };
+        if moved.unlogged {
+            self.record(state, &self.now)?;
+            return Ok(Some(format!(
+                "the stream goes on with the table `{}` as it is now, and the rows delivered \
+                 before stay as they are",
+                moved.table
+            )));
+        }
         let way = WayOut::of(engines, config, export)?;
         if !matches!(way, WayOut::Accept { .. }) {
-            return Err(refusal(config, export, config_path, &moved, &way));
+            return Err(refusal(config, export, config_path, moved, &way));
         }
-        self.record(state)?;
+        self.record(state, &self.now)?;
         Ok(Some(format!(
             "the stream goes on with the table now named `{}` (number {} in the source's catalog, \
              {} before)",
@@ -189,13 +250,15 @@ pub(super) fn refuse_replaced_tables(
         .iter()
         .filter_map(|leg| leg.snapshot_label.as_deref())
         .collect();
-    let (was, numbers) = CapturedNumbers::read(engines, config, export, state, meta, &pending)?;
-    let taken_again = |table: &str| pending.contains(&table);
-    if let Some(moved) = replaced(&was, &numbers.now, taken_again)
+    let numbers = CapturedNumbers::read(engines, config, export, state, meta, &pending)?;
+    if let Some(moved) = &numbers.moved
         && seeded!("cdc-replaced-table-read-on", false, true)
     {
+        if moved.unlogged {
+            return Err(unlogged_refusal(config, export, config_path, &moved.table));
+        }
         let way = WayOut::of(engines, config, export)?;
-        return Err(refusal(config, export, config_path, &moved, &way));
+        return Err(refusal(config, export, config_path, moved, &way));
     }
     Ok(numbers)
 }
@@ -231,15 +294,38 @@ impl WayOut {
     }
 }
 
+/// The refusal of `table`, which was altered or created again with no word of it in the log.
+fn unlogged_refusal(
+    config: &Config,
+    export: &ExportConfig,
+    config_path: &str,
+    table: &str,
+) -> anyhow::Error {
+    crate::source::cdc::checkpoint_identity::truncated(format!(
+        "{} cdc: export '{}': the captured table `{table}` was altered or created again since this \
+         stream's last run, and the log holds no statement that did it: it was run with the log \
+         turned off. If the table was created again, the rows of the old one would stay live in the \
+         destination and the rows the new one was filled with would be missed; no change was read. If \
+         it was only altered and holds the same rows, run `rivet state accept -c {config_path} \
+         --export {}` and the stream goes on. Otherwise: {}",
+        config.source.source_type.label(),
+        export.name,
+        export.name,
+        crate::source::cdc::checkpoint_identity::RECOVER
+    ))
+}
+
 /// The refusal of `moved`.
 fn refusal(
     config: &Config,
     export: &ExportConfig,
     config_path: &str,
-    moved: &Replaced<'_>,
+    moved: &Moved,
     way: &WayOut,
 ) -> anyhow::Error {
-    let Replaced { table, was, now } = moved;
+    let Moved {
+        table, was, now, ..
+    } = moved;
     let way_out = match way {
         WayOut::Accept { skip_old } => format!(
             "If the new table is a copy with the same rows (a schema-change tool swapped it \
@@ -265,15 +351,16 @@ fn refusal(
 
 #[cfg(test)]
 mod tests {
+    use crate::answer::{Answer, Evidence, Why};
     use crate::config::{Config, ExportConfig};
     use crate::error::Result;
     use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::cdc_tables::{
-        CapturedNumbers, Replaced, WayOut, refusal, refuse_replaced_tables,
+        CapturedNumbers, Moved, WayOut, refusal, refuse_replaced_tables,
     };
     use crate::source::Source;
-    use crate::source::catalog::ColumnMark;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::source::catalog::{ColumnMark, Replaced};
     use crate::state::StateStore;
 
     /// A stream of `orders` and `items` on `engine`, and its state.
@@ -293,7 +380,7 @@ mod tests {
     fn the_marks_read_before_a_baseline_are_recorded() {
         let (config, state) = postgres();
         let export = config.exports.first().unwrap();
-        let mut start = CapturedNumbers::ask(&config, export, None, &[]).unwrap();
+        let mut start = CapturedNumbers::unasked(&config, export);
         start.marks = vec![(
             "orders".into(),
             vec![ColumnMark {
@@ -340,18 +427,20 @@ mod tests {
             Some(meta),
             pending,
         )?;
-        numbers.record(state)?;
+        numbers.record_at_start(state)?;
         Ok(numbers)
     }
 
     /// The numbers the state holds for the stream.
     fn held((config, state): &(Config, StateStore)) -> Vec<(String, String)> {
-        let of = CapturedNumbers::ask(config, &config.exports[0], None, &[]).unwrap();
+        let of = CapturedNumbers::unasked(config, &config.exports[0]);
         let held = state
             .baselines()
             .captured_numbers(&of.key, &of.destination)
             .unwrap();
-        held.into_iter().collect()
+        held.into_iter()
+            .map(|(table, seen)| (table, seen.number))
+            .collect()
     }
 
     fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -387,13 +476,89 @@ mod tests {
         }
     }
 
+    /// A table whose number moved goes on where the log explains it or was not read, and is refused, until accepted, where the log holds no word of it.
+    #[test]
+    fn a_table_the_log_does_not_explain_is_refused_until_it_is_accepted() {
+        let same: Answer<(), Replaced> = Answer::proven((), Evidence::Log);
+        let by_the_stream = Answer::refuted(Replaced::Logged);
+        let unread = Answer::unknown(Why::LogUnread("purged".into()));
+        let unlogged = Answer::unknown(Why::NotLogged);
+        for (told, goes_on) in [
+            (same, true),
+            (by_the_stream, true),
+            (unread, true),
+            (unlogged, false),
+        ] {
+            let s = stream("mysql", "{ checkpoint: ./ck }");
+            let export = &s.0.exports[0];
+            let first = start(&s, [Some("1"), Some("2")], &[]).unwrap();
+            s.1.baselines()
+                .record_captured_tables(&first.key, &first.destination)
+                .unwrap();
+            first.keep(&s.1, &Ok(()));
+            let read = |accept: bool| {
+                let numbers = [Some("9"), Some("2")];
+                let catalog = ScriptedCatalog::default().numbers(&numbers);
+                let mut source = ScriptedSource::over(catalog.same(told.clone()));
+                let meta: &mut (dyn Source + 'static) = &mut source;
+                let of = (TEST_ENGINES, &s.0, export, &s.1);
+                match accept {
+                    true => CapturedNumbers::read(of.0, of.1, of.2, of.3, Some(meta), &[])?
+                        .accept(of.0, of.1, of.2, of.3, "c.yaml"),
+                    false => {
+                        refuse_replaced_tables(of.0, of.1, of.2, of.3, "c.yaml", Some(meta), &[])
+                            .map(|_| None)
+                    }
+                }
+            };
+            if goes_on {
+                read(false).unwrap();
+                assert_eq!(read(true).unwrap(), None, "{told:?}");
+                let numbers = [Some("9"), Some("2")];
+                let catalog = ScriptedCatalog::default().numbers(&numbers);
+                let mut source = ScriptedSource::over(catalog.same(told.clone()));
+                let meta: &mut (dyn Source + 'static) = &mut source;
+                let run = CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, Some(meta), &[]);
+                let run = run.unwrap();
+                run.record_at_start(&s.1).unwrap();
+                let orders = |s: &(Config, StateStore)| held(s).pop().unwrap().1;
+                assert_eq!(
+                    orders(&s),
+                    "1",
+                    "a run that fails leaves what was told before"
+                );
+                run.keep(&s.1, &Ok(()));
+                assert_eq!(orders(&s), "9");
+                continue;
+            }
+            let e = read(false).unwrap_err();
+            crate::error::assert_coded(&e, "RIVET_SOURCE_CDC_TRUNCATED", 5);
+            let said = e.to_string();
+            for part in [
+                "the captured table `orders`",
+                "state accept -c c.yaml --export c",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+            assert!(
+                read(true)
+                    .unwrap()
+                    .unwrap()
+                    .contains("`orders` as it is now")
+            );
+            assert_eq!(held(&s), pairs(&[("items", "2"), ("orders", "9")]));
+            start(&s, [Some("9"), Some("2")], &[]).expect("the stream goes on");
+        }
+    }
+
     #[test]
     fn a_slot_that_reads_only_published_tables_is_made_again_not_accepted() {
         let (config, _) = postgres();
-        let moved = Replaced {
-            table: "orders",
-            was: "1",
-            now: "9",
+        let moved = Moved {
+            table: "orders".into(),
+            was: "1".into(),
+            now: "9".into(),
+            unlogged: false,
         };
         let way = WayOut::NewSlot {
             why: "It reads neither.".to_string(),
@@ -434,7 +599,7 @@ mod tests {
         start(&mysql, [None, None], &[])
             .unwrap()
             .keep(&mysql.1, &Ok(()));
-        let of = CapturedNumbers::ask(&mysql.0, &mysql.0.exports[0], None, &[]).unwrap();
+        let of = CapturedNumbers::unasked(&mysql.0, &mysql.0.exports[0]);
         let captured = mysql
             .1
             .baselines()
@@ -484,10 +649,9 @@ mod tests {
             let accept = |numbers: [Option<&str>; 2]| {
                 let mut source = ScriptedSource::over(ScriptedCatalog::default().numbers(&numbers));
                 let meta: &mut (dyn Source + 'static) = &mut source;
-                let (was, now) =
-                    CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, Some(meta), &[])
-                        .unwrap();
-                now.accept(TEST_ENGINES, &was, &s.0, export, &s.1, "c.yaml")
+                let now = CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, Some(meta), &[])
+                    .unwrap();
+                now.accept(TEST_ENGINES, &s.0, export, &s.1, "c.yaml")
             };
             assert_eq!(accept([Some("1"), Some("2")]).unwrap(), None);
             let moved = accept([Some("9"), Some("2")]);

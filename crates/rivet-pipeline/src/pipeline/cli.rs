@@ -498,7 +498,7 @@ pub fn accept_state(
     let state = StateStore::open(config_path)?;
     let _held =
         chunked::claim_export_progress(&state, export_name, &source, "accept its edited query")?;
-    let bound = incarnation::bound_to_source(engines, &plan)?;
+    let bound = incarnation::bound_to_source(engines, &plan, &state)?;
     let key = bound.as_ref().unwrap_or(&plan).progress_key();
     if let Some(message) = renamed::accept_renamed(&config, &state, &key)? {
         return journal_acceptance(&state, export_name, message);
@@ -635,9 +635,8 @@ fn accept_captured_tables(
     let source = config.source.state_key();
     let what = "accept its replaced table or changed columns";
     let _held = chunked::claim_export_progress(&state, &export.name, &source, what)?;
-    let (was, tables) =
-        cdc_tables::CapturedNumbers::read(engines, config, export, &state, None, &[])?;
-    let replaced = tables.accept(engines, &was, config, export, &state, config_path)?;
+    let tables = cdc_tables::CapturedNumbers::read(engines, config, export, &state, None, &[])?;
+    let replaced = tables.accept(engines, config, export, &state, config_path)?;
     let added = crate::pipeline::cdc_added::accept(
         crate::pipeline::cdc_admission::Stream::alone(engines, config, export, config_path),
         &state,
@@ -2401,7 +2400,11 @@ exports:
         let key = crate::state::ProgressKey::cdc(&stream.name, &config.source.state_key(), &tables);
         let to = stream.destination.state_key();
         state.baselines().record_captured_tables(&key, &to).unwrap();
-        let numbers = [("orders".to_string(), "1".to_string())].into();
+        let seen = crate::sql::Sighting {
+            number: "1".to_string(),
+            log: None,
+        };
+        let numbers = [("orders".to_string(), seen)].into();
         state
             .baselines()
             .record_captured_numbers(&key, &to, &numbers)
@@ -2448,11 +2451,17 @@ exports:
     fn state_accept_keeps_the_cursor_and_journals_the_acceptance() {
         let (dir, config_path) = setup_dir();
         let url = "url: mysql://localhost/testdb";
+        let write = |config_path: &str, source: &str, filter: &str| {
+            write_accept_config(config_path, source, filter);
+            let written = std::fs::read_to_string(config_path).unwrap();
+            let unbound = written.replace("FROM orders", "FROM def.testdb.orders");
+            std::fs::write(config_path, unbound).unwrap();
+        };
         let by = |column: &str| -> std::collections::BTreeMap<String, String> {
             [("cursor".to_string(), column.to_string())].into()
         };
         let key = |filter: &str, column: &str| {
-            write_accept_config(&config_path, url, filter);
+            write(&config_path, url, filter);
             let config = Config::load_with_params(&config_path, Some(&by(column))).unwrap();
             let export = &config.exports[0];
             let params = by(column);
@@ -2535,7 +2544,7 @@ exports:
             ),
             "the stored cursor `10` was written for `id`",
         );
-        write_accept_config(&config_path, "url_env: RIVET_ACC_UNSET_URL", "spent = 0");
+        write(&config_path, "url_env: RIVET_ACC_UNSET_URL", "spent = 0");
         stopped(
             accept_state(
                 crate::pipeline::TEST_ENGINES,
@@ -2545,7 +2554,7 @@ exports:
             ),
             "the source did not resolve — nothing was changed",
         );
-        write_accept_config(&config_path, url, "spent = 0");
+        write(&config_path, url, "spent = 0");
         let source = crate::config::Config::load_with_params(&config_path, Some(&by("id")))
             .unwrap()
             .source
@@ -2585,8 +2594,8 @@ exports:
         assert_eq!(status, "accepted");
         assert_eq!(
             message,
-            "stored progress (cursor `10`) written reading `orders (from ? where spent = 1)` is \
-             kept for `orders (from ? where spent = 0)` by `rivet state accept`"
+            "stored progress (cursor `10`) written reading `def.testdb.orders (from ? where spent = 1)` is \
+             kept for `def.testdb.orders (from ? where spent = 0)` by `rivet state accept`"
         );
         let again = accept_state(
             crate::pipeline::TEST_ENGINES,

@@ -1,5 +1,6 @@
 //! **Layer: Execution** — binds the progress of an export to what its source finds under the names it reads: a MongoDB collection's incarnation, the schemas of a SQL query's tables.
 
+use crate::answer::{No, Why};
 use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -8,8 +9,9 @@ use crate::pipeline::retry;
 use crate::pipeline::single;
 use crate::plan::ResolvedRunPlan;
 use crate::source::Source;
-use crate::sql::{FoundRelation, NamePart};
-use crate::state::FoundTable;
+use crate::source::catalog::Replaced;
+use crate::sql::{FoundRelation, NamePart, Sighting};
+use crate::state::{FoundTable, StateStore};
 
 /// How many names of one query are looked up.
 const NAMES_ASKED: usize = 24;
@@ -39,44 +41,92 @@ fn tables_to_bind(plan: &ResolvedRunPlan) -> Vec<Vec<NamePart>> {
     names
 }
 
-/// The plan with the schemas `src` finds its tables in; `None` when it has none to find.
+/// The plan with the schemas `src` finds its tables in, each table under the number it had when the progress in `state` was written if the source says it is the same one; `None` when it has none to find.
 pub(crate) fn bound_to_schemas(
     plan: &ResolvedRunPlan,
     src: &mut dyn Source,
+    state: &StateStore,
 ) -> Result<Option<ResolvedRunPlan>> {
     let tables = tables_to_bind(plan);
     if tables.is_empty() {
         return Ok(None);
     }
     let schemas = src.catalog().schemas_of(&tables)?;
-    let found_tables = tables.iter().zip(schemas).filter_map(|(name, found)| {
-        let ((table, written), found) = (name.split_last()?, found?);
+    let read = state.progress().tables_read(&plan.progress_key())?;
+    let mut found_tables = Vec::with_capacity(tables.len());
+    for (name, found) in tables.iter().zip(schemas) {
+        let (Some((table, written)), Some(found)) = (name.split_last(), found) else {
+            continue;
+        };
         let written = written.last().map(|part| part.name.as_str());
         let FoundRelation {
             schema,
             number,
             database,
+            log,
         } = found;
-        Some(FoundTable {
+        let seen = number
+            .clone()
+            .filter(|_| log.is_some())
+            .map(|number| Sighting { number, log });
+        let now = FoundTable {
             database,
+            seen,
             ..FoundTable::new(&schema, written, &table.name, number)
-        })
-    });
+        };
+        let was = read.iter().find(|t| t.is_namesake(&now));
+        found_tables.push(match was {
+            Some(was) if is_same(plan, src, name, (was, &now))? => now.kept_as(was),
+            _ => now,
+        });
+    }
     Ok(Some(ResolvedRunPlan {
-        found_tables: found_tables.collect(),
+        found_tables,
         ..plan.clone()
     }))
+}
+
+/// Whether the source takes the table `name` finds `now` for the one it `was`; one nobody can tell is read on with a warning, since a stop here would stop every healthy export after an `ALTER`.
+fn is_same(
+    plan: &ResolvedRunPlan,
+    src: &mut dyn Source,
+    name: &[NamePart],
+    (was, now): (&FoundTable, &FoundTable),
+) -> Result<bool> {
+    let (Some(before), Some(seen)) = (was.sighting(), now.sighting()) else {
+        return Ok(false);
+    };
+    let told = src.catalog().same_table(name, &before, &seen)?;
+    let untold = match told.settle(|no| no) {
+        Ok(_) => return Ok(true),
+        Err(No::Cause(Replaced::Renumbered | Replaced::Logged)) => return Ok(false),
+        Err(No::NotKnown(Why::LogUnread(why))) => format!("its log was not read: {why}"),
+        Err(No::NotKnown(Why::NotLogged | Why::NotSaid | Why::NotListed(_))) => {
+            "its log holds no statement that did it".to_string()
+        }
+    };
+    log::warn!(
+        "export '{}': table `{}` was altered or created again since its stored progress was \
+         written, and the server does not tell which ({untold}). This run goes on from the stored \
+         progress. If the table was dropped and created again, the rows of the new one below that \
+         progress are not delivered: `rivet state reset -c <config> --export {}` reads them all",
+        plan.export_name,
+        now.name(),
+        plan.export_name,
+    );
+    Ok(true)
 }
 
 /// [`bound_to_collection`] and [`bound_to_schemas`] for a command with no connection of its own.
 pub(crate) fn bound_to_source(
     engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
+    state: &StateStore,
 ) -> Result<Option<ResolvedRunPlan>> {
     if tables_to_bind(plan).is_empty() {
         return bound_to_collection(engines, plan);
     }
-    bound_to_schemas(plan, engines.create_source(&plan.source)?.as_mut())
+    bound_to_schemas(plan, engines.create_source(&plan.source)?.as_mut(), state)
 }
 
 /// The plan a run was bound as (`None`: it had nothing to bind or got no answer), and how the asking went.
@@ -108,10 +158,10 @@ impl Asked {
 pub(super) fn bound_for_the_run(
     plan: &ResolvedRunPlan,
     meta: &mut job::meta_conn::MetaConn<'_>,
-    config_path: &str,
+    of: (&StateStore, &str),
 ) -> Result<Bound> {
     match bound_to_collection(meta.engines(), plan)? {
-        None => Ok(bound_over_the_run(plan, meta, config_path)),
+        None => Ok(bound_over_the_run(plan, meta, of)),
         plan => Ok(Bound {
             plan,
             asked: Asked::default(),
@@ -123,7 +173,7 @@ pub(super) fn bound_for_the_run(
 fn bound_over_the_run(
     plan: &ResolvedRunPlan,
     meta: &mut job::meta_conn::MetaConn<'_>,
-    config_path: &str,
+    (state, config_path): (&StateStore, &str),
 ) -> Bound {
     if tables_to_bind(plan).is_empty() {
         return Bound {
@@ -135,9 +185,9 @@ fn bound_over_the_run(
         if attempt == 0
             && let Some(src) = meta.get()
         {
-            return bound_to_schemas(plan, src);
+            return bound_to_schemas(plan, src, state);
         }
-        bound_to_schemas(plan, meta.reopen()?)
+        bound_to_schemas(plan, meta.reopen()?, state)
     })
 }
 
@@ -233,6 +283,7 @@ pub(crate) fn bound_to_collection(
 
 #[cfg(test)]
 mod tests {
+    use crate::answer::{Answer, Evidence, Why};
     use crate::journal::RunEvent;
     use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::incarnation::{
@@ -242,7 +293,12 @@ mod tests {
     };
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, KeysetPlan, ResolvedRunPlan};
-    use crate::state::FoundTable;
+    use crate::source::catalog::Replaced;
+    use crate::state::{FoundTable, StateStore};
+
+    fn memory() -> StateStore {
+        StateStore::open_in_memory().unwrap()
+    }
 
     /// A SQL plan and a plan with no stored progress are returned unbound, with no connection made.
     #[test]
@@ -405,7 +461,9 @@ mod tests {
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         let mut found =
             ScriptedSource::over(ScriptedCatalog::default().schemas(&["mta\u{1e}7", "S"]));
-        let bound = bound_to_schemas(&plan, &mut found).unwrap().unwrap();
+        let bound = bound_to_schemas(&plan, &mut found, &memory())
+            .unwrap()
+            .unwrap();
         let mta = FoundTable::new("mta", None, "t", Some("7".into()));
         let written = FoundTable::new("S", Some("S"), "u", None);
         assert_eq!(bound.found_tables, [mta, written]);
@@ -414,25 +472,73 @@ mod tests {
             plan.progress_key().population
         );
         let mut failing = ScriptedSource::over(ScriptedCatalog::default().schemas_fail("no"));
-        assert!(bound_to_schemas(&plan, &mut failing).is_err());
+        assert!(bound_to_schemas(&plan, &mut failing, &memory()).is_err());
         let full = sql_plan(
             crate::config::SourceType::Postgres,
             ExtractionStrategy::Snapshot,
         );
-        assert!(bound_to_schemas(&full, &mut failing).unwrap().is_none());
+        assert!(
+            bound_to_schemas(&full, &mut failing, &memory())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// The state a run over `found` leaves, its cursor stored at 7.
+    fn after_a_run_over(plan: &ResolvedRunPlan, found: &str) -> StateStore {
+        let state = memory();
+        let mut src = ScriptedSource::over(ScriptedCatalog::default().schemas(&[found]));
+        let bound = bound_to_schemas(plan, &mut src, &state).unwrap().unwrap();
+        let key = bound.progress_key();
+        state.cursors().update_with_column(&key, "7").unwrap();
+        state
+    }
+
+    /// A table its source takes for the one it was keeps the number its progress is stored under, so nothing that compares it stops; one it takes for another has the new number, and one nobody can tell is read on.
+    #[test]
+    fn a_table_the_source_knows_again_keeps_its_number() {
+        let mut plan = sql_plan(crate::config::SourceType::Mysql, keyset(true, true));
+        plan.base_query = "SELECT * FROM t".into();
+        for (told, kept) in [
+            (Answer::proven((), Evidence::Log), true),
+            (Answer::refuted(Replaced::Logged), false),
+            (Answer::unknown(Why::NotLogged), true),
+            (Answer::unknown(Why::LogUnread("no grant".into())), true),
+        ] {
+            let state = after_a_run_over(&plan, "shop\u{1e}1");
+            let now = ScriptedCatalog::default().schemas(&["shop\u{1e}2"]);
+            let mut src = ScriptedSource::over(now.same(told.clone()));
+            let bound = bound_to_schemas(&plan, &mut src, &state).unwrap().unwrap();
+            let table = &bound.found_tables[0];
+            let number = if kept { "1" } else { "2" };
+            assert_eq!(table.number.as_deref(), Some(number), "{told:?}");
+            assert_eq!(table.sighting().unwrap().number, "2", "{told:?}");
+            let claimed = state.progress().claim(bound.progress_key());
+            assert_eq!(claimed.is_ok(), kept, "{told:?}");
+            drop(claimed);
+            let stored = state.progress().tables_read(&bound.progress_key()).unwrap();
+            let last = if kept { "2" } else { "1" };
+            assert_eq!(stored[0].sighting().unwrap().number, last, "{told:?}");
+        }
     }
 
     /// A command with no connection opens one only for a plan that has something to bind.
     #[test]
     fn a_command_binds_through_a_connection_of_its_own() {
         let postgres = crate::config::SourceType::Postgres;
-        assert!(bound_to_source(ENGINES, &sql_plan(postgres, keyset(true, true))).is_err());
         assert!(
-            bound_to_source(ENGINES, &sql_plan(postgres, ExtractionStrategy::Snapshot))
-                .unwrap()
-                .is_none()
+            bound_to_source(ENGINES, &sql_plan(postgres, keyset(true, true)), &memory()).is_err()
         );
-        assert!(bound_to_source(ENGINES, &mongo_plan(keyset(true, false))).is_err());
+        assert!(
+            bound_to_source(
+                ENGINES,
+                &sql_plan(postgres, ExtractionStrategy::Snapshot),
+                &memory()
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(bound_to_source(ENGINES, &mongo_plan(keyset(true, false)), &memory()).is_err());
     }
 
     /// What `answers` make of a plan with `max_retries: 2` and no pause, and how many were asked for.
@@ -487,16 +593,16 @@ mod tests {
         let plan = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
         let held = ScriptedSource::over(ScriptedCatalog::default().schemas(&["", "ref"]));
         let mut meta = MetaConn::holding(&plan.source, held);
-        let bound = bound_over_the_run(&plan, &mut meta, "c.yaml").plan;
+        let bound = bound_over_the_run(&plan, &mut meta, (&memory(), "c.yaml")).plan;
         assert_eq!(bound.unwrap().found_tables[0].name(), "ref.u");
         let mut none = MetaConn::empty(&plan.source);
-        let unasked = bound_over_the_run(&plan, &mut none, "c.yaml");
+        let unasked = bound_over_the_run(&plan, &mut none, (&memory(), "c.yaml"));
         assert!(unasked.plan.is_none() && unasked.asked.error.is_some());
         let full = sql_plan(
             crate::config::SourceType::Postgres,
             ExtractionStrategy::Snapshot,
         );
-        let bound = bound_over_the_run(&full, &mut none, "c.yaml").plan;
+        let bound = bound_over_the_run(&full, &mut none, (&memory(), "c.yaml")).plan;
         assert!(bound.is_none());
     }
 
@@ -526,9 +632,14 @@ mod tests {
         use crate::pipeline::job::meta_conn::MetaConn;
         let mongo = mongo_plan(keyset(true, false));
         let mut meta = MetaConn::empty(&mongo.source);
-        assert!(bound_for_the_run(&mongo, &mut meta, "c.yaml").is_err());
+        assert!(bound_for_the_run(&mongo, &mut meta, (&memory(), "c.yaml")).is_err());
         let sql = sql_plan(crate::config::SourceType::Postgres, keyset(true, true));
-        let bound = bound_for_the_run(&sql, &mut MetaConn::empty(&sql.source), "c.yaml").unwrap();
+        let bound = bound_for_the_run(
+            &sql,
+            &mut MetaConn::empty(&sql.source),
+            (&memory(), "c.yaml"),
+        )
+        .unwrap();
         assert!(bound.asked.error.is_some());
     }
 }
