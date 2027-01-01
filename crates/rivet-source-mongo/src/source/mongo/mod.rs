@@ -1260,8 +1260,12 @@ fn one_page(
     if !goes_on {
         return find.limit(to_i64(page));
     }
-    let batch = to_u32(page).min(FIRST_BATCH_DOCS) + 1;
-    find.batch_size(batch).allow_disk_use(true)
+    find.batch_size(first_batch(page)).allow_disk_use(true)
+}
+
+/// The documents a page of `page` that goes on past its end asks for at once: the one that ends it comes with them.
+fn first_batch(page: usize) -> u32 {
+    to_u32(page).min(FIRST_BATCH_DOCS) + 1
 }
 
 /// How a read pages by `_id`: its row limit, the operator its cursor is compared by and the sort order; an edge read takes one document.
@@ -2536,14 +2540,17 @@ mod collection_identity_tests {
         assert_eq!(rows, 2);
     }
 
-    /// A find by `_id` on `fake` gives `held` documents, and every other find all it holds now.
+    /// A find by `_id` on `fake` gives `held` documents up to its limit, and every other find all it holds now.
     fn finds_by_id(fake: &FakeMongo, held: usize) {
         let all = fake.shelf.lock().unwrap().docs.clone();
         fake.shelf.lock().unwrap().on_find = Some(Box::new(move |shelf, asked| {
             let filter = asked.get_document("filter");
             let by_id = filter.and_then(|f| f.get_document("_id"));
+            let up_to = asked
+                .get_i64("limit")
+                .map_or(held, |n| usize::try_from(n).unwrap());
             shelf.docs = match by_id.is_ok_and(|id| id.contains_key("$eq")) {
-                true => vec![doc! { "_id": 2 }; held],
+                true => vec![doc! { "_id": 2 }; held.min(up_to)],
                 false => all.clone(),
             };
         }));
@@ -2611,6 +2618,8 @@ mod collection_identity_tests {
         assert_eq!(paged((false, false), docs.clone(), 2, 9), (Ok(()), 6));
         let refused = Err(Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
         assert_eq!(paged((true, false), docs, 2, 4), (refused, 4));
+        let batches = [2, 100_000_000].map(crate::source::mongo::first_batch);
+        assert_eq!(batches, [3, crate::source::mongo::FIRST_BATCH_DOCS + 1]);
     }
 
     /// The `_id` token a cursor, a floor or a ceiling carries.
