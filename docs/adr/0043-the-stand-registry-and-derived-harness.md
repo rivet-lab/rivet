@@ -325,7 +325,7 @@ H15 damage around a walk as built (`Stop`, `Takeaway`, `Corrupt`, `Reshape`). Wh
 - **Destinations in a bucket** (J06, J07) are neither taken away nor damaged here.
 - **Left out: the destination out of reach after `state reset-chunks`** (two branches of J09). The walk found that the next run then forgets the part of the killed run; the condition in `breakages` goes with that fix.
 
-H15 changes around rivet (proposed 2027-01-01, needs the owner's review). The owner, 2027-01-01, on the changes MongoDB CDC lost in 0.35.0: this is a hole in the tests and in the approach by engine properties, and the approach must hold it.
+H15 changes around rivet (accepted by the owner 2027-01-01). The owner, 2027-01-01, on the changes MongoDB CDC lost in 0.35.0: this is a hole in the tests and in the approach by engine properties, and the approach must hold it.
 
 - **The hole.** Mode switches, crash points, lost state tables and commands beside a run come from product types, so none of them can be forgotten. What changes around rivet has no type: a change nobody wrote down is missing on every engine, and every matrix stays green. Three losses went through it: a write during a MongoDB stream's last wait, the files of a finished run gone before its load, two columns whose names were exchanged.
 - **The type.** `Change` in `tests/scenarios/src/around.rs` has three groups: in the source (rows, columns, the table itself), in the delivered files, in the warehouse table. `Moment` says when it happens: before a run, during it, between a run and its load, during the load. `Change::at` answers for every pair of the two, in a `match` without a wildcard, so a new change does not compile before it says when it can happen.
@@ -335,6 +335,14 @@ H15 changes around rivet (proposed 2027-01-01, needs the owner's review). The ow
 - **The moment must be met.** A cell that writes during a run fails when no write was committed between the start and the end of the run, so a fast run is no green.
 - **The journeys.** The same `Change` becomes a breakage of the walks (`tests/live/journeys.rs`), so each step of each journey meets each change, by the nightly share the breakages already have. New journeys close most of the 38 pairs of commands no test runs together: audit and repair of a loaded table, the same through `apply`, the stream cycle with `journal` and `metrics`. MongoDB has no `reconcile` and no `repair` and gets its own. `rivet cdc` beside a batch export comes last: whether the command stays is not decided.
 - **Order.** (1) the type, the engine's answers, files gone before a load and writes during a run; (2) columns, after the owner's rule for renamed and exchanged names; (3) the warehouse table; (4) the changes as breakages of the journeys; (5) the new journeys. A change whose cell is red for a known defect joins the type in the PR that repairs the defect. No pin, ceiling or exception list is added.
+- **What the axis does not close.**
+  - Other warehouses: the cells load into ClickHouse alone. BigQuery, Snowflake and Iceberg keep their own rows and the pre-release runs.
+  - Two changes at once, and a change beside a crash or a second command: one cell makes one change. The random walker of the 2027-01-01 bug hunt did such pairs and runs in no CI.
+  - Time inside a phase: a change lands at a named pause point. A commit between two questions of one poll (the false `RIVET_SOURCE_CDC_LOG_GAP` of 0.35.0) has no such point and needs a proxy in front of the server; it follows as a `Moment` of its own.
+  - Renamed and exchanged columns, until the owner picks the rule.
+  - Rivet's own state, config and version: lost tables, edits, mode switches and upgrades have rows of their own, at fewer moments than this axis.
+  - The server itself: a failover, a replica behind its primary, a change of server version or settings under a stream.
+  - Size: the cells move tens of rows. A loss that needs long runs or many parts shows only in the nightly and pre-release runs.
 
 #### H15 operator journeys (owner 2026-12-18)
 
