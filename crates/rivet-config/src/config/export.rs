@@ -1146,6 +1146,8 @@ mod tests {
             "daily",
             "a split sub-export must fold to the parent family for the merge-back"
         );
+        assert_eq!(e.configured_as(), "daily");
+        assert_eq!(sample_export("daily#0").configured_as(), "daily#0");
     }
 
     /// The one decision "is this export ONE unit or N?".

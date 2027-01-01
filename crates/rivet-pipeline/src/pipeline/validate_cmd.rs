@@ -1015,6 +1015,9 @@ mod tests {
             key: "stray.parquet".into(),
             size_bytes: 1,
         };
+        let unread = || VFailure::ManifestReadError {
+            detail: "permission denied".into(),
+        };
         let printed = |failure: VFailure, mode: Option<LoadMode>| {
             let verdict = ExportVerdict {
                 verification: ManifestVerification {
@@ -1035,8 +1038,10 @@ mod tests {
             let line = format!("  way out:   restore the files from a copy, or: {way}\n");
             let text = printed(missing(), Some(mode));
             assert!(text.contains(&line), "{mode:?}: {text}");
-            let text = printed(untracked(), Some(mode));
-            assert!(!text.contains("way out:"), "{mode:?}: {text}");
+            for kept in [untracked(), unread()] {
+                let text = printed(kept, Some(mode));
+                assert!(!text.contains("way out:"), "{mode:?}: {text}");
+            }
         }
         assert!(!printed(missing(), None).contains("way out:"));
     }
