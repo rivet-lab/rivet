@@ -44,12 +44,11 @@ pub(crate) fn unrendered_type(mapping: &TypeMapping) -> Option<String> {
 /// Whether some of the cursor columns of each row of the export's `query` hold a value: what the catalog proves, and the rows themselves, asked anew on each run within `seconds`, where it does not. A single nullable cursor is refused as declared; of a pair only the rows tell.
 fn free_of_null(
     src: &mut dyn Source,
-    source_type: SourceType,
+    engine: crate::sql::dialect::SqlEngine,
     query: &str,
     cursor: &Cursor<'_>,
     seconds: u64,
 ) -> Result<Answer<(), HoldsNull>> {
-    let engine = crate::sql::dialect::SqlEngine::try_from(source_type)?;
     let last = cursor.fallback.unwrap_or(cursor.column);
     let told = src.catalog().column_nullable(query, last)?;
     let told = match (cursor.fallback, told.clone().settle(|no| no)) {
@@ -78,8 +77,14 @@ struct Cursor<'a> {
 }
 
 /// The refusal of a `cursor` that is not free of NULL.
-fn null_in_the_cursor(export: &str, cursor: &Cursor<'_>, no: &No<HoldsNull>) -> anyhow::Error {
+fn null_in_the_cursor(
+    engine: crate::sql::dialect::SqlEngine,
+    export: &str,
+    cursor: &Cursor<'_>,
+    no: &No<HoldsNull>,
+) -> anyhow::Error {
     let column = cursor.column;
+    let quoted = |name: &str| crate::sql::quote_ident(engine, name);
     let found = match (no, cursor.fallback) {
         (No::Cause(HoldsNull::Declared), _) => "can hold NULL".to_string(),
         (No::Cause(HoldsNull::Now), None) => {
@@ -94,12 +99,12 @@ fn null_in_the_cursor(export: &str, cursor: &Cursor<'_>, no: &No<HoldsNull>) -> 
     };
     let leave_out = match no {
         No::Cause(HoldsNull::Now) => format!(
-            "To leave such rows out for as long as they have no cursor, read `SELECT * FROM (<query>) q \
-             WHERE {} IS NOT NULL` and, after an earlier run, run `rivet state accept -c <config> --export \
+            "To leave such rows out for as long as they have no cursor, read SELECT * FROM (<query>) q \
+             WHERE {} IS NOT NULL and, after an earlier run, run `rivet state accept -c <config> --export \
              {export}` once. To deliver them, ",
             match cursor.fallback {
-                Some(fallback) => format!("COALESCE({column}, {fallback})"),
-                None => column.to_string(),
+                Some(fallback) => format!("COALESCE({}, {})", quoted(column), quoted(fallback)),
+                None => quoted(column),
             }
         ),
         No::Cause(HoldsNull::Declared) | No::NotKnown(_) => {
@@ -244,9 +249,10 @@ pub(crate) fn admission(
     };
     let tuning = build::batch_tuning(config, config.source.tuning_of(export).as_ref());
     let seconds = tuning.probe_limits().statement_timeout_s;
-    match free_of_null(src, config.source.source_type, query, &cursor, seconds) {
+    let engine = crate::sql::dialect::SqlEngine::try_from(config.source.source_type)?;
+    match free_of_null(src, engine, query, &cursor, seconds) {
         Ok(answer) => answer
-            .settle(|no| null_in_the_cursor(&export.name, &cursor, &no))
+            .settle(|no| null_in_the_cursor(engine, &export.name, &cursor, &no))
             .map(|_| Admission::Admitted),
         Err(e) => Ok(unverified(export, column, &e)),
     }
@@ -482,7 +488,10 @@ mod tests {
                 if let Err(e) = got {
                     let text = format!("{e:#}");
                     assert!(text.contains("'k' and cursor_fallback_column 'd' are both NULL"));
-                    assert!(text.contains("WHERE COALESCE(k, d) IS NOT NULL"), "{text}");
+                    assert!(
+                        text.contains("WHERE COALESCE(\"k\", \"d\") IS NOT NULL and,"),
+                        "{text}"
+                    );
                 }
             }
         }
