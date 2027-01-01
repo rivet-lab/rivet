@@ -6,7 +6,7 @@ use crate::config::resolve;
 use chrono::Datelike as _;
 use serde_yaml_ng::Value;
 
-/// How a config file spells the three parts that name a stream, each as a mark of its text with the placeholders in place, and which variables its name and its destination take.
+/// How a config file spells the three parts that name a stream, each as a mark of its text with the placeholders in place, and which variables its name, its destination and its checkpoint take.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Spelling {
     /// The export's name, the source and the destination.
@@ -54,10 +54,11 @@ impl Spelling {
     ) -> Self {
         let spelled = parts.map(|part| serde_yaml_ng::to_string(&part).unwrap_or_default());
         let [name, _, destination] = &spelled;
-        let kept_by = checkpoint.and_then(Value::as_str).map(taken_by);
+        let file = checkpoint.and_then(Value::as_str);
+        let kept_by = file.map(taken_by);
         let (mut taken, mut followed) = (BTreeMap::new(), BTreeSet::new());
         resolve::each_var(
-            &resolve::unmasked(&format!("{name}{destination}")),
+            &resolve::unmasked(&format!("{name}{destination}{}", file.unwrap_or_default())),
             |name| {
                 let value = resolve::value_of(name, params).unwrap_or_default();
                 taken.insert(mark(name), mark(&value));
@@ -112,7 +113,8 @@ mod tests {
         let of = |checkpoint: Option<&str>, tenant: &str, run: &str| {
             let [name, out] = ["o", "./${T}/${RUN}"].map(serde_yaml_ng::Value::from);
             let kept = checkpoint.map(serde_yaml_ng::Value::from);
-            let params = [("T", tenant), ("RUN", run)].map(|(k, v)| (k.into(), v.into()));
+            let params = [("T", tenant), ("D", tenant), ("RUN", run)];
+            let params = params.map(|(k, v)| (k.into(), v.into()));
             let params = params.into_iter().collect();
             Spelling::of(
                 [Some(&name), None, Some(&out)],
@@ -124,6 +126,8 @@ mod tests {
             (Some("./ck_${T}"), "b", "1", true, false),
             (Some("./ck_${T}"), "a", "2", false, true),
             (Some("./ck_${T}"), "2027-01-02", "1", false, true),
+            (Some("./ck_${D}"), "b", "1", true, false),
+            (Some("./ck_${D}"), "a", "2", false, true),
             (Some("./ck"), "b", "2", false, true),
             (None, "b", "1", false, false),
             (None, "a", "2", false, false),
