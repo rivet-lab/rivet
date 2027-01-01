@@ -1465,7 +1465,9 @@ impl CdcScenario {
         crate::common::ora_exec(&format!(
             "ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"
         ));
-        crate::common::ora_exec(&format!("GRANT SELECT ON {table} TO c##rivetcdc"));
+        crate::common::ora_exec(&format!(
+            "GRANT SELECT, FLASHBACK ON {table} TO c##rivetcdc"
+        ));
     }
 
     /// SQL Server: table + capture instance (guarded) + pin at max LSN.

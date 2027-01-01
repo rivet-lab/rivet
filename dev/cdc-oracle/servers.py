@@ -525,7 +525,7 @@ debezium.source.table.include.list=RIVET.{names.table.upper()},RIVET.{names.tabl
         for tt in (names.table, f"{names.table}_probe"):
             self.run(create(tt, "varchar2(4000)", "number(18)"))
             self.run(f"ALTER TABLE {tt} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS")
-        self.run(f"GRANT SELECT ON {names.table} TO c##rivetcdc")
+        self.run(f"GRANT SELECT, FLASHBACK ON {names.table} TO c##rivetcdc")
 
     def clean(self, names: Names) -> None:
         """The tables, and the one Debezium flushes into."""

@@ -643,10 +643,10 @@ scenarios:
     cell: { test: an_unaliased_rowid_is_refused_with_the_alias_fix }
 
   - id: cdc_lob_column_code
-    what: "an Oracle change stream over a table with a LOB column is refused as RIVET_SOURCE_CDC_TABLE_UNSUPPORTED, naming the column"
+    what: "an Oracle change stream over a table with a LONG column is refused as RIVET_SOURCE_CDC_TABLE_UNSUPPORTED, naming the column"
     code: [RIVET_SOURCE_CDC_TABLE_UNSUPPORTED]
     varies: none
-    cell: { test: oracle_cdc_a_lob_column_is_refused_by_name }
+    cell: { test: oracle_cdc_a_column_neither_the_log_nor_the_history_gives_is_refused_by_name }
 
   - id: cdc_undeclared_load_key_code
     what: "a MySQL change stream whose `load.pk` names a column the table does not have is refused as RIVET_LOAD_KEY_COLUMN_INVALID and leaves the stored baseline as it was"

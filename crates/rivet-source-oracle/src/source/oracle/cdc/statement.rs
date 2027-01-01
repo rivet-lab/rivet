@@ -1,6 +1,7 @@
 //! The question asked of the mined log, and what one row of the answer is.
 
 use crate::source::cdc::ChangeOp;
+use crate::source::oracle::cdc::cell::ColKind;
 use crate::source::oracle::cdc::query::lit;
 use crate::source::oracle::cdc::tables::Captured;
 
@@ -72,37 +73,116 @@ fn mined_column(owner: &str, table: &str, column: &str) -> String {
     format!("\"{owner}\".\"{table}\".\"{column}\"")
 }
 
+/// The predicate of the log rows filed under `t`.
+fn filed_under(t: &Captured) -> String {
+    format!(
+        "SEG_OWNER = {} AND TABLE_NAME = {}",
+        lit(&t.owner),
+        lit(&t.table)
+    )
+}
+
+/// The key columns a row of `t` can be looked up by, when its table is read from its history and LogMiner prints each in a form the server reads back.
+pub(super) fn lookup_key(t: &Captured) -> Option<Vec<(&str, ColKind)>> {
+    let kind_of = |name: &String| t.columns.iter().find(|(column, _)| column == name);
+    let key: Option<Vec<(&str, ColKind)>> = t
+        .key
+        .iter()
+        .map(|name| kind_of(name).map(|(column, kind)| (column.as_str(), *kind)))
+        .collect();
+    key.filter(|key| {
+        let read_back =
+            |(_, kind): &(&str, ColKind)| matches!(kind, ColKind::Number | ColKind::Text);
+        t.from_history && !key.is_empty() && key.iter().all(read_back)
+    })
+}
+
+/// The select expressions of the key of a change whose ROWID LogMiner does not print, one a place in the longest key.
+fn key_select(tables: &[Captured]) -> Vec<String> {
+    let keyed: Vec<_> = tables
+        .iter()
+        .filter_map(|t| Some((t, lookup_key(t)?)))
+        .collect();
+    let places = keyed.iter().map(|(_, key)| key.len()).max().unwrap_or(0);
+    (0..places)
+        .map(|place| {
+            let arms: String = keyed
+                .iter()
+                .filter_map(|(t, key)| {
+                    let (column, _) = key.get(place)?;
+                    let spec = lit(&mined_column(&t.owner, &t.table, column));
+                    Some(format!(
+                        " WHEN {} THEN NVL(SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, {spec}), \
+                         SYS.DBMS_LOGMNR.MINE_VALUE(UNDO_VALUE, {spec}))",
+                        filed_under(t)
+                    ))
+                })
+                .collect();
+            format!(
+                "CASE WHEN OPERATION NOT IN ('INSERT', 'UPDATE', 'DIRECT INSERT') \
+                 OR SUBSTR(ROW_ID, 7) <> 'AAAAAAAAAAAA' THEN NULL{arms} END"
+            )
+        })
+        .collect()
+}
+
+/// Select-list index of the value at `place` of the key of a change whose ROWID LogMiner does not print.
+pub(super) fn key_slot(tables: &[Captured], ask: Ask, place: usize) -> usize {
+    place
+        + match ask {
+            Ask::Text => GOES_ON + 1,
+            Ask::Calls => presence_slot(slots(tables)),
+        }
+}
+
+/// The columns of the widest table whose values are asked of LogMiner.
+fn slots(tables: &[Captured]) -> usize {
+    let called = tables.iter().filter(|t| !t.from_history);
+    called.map(|t| t.columns.len()).max().unwrap_or(0)
+}
+
+/// The select expression of a change's SQL text, left out for a table read from its history.
+fn text_of_changes(tables: &[Captured]) -> String {
+    let silent: Vec<String> = tables
+        .iter()
+        .filter(|t| t.from_history)
+        .map(|t| format!("({})", filed_under(t)))
+        .collect();
+    if silent.is_empty() {
+        return "SQL_REDO".to_string();
+    }
+    format!(
+        "CASE WHEN OPERATION = 'DDL' OR NOT ({}) THEN SQL_REDO END",
+        silent.join(" OR ")
+    )
+}
+
 /// The contents query's select list: the fixed columns, then the text's flag or three slots per column.
 fn contents_select(tables: &[Captured], ask: Ask) -> Vec<String> {
     if ask == Ask::Text {
+        let text = text_of_changes(tables);
         return FIXED_COLUMNS
             .iter()
-            .map(|c| if *c == DDL_TEXT { "SQL_REDO" } else { *c })
+            .map(|c| if *c == DDL_TEXT { &text } else { *c })
             .chain(["TO_CHAR(CSF)"])
             .map(String::from)
+            .chain(key_select(tables))
             .collect();
     }
-    let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
-    let is = |t: &Captured| {
-        format!(
-            "SEG_OWNER = {} AND TABLE_NAME = {}",
-            lit(&t.owner),
-            lit(&t.table)
-        )
-    };
+    let called = tables.iter().filter(|t| !t.from_history);
     let per_slot = |j: usize, f: &dyn Fn(&str) -> String| {
-        let arms: String = tables
-            .iter()
+        let arms: String = called
+            .clone()
             .filter_map(|t| {
                 let (c, _) = t.columns.get(j)?;
                 let spec = lit(&mined_column(&t.owner, &t.table, c));
-                Some(format!(" WHEN {} THEN {}", is(t), f(&spec)))
+                Some(format!(" WHEN {} THEN {}", filed_under(t), f(&spec)))
             })
             .collect();
         format!("CASE{arms} END")
     };
     let mut select: Vec<String> = FIXED_COLUMNS.map(String::from).into();
-    for j in 0..slots {
+    for j in 0..slots(tables) {
         select.push(per_slot(j, &|s| {
             format!(
                 "TO_CHAR(SYS.DBMS_LOGMNR.COLUMN_PRESENT(REDO_VALUE, {s}) * 2 \
@@ -115,6 +195,7 @@ fn contents_select(tables: &[Captured], ask: Ask) -> Vec<String> {
             }));
         }
     }
+    select.extend(key_select(tables));
     select
 }
 
@@ -125,14 +206,10 @@ pub(super) fn contents_sql(
     after_commit: u64,
     ask: Ask,
 ) -> String {
-    let is = |t: &Captured| {
-        format!(
-            "SEG_OWNER = {} AND TABLE_NAME = {}",
-            lit(&t.owner),
-            lit(&t.table)
-        )
-    };
-    let captured: Vec<String> = tables.iter().map(|t| format!("({})", is(t))).collect();
+    let captured: Vec<String> = tables
+        .iter()
+        .map(|t| format!("({})", filed_under(t)))
+        .collect();
     let container = if con_name.is_empty() {
         String::new()
     } else {
@@ -276,11 +353,12 @@ impl Transactions {
 #[cfg(test)]
 mod tests {
     use crate::source::cdc::ChangeOp;
+    use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::statement::{
         Ask, FIXED_COLUMNS, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value,
         commit_is_after, commit_of_sql, contents_select, contents_sql, ddl_is_after, image_sides,
-        joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
-        value_slot,
+        joins_commit_group, key_slot, lookup_key, not_decoded, presence_slot,
+        row_move_refusal_message, row_operation, value_slot,
     };
     use crate::source::oracle::cdc::test_support::captured;
 
@@ -357,6 +435,42 @@ mod tests {
         );
     }
 
+    /// A row LogMiner gives no ROWID of is asked for by its key, past every other entry of both lists.
+    #[test]
+    fn the_key_of_a_row_without_a_rowid_is_asked_for_last() {
+        let mut keyed = captured("O", "B", &["K", "L", "C"]);
+        keyed.columns[0].1 = ColKind::Number;
+        keyed.key = vec!["L".into(), "K".into()];
+        let plain = captured("O", "A", &["X", "Y"]);
+        assert_eq!(lookup_key(&keyed), None, "its rows come from the log");
+        keyed.from_history = true;
+        let want = [("L", ColKind::Text), ("K", ColKind::Number)];
+        assert_eq!(lookup_key(&keyed).as_deref(), Some(&want[..]));
+        let tables = [plain, keyed.clone()];
+        for (ask, first) in [(Ask::Text, 13), (Ask::Calls, 18)] {
+            let select = contents_select(&tables, ask);
+            assert_eq!(select.len(), first + 2);
+            for (place, column) in ["L", "K"].iter().enumerate() {
+                assert_eq!(key_slot(&tables, ask, place), first + place);
+                let spec = format!("'\"O\".\"B\".\"{column}\"'");
+                assert_eq!(
+                    select[first + place],
+                    format!(
+                        "CASE WHEN OPERATION NOT IN ('INSERT', 'UPDATE', 'DIRECT INSERT') OR \
+                         SUBSTR(ROW_ID, 7) <> 'AAAAAAAAAAAA' THEN NULL \
+                         WHEN SEG_OWNER = 'O' AND TABLE_NAME = 'B' THEN \
+                         NVL(SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, {spec}), \
+                         SYS.DBMS_LOGMNR.MINE_VALUE(UNDO_VALUE, {spec})) END"
+                    )
+                );
+            }
+        }
+        keyed.columns[1].1 = ColKind::Date;
+        assert_eq!(lookup_key(&keyed), None, "a date is not read back");
+        keyed.key = Vec::new();
+        assert_eq!(lookup_key(&keyed), None);
+    }
+
     /// The query for the SQL text calls no LogMiner function and reads every row a long text is split over.
     #[test]
     fn the_text_query_reads_the_whole_text_and_calls_nothing_a_column() {
@@ -364,6 +478,17 @@ mod tests {
         let select = contents_select(&one, Ask::Text);
         assert_eq!((select.len(), GOES_ON), (13, 12));
         assert_eq!([&select[8], &select[12]], ["SQL_REDO", "TO_CHAR(CSF)"]);
+        let mut two = [captured("O", "A", &["K"]), captured("O", "B", &["K", "L"])];
+        two[1].from_history = true;
+        assert_eq!(
+            contents_select(&two, Ask::Text)[8],
+            "CASE WHEN OPERATION = 'DDL' OR NOT ((SEG_OWNER = 'O' AND TABLE_NAME = 'B')) THEN SQL_REDO END"
+        );
+        assert_eq!(
+            contents_select(&two, Ask::Calls),
+            contents_select(&two[..1], Ask::Calls),
+            "no value of a table read from its history is asked of LogMiner"
+        );
         let sql = contents_sql(&one, "", 7, Ask::Text);
         assert!(
             !sql.contains("DBMS_LOGMNR") && !sql.contains("CSF = 0"),

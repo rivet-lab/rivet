@@ -285,7 +285,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--strict",
-        "type-mapping refusal; cell `check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_declared_lossy_one` at tests/live/live_type_policy.rs:215",
+        "type-mapping refusal; cell `check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_declared_lossy_one` at tests/live/live_type_policy.rs:218",
     ),
     (
         "--summary-output",

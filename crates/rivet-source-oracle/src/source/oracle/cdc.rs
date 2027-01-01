@@ -2,6 +2,7 @@
 
 pub(crate) mod cell;
 pub(crate) mod ddl_log;
+mod history;
 pub(crate) mod logs;
 pub(crate) mod open_check;
 pub(crate) mod position;
@@ -20,6 +21,7 @@ use crate::source::cdc::{
 };
 use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
+use crate::source::oracle::cdc::history::{History, Touch, table_at};
 use crate::source::oracle::cdc::logs::{
     LogFile, missing_redo, prove_not_reused, read_past, register_logs, spend_remine,
 };
@@ -31,8 +33,8 @@ use crate::source::oracle::cdc::redo_text::{UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
     Ask, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value, contents_sql, image_sides,
-    joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
-    value_slot,
+    joins_commit_group, key_slot, lookup_key, not_decoded, presence_slot, row_move_refusal_message,
+    row_operation, value_slot,
 };
 use crate::source::oracle::cdc::tables::{
     Captured, Grants, keys_of, moved_table, row_identity, vetted_tables,
@@ -51,7 +53,15 @@ struct Mined {
     commit: u64,
     sequence: u64,
     xid: String,
-    event: ChangeEvent,
+    change: Change,
+}
+
+/// What a mined row tells.
+enum Change {
+    /// The change with its values.
+    Event(Box<ChangeEvent>),
+    /// That the row history of the table with this number holds the change.
+    Touched(usize, Touch),
 }
 
 pub(crate) struct OracleChangeStream {
@@ -59,6 +69,8 @@ pub(crate) struct OracleChangeStream {
     tables: Vec<Captured>,
     keys: OpenedKeys,
     miner: Miner,
+    /// The reader of the row history, when a captured table needs it.
+    history: Option<History>,
     window: Window,
     anchor: Anchor,
     group: Group,
@@ -153,6 +165,7 @@ impl OracleChangeStream {
             };
             read_as_text(&mut t.columns, text);
         }
+        self.history = self.history.take().map(|h| h.reading(&self.tables));
         self
     }
 
@@ -207,8 +220,10 @@ impl OracleChangeStream {
             Some(captured) => captured,
             None => vetted_tables(&conn, tables, grants.as_deref())?,
         };
+        let history = History::needed(&captured, || connect(url, tls))?;
         let mut stream = Self {
             conn,
+            history,
             keys: keys_of(tables, &captured),
             tables: captured,
             miner: Miner::default(),
@@ -237,6 +252,9 @@ impl OracleChangeStream {
     fn mine(&mut self) -> Result<()> {
         self.miner.cursor = None;
         self.miner.carry = None;
+        if let Some(history) = &mut self.history {
+            history.restart();
+        }
         let after = Scns {
             low_water: self.window.from.low_water,
             commit_scn: self.window.mined_through,
@@ -293,6 +311,9 @@ impl OracleChangeStream {
                 }
                 continue;
             }
+            if let Some(m) = self.touched(&row)? {
+                return Ok(Some(Ok(m)));
+            }
             let printed = match self.miner.ask {
                 Ask::Text => Some(self.printed(&row)?),
                 Ask::Calls => None,
@@ -341,6 +362,27 @@ impl OracleChangeStream {
         )
     }
 
+    /// What `row` touched, when its table is read from the row history.
+    fn touched(&self, row: &Row) -> Result<Option<Mined>> {
+        let text = |i: usize| row.get::<Option<String>>(i).ora();
+        let (owner, table) = (text(4)?, text(5)?);
+        let named = self.tables.iter().position(|t| {
+            t.from_history && Some(&t.owner) == owner.as_ref() && Some(&t.table) == table.as_ref()
+        });
+        let Some(number) = named else {
+            return Ok(None);
+        };
+        let t = table_at(&self.tables, number)?;
+        let key = lookup_key(t).map_or(Ok(None), |key| {
+            let value = |place| text(key_slot(&self.tables, self.miner.ask, place));
+            (0..key.len())
+                .map(value)
+                .collect::<Result<Option<Vec<String>>>>()
+        })?;
+        let touch = Touch::of(t, &text(3)?.unwrap_or_default(), text(9)?.as_deref(), key);
+        placed(row, Change::Touched(number, touch)).map(Some)
+    }
+
     fn mined(&self, row: &Row, printed: Option<&str>) -> Result<Mined> {
         let text = |i: usize| row.get::<Option<String>>(i).ora();
         let op = text(3)?.unwrap_or_default();
@@ -377,7 +419,6 @@ impl OracleChangeStream {
             ))
         })?;
         let (before, after, same) = row_values(t, op, row, printed)?;
-        let commit: u64 = text(0)?.and_then(|s| s.parse().ok()).unwrap_or(0);
         let row_id = row_identity(
             text(9)?.as_deref(),
             t.rowid_stable,
@@ -385,11 +426,9 @@ impl OracleChangeStream {
             &owner,
             &table,
         )?;
-        Ok(Mined {
-            commit,
-            sequence: text(1)?.and_then(|s| s.parse().ok()).unwrap_or(0),
-            xid: text(2)?.unwrap_or_default(),
-            event: ChangeEvent {
+        placed(
+            row,
+            Change::Event(Box::new(ChangeEvent {
                 op,
                 schema: t.ev_schema.clone(),
                 table: t.ev_table.clone(),
@@ -405,15 +444,15 @@ impl OracleChangeStream {
                 before_poison: None,
                 image_labels: None,
                 image_types: None,
-            },
-        })
+            })),
+        )
     }
 
     /// Read every transaction of one commit SCN into one group: a checkpoint lands only after all of them.
     fn fill(&mut self) -> Result<bool> {
         let first = match self.miner.carry.take() {
             Some(m) => m,
-            None => match self.next_mined()? {
+            None => match history::next_row(self, |s| &mut s.history, Self::next_mined)? {
                 Some(m) => m,
                 None => return self.prove_online_read(None).map(|()| false),
             },
@@ -433,9 +472,20 @@ impl OracleChangeStream {
         let mut transactions = Transactions::default();
         let mut row = first;
         loop {
-            let place = (transactions.number(&row.xid), row.sequence);
-            group.push(place, row.event, &commit)?;
-            match self.next_mined()? {
+            let number = transactions.number(&row.xid);
+            match row.change {
+                Change::Event(event) => group.push((number, row.sequence), *event, &commit)?,
+                Change::Touched(table, touch) => {
+                    if let Some(history) = &mut self.history {
+                        history.note(table, touch, (row.xid, number));
+                    }
+                }
+            }
+            if let Some(history) = &mut self.history {
+                let push = &mut |place, ev| group.push_named(place, ev, &commit);
+                history.hand_portion(commit, push)?;
+            }
+            match history::next_row(self, |s| &mut s.history, Self::next_mined)? {
                 Some(Ok(m)) if joins_commit_group(commit, m.commit) => row = m,
                 Some(m) => {
                     self.miner.carry = Some(m);
@@ -444,6 +494,10 @@ impl OracleChangeStream {
                 None => break,
             }
         }
+        if let Some(history) = &mut self.history {
+            let push = &mut |place, ev| group.push_named(place, ev, &commit);
+            history.close_group(commit, push)?;
+        }
         let pos = Scns {
             low_water: self.window.from.low_water,
             commit_scn: commit,
@@ -451,7 +505,7 @@ impl OracleChangeStream {
         .position();
         let group = group.close(pos, &commit)?;
         self.prove_online_read(self.miner.carry.is_some().then_some(commit))?;
-        self.group.rows = Some(group);
+        self.group.rows = Some(group).filter(|group| !group.is_empty());
         self.window.mined_through = commit;
         Ok(true)
     }
@@ -485,6 +539,18 @@ impl OracleChangeStream {
         }
         Ok(())
     }
+}
+
+/// The mined `row` at its place in the log, telling `change`.
+fn placed(row: &Row, change: Change) -> Result<Mined> {
+    let text = |i: usize| row.get::<Option<String>>(i).ora();
+    let number = |cell: Option<String>| cell.and_then(|s| s.parse().ok()).unwrap_or(0);
+    Ok(Mined {
+        commit: number(text(0)?),
+        sequence: number(text(1)?),
+        xid: text(2)?.unwrap_or_default(),
+        change,
+    })
 }
 
 /// The redo and undo values of column `j` the contents query called LogMiner for ([`Ask::Calls`]).

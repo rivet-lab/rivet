@@ -314,9 +314,9 @@ No cell is empty.
 | oracle | `VARCHAR2(10 CHAR)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `NCHAR(10)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `NVARCHAR2(2000)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `CLOB` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `NCLOB` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `BLOB` | `Binary` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `BYTES` | `BINARY` |
+| oracle | `CLOB` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `NCLOB` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `BLOB` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | oracle | `RAW(2000)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | oracle | `LONG` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `LONG RAW` | `Binary` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `BYTES` | `BINARY` |
@@ -332,9 +332,9 @@ No cell is empty.
 | oracle | `INTERVAL DAY(2) TO SECOND(0)` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `ROWID` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `UROWID(4000)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `JSON` | `arrow.json` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `JSON` | `VARIANT` |
+| oracle | `JSON` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
 | oracle | `XMLTYPE` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `BOOLEAN` | `Boolean` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
+| oracle | `BOOLEAN` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | oracle | `VECTOR(3, FLOAT32)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VECTOR(2, FLOAT64)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VECTOR(2, INT8)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |

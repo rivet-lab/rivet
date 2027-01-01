@@ -164,7 +164,9 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   the table dropped, alone or with its cluster, or renamed away)
   is refused after the changes before it are delivered and checkpointed, and every
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
-  (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR, RAW, INTERVAL and ROWID columns and refuses a table
+  (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR, RAW, INTERVAL and ROWID columns,
+  and CLOB, NCLOB, BLOB, JSON and BOOLEAN ones through the table's row history, which needs `GRANT FLASHBACK` on the table
+  and undo kept longer than the time between two runs ([what follows from it](cdc.md#oracle--logminer)). It refuses a table
   with any other type by name (`UROWID` too: LogMiner returns no value for it).
 - Tested against Oracle AI Database 26ai Free on every change, and against Oracle 21c XE by
   hand (2026-12-24: the live batch and CDC tests, loads into ClickHouse and BigQuery, and a CDC

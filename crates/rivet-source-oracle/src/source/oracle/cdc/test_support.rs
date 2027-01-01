@@ -18,6 +18,7 @@ pub(super) fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
             .collect(),
         names: Arc::from(cols.iter().map(|c| c.to_string()).collect::<Vec<_>>()),
         rowid_stable: true,
+        from_history: false,
         parents: Vec::new(),
         key: Vec::new(),
     }

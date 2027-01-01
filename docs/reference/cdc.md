@@ -790,6 +790,8 @@ GRANT SELECT ON sys.ecol$ TO c##rivetcdc CONTAINER = ALL;
 -- PER CAPTURED TABLE (its owner or a DBA), in the pluggable database:
 ALTER TABLE app.orders ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
 GRANT SELECT ON app.orders TO c##rivetcdc;
+-- ALSO, when the table has a CLOB, NCLOB, BLOB, JSON or BOOLEAN column:
+GRANT FLASHBACK ON app.orders TO c##rivetcdc;
 ```
 
 Notes:
@@ -800,8 +802,36 @@ Notes:
 - **ALL COLUMNS logging, not PRIMARY KEY.** With key logging an UPDATE's redo
   carries only the changed columns, so the change cannot represent the row; rivet
   refuses such a table and prints the statement above.
-- **Tables rivet refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
-  BOOLEAN, VECTOR, UROWID or an object type; a name over 30 bytes; and,
+- **CLOB, NCLOB, BLOB, JSON and BOOLEAN come from the row history.** LogMiner does not
+  print their values, so for a table with such a column rivet takes from the log which
+  rows changed and at which commit, and reads the rows as each commit left them with a
+  Flashback Version Query (`VERSIONS BETWEEN SCN`), one query per table for every 1,000
+  log rows. It opens a second session in the pluggable database. What follows from it:
+  - LogMiner does not always name the changed row. A row with an empty or a large CLOB or
+    BLOB is then looked up by its primary key. Where the key is missing or is not all numbers
+    and text, where a transaction was rolled back in part, and always for a table with a
+    BOOLEAN column but no CLOB, NCLOB, BLOB or JSON one, rivet reads through the table once
+    for every 1,000 log rows (a transaction counts as one) to find the changed rows. On a
+    large table that is the main cost of the stream: give a table with large
+    columns a primary key.
+  - The values live in the server's undo. Run the export more often than the undo is
+    kept (`UNDO_RETENTION`, 900 seconds by default), or raise it and give the undo
+    tablespace the room. A change whose undo is gone stops the run with
+    `RIVET_SOURCE_CDC_UNDECODABLE`, and the stream has to be re-baselined.
+  - A DDL that changes the table (`MODIFY`, `RENAME COLUMN`, `DROP COLUMN`, `MOVE`,
+    `TRUNCATE`, `ADD SUPPLEMENTAL LOG DATA`) hides the history before it and for a few
+    seconds after it, with the same refusal. Run the export before the DDL, and let the
+    table rest for some seconds after it. `ADD` of a column does not hide it.
+  - A change is what its transaction left: several updates of one row in one transaction
+    are one `update`, and a row inserted and deleted in one transaction is no change.
+  - The old values of such an update carry every column but the CLOB, NCLOB, BLOB and
+    JSON ones.
+  - The table must keep its ROWIDs: an index-organized table, or one with
+    `ENABLE ROW MOVEMENT`, is refused with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED`.
+  - Without the `FLASHBACK` grant the run is refused before anything is written
+    (`RIVET_SOURCE_CDC_PREREQUISITE`), and `rivet check` says so first.
+- **Tables rivet refuses by name:** a column of type LONG, LONG RAW, BFILE, XMLTYPE,
+  VECTOR, UROWID or an object type; a name over 30 bytes; and,
   before 23ai, an identity column (LogMiner ignores those tables entirely).
 - **Each run commits one empty transaction** (no table is written) and waits for the
   log writer, so commits made with `COMMIT WRITE NOWAIT` are on disk before they are mined.

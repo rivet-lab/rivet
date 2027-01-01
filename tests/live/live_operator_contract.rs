@@ -5511,7 +5511,10 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_oracle() {
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
         t.name()
     ));
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        t.name()
+    ));
     for id in 1..=5 {
         ora_exec(&format!(
             "INSERT INTO {} VALUES ({id}, TO_DATE('2024-03-15 13:14:0{id}', 'YYYY-MM-DD HH24:MI:SS'))",
@@ -5627,7 +5630,10 @@ fn a_refused_cdc_run_leaves_no_checkpoint_on_mongo() {
 #[cfg(feature = "oracle")]
 fn a_refused_cdc_run_leaves_no_checkpoint_on_oracle() {
     let t = OracleTable::create("oc_nolckpt", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        t.name()
+    ));
     let name = t.name().to_string();
     let mut rig = Rig::oracle_cdc(t.name());
     rig.refuses_twice_then(
@@ -5680,7 +5686,10 @@ fn doctor_is_not_green_where_the_cdc_run_refuses(kind: SourceType) {
         LiveSource::Sql(SqlEngine::Oracle) => {
             needs_stream::<()>(kind);
             let t = OracleTable::create("oc_nolog", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-            ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+            ora_exec(&format!(
+                "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+                t.name()
+            ));
             doctor_agrees_where_the_stream_is_refused(Rig::oracle_cdc(t.name()));
         }
         LiveSource::Mongo => {
@@ -7026,7 +7035,10 @@ fn cdc_to_stdout_prints_whole_documents_on_mongo() {
 #[cfg(feature = "oracle")]
 fn cdc_to_stdout_refuses_a_table_without_all_column_logging_on_oracle() {
     let t = OracleTable::create("oc_ndpart", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        t.name()
+    ));
     let rig = Rig::oracle_cdc(t.name());
     for cycle in 1..=2 {
         let out = rig.cli_cdc_raw(true, &[]);

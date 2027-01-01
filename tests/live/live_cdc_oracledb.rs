@@ -7,6 +7,7 @@ use crate::common::*;
 use crate::live_cdc::{
     SPILL_CRASH_ROWS, assert_spilled_transaction_whole_once, crash_with_a_spilled_tail,
 };
+use crate::live_cdc_batch_values::ungraded;
 use rivet::config::SourceType;
 
 /// A `RIVET` table the capture user can read, logged with ALL columns (a whole row per change).
@@ -20,7 +21,10 @@ fn logged(t: OracleTable) -> OracleTable {
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
         t.name()
     ));
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        t.name()
+    ));
     t
 }
 
@@ -40,6 +44,22 @@ fn graded(label: &str, cols: &str) -> CdcScenario {
 fn run_and_assert_complete(rig: &Rig, ids: i64, why: &str) {
     rig.run_ok();
     rig.assert_complete("ID", ids, why);
+}
+
+/// Run `rig`, then require `changes` distinct changes over all its runs, and read the last one's.
+fn changes_and_assert_complete(rig: &Rig, changes: i64, why: &str) -> Vec<CdcChange> {
+    rig.run_ok();
+    rig.assert_complete("(__pos, __seq)", changes, why);
+    read_cdc_changes(&rig.out_dir())
+}
+
+/// Two runs of `rig` are refused with each of `words`, and leave the one row delivered before them.
+fn refused_and_assert_complete(rig: &Rig, words: &[&str]) {
+    for _ in 0..2 {
+        let err = rig.run_expect_fail();
+        assert!(words.iter().all(|w| err.contains(w)), "{err}");
+    }
+    rig.assert_complete("ID", 1, "the row delivered before the refusal");
 }
 
 /// Commit the row `(id, v)` into `table`.
@@ -277,13 +297,11 @@ fn oracle_cdc_an_update_that_changes_nothing_does_not_stop_the_stream() {
         "BEGIN UPDATE {name} SET id = id + 10; UPDATE {name} SET note = NULL WHERE id = 12; \
          UPDATE {name} SET id = 23 - id; END;"
     ));
-    s.rig.run_ok();
-    s.rig.assert_complete(
-        "(__pos, __seq)",
+    let changes = changes_and_assert_complete(
+        &s.rig,
         14,
         "every change once: 2 updates that change nothing and 6 key moves of two rows each",
     );
-    let changes = read_cdc_changes(&s.rig.out_dir());
     let unmoved: Vec<_> = changes
         .iter()
         .filter(|c| c.op == "update")
@@ -597,6 +615,11 @@ pub(crate) fn type_table() -> OracleTable {
 }
 
 pub(crate) fn seed_types(table: &str) {
+    seed_types_with(table, "");
+}
+
+/// The rows of [`seed_types`], each followed by `rest`.
+fn seed_types_with(table: &str, rest: &str) {
     let rows = [
         "1, 123.45, 1.5, 42, 9007199254740993, 1.5, 2.25, \
          TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS'), \
@@ -620,7 +643,8 @@ pub(crate) fn seed_types(table: &str) {
          NULL, NULL, NULL, NULL, NULL, NULL, NULL, INTERVAL '-0-1' YEAR TO MONTH, \
          INTERVAL '1 00:00:00.000001' DAY TO SECOND, CHARTOROWID('12ABCDEF.0123.03FF')",
     ];
-    add_each(table, &rows);
+    let rows = rows.map(|row| format!("{row}{rest}"));
+    add_each(table, &rows.each_ref().map(String::as_str));
 }
 
 /// Add each of `rows` to `table`, a transaction a row.
@@ -637,10 +661,30 @@ fn cells_sql(dir: &Path, cdc: bool) -> String {
     } else {
         "*"
     };
+    let newest = if cdc {
+        "QUALIFY row_number() OVER (PARTITION BY ID ORDER BY __pos DESC, __seq DESC) = 1"
+    } else {
+        ""
+    };
     format!(
-        "SELECT {cols} FROM read_parquet('{}/*.parquet') ORDER BY ID",
+        "SELECT {cols} FROM read_parquet('{}/*.parquet') {newest} ORDER BY ID",
         stage_for_duckdb(dir)
     )
+}
+
+/// The four seeded rows of a [`type_table`] the stream left, read as `cdc`, are the ones batch left under `batch`.
+fn assert_stream_cells_are_batch(cdc: &serde_json::Value, batch: &Path, why: &str) {
+    let batch = duckdb_run_sql_json(&cells_sql(batch, false));
+    assert_eq!(
+        cdc["rows"].as_array().map(Vec::len),
+        Some(4),
+        "every seeded row is captured: {cdc}"
+    );
+    assert_eq!(
+        (&cdc["columns"], &cdc["rows"]),
+        (&batch["columns"], &batch["rows"]),
+        "{why}"
+    );
 }
 
 #[test]
@@ -682,17 +726,10 @@ fn oracle_cdc_non_utc_session_matches_batch() {
     );
     let batch = Rig::oracle_batch(t.name()).export_line(declared);
     batch.run_ok();
-    let cdc = duckdb_run_sql_json(&cells_sql(&cdc_out, true));
-    let batch = duckdb_run_sql_json(&cells_sql(&batch.out_dir(), false));
-    assert_eq!(
-        cdc["rows"].as_array().map(Vec::len),
-        Some(4),
-        "every seeded row is captured"
-    );
-    assert_eq!(
-        (&cdc["columns"], &cdc["rows"]),
-        (&batch["columns"], &batch["rows"]),
-        "an odd capture session decodes every value exactly as the batch export"
+    assert_stream_cells_are_batch(
+        &duckdb_run_sql_json(&cells_sql(&cdc_out, true)),
+        &batch.out_dir(),
+        "an odd capture session decodes every value exactly as the batch export",
     );
     assert_eq!(
         (utc_micros(&cdc_out, "TSTZ"), utc_micros(&cdc_out, "TSLTZ")),
@@ -762,7 +799,10 @@ fn oracle_cdc_refuses_a_view_before_the_first_ack() {
         view.0,
         base.name()
     ));
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", view.0));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        view.0
+    ));
     ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", base.name()));
     let (ckpt, out) = (d.path().join("cdc.ckpt"), d.path().join("out"));
     std::fs::create_dir_all(&out).unwrap();
@@ -995,9 +1035,8 @@ fn oracle_cdc_a_direct_path_insert_is_delivered() {
         ora_exec(&write);
     }
     s.insert(30);
-    s.rig.run_ok();
-    s.rig.assert_complete(
-        "(__pos, __seq)",
+    changes_and_assert_complete(
+        &s.rig,
         10,
         "1 plain insert, 8 direct ones and the update of the merge",
     );
@@ -1176,10 +1215,10 @@ fn oracle_cdc_a_truncate_of_an_uncaptured_table_does_not_refuse() {
     let other = cdc_table("ora_ctuu", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
     rig(&orders, &ckpt, &d.path().join("anchor")).run_ok();
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", orders.name()));
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 99)", other.name()));
+    put(orders.name(), 1, 10);
+    put(other.name(), 1, 99);
     ora_exec(&format!("TRUNCATE TABLE {}", other.name()));
-    ora_exec(&format!("INSERT INTO {} VALUES (2, 20)", orders.name()));
+    put(orders.name(), 2, 20);
     let out = d.path().join("out");
     rig(&orders, &ckpt, &out).run_ok();
     assert_eq!(cdc_id_ops(&out), ops(&[(1, "insert"), (2, "insert")]));
@@ -1255,10 +1294,7 @@ fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
         let at: u64 = v["pdb_incarnation"].as_str().unwrap().parse().unwrap();
         v["pdb_incarnation"] = (at + 1).to_string().into();
     });
-    let err = s.rig.run_expect_fail();
-    assert!(err.contains("was rewound"), "{err}");
-    s.rig
-        .assert_complete("ID", 1, "the refused run delivers nothing");
+    refused_and_assert_complete(&s.rig, &["was rewound"]);
 }
 
 #[test]
@@ -1267,7 +1303,10 @@ fn oracle_cdc_table_without_all_column_logging_is_refused() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = OracleTable::create("ora_cnolog", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        t.name()
+    ));
     let err = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out")).run_expect_fail();
     assert!(
         err.contains("ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"),
@@ -1282,7 +1321,10 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
     let t = OracleTable::create("ora_csnaplog", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        t.name()
+    ));
     ora_exec(&format!("INSERT INTO {} VALUES (1, 1)", t.name()));
     let (ckpt, out) = (d.path().join("cdc.ckpt"), d.path().join("out"));
     let err = rig(&t, &ckpt, &out)
@@ -1323,19 +1365,452 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn oracle_cdc_a_lob_column_is_refused_by_name() {
+fn oracle_cdc_a_column_neither_the_log_nor_the_history_gives_is_refused_by_name() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB, u UROWID");
+    let t = cdc_table("ora_long", "id NUMBER(18) PRIMARY KEY, body LONG, u UROWID");
     let rig = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out"));
     let checked = rig.cli(&["check"]);
     let said = String::from_utf8_lossy(&checked.stderr);
     assert!(
-        !checked.status.success() && said.contains("BODY CLOB, U UROWID"),
+        !checked.status.success() && said.contains("BODY LONG, U UROWID"),
         "check names the column before a run does: {said}"
     );
     let err = rig.run_expect_fail();
-    assert!(err.contains("BODY CLOB, U UROWID"), "{err}");
+    assert!(err.contains("BODY LONG, U UROWID"), "{err}");
+}
+
+/// The columns LogMiner prints no value of, beside a plain one.
+const UNPRINTED: &str =
+    "id NUMBER(18) PRIMARY KEY, v NUMBER(18), c CLOB, n NCLOB, b BLOB, j JSON, f BOOLEAN";
+
+/// Require `code` and `words` from `check` and then from a run of `rig`, which writes no file to `out`.
+fn refused_before_any_write(rig: &Rig, out: &Path, code: &str, words: &str) {
+    let checked = rig.cli(&["check"]);
+    let said = String::from_utf8_lossy(&checked.stderr).into_owned();
+    assert!(!checked.status.success(), "check refuses too: {said}");
+    for told in [said, rig.run_expect_fail()] {
+        assert!(told.contains(code) && told.contains(words), "{told}");
+    }
+    assert_eq!(std::fs::read_dir(out).unwrap().count(), 0);
+}
+
+/// A table read from its row history is refused when the login may not read it, and when its rows do not keep their ROWID.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_table_whose_history_cannot_be_read_is_refused_before_any_write() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_nohist", UNPRINTED);
+    let (name, out) = (s.table.clone(), s.rig.out_dir());
+    ora_exec(&format!("REVOKE FLASHBACK ON {name} FROM c##rivetcdc"));
+    let advice = format!(
+        "GRANT FLASHBACK ON \"RIVET\".\"{}\" TO",
+        name.to_uppercase()
+    );
+    refused_before_any_write(&s.rig, &out, "RIVET_SOURCE_CDC_PREREQUISITE", &advice);
+    ora_exec(&format!("GRANT FLASHBACK ON {name} TO c##rivetcdc"));
+    ora_exec(&format!("ALTER TABLE {name} ENABLE ROW MOVEMENT"));
+    refused_before_any_write(
+        &s.rig,
+        &out,
+        "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED",
+        "DISABLE ROW MOVEMENT",
+    );
+    ora_exec(&format!("ALTER TABLE {name} DISABLE ROW MOVEMENT"));
+    ora_await_history(&name);
+    s.rig.run_ok();
+    s.insert(1);
+    run_and_assert_complete(&s.rig, 1, "the row committed once the stream may run");
+}
+
+/// Beside a JSON column every captured type is read from the row history, and each value is the one batch gives.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_every_type_read_from_the_row_history_matches_batch() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let sets = [
+        "c = TO_CLOB(RPAD('c', 4000, 'c')) || RPAD('😀', 3000, 'd'), n = N'é中', \
+         b = UTL_RAW.COPIES(HEXTORAW('00FF'), 1000), f = TRUE, \
+         j = JSON('{\"a\": [1, 2.50, null], \"s\": \"é\"}') WHERE id = 1",
+        "c = EMPTY_CLOB(), n = EMPTY_CLOB(), b = EMPTY_BLOB(), f = FALSE, j = JSON('{}') WHERE id = 2",
+        "c = 'small', j = JSON('\"text\"') WHERE id = 3",
+    ];
+    for (declared, as_text) in [
+        ("columns: {TS9: timestamp}", false),
+        (
+            "columns: {TS9: timestamp, B: text, F: text, BF: text, RW: text, D: text}",
+            true,
+        ),
+    ] {
+        let graded = |rig: Rig| if as_text { ungraded(rig) } else { rig };
+        let d = tempfile::tempdir().unwrap();
+        let t = type_table();
+        let name = t.name();
+        ora_exec(&format!(
+            "ALTER TABLE {name} ADD (c CLOB, n NCLOB, b BLOB, j JSON, f BOOLEAN)"
+        ));
+        ora_await_history(name);
+        let ckpt = d.path().join("cdc.ckpt");
+        graded(rig(&t, &ckpt, &d.path().join("anchor")).export_line(declared)).run_ok();
+        seed_types_with(name, ", NULL, NULL, NULL, NULL, NULL");
+        for set in sets {
+            ora_exec(&format!("UPDATE {name} SET {set}"));
+        }
+        let out = d.path().join("cdc");
+        graded(rig(&t, &ckpt, &out).export_line(declared)).run_ok();
+        let batch = graded(Rig::oracle_batch(name).export_line(declared));
+        batch.run_ok();
+        assert_stream_cells_are_batch(
+            &duckdb_run_sql_json(&cells_sql(&out, true)),
+            &batch.out_dir(),
+            declared,
+        );
+    }
+}
+
+/// The statements of one transaction and the changes delivered of it.
+type Step<'a> = (Vec<String>, &'a [(i64, &'a str)]);
+
+/// Every way a transaction changes rows read from their history, each in its own transaction, is delivered by what it left, an added column after it included.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_transaction_over_rows_read_from_the_history_is_delivered_by_its_outcome() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let s = graded("ora_hist", UNPRINTED);
+    let t = s.table.clone();
+    ora_await_history(&t);
+    s.rig.run_ok();
+    let put = |id: i64, v: i64| {
+        format!(
+            "INSERT INTO {t} VALUES ({id}, {v}, 'c{v}', 'n{v}', HEXTORAW('0{v}'), JSON('{{\"v\":{v}}}'), TRUE)"
+        )
+    };
+    let set = |what: &str, id: i64| format!("UPDATE {t} SET {what} WHERE id = {id}");
+    let drop = |id: i64| format!("DELETE FROM {t} WHERE id = {id}");
+    let steps: [Step<'_>; 14] = [
+        (
+            vec![put(1, 1), put(2, 2), put(3, 3)],
+            &[(1, "insert"), (2, "insert"), (3, "insert")],
+        ),
+        (vec![set("v = 4", 1)], &[(1, "update")]),
+        (
+            vec![set("c = RPAD(c, 3000, 'x')", 2), set("f = FALSE", 2)],
+            &[(2, "update")],
+        ),
+        (vec![put(4, 4), drop(4)], &[]),
+        (vec![put(5, 5), set("v = 6", 5)], &[(5, "insert")]),
+        (vec![set("v = 7", 5), drop(5)], &[(5, "delete")]),
+        (vec![drop(3), put(3, 8)], &[(3, "delete"), (3, "insert")]),
+        (
+            vec![set("id = 90", 1), set("id = 1", 2), set("id = 2", 90)],
+            &[(1, "delete"), (2, "delete"), (2, "insert"), (1, "insert")],
+        ),
+        (
+            vec![format!(
+                "DECLARE l CLOB; BEGIN SELECT c INTO l FROM {t} WHERE id = 1 FOR UPDATE; \
+                 DBMS_LOB.WRITEAPPEND(l, 3, 'end'); END;"
+            )],
+            &[(1, "update")],
+        ),
+        (
+            vec![set("j = JSON_TRANSFORM(j, SET '$.w' = 1)", 1)],
+            &[(1, "update")],
+        ),
+        (
+            vec![
+                put(6, 6),
+                "SAVEPOINT kept".into(),
+                put(7, 7),
+                set("v = 9", 1),
+                "ROLLBACK TO kept".into(),
+            ],
+            &[(6, "insert")],
+        ),
+        (vec![set("v = v", 6)], &[(6, "update")]),
+        (
+            vec![format!(
+                "INSERT /*+ APPEND */ INTO {t} SELECT level + 9, 1, 'direct', 'n', HEXTORAW('0A'), JSON('[]'), FALSE \
+                 FROM dual CONNECT BY level <= 3"
+            )],
+            &[(10, "insert"), (11, "insert"), (12, "insert")],
+        ),
+        (
+            vec![format!(
+                "DECLARE l CLOB; BEGIN SELECT c INTO l FROM {t} WHERE id = 6 FOR UPDATE; END;"
+            )],
+            &[],
+        ),
+    ];
+    let mut expected = Vec::new();
+    for (statements, delivered) in &steps {
+        ora_tx(statements);
+        expected.extend(ops(delivered));
+    }
+    let delivered = |expected: &[(i64, String)], why: &str| {
+        let count = i64::try_from(expected.len()).unwrap();
+        let changes = changes_and_assert_complete(&s.rig, count, why);
+        let got: Vec<(i64, String)> = changes.iter().map(|c| (c.id, c.op.clone())).collect();
+        assert_eq!(got, expected, "{changes:?}");
+    };
+    delivered(&expected, "each change of the steps");
+    ora_tx(&[put(20, 20)]);
+    ora_tx(&[set("c = EMPTY_CLOB()", 2)]);
+    ora_exec(&format!("ALTER TABLE {t} ADD (w NUMBER(18))"));
+    expected.extend(ops(&[(20, "insert"), (2, "update")]));
+    delivered(&expected, "the changes older than an added column");
+}
+
+/// A change whose row the log names by its key, by its transaction or wrongly is delivered like any other: values outside the row, chained and moved rows, rows inserted many at a time, direct path and a rollback in part.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_whose_row_the_log_does_not_name_is_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let long = "TO_CLOB(RPAD('x', 4000, 'x')) || RPAD('y', 4000, 'y')";
+    let json = format!("JSON('[\"' || {long} || '\"]')");
+    let clob = ["CLOB", "EMPTY_CLOB()", "'s'", long];
+    for ([kind, empty, small, large], key) in [
+        (clob, "PRIMARY KEY (id)"),
+        (clob, "PRIMARY KEY (k, id)"),
+        (clob, "CHECK (id > 0)"),
+        (
+            ["JSON", "JSON('{}')", "JSON('[1]')", &json],
+            "PRIMARY KEY (id)",
+        ),
+        (["BOOLEAN", "TRUE", "FALSE", "NULL"], "PRIMARY KEY (id)"),
+    ] {
+        let wide = "VARCHAR2(4000)";
+        let s = graded(
+            "ora_unnamed",
+            &format!(
+                "id NUMBER(18), v NUMBER(9), k VARCHAR2(9), p {wide}, q {wide}, x {kind}, {key}"
+            ),
+        );
+        let t = s.table.clone();
+        ora_await_history(&t);
+        s.rig.run_ok();
+        let put = |hint: &str, from: i64, rows: i64, wide: u32, x: &str| {
+            format!(
+                "INSERT {hint} INTO {t} SELECT {from} + level, 1, 'k' || level, RPAD('p', {wide}, 'p'), \
+                 RPAD('q', {wide}, 'q'), {x} FROM dual CONNECT BY level <= {rows}"
+            )
+        };
+        let set = |what: &str, from: i64, to: i64| {
+            format!("UPDATE {t} SET {what} WHERE id BETWEEN {from} AND {to}")
+        };
+        let all = |op: &'static str, ids: std::ops::RangeInclusive<i64>| {
+            ids.map(|id| (op.to_string(), id)).collect::<Vec<_>>()
+        };
+        let mut steps = vec![
+            (
+                vec![
+                    put("", 0, 1, 1, empty),
+                    put("", 1, 1, 1, large),
+                    put("", 2, 1, 1, "NULL"),
+                    put("", 3, 1, 1, small),
+                ],
+                all("insert", 1..=4),
+            ),
+            (vec![put("", 10, 5, 4000, empty)], all("insert", 11..=15)),
+            (vec![put("", 20, 30, 9, large)], all("insert", 21..=50)),
+            (
+                vec![
+                    put("", 60, 1, 1, small),
+                    put("", 61, 12, 900, small),
+                    put("", 73, 1, 1, small),
+                ],
+                all("insert", 61..=74),
+            ),
+            (
+                vec![set(&format!("x = {empty}"), 1, 30)],
+                all("update", 1..=4),
+            ),
+            (
+                vec![set(&format!("x = {large}"), 21, 40)],
+                all("update", 21..=40),
+            ),
+            (
+                vec![set("p = RPAD('m', 3000, 'm')", 21, 50)],
+                all("update", 21..=50),
+            ),
+            (
+                vec![set(&format!("x = {small}"), 35, 50), set("q = NULL", 1, 1)],
+                [all("update", 1..=1), all("update", 35..=50)].concat(),
+            ),
+            (
+                vec![format!(
+                    "MERGE INTO {t} t USING (SELECT level + 45 i FROM dual CONNECT BY level <= 10) s \
+                     ON (t.id = s.i) WHEN MATCHED THEN UPDATE SET q = 'm', x = {empty} \
+                     WHEN NOT MATCHED THEN INSERT VALUES (s.i, 1, 'm', 'm', 'm', {empty})"
+                )],
+                [all("insert", 51..=55), all("update", 46..=50)].concat(),
+            ),
+            (
+                vec![put("/*+ APPEND */", 100, 20, 9, empty)],
+                all("insert", 101..=120),
+            ),
+            (
+                vec![put("/*+ APPEND */", 120, 20, 9, large)],
+                all("insert", 121..=140),
+            ),
+            (
+                vec![
+                    put("", 200, 1, 1, empty),
+                    "SAVEPOINT kept".into(),
+                    put("", 201, 3, 1, empty),
+                    "ROLLBACK TO kept".into(),
+                ],
+                all("insert", 201..=201),
+            ),
+            (
+                vec![
+                    put("", 210, 3, 1, empty),
+                    format!("DELETE FROM {t} WHERE id IN (2, 30, 211, 212, 213)"),
+                ],
+                vec![("delete".into(), 2), ("delete".into(), 30)],
+            ),
+        ];
+        steps[4]
+            .1
+            .extend([all("update", 11..=15), all("update", 21..=30)].concat());
+        if key.starts_with("PRIMARY") {
+            steps.push((
+                vec![set(&format!("id = id + 300, x = {empty}"), 3, 4)],
+                [all("delete", 3..=4), all("insert", 303..=304)].concat(),
+            ));
+        }
+        for (statements, _) in &steps {
+            ora_tx(statements);
+        }
+        let count: usize = steps.iter().map(|(_, want)| want.len()).sum();
+        let changes = changes_and_assert_complete(
+            &s.rig,
+            i64::try_from(count).unwrap(),
+            "each change of the steps",
+        );
+        let mut got = changes.iter().map(|c| (c.op.clone(), c.id));
+        for (statements, want) in &steps {
+            let mut told: Vec<(String, i64)> = got.by_ref().take(want.len()).collect();
+            told.sort();
+            assert_eq!(told, *want, "{kind}, {key}: {statements:?}");
+        }
+        assert_eq!(got.count(), 0, "{kind}, {key}");
+    }
+}
+
+/// A transaction longer than one question to the history, which comes back to its first rows at the end.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_long_transaction_over_the_row_history_delivers_every_row_once() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let s = graded("ora_histlong", UNPRINTED);
+    let t = s.table.clone();
+    ora_await_history(&t);
+    s.rig.run_ok();
+    ora_tx(&[
+        format!(
+            "INSERT INTO {t} SELECT level, level, 'c' || level, NULL, NULL, JSON('{{}}'), TRUE \
+             FROM dual CONNECT BY level <= 2500"
+        ),
+        format!("UPDATE {t} SET v = v + 1 WHERE id <= 20"),
+    ]);
+    ora_exec(&format!("UPDATE {t} SET id = id + 1 WHERE id > 1000"));
+    let changes = changes_and_assert_complete(
+        &s.rig,
+        5_500,
+        "2500 inserts and 1500 key moves of two rows each",
+    );
+    assert_eq!(changes.len(), 5_500);
+    let sum: i64 = (1..=2500).sum::<i64>() + 20;
+    assert_eq!(deduped_current_sum(changes, SourceType::Oracle), sum);
+}
+
+/// Small undo that is kept for a second, in place of the server's own until dropped.
+struct ScarceUndo(String);
+
+impl ScarceUndo {
+    /// Put it in place beside the server's own undo tablespace.
+    fn put() -> Self {
+        let own = ora_text_rows_on(
+            &ORACLE_URL.replace("rivet:rivet@", "system:rivet@"),
+            "SELECT p.value, REGEXP_SUBSTR(f.file_name, '^.*/') FROM v$parameter p \
+             JOIN dba_data_files f ON f.tablespace_name = p.value WHERE p.name = 'undo_tablespace'",
+        );
+        let cell = |i: usize| own[0][i].clone().expect("the undo tablespace");
+        let held = Self(cell(0));
+        for sql in [
+            format!(
+                "CREATE UNDO TABLESPACE rivet_scarce DATAFILE '{}rivet_scarce.dbf' \
+                 SIZE 8M REUSE AUTOEXTEND OFF",
+                cell(1)
+            ),
+            "ALTER SYSTEM SET undo_tablespace = rivet_scarce".into(),
+            "ALTER SYSTEM SET undo_retention = 1".into(),
+        ] {
+            ora_system_exec(&sql);
+        }
+        held
+    }
+}
+
+impl Drop for ScarceUndo {
+    fn drop(&mut self) {
+        let conn = ora_system_conn();
+        let _ = conn.execute("ALTER SYSTEM SET undo_retention = 900", &[]);
+        let back = format!("ALTER SYSTEM SET undo_tablespace = {}", self.0);
+        let _ = conn.execute(&back, &[]);
+        let gone = "DROP TABLESPACE rivet_scarce INCLUDING CONTENTS AND DATAFILES";
+        for _ in 0..20 {
+            if conn.execute(gone, &[]).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+}
+
+/// A change whose undo the server has overwritten stops the run with a code that names the setting, on every run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_older_than_the_undo_is_refused_by_code() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_histold", UNPRINTED);
+    let t = s.table.clone();
+    ora_await_history(&t);
+    s.rig.run_ok();
+    s.insert(9);
+    s.rig.run_ok();
+    let _undo = ScarceUndo::put();
+    for id in 1..=2 {
+        s.insert(id);
+    }
+    ora_exec(&format!("UPDATE {t} SET v = 1, c = 'changed'"));
+    let churned = OracleTable::create("ora_churn", "id NUMBER(18), note VARCHAR2(4000)");
+    ora_exec(&format!(
+        "BEGIN INSERT INTO {n} VALUES (1, 'x'); \
+         FOR i IN 1..12000 LOOP UPDATE {n} SET note = RPAD(i, 4000, 'x'); COMMIT; END LOOP; \
+         FOR i IN 1..200 LOOP UPDATE {t} SET v = i; COMMIT; END LOOP; END;",
+        n = churned.name()
+    ));
+    refused_and_assert_complete(&s.rig, &["RIVET_SOURCE_CDC_UNDECODABLE", "UNDO_RETENTION"]);
+}
+
+/// A change the row history cannot be read back to stops the run with a code, on every run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_whose_history_is_gone_is_refused_by_code() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_histgone", UNPRINTED);
+    let t = s.table.clone();
+    ora_await_history(&t);
+    s.rig.run_ok();
+    s.insert(9);
+    s.rig.run_ok();
+    s.insert(1);
+    ora_exec(&format!("ALTER TABLE {t} DROP COLUMN v"));
+    refused_and_assert_complete(
+        &s.rig,
+        &["RIVET_SOURCE_CDC_UNDECODABLE", "before such a DDL"],
+    );
 }
 
 #[test]

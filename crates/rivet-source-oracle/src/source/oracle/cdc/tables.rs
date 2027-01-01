@@ -4,8 +4,10 @@ use crate::error::Result;
 use crate::source::cdc::OpenedKeys;
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
+use crate::source::oracle::Ora;
 use crate::source::oracle::OracleSource;
 use crate::source::oracle::cdc::cell::ColKind;
+use crate::source::oracle::cdc::history::{history_denied, rights_sql};
 use crate::source::oracle::cdc::query::{rows, scalar};
 use crate::source::oracle::ddl::RowMove;
 use crate::source::oracle::{
@@ -33,6 +35,8 @@ pub(super) struct Captured {
     pub(super) names: Arc<[String]>,
     /// Whether a row keeps its ROWID for a whole transaction: a heap table without row movement.
     pub(super) rowid_stable: bool,
+    /// Whether LogMiner prints no value of some column, so the changes are read from the row history.
+    pub(super) from_history: bool,
     /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key or a cluster: schema, and name when the account may read it.
     pub(super) parents: Vec<(String, Option<String>)>,
     /// The primary key in key order, empty for a table without one.
@@ -48,6 +52,13 @@ pub(super) fn keys_of(configured: &[String], captured: &[Captured]) -> OpenedKey
     OpenedKeys::of(configured.iter().cloned().zip(keys))
 }
 
+/// Whether a ROWID LogMiner printed names a row: past the object number it is not all zeros.
+pub(super) fn names_a_row(rowid: &str) -> bool {
+    rowid
+        .get(6..)
+        .is_some_and(|tail| tail.bytes().any(|b| b != b'A'))
+}
+
 /// A mined change's row identity: its ROWID on a table where it is stable, `None` elsewhere and for an UPDATE that changed no value, whose redo names no row.
 pub(crate) fn row_identity(
     rowid: Option<&str>,
@@ -56,10 +67,7 @@ pub(crate) fn row_identity(
     owner: &str,
     table: &str,
 ) -> Result<Option<String>> {
-    let named = rowid.filter(|r| {
-        r.get(6..)
-            .is_some_and(|tail| tail.bytes().any(|b| b != b'A'))
-    });
+    let named = rowid.filter(|r| names_a_row(r));
     if !stable || (unchanged && named.is_none()) {
         return Ok(None);
     }
@@ -142,7 +150,7 @@ pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) 
         return Some(format!(
             "oracle cdc: `{owner}.{table}` cannot be captured: {}. Supported: NUMBER, \
              FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP (any zone form), VARCHAR2, NVARCHAR2, \
-             CHAR, NCHAR, RAW, INTERVAL, ROWID. Export the table in batch, or capture a table without them.",
+             CHAR, NCHAR, RAW, INTERVAL, ROWID, CLOB, NCLOB, BLOB, JSON, BOOLEAN. Export the table in batch, or capture a table without them.",
             refused.join(", ")
         ));
     }
@@ -338,6 +346,11 @@ pub(super) fn resolve_tables(
         .iter()
         .flatten()
         .any(Option::is_some);
+        let from_history = catalog
+            .iter()
+            .filter_map(|c| ColKind::of(&c.data_type))
+            .any(ColKind::is_unprinted);
+        refuse_a_wandering_rowid(&o, &t, from_history, rowid_stable)?;
         let mut keys = Some(rows_about(conn, KEYS_SQL, Some(&o), &t)?);
         let key = columns_of_kind("P", keys.iter().flatten());
         let parents = parents_of(&o, &t, &mut |o, t| {
@@ -355,11 +368,31 @@ pub(super) fn resolve_tables(
             columns,
             names,
             rowid_stable,
+            from_history,
             parents,
             key,
         });
     }
     Ok(out)
+}
+
+/// Refuse a table read `from_history` whose ROWIDs are not `stable`: its rows are asked for by ROWID.
+fn refuse_a_wandering_rowid(
+    owner: &str,
+    table: &str,
+    from_history: bool,
+    stable: bool,
+) -> Result<()> {
+    if from_history && !stable {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_TABLE_UNSUPPORTED,
+            "oracle cdc: `{owner}.{table}` cannot be captured: a CLOB, NCLOB, BLOB, JSON or BOOLEAN \
+             column is read from the row history by ROWID, and the rows of an index-organized \
+             table or one with ENABLE ROW MOVEMENT do not keep theirs. Export the table in \
+             batch, or ALTER TABLE \"{owner}\".\"{table}\" DISABLE ROW MOVEMENT"
+        );
+    }
+    Ok(())
 }
 
 /// The tables one step up from `:own.:tab` over a cascading or partitioning foreign key.
@@ -497,6 +530,10 @@ pub(super) fn vetted_tables(
             "oracle cdc: {why}"
         );
     }
+    for t in captured.iter().filter(|t| t.from_history) {
+        let asked = conn.query(&rights_sql(t), &[]).ora();
+        asked.map_err(|e| history_denied(t, e))?;
+    }
     Ok(captured)
 }
 
@@ -507,8 +544,9 @@ mod tests {
     use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::tables::{
         CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, catalog_column, catalog_of, event_spelling,
-        keys_of, logging_gap, major_of, moved_table, parents_of, refuse_unmineable,
-        refuse_unmineable_by, refuse_unmineable_tables, row_identity, under_grants, unmineable,
+        keys_of, logging_gap, major_of, moved_table, parents_of, refuse_a_wandering_rowid,
+        refuse_unmineable, refuse_unmineable_by, refuse_unmineable_tables, row_identity,
+        under_grants, unmineable,
     };
     use crate::source::oracle::cdc::test_support::captured;
     use crate::source::oracle::columns_of_kind;
@@ -706,6 +744,20 @@ mod tests {
         assert_eq!(kept.as_deref(), Some("AAAVrgAAYAABQk7AAB"));
     }
 
+    /// Rows named by ROWID alone need one that stays.
+    #[test]
+    fn a_table_read_from_its_history_needs_rows_that_stay() {
+        for (from_history, stable) in [(true, true), (false, false), (false, true)] {
+            assert!(refuse_a_wandering_rowid("O", "T", from_history, stable).is_ok());
+        }
+        let err = refuse_a_wandering_rowid("O", "T", true, false).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
+        assert!(
+            err.to_string()
+                .contains("ALTER TABLE \"O\".\"T\" DISABLE ROW MOVEMENT")
+        );
+    }
+
     #[test]
     fn only_all_column_logging_gives_a_whole_row() {
         assert!(logging_gap("R", "T", false, &["PRIMARY KEY LOGGING".into()]).is_some());
@@ -757,12 +809,13 @@ mod tests {
             })
         };
         crate::error::assert_coded(
-            &by("CLOB", true).unwrap_err(),
+            &by("LONG", true).unwrap_err(),
             "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED",
             1,
         );
         assert!(by("VARCHAR2", true).is_ok());
-        assert!(by("CLOB", false).is_ok());
+        assert!(by("CLOB", true).is_ok());
+        assert!(by("LONG", false).is_ok());
     }
 
     /// A name past LogMiner's limit, an unmined column type, or too many columns: one code, usage, exit 1.
@@ -777,10 +830,11 @@ mod tests {
         let id = [col("ID", "NUMBER")];
         assert_eq!(unmineable("O", "T", &id, 19), None);
         assert!(refuse_unmineable("O", "T", &id, 19).is_ok());
-        let err = refuse_unmineable("O", "T", &[col("B", "BLOB")], 19).unwrap_err();
+        let err = refuse_unmineable("O", "T", &[col("B", "LONG")], 19).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
-        let blob = unmineable("O", "T", &[col("ID", "NUMBER"), col("B", "BLOB")], 19).unwrap();
-        assert!(blob.contains("B BLOB"), "{blob}");
+        let long_column =
+            unmineable("O", "T", &[col("ID", "NUMBER"), col("B", "LONG")], 19).unwrap();
+        assert!(long_column.contains("B LONG"), "{long_column}");
         let xml = unmineable("O", "T", &[col("V", "XMLTYPE")], 19).unwrap();
         assert!(xml.contains("V XMLTYPE"), "{xml}");
         let long = unmineable("O", &"T".repeat(MAX_MINED_NAME + 1), &id, 19).unwrap();

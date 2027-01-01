@@ -12,8 +12,11 @@ use crate::source::cdc::{ChangeEvent, Position, ResidentBytes, max_tx_bytes, max
 /// The runs one unit of work may keep open; one more folds them into one.
 const MAX_RUNS: usize = 64;
 
-/// A row's place: its transaction, its number there, and the order of arrival between equals.
+/// A row's place: its transaction, its number there, and the order of arrival between equals, or its name.
 type Key = (u64, u64, u64);
+
+/// The bit of a key's last part that says it is a name and not an order of arrival.
+const NAMED: u64 = 1 << 63;
 
 /// Rows being read, to be handed out in the order of their places.
 pub struct SortedLog {
@@ -51,8 +54,23 @@ impl SortedLog {
         ev: ChangeEvent,
         at: &dyn Display,
     ) -> Result<()> {
+        self.keep((transaction, number, self.arrived), ev, at)
+    }
+
+    /// Take a row that can arrive again: of those with one transaction, number and `name` one is handed out.
+    pub fn push_named(
+        &mut self,
+        (transaction, number, name): (u64, u64, u64),
+        ev: ChangeEvent,
+        at: &dyn Display,
+    ) -> Result<()> {
+        self.keep((transaction, number, name + NAMED), ev, at)
+    }
+
+    /// Hold the row with `key`, in memory or in a run.
+    fn keep(&mut self, key: Key, ev: ChangeEvent, at: &dyn Display) -> Result<()> {
         self.bytes.add(&ev);
-        self.held.push(((transaction, number, self.arrived), ev));
+        self.held.push((key, ev));
         self.arrived += 1;
         let (rows, bytes) = (self.held.len(), self.bytes.bytes());
         if self.runs.is_empty() {
@@ -125,12 +143,15 @@ impl SortedLog {
             let bytes = self.runs.iter().map(|run| run.file.bytes()).sum();
             self.room.tell_split(at, 0, (rows, bytes));
         }
-        Ok(SortedRows {
+        let mut rows = SortedRows {
             held: self.held.into(),
             merge: Merge::new(self.runs)?,
             left,
+            next: None,
             commit,
-        })
+        };
+        rows.next = rows.read()?;
+        Ok(rows)
     }
 }
 
@@ -226,34 +247,49 @@ impl Merge {
 pub struct SortedRows {
     held: VecDeque<(Key, ChangeEvent)>,
     merge: Merge,
+    /// The rows not read yet.
     left: u64,
+    /// The row handed out next.
+    next: Option<(Key, ChangeEvent)>,
     commit: Position,
 }
 
 impl SortedRows {
     /// Whether every row was handed out.
     pub fn is_empty(&self) -> bool {
-        self.left == 0
+        self.next.is_none()
     }
 
     /// The next row, `None` after the last one.
     pub fn next_change(&mut self) -> Result<Option<ChangeEvent>> {
+        let Some((key, mut ev)) = self.next.take() else {
+            return Ok(None);
+        };
+        self.next = self.read()?;
+        while self.next.as_ref().is_some_and(|(next, _)| *next == key) {
+            self.next = self.read()?;
+        }
+        ev.position = self.commit.clone();
+        ev.committed = self.next.is_none();
+        Ok(Some(ev))
+    }
+
+    /// Read the lowest row left.
+    fn read(&mut self) -> Result<Option<(Key, ChangeEvent)>> {
         let row = match self.held.pop_front() {
             Some(row) => Some(row),
             None => self.merge.next_row()?,
         };
-        let Some((_, mut ev)) = row else {
+        if row.is_none() {
             return Ok(None);
-        };
+        }
         self.left = self.left.checked_sub(1).ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_SPILL,
                 "cdc spill: more rows came back than went in",
             )
         })?;
-        ev.position = self.commit.clone();
-        ev.committed = self.left == 0;
-        Ok(Some(ev))
+        Ok(row)
     }
 }
 
@@ -380,6 +416,30 @@ mod tests {
             deliver(log.close(commit(), &"7").unwrap()),
             Vec::from_iter(0..20)
         );
+    }
+
+    /// A named row that arrives again is handed out once, from memory and from files, also as the last one.
+    #[test]
+    fn a_named_row_that_arrives_again_is_handed_out_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for spill in [Some(dir.path()), None] {
+            let mut log = log(spill, 2);
+            for (number, name) in [
+                (1, 9),
+                (2, 7),
+                (1, 9),
+                (1, 8),
+                (2, 7),
+                (2, 7),
+                (1, 8),
+                (2, 7),
+            ] {
+                let id = i64::try_from(number * 10 + name).unwrap();
+                log.push_named((0, number, name), row(id), &"7").unwrap();
+            }
+            let rows = log.close(commit(), &"7").unwrap();
+            assert_eq!(deliver(rows), [18, 19, 27]);
+        }
     }
 
     /// Rows go to the file once they take more than the head's bytes, before the file is there and after.
