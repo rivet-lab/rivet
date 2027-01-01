@@ -697,7 +697,7 @@ fn emit_artifacts(
                 } else {
                     path.clone()
                 };
-                std::fs::write(&out_path, &json).map_err(|e| {
+                crate::private_file::write(Path::new(&out_path), &json).map_err(|e| {
                     crate::error::coded(
                         crate::error::codes::CLI_OUTPUT_UNWRITABLE,
                         format!("cannot write plan file '{}': {}", out_path, e),

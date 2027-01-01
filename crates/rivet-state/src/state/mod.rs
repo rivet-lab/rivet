@@ -197,8 +197,22 @@ pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
 
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
 
+/// Create the state file that is not there yet for its owner alone; SQLite gives its `-wal` and `-shm` the same rights, and names why a file cannot be made.
+fn make_private(db_path: &std::path::Path) {
+    if db_path.to_string_lossy() == ":memory:" || db_path.exists() {
+        return;
+    }
+    match crate::private_file::create_new(db_path) {
+        Ok(_empty) => {}
+        Err(e) => {
+            log::debug!(target: "rivet::state", "state: {} is left for SQLite to make ({e})", db_path.display())
+        }
+    }
+}
+
 pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
     copied::refuse_a_copied_state(db_path)?;
+    make_private(db_path);
     let conn = Connection::open(db_path).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::STATE_NOT_WRITABLE,

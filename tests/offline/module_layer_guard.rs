@@ -40,6 +40,10 @@ const LAYERS: &[(&str, &str)] = &[
         "loopback stub listeners that end with the test thread that bound them",
     ),
     ("scalar", "source scalar text parsed into typed bounds"),
+    (
+        "private_file",
+        "files of rivet's own, readable by their owner only",
+    ),
     ("durable", "files that outlive a power loss"),
     ("workers", "the bounded executor every pool runs on"),
     ("resource", "process memory sampling and limits"),
@@ -51,6 +55,10 @@ const LAYERS: &[(&str, &str)] = &[
     (
         "unreachable",
         "the verdict on a connect that never reached its host, read once for drivers and HTTP clients",
+    ),
+    (
+        "egress",
+        "the one test that a URL may be sent a credential in clear",
     ),
     ("redact", "the credential redaction chokepoint"),
     (

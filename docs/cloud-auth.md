@@ -215,6 +215,12 @@ No Google Cloud SDK is needed on PATH for either leg. The one credential shape
 that still requires `gcloud` is `external_account` (workload identity), which
 needs an STS token exchange this edition does not implement (it is part of rivet Pro).
 
+Rivet waits 60 seconds for `gcloud` and then stops it. `gcloud` is not given the
+variables your config takes a credential from, nor rivet's own.
+
+A key file whose `token_uri`, `token_url` or `service_account_impersonation_url` is an
+`http://` address of another host is refused with `RIVET_CONFIG_REMOTE_PLAINTEXT`.
+
 ```yaml
 destination:
   type: gcs

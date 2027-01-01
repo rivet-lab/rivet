@@ -870,6 +870,43 @@ pub(crate) fn adc_path() -> Option<PathBuf> {
     )
 }
 
+/// The endpoints a Google key names itself and a secret of its is sent to: the signed assertion, the subject token, the exchanged token.
+#[derive(Deserialize)]
+struct KeyEndpoints {
+    token_uri: Option<String>,
+    token_url: Option<String>,
+    service_account_impersonation_url: Option<String>,
+}
+
+/// Refuse a Google key that names a remote `http://` endpoint for one of its secrets, whichever client reads the key afterwards.
+pub fn require_private_endpoints(key: &[u8]) -> Result<()> {
+    let named: KeyEndpoints =
+        serde_json::from_slice(key).or_code(&codes::DEST_CREDENTIALS_INVALID)?;
+    let endpoints = [
+        ("token_uri", named.token_uri),
+        ("token_url", named.token_url),
+        (
+            "service_account_impersonation_url",
+            named.service_account_impersonation_url,
+        ),
+    ];
+    for (field, url) in endpoints {
+        let Some(url) = url.filter(|u| !u.trim().is_empty()) else {
+            continue;
+        };
+        if seeded!("google-key-endpoint-not-gated", false, true) {
+            crate::egress::require_https_or_loopback(
+                &url,
+                &format!("Google key `{field}`"),
+                "the credential the key signs or exchanges",
+                "Download the key from Google Cloud again, or write the `https://` endpoint \
+                 (Google's own is `https://oauth2.googleapis.com/token`).",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Parse ADC JSON and validate fields without making a network request.
 ///
 /// Returns `Ok(None)` for a credential shape rivet cannot mint in process
@@ -879,6 +916,7 @@ pub fn parse_adc_file(data: &str) -> Result<Option<AdcCredentials>> {
     let adc: AdcFile = serde_json::from_str(data)
         .or_code(&codes::DEST_CREDENTIALS_INVALID)
         .context("parsing ADC JSON")?;
+    require_private_endpoints(data.as_bytes())?;
     match adc.cred_type.as_str() {
         "authorized_user" => parse_authorized_user(adc).map(Some),
         "service_account" => parse_service_account(adc).map(Some),
@@ -1120,6 +1158,39 @@ qPSokX7fAC0Ku7S5xJe4XfPd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every endpoint a key can name, in every key shape and spelling of a remote plaintext host.
+    #[test]
+    fn a_key_that_names_a_remote_plaintext_endpoint_is_refused() {
+        for field in [
+            "token_uri",
+            "token_url",
+            "service_account_impersonation_url",
+        ] {
+            for kind in ["service_account", "authorized_user", "external_account"] {
+                let key = |url: &str| format!(r#"{{"type":"{kind}","{field}":"{url}"}}"#);
+                for remote in [
+                    "http://token.example/t",
+                    "HTTP://token.example/t",
+                    r"http://token.example\\@localhost/t",
+                    "http://localhost.token.example/t",
+                ] {
+                    let refused = require_private_endpoints(key(remote).as_bytes()).unwrap_err();
+                    assert_eq!(
+                        crate::error::code_of(&refused),
+                        Some(codes::CONFIG_REMOTE_PLAINTEXT),
+                        "{kind} {field} {remote}: {refused:#}"
+                    );
+                    assert!(format!("{refused:#}").contains(field), "{refused:#}");
+                }
+                for private in ["https://token.example/t", "http://127.0.0.1:9/t", ""] {
+                    require_private_endpoints(key(private).as_bytes()).unwrap();
+                }
+            }
+        }
+        parse_adc_file(r#"{"type":"service_account","token_uri":"http://token.example/t"}"#)
+            .unwrap_err();
+    }
 
     #[test]
     fn urlenc_basic() {

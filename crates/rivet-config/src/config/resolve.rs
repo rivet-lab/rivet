@@ -31,6 +31,34 @@ pub fn resolve_vars(
     })
 }
 
+/// Note every variable this config takes a credential from: one a `*_env` key of `doc` names, and a `${name}` of `written` whose value rivet masks.
+pub(super) fn note_credential_vars(doc: &serde_yaml_ng::Value, written: &str) {
+    note_env_keys(doc);
+    replaced(written, |name| {
+        if crate::host_env::operator_var(name)
+            .is_ok_and(|value| crate::redact::redact_secrets(&value) != value)
+        {
+            crate::host_env::note_credential(name);
+        }
+        String::new()
+    });
+}
+
+/// Note the variable named by each `*_env` key under `node`.
+fn note_env_keys(node: &serde_yaml_ng::Value) {
+    for (key, value) in node.as_mapping().into_iter().flatten() {
+        match (key.as_str(), value.as_str()) {
+            (Some(key), Some(name)) if key.ends_with("_env") => {
+                crate::host_env::note_credential(name);
+            }
+            (_, _) => note_env_keys(value),
+        }
+    }
+    for item in node.as_sequence().into_iter().flatten() {
+        note_env_keys(item);
+    }
+}
+
 /// The `${name}` placeholders of `input` that the environment does not resolve, each once.
 pub fn unset_vars(input: &str) -> Vec<String> {
     let mut unset = std::collections::BTreeSet::new();

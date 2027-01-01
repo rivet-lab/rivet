@@ -308,7 +308,8 @@ fn write_document(path: &Path, result: &CommandResult) -> Result<()> {
         std::fs::create_dir_all(dir)
             .map_err(|e| unwritable(format!("create_dir_all({})", dir.display()), e))?;
     }
-    std::fs::write(path, text).map_err(|e| unwritable(format!("write({})", path.display()), e))
+    crate::private_file::write(path, text)
+        .map_err(|e| unwritable(format!("write({})", path.display()), e))
 }
 
 /// The command's exit: the tables' failure when there is one, else the document's.

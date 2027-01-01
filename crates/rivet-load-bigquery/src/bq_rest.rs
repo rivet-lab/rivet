@@ -749,11 +749,33 @@ impl Auth {
 pub(crate) const GCLOUD_TOKEN_ARGV: [&str; 3] =
     ["auth", "application-default", "print-access-token"];
 
+/// How long `gcloud` may take to print a token.
+const GCLOUD_WAIT: Duration = Duration::from_mins(1);
+
 /// The ONE place rivet still shells out for BigQuery, and only for a token.
 fn mint_token_via_gcloud_cli() -> Result<Secret> {
-    let out = std::process::Command::new("gcloud")
+    mint_token_via("gcloud", GCLOUD_WAIT)
+}
+
+/// What `program` printed for [`GCLOUD_TOKEN_ARGV`] within `wait`, given no credential of rivet's and nothing to prompt on; past `wait` its whole process group is killed.
+fn token_output(program: &str, wait: Duration) -> Result<std::process::Output> {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(program);
+    command
         .args(GCLOUD_TOKEN_ARGV)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0);
+    for name in seeded!(
+        "gcloud-is-given-every-variable",
+        std::collections::BTreeSet::new(),
+        crate::host_env::withheld_from_a_child()
+    ) {
+        command.env_remove(name);
+    }
+    let child = command
+        .spawn()
         .or_code(&codes::LOAD_WAREHOUSE_AUTH_FAILED)
         .context(
             "no ADC credentials rivet can mint in process (authorized_user / service_account) \
@@ -761,6 +783,33 @@ fn mint_token_via_gcloud_cli() -> Result<Secret> {
              GOOGLE_APPLICATION_CREDENTIALS at a service-account key file, or set \
              RIVET_BQ_ACCESS_TOKEN",
         )?;
+    let group = rustix::process::Pid::from_child(&child);
+    let (tell, told) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || tell.send(child.wait_with_output()));
+    let wait = seeded!(
+        "gcloud-waited-for-without-limit",
+        Duration::from_secs(30),
+        wait
+    );
+    let Ok(answer) = told.recv_timeout(wait) else {
+        crate::error::best_effort(
+            "stopping gcloud",
+            rustix::process::kill_process_group(group, rustix::process::Signal::KILL),
+        );
+        crate::rivet_bail!(
+            codes::LOAD_WAREHOUSE_AUTH_FAILED,
+            "`gcloud auth application-default print-access-token` gave no token in {} s and was stopped.\n  Fix: run it by hand to see what it waits for, or give rivet a credential it reads itself: `gcloud auth application-default login`, GOOGLE_APPLICATION_CREDENTIALS, or RIVET_BQ_ACCESS_TOKEN.",
+            wait.as_secs()
+        );
+    };
+    answer
+        .or_code(&codes::LOAD_WAREHOUSE_AUTH_FAILED)
+        .context("reading what `gcloud` printed")
+}
+
+/// The token `program` prints for the application-default credentials.
+fn mint_token_via(program: &str, wait: Duration) -> Result<Secret> {
+    let out = token_output(program, wait)?;
     if !out.status.success() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_WAREHOUSE_AUTH_FAILED,
@@ -1330,6 +1379,57 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("no rows[0].f"), "{err}");
+    }
+
+    /// An executable stand-in for `gcloud` that runs `script`, in a directory that lives as long as the test.
+    fn stand_in(script: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gcloud");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let program = path.to_str().unwrap().to_string();
+        (dir, program)
+    }
+
+    /// A `gcloud` that never answers ends the load with a code and is stopped with what it started, and one that answers gives its token.
+    #[test]
+    fn a_silent_gcloud_is_stopped_with_its_children_at_the_limit() {
+        let (dir, program) = stand_in("sleep 600 &\necho $! > \"$(dirname \"$0\")/pid\"\nwait");
+        let started = std::time::Instant::now();
+        let refused = mint_token_via(&program, Duration::from_secs(1)).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "waited past the limit"
+        );
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(codes::LOAD_WAREHOUSE_AUTH_FAILED)
+        );
+        assert!(
+            format!("{refused:#}").contains("gave no token in 1 s"),
+            "{refused:#}"
+        );
+        let sleeper = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+        let state = format!("/proc/{}/stat", sleeper.trim());
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::read_to_string(&state).map_or(true, |s| s.contains(") Z "))
+        });
+        assert!(gone, "the process gcloud started is still running");
+
+        let (_dir, program) = stand_in("echo ya29.token-of-the-stand-in");
+        let token = mint_token_via(&program, Duration::from_secs(20)).unwrap();
+        assert_eq!(token.expose(), "ya29.token-of-the-stand-in");
+    }
+
+    /// `gcloud` is not given a variable the config names as a credential, and still has the PATH it runs on.
+    #[test]
+    fn gcloud_is_not_given_a_credential_of_rivets() {
+        crate::host_env::note_credential("CARGO_MANIFEST_DIR");
+        let (_dir, program) = stand_in("echo \"${CARGO_MANIFEST_DIR-withheld} ${PATH:+path}\"");
+        let printed = mint_token_via(&program, Duration::from_secs(20)).unwrap();
+        assert_eq!(printed.expose(), "withheld path");
     }
 
     /// The gcloud fallback must ask for the APPLICATION-DEFAULT token, not the logged-in user's.

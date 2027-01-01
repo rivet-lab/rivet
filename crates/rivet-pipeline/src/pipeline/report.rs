@@ -153,8 +153,9 @@ pub fn write_run_report(config_path: &str, summary: &RunSummary, kind: &str) -> 
     let report = RunReport::from_summary(summary, config_path, kind);
 
     let json = serde_json::to_string_pretty(&report).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
-    std::fs::write(dir.join("summary.json"), json).or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
-    std::fs::write(dir.join("summary.md"), render_markdown(&report))
+    crate::private_file::write(&dir.join("summary.json"), json)
+        .or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
+    crate::private_file::write(&dir.join("summary.md"), render_markdown(&report))
         .or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
 
     Ok(dir)

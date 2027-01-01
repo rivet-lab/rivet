@@ -4288,8 +4288,10 @@ dependencies = [
  "rivet-cli-env",
  "rivet-cli-error",
  "rivet-cli-load",
+ "rustix",
  "serde_json",
  "serde_yaml_ng",
+ "tempfile",
  "xxhash-rust",
 ]
 

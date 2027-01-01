@@ -211,7 +211,7 @@ pub fn claim_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<
     if let Some(dir) = record.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)?;
     }
-    std::fs::write(
+    crate::private_file::write(
         &record,
         serde_json::to_vec(me).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
     )

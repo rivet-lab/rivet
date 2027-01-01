@@ -46,7 +46,8 @@ impl Marked {
     pub(super) fn write(db: &Path, target: &str) -> Result<Self> {
         let mark = mark_of(db);
         let before = std::fs::read_to_string(&mark).ok();
-        std::fs::write(&mark, format!("{target}\n")).or_code(&codes::STATE_NOT_WRITABLE)?;
+        crate::private_file::write(&mark, format!("{target}\n"))
+            .or_code(&codes::STATE_NOT_WRITABLE)?;
         Ok(Self {
             mark,
             before,
@@ -67,7 +68,7 @@ impl Drop for Marked {
             return;
         }
         let undone = match &self.before {
-            Some(text) => std::fs::write(&self.mark, text),
+            Some(text) => crate::private_file::write(&self.mark, text),
             None => std::fs::remove_file(&self.mark),
         };
         if let Err(e) = undone {
