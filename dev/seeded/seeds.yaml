@@ -9074,7 +9074,7 @@ seeds:
       mongo:
         na: "the seed edits the PostgreSQL list builder; a MongoDB array is a value inside the one document column, never a list column"
   - name: oracle-number-infinity-delivered-finite
-    class: "an Oracle NUMBER or FLOAT of infinity, or an exact 1E125 the client prints with the same bytes, is delivered as a finite number with exit 0"
+    class: "an Oracle NUMBER or FLOAT of infinity is delivered as a finite number with exit 0"
     history: "type matrix class ORACLE_NUMBER_INF_FINITE (2026-11-16): FLOAT arithmetic that overflows 9.99E125 stores infinity, which the client prints as 1 and 125 zeros; RED from this patch: the live cell sees the run succeed where it must exit 5"
     scope: source
     engines:
@@ -9092,14 +9092,14 @@ seeds:
         na: "a document source has no Oracle NUMBER column"
   - name: oracle-interval-ns-truncated
     class: "an Oracle INTERVAL DAY TO SECOND with a sub-microsecond fraction is delivered truncated to microseconds with exit 0"
-    history: "type matrix class ORACLE_INTERVAL_DS_NS (2026-11-16): the converter wrote microseconds and a per-column warning; RED from this patch: the live cell sees the run succeed where it must exit 5 and the lib cell sees the nanoseconds dropped"
+    history: "type matrix class ORACLE_INTERVAL_DS_NS (2026-11-16): the converter wrote microseconds and a per-column warning; RED from this patch: the live cell and the lib cell see the nanoseconds dropped"
     scope: source
     engines:
       oracle:
         switch: oracle-interval-ns-truncated
         cells:
-          - an_oracle_interval_with_nanoseconds_is_refused_by_code_and_to_char_delivers_the_text
-          - "lib:a_sub_microsecond_interval_is_refused_with_its_column_and_remedy"
+          - an_oracle_interval_with_nanoseconds_is_delivered_whole
+          - "lib:a_day_to_second_interval_keeps_every_nanosecond"
       postgres:
         na: "a PostgreSQL interval is microsecond-exact, so no value has a sub-microsecond fraction to drop"
       mysql:

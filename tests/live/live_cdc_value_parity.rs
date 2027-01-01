@@ -709,7 +709,8 @@ fn oracle_outcomes(ddl: &str, literal: &str) -> (String, String, String) {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_batch_and_cdc_deliver_number_and_float_specials_alike() {
     let _oracle = needs::<InTurn<Oracle>>();
-    let cases: [(&str, &str); 11] = [
+    let cases: [(&str, &str); 12] = [
+        ("NUMBER", "1E125"),
         ("NUMBER", "-1E125"),
         ("FLOAT(10)", "9.9999999999999999999999999999999999999E125"),
         ("FLOAT(10)", "-9.9999999999999999999999999999999999999E125"),
@@ -734,12 +735,10 @@ fn oracle_batch_and_cdc_deliver_number_and_float_specials_alike() {
     }
     assert_alike("oracle number and float specials", bad);
     let (source, batch, cdc) = oracle_outcomes("NUMBER", "1E125");
+    let exact = format!("value 1{}", "0".repeat(125));
     assert_eq!(
         (batch.as_str(), cdc.as_str()),
-        (
-            "refused RIVET_SOURCE_VALUE_UNREPRESENTABLE",
-            format!("value 1{}", "0".repeat(125)).as_str()
-        ),
-        "exactly 1E125 (source {source:?}): batch cannot tell it from infinity, the stream reads the exact value"
+        (exact.as_str(), exact.as_str()),
+        "exactly 1E125 (source {source:?}) is a number, not infinity"
     );
 }
