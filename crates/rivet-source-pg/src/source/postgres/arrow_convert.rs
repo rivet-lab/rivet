@@ -861,6 +861,18 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             DataType::Int64 => l!(i64, E::I64),
             DataType::Float32 => l!(f32, E::F32),
             DataType::Float64 => l!(f64, E::F64),
+            DataType::Decimal128(_, scale) => r
+                .try_get::<_, Option<Vec<Option<PgNumericWire<'_>>>>>(col)
+                .ok()
+                .flatten()?
+                .into_iter()
+                .map(|element| match element {
+                    Some(wire) => numeric_wire_plain_at_display_scale(wire.0)
+                        .and_then(|v| crate::types::decimal::decimal_str_to_scaled_i128(&v, *scale))
+                        .map(E::Dec),
+                    None => Some(E::Null),
+                })
+                .collect(),
             DataType::Utf8 => read_utf8_list(self.column_type(col)?, r, col)
                 .ok()
                 .flatten()

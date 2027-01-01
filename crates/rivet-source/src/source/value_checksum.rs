@@ -73,6 +73,7 @@ fn list_elem_covered(dt: &DataType) -> bool {
             | DataType::Int64
             | DataType::Float32
             | DataType::Float64
+            | DataType::Decimal128(..)
             | DataType::Utf8
     )
 }
@@ -86,6 +87,7 @@ pub enum ListElem {
     I64(i64),
     F32(f32),
     F64(f64),
+    Dec(i128),
     Str(Vec<u8>),
 }
 
@@ -107,6 +109,7 @@ pub(crate) fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
             ListElem::F32(v) => put(5, &v.to_le_bytes()),
             ListElem::F64(v) => put(6, &v.to_le_bytes()),
             ListElem::Str(b) => put(7, b),
+            ListElem::Dec(v) => put(8, &v.to_le_bytes()),
         }
     }
     out
@@ -129,6 +132,9 @@ fn list_cell_elems(arr: &dyn Array, r: usize) -> Vec<ListElem> {
                 DataType::Int64 => ListElem::I64(inner.as_primitive::<Int64Type>().value(i)),
                 DataType::Float32 => ListElem::F32(inner.as_primitive::<Float32Type>().value(i)),
                 DataType::Float64 => ListElem::F64(inner.as_primitive::<Float64Type>().value(i)),
+                DataType::Decimal128(..) => {
+                    ListElem::Dec(inner.as_primitive::<Decimal128Type>().value(i))
+                }
                 DataType::Utf8 => {
                     ListElem::Str(inner.as_string::<i32>().value(i).as_bytes().to_vec())
                 }
@@ -686,8 +692,8 @@ mod tests {
     #[test]
     fn list_parity_holds_for_every_covered_element_type() {
         use arrow::array::{
-            BooleanBuilder, Float32Builder, Float64Builder, Int16Builder, Int32Builder,
-            ListBuilder, StringBuilder,
+            BooleanBuilder, Decimal128Builder, Float32Builder, Float64Builder, Int16Builder,
+            Int32Builder, ListBuilder, StringBuilder,
         };
 
         struct ListCells;
@@ -747,6 +753,7 @@ mod tests {
                     2 => vec![ListElem::I32(9), ListElem::I32(-10)],
                     3 => vec![ListElem::F32(1.5), ListElem::F32(-2.5)],
                     4 => vec![ListElem::F64(3.5), ListElem::F64(-4.5)],
+                    5 => vec![ListElem::Dec(150), ListElem::Null, ListElem::Dec(-325)],
                     _ => vec![
                         ListElem::Str("h\u{e9}y".as_bytes().to_vec()),
                         ListElem::Null,
@@ -776,6 +783,12 @@ mod tests {
         b_f64.values().append_value(3.5);
         b_f64.values().append_value(-4.5);
         b_f64.append(true);
+        let money = DataType::Decimal128(10, 2);
+        let mut b_dec = ListBuilder::new(Decimal128Builder::new().with_data_type(money.clone()));
+        b_dec.values().append_option(Some(150));
+        b_dec.values().append_null();
+        b_dec.values().append_option(Some(-325));
+        b_dec.append(true);
         let mut b_str = ListBuilder::new(StringBuilder::new());
         b_str.values().append_value("h\u{e9}y");
         b_str.values().append_null();
@@ -787,6 +800,7 @@ mod tests {
             Arc::new(b_i32.finish()),
             Arc::new(b_f32.finish()),
             Arc::new(b_f64.finish()),
+            Arc::new(b_dec.finish()),
             Arc::new(b_str.finish()),
         ];
         let elem_types = [
@@ -795,6 +809,7 @@ mod tests {
             DataType::Int32,
             DataType::Float32,
             DataType::Float64,
+            money,
             DataType::Utf8,
         ];
         let fields: Vec<Field> = elem_types

@@ -840,6 +840,9 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         (DataType::Float32, V::Float(x)) => ListElem::F32(to_f32(*x)),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
         (DataType::Float64, V::Int(_)) => ListElem::F64(f64_value(e)?),
+        (DataType::Decimal128(_, s), other) => {
+            ListElem::Dec(decimal_to_i128(other, *s).ok_or_else(|| decimal_refusal(other))?)
+        }
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
         _ => return Err(NO_READING.into()),
     })
@@ -956,11 +959,9 @@ fn build_list_column(
             b,
             x => b.append_value(x)
         ),
-        DataType::Decimal128(p, s) => list_mapped!(
+        DataType::Decimal128(p, s) => list_col!(
             Decimal128Builder::new().with_data_type(DataType::Decimal128(*p, *s)),
-            |e: &RivetValue| decimal_to_i128(e, *s).ok_or_else(|| decimal_refusal(e)),
-            b,
-            x => b.append_value(x)
+            ListElem::Dec(x) => x
         ),
         DataType::Boolean => list_col!(BooleanBuilder::new(), ListElem::Bool(x) => x),
         DataType::Int16 => list_col!(Int16Builder::new(), ListElem::I16(x) => x),
