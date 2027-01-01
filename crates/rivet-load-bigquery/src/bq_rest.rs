@@ -447,7 +447,7 @@ impl BigQueryApi {
             let job = self.get_json(&url, "jobs.get")?;
             match job_outcome(&job) {
                 JobOutcome::Done | JobOutcome::Failed(_) => return Ok(Some(job)),
-                JobOutcome::Running if started.elapsed() > budget => return Ok(None),
+                JobOutcome::Running if started.elapsed() >= budget => return Ok(None),
                 JobOutcome::Running => attempt += 1,
             }
         }
