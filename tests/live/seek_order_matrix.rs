@@ -644,25 +644,28 @@ fn grade(engine: SqlEngine) {
     assert!(red.is_empty(), "page order and seek disagree in: {red:?}");
 }
 
+/// Every PostgreSQL key type in every seeking mode. Fix cell of #2214.
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn order_equals_seek_postgres() {
     grade(SqlEngine::Pg);
 }
 
+/// Every MySQL key type in every seeking mode. Fix cell of #2214.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn order_equals_seek_mysql() {
     grade(SqlEngine::Mysql);
 }
 
-/// Every SQL Server key type in every seeking mode. Fix cell of #2199.
+/// Every SQL Server key type in every seeking mode. Fix cell of #2199, #2214.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn order_equals_seek_mssql() {
     grade(SqlEngine::Mssql);
 }
 
+/// Every Oracle key type in every seeking mode. Fix cell of #2214.
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
