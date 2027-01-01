@@ -104,7 +104,9 @@ impl Reader<'_> {
                 crate::source::cdc::checkpoint_identity::RECOVER
             ),
             (Self::Collection(collection), Broken::Value(path))
-                if path[0] != "_id" && path.iter().all(|name| plain(name)) && plain(collection) =>
+                if path.first().is_some_and(|name| name != "_id")
+                    && path.iter().all(|name| plain(name))
+                    && plain(collection) =>
             {
                 format!(
                     "Correct the document at the source. A batch export can read a view without the field instead: \
