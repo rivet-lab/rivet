@@ -15,6 +15,7 @@ from enum import Enum
 from . import perf_matrix
 from .core import SkipCause
 from .known_red import RENEWED
+from .engines import SCALE_SOURCES
 from .red_axes import SourceEngine
 
 
@@ -84,7 +85,7 @@ STAND_SKIPS = (
     *((f"no_secret_in_output/slot-reach/{sl}", Scope.NONE, f"no command connects to the {sl} credential slot on the stand, so its cells are clean but ungraded",
        f"a stub or cloud account answers the {sl} slot") for sl in ("ambient", "snowflake")),
     *(("memory", e, f"the island sets no RIVET_SCALE_{e.value.upper()}_URL, so the scale-memory pair of tables is not measured on {e.value}; flat_rss grades peak RSS over 10 thousand, 1 million and 5 million seeded rows",
-       "the island names a batch-tier database with a large row-count ratio per engine, or the stage is retired for flat_rss") for e in SourceEngine if e is not SourceEngine.ORACLE),
+       "the island names a batch-tier database with a large row-count ratio per engine, or the stage is retired for flat_rss") for e in map(SourceEngine, SCALE_SOURCES)),
     ("cloud_legs", Scope.NONE, "the gate host has no cloud credentials or bucket, so the cloud tier (no_silent_null_cloud, no_secret_in_output_cloud, no_debris_after_stop_cloud) is not graded",
      "the gate host is given a test project and bucket"),
 )

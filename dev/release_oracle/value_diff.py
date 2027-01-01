@@ -338,6 +338,14 @@ class Source(PerEngine):
         """The source table's row count."""
         return ora.db.sql(f"SELECT count(*) FROM {prefix}.{table}").fetchone()[0]
 
+    def pairs(self, url: str, table: str) -> list[tuple[int, int]]:
+        """(id, v) of every row of `table`, by id, in a session of its own."""
+        from .duck import Oracle
+
+        attached, schema = self.attach(url)
+        with Oracle(**attached) as ora:
+            return sorted((int(i), int(v)) for i, v in ora.rows(f"SELECT id, v FROM {schema}.{table}"))
+
     def tuples(self, ora, url: str, prefix: str, table: str, dest: str) -> tuple[int, list[str]]:
         """`tuple_mismatches` of the source table against `dest`."""
         return tuple_mismatches(ora, f"{prefix}.{table}", dest)
@@ -444,6 +452,10 @@ class OracleSource(Source):
     def count(self, ora, url: str, prefix: str, table: str) -> int:
         """The driver's count."""
         return int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"])
+
+    def pairs(self, url: str, table: str) -> list[tuple[int, int]]:
+        """The driver's rows."""
+        return sorted((int(r["ID"]), int(r["V"])) for r in oracle_rows(url, f"SELECT id, v FROM {table}"))
 
     def tuples(self, ora, url: str, prefix: str, table: str, dest: str) -> tuple[int, list[str]]:
         """The table registered in the session."""

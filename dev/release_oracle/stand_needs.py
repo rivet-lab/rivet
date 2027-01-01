@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..pytools import registry
+from ..pytools.engines import on_a_server
 from . import fix_cells, live_modules, live_owners, readiness, regression, scenarios, stand_health
 from .halves import FIX_STAGES, OWN_RUNNERS
 from .core import ROOT, is_harness_env, nextest_outcomes, nextest_panics, release_bin_env, run
@@ -279,7 +280,7 @@ def needs_of(stages: Sequence, *, build: Sequence = (), live_parts: Mapping[str,
             picked |= live_modules.stage_rows(file, function)
     own = {name for stack, names in OWN_RUNNERS.values() if stack != "lean" for name in names}
     variables = url_servers(environ) if any(s.name not in live_parts and s.name not in own for s in stages) else {}
-    if state_url.startswith(("postgres://", "postgresql://")):
+    if on_a_server(state_url):
         for service, names in url_servers({"RIVET_GATE_STATE_URL": state_url}).items():
             variables.setdefault(service, []).extend(names)
     for service, names in variables.items():
@@ -361,7 +362,8 @@ def _ask_self_test() -> None:
     assert ask(flaky, {}, [("", "t")], {}, **quiet).refusal == "" and len(naps) == 1, "a server that answers on the retry is up"
     mute = ask(_fake(cells, mute={"mysql"}), {}, [("", "t")], {}, **quiet)
     assert "answered nothing for mysql" in mute.refusal, f"a missing answer is read as up: {mute}"
-    bare = ask(lambda a, e: (_ for _ in ()).throw(AssertionError("no cell is listed")), {}, [], {"clickhouse": ["perf"]},
+    service = "clickhouse"
+    bare = ask(lambda a, e: (_ for _ in ()).throw(AssertionError("no cell is listed")), {}, [], {service: ["perf"]},
                is_down=lambda s: "gone", **quiet)
     assert "clickhouse: gone; needed by perf" in bare.refusal, bare.refusal
     group = {"live_a::t": "mssql-ag-primary,mssql-ag-secondary"}

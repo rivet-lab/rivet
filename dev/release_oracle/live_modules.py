@@ -21,6 +21,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..pytools.engines import on_a_server
 from . import live_needs, live_owners, module_minutes
 from .core import DEVBOX, HOSTED, REPLICAS, PLAN_PIN_BASE_ENV, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, Ledger, SkipCause, release_bin_env, run
 from .halves import NEED_HALF, STAGE_HALF, live_place, live_slices, needs_problems, slice_modules, slice_runner, slice_stack
@@ -461,7 +462,7 @@ def live_modules_env(state: str) -> tuple[dict[str, str], tuple[str, dict[str, s
     # (the batch_resume lesson).
     env = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", "RIVET_TEST_STATE_URL": state}
     # A test that grades the Postgres state alone says so by its self-skip; it runs again on the gate's.
-    again = ("RIVET_GATE_STATE_URL", {"RIVET_STATE_URL": state, "RIVET_GATE_STATE_URL": state}) if state.startswith("postgres") else None
+    again = ("RIVET_GATE_STATE_URL", {"RIVET_STATE_URL": state, "RIVET_GATE_STATE_URL": state}) if on_a_server(state) else None
     return env, again
 
 

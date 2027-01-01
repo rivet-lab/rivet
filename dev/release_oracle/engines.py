@@ -24,11 +24,13 @@ class Client(PerEngine):
     """One engine's own client: how a statement runs and a table is counted through it.
 
     `maintenance_database` is where its first boot runs the init files that are no seed, and `generated_load` says that
-    tests/live/live_init_delta.rs takes a generated config of it into the warehouse.
+    tests/live/live_init_delta.rs takes a generated config of it into the warehouse. `scaled` says that the scale-memory
+    stage reads a pair of its tables.
     """
 
     maintenance_database: ClassVar[str | None] = None
     generated_load: ClassVar[bool] = True
+    scaled: ClassVar[bool] = True
 
     @abc.abstractmethod
     def sql(self, url: str, statement: str) -> Proc:
@@ -111,6 +113,7 @@ class OracleClient(Client):
 
     engine = "oracle"
     generated_load = False
+    scaled = False
 
     def sql(self, url: str, statement: str) -> Proc:
         """`;`-separated plain SQL statements, committed together."""
@@ -209,6 +212,7 @@ class TextReads:
 TEXT_READS: dict[SourceEngine, TextRead | None] = {e: getattr(TextReads, e.value) for e in SourceEngine}
 
 SOURCES = tuple(e.value for e in SourceEngine)
+SCALE_SOURCES = tuple(e for e, client in Client.every().items() if client.scaled)
 SQL_SOURCES = tuple(e.value for e, form in TEXT_READS.items() if form)
 
 

@@ -87,7 +87,7 @@ from ..pytools.field_replay import (
     StandLock as _StandLock,
 )
 from ..pytools.shell import Fail as _ChildFail, mysql_client
-from .engines import SOURCES
+from .engines import SCALE_SOURCES
 from .core import (
     Ledger, SkipCause,
     Proc,
@@ -759,7 +759,7 @@ def verify_scale_memory(led: Ledger) -> None:
     tol_n = _tolerance(tol)
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-scale-"))
 
-    for engine in (e for e in SOURCES if e != "oracle"):
+    for engine in SCALE_SOURCES:
         up = engine.upper()
         uvar = f"RIVET_SCALE_{up}_URL"
         url = os.environ.get(uvar, "")
