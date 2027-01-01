@@ -9276,6 +9276,24 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_changed_source_key_stops_a_stream_load", stem: "a_changed_source_key_stops_a_stream_load" }),
     };
+    SabotageRunChangedColumnResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_retyped_after_a_crash",
+        what: "a `keyset_incremental` run dies after its first page and a column of times becomes one of numbers: `run --resume` exits 4, and the next run and load deliver the source under the new type into ClickHouse",
+        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_after_a_crash_stops_the_resumed_run", stem: "a_column_retyped_after_a_crash_stops_the_resumed_run" }),
+    };
+    SabotageRunChangedColumnRepair => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_retyped_before_a_repair",
+        what: "a column of times becomes one of numbers after a chunked run ended, and a row moved between its chunks: `repair --execute` exits 4 and leaves the manifest as it was, and the next run and load deliver the source under the new type into ClickHouse",
+        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_after_a_run_stops_its_repair", stem: "a_column_retyped_after_a_run_stops_its_repair" }),
+    };
     SabotageRunChangedColumnAdded => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

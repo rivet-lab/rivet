@@ -1,5 +1,7 @@
 //! The columns the units of one run read: every page and chunk tells its own, and the run records what they hold together.
 
+use std::collections::BTreeMap;
+
 use crate::error::{Result, coded, codes};
 use crate::pipeline::{RunSummary, manifest_writer, schema_drift};
 use crate::plan::ResolvedRunPlan;
@@ -8,9 +10,10 @@ use crate::source::Described;
 use crate::state::{LoadSpecColumn, StateStore};
 use crate::types::TypeMapping;
 use crate::types::policy::TypePolicy;
+use anyhow::OrCode as _;
 
 /// A column two units of one run read as types whose values do not read equal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Retyped {
     column: String,
     types: [String; 2],
@@ -21,7 +24,27 @@ struct Retyped {
 pub(crate) struct UnitColumns {
     read: Vec<TypeMapping>,
     finer: Vec<String>,
+    /// The columns some unit read and another did not have.
+    partial: Vec<String>,
     retyped: Vec<Retyped>,
+}
+
+/// [`UnitColumns`] as a run keeps them in the state for a process that continues it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    columns: Vec<LoadSpecColumn>,
+    refusals: BTreeMap<String, String>,
+    partial: Vec<String>,
+    retyped: Vec<Retyped>,
+}
+
+/// Add `name` to `names` once; whether it was new.
+fn note_once<T: PartialEq>(names: &mut Vec<T>, name: T) -> bool {
+    let new = !names.contains(&name);
+    if new {
+        names.push(name);
+    }
+    new
 }
 
 /// The type of `m` with the source type behind it.
@@ -39,47 +62,122 @@ impl UnitColumns {
         })
     }
 
-    /// Take in the columns another unit read: a new one is added, and one of two types keeps the type that reads the values of both, or is noted as retyped.
-    pub(super) fn merge(&mut self, other: UnitColumns) {
-        for new in other.read {
-            self.take(new);
-        }
-        for name in other.finer {
-            if !self.finer.contains(&name) {
-                self.finer.push(name);
+    /// Take in the columns another unit read: a new one is added, and one of two types keeps the type that reads the values of both, or is noted as retyped. Whether that told anything new.
+    pub(super) fn merge(&mut self, other: UnitColumns) -> bool {
+        let mut grew = false;
+        if !self.read.is_empty() && !other.read.is_empty() {
+            for name in names_apart(&self.read, &other.read) {
+                grew |= note_once(&mut self.partial, name);
             }
         }
-        for clash in other.retyped {
-            self.note(clash);
+        for new in other.read {
+            grew |= self.take(new);
         }
+        for name in other.finer {
+            grew |= note_once(&mut self.finer, name);
+        }
+        for name in other.partial {
+            grew |= note_once(&mut self.partial, name);
+        }
+        for clash in other.retyped {
+            grew |= note_once(&mut self.retyped, clash);
+        }
+        grew
     }
 
-    /// Take in one column.
-    fn take(&mut self, new: TypeMapping) {
+    /// Take in one column; whether it told anything new.
+    fn take(&mut self, new: TypeMapping) -> bool {
         let held = self
             .read
             .iter_mut()
             .find(|m| m.column_name == new.column_name);
         let Some(held) = held else {
             self.read.push(new);
-            return;
+            return true;
         };
         let [was, now] = [&*held, &new].map(LoadSpecColumn::from_mapping);
+        if now.reads_equal_as(&was) {
+            return false;
+        }
         if was.reads_equal_as(&now) {
             *held = new;
-        } else if !now.reads_equal_as(&was) {
-            let mut types = [spelled(held), spelled(&new)];
-            types.sort();
-            let column = new.column_name;
-            self.note(Retyped { column, types });
+            return true;
         }
+        let mut types = [spelled(held), spelled(&new)];
+        types.sort();
+        let column = new.column_name;
+        note_once(&mut self.retyped, Retyped { column, types })
     }
 
-    /// Note a retyped column once.
-    fn note(&mut self, clash: Retyped) {
-        if !self.retyped.contains(&clash) {
-            self.retyped.push(clash);
+    /// The form the state keeps.
+    fn to_json(&self) -> Result<String> {
+        let column = |m| LoadSpecColumn::from_mapping(m).marked_finer(&self.finer);
+        let refusal = |m: &TypeMapping| Some((m.column_name.clone(), m.refusal.clone()?));
+        let kept = Kept {
+            columns: self.read.iter().map(column).collect(),
+            refusals: self.read.iter().filter_map(refusal).collect(),
+            partial: self.partial.clone(),
+            retyped: self.retyped.clone(),
+        };
+        serde_json::to_string(&kept).or_code(&codes::INTERNAL_RUN_INVARIANT)
+    }
+
+    /// The columns the state kept as `json`.
+    fn from_json(json: &str) -> Result<Self> {
+        let mut kept: Kept = serde_json::from_str(json).or_code(&codes::STATE_RECORD_UNREADABLE)?;
+        let finer = kept.columns.iter().filter(|c| c.finer_than_microsecond);
+        let finer = finer.map(|c| c.name.clone()).collect();
+        let column = |c: &LoadSpecColumn| TypeMapping {
+            refusal: kept.refusals.remove(&c.name),
+            ..c.to_mapping()
+        };
+        Ok(Self {
+            read: kept.columns.iter().map(column).collect(),
+            finer,
+            partial: kept.partial,
+            retyped: kept.retyped,
+        })
+    }
+
+    /// Keep in the state what `new` tells beyond `self`, the columns this process has told of `run_id` before.
+    pub(super) fn keep_beyond(
+        &self,
+        new: &UnitColumns,
+        plan: &ResolvedRunPlan,
+        (state, run_id): (&StateStore, &str),
+    ) -> Result<()> {
+        if !plan.strategy.is_resumable()
+            || !self.clone().merge(new.clone())
+            || seeded!("resume-forgets-the-columns-it-takes-over", true, false)
+        {
+            return Ok(());
         }
+        let progress = state.progress();
+        let mut all = match progress.read_columns_of(run_id)? {
+            Some(json) => Self::from_json(&json)?,
+            None => self.clone(),
+        };
+        if all.merge(new.clone()) {
+            progress.keep_read_columns(run_id, &all.to_json()?)?;
+        }
+        Ok(())
+    }
+
+    /// These columns with the ones read by an earlier process of the run `run_id`.
+    fn with_those_taken_over(
+        self,
+        (plan, state): (&ResolvedRunPlan, Option<&StateStore>),
+        run_id: &str,
+    ) -> Result<Self> {
+        let Some(state) = state.filter(|_| plan.strategy.is_resumable()) else {
+            return Ok(self);
+        };
+        let Some(json) = state.progress().read_columns_of(run_id)? else {
+            return Ok(self);
+        };
+        let mut all = Self::from_json(&json)?;
+        all.merge(self);
+        Ok(all)
     }
 
     /// Refuse a run whose units read one column as two types.
@@ -108,18 +206,28 @@ impl UnitColumns {
         ))
     }
 
-    /// The columns the record `open` of the run does not hold as its units read them; one it lacks is NULL in the rows read before it came.
+    /// The columns the record `open` of the run does not hold as its units read them; one that some unit or the record lacks is NULL in the rows read without it.
     fn beyond(self, open: &[TypeMapping]) -> Vec<TypeMapping> {
+        let partial = self.partial;
         let differs = |m: TypeMapping| {
             let held = open.iter().find(|o| o.column_name == m.column_name);
             let fits = held.is_some_and(|o| {
                 LoadSpecColumn::from_mapping(&m).reads_equal_as(&LoadSpecColumn::from_mapping(o))
             });
-            let nullable = held.is_none_or(|o| o.nullable);
+            let nullable = held.is_none_or(|o| o.nullable) || partial.contains(&m.column_name);
+            let fits = fits && held.is_some_and(|o| o.nullable == nullable);
             (!fits).then_some(TypeMapping { nullable, ..m })
         };
         self.read.into_iter().filter_map(differs).collect()
     }
+}
+
+/// The names only one of `a` and `b` holds.
+fn names_apart(a: &[TypeMapping], b: &[TypeMapping]) -> Vec<String> {
+    let lacks = |of: &[TypeMapping], name: &str| !of.iter().any(|m| m.column_name == name);
+    let in_a = a.iter().filter(|m| lacks(b, &m.column_name));
+    let in_b = b.iter().filter(|m| lacks(a, &m.column_name));
+    in_a.chain(in_b).map(|m| m.column_name.clone()).collect()
 }
 
 /// Put `columns` into `held`, each in place of the one of its name or at the end.
@@ -139,6 +247,7 @@ pub(super) fn record_unit_columns(
     units: UnitColumns,
     summary: &mut RunSummary,
 ) -> Result<()> {
+    let units = units.with_those_taken_over((plan, state), &summary.run_id)?;
     units.refuse_retyped(&plan.export_name)?;
     let Some(open) = summary.open_mappings.as_mut() else {
         return Ok(());
@@ -178,16 +287,55 @@ pub(super) fn record_unit_columns(
     )
 }
 
+/// Refuse to put what a repair read into the finished run `run_id` when the columns that run recorded do not hold it.
+pub(super) fn refuse_beyond_finished_run(
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+    run_id: &str,
+    repaired: UnitColumns,
+) -> Result<()> {
+    let recorded = state
+        .load_specs()
+        .load_spec_of_run(&plan.export_name, None, run_id)?;
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    let recorded: Vec<TypeMapping> = recorded.columns.iter().map(|c| c.to_mapping()).collect();
+    let mut all = UnitColumns {
+        read: recorded.clone(),
+        ..UnitColumns::default()
+    };
+    all.merge(repaired);
+    let mut apart: Vec<String> = all.retyped.iter().map(|r| r.column.clone()).collect();
+    apart.extend(all.beyond(&recorded).into_iter().map(|m| m.column_name));
+    if apart.is_empty() || seeded!("repair-puts-other-columns-into-a-run", true, false) {
+        return Ok(());
+    }
+    Err(coded(
+        codes::RUN_COLUMN_TYPE_CHANGED,
+        format!(
+            "export '{}': the source changed after the run '{run_id}' read it: `{}` is not the \
+             column that run recorded, so its table cannot take the chunks read again. The run \
+             and its manifest stay as they were; the parts this repair wrote are not in it. \
+             Run the export again: it reads every chunk under the columns the source has now",
+            plan.export_name,
+            apart.join("`, `")
+        ),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::config::SchemaDriftPolicy;
     use crate::error::{Result, code_of, codes};
     use crate::pipeline::RunSummary;
-    use crate::pipeline::unit_columns::{UnitColumns, record_unit_columns};
+    use crate::pipeline::unit_columns::{
+        UnitColumns, record_unit_columns, refuse_beyond_finished_run,
+    };
     use crate::plan::ResolvedRunPlan;
     use crate::plan::test_support::test_plan;
     use crate::source::{Described, Finer};
-    use crate::state::StateStore;
+    use crate::state::{LoadSpecColumn, StateStore};
     use crate::types::policy::TypePolicy;
     use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
 
@@ -300,6 +448,98 @@ mod tests {
             let open = summary.open_mappings.unwrap();
             assert_eq!(shape(&open), [("id", want.label(), false)]);
         }
+    }
+
+    /// A plan whose run a later process may continue, over a state that holds the run `r1`.
+    fn continued_plan() -> (ResolvedRunPlan, StateStore) {
+        let mut plan = test_plan();
+        plan.strategy = crate::plan::ExtractionStrategy::Chunked(crate::plan::ChunkedPlan {
+            column: "id".into(),
+            chunk_size: 10,
+            chunk_count: None,
+            parallel: 1,
+            by_days: None,
+            checkpoint: true,
+            max_attempts: 1,
+        });
+        let state = StateStore::open_in_memory().unwrap();
+        state
+            .chunk_runs()
+            .open_chunk_run(&plan.progress_key(), "r1", "h", 3, &[(1, 9)])
+            .unwrap();
+        (plan, state)
+    }
+
+    /// The columns units read before a run stopped count with those of the process that continues it: another type stops it, and a column one side lacks is NULL there.
+    #[test]
+    fn a_continued_run_counts_the_columns_read_before_it_stopped() {
+        let (plan, state) = continued_plan();
+        let id = column("id", RivetType::Int64, false);
+        let was = [
+            id.clone(),
+            column("n", RivetType::Int32, true),
+            column("gone", RivetType::Int64, false),
+        ];
+        let of_one = UnitColumns::default();
+        for _ in 0..2 {
+            let told = page(&plan, &was, &["gone"]);
+            of_one.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
+        }
+        let policy = TypePolicy::warn_only();
+        let ended = |run: &str, now: RivetType| {
+            let read = [
+                id.clone(),
+                column("n", now, true),
+                column("came", RivetType::Int64, false),
+            ];
+            let mut summary = RunSummary::new(&plan);
+            summary.run_id = run.into();
+            summary.open_mappings = Some(read.to_vec());
+            let told = page(&plan, &read, &[]);
+            record_unit_columns((&plan, Some(&state)), &policy, told, &mut summary)
+                .map(|()| summary)
+        };
+        let stopped = ended("r1", RivetType::Date).map(|_| ()).unwrap_err();
+        assert_eq!(code_of(&stopped), Some(codes::RUN_COLUMN_TYPE_CHANGED));
+        assert!(ended("r2", RivetType::Date).is_ok(), "another run");
+        let summary = ended("r1", RivetType::Int64).unwrap();
+        assert_eq!(summary.open_finer_than_microsecond, ["gone"]);
+        assert_eq!(
+            shape(&summary.open_mappings.unwrap()),
+            [
+                ("id", RivetType::Int64.label(), false),
+                ("n", RivetType::Int64.label(), true),
+                ("came", RivetType::Int64.label(), true),
+                ("gone", RivetType::Int64.label(), true),
+            ]
+        );
+    }
+
+    /// A repair of a finished run takes the columns that run recorded, one of them gone included, and no others.
+    #[test]
+    fn a_repair_of_other_columns_is_refused() {
+        let (plan, state) = continued_plan();
+        let id = column("id", RivetType::Int64, false);
+        let n = |of: RivetType| column("n", of, true);
+        let run = [id.clone(), n(RivetType::Int32)].map(|m| LoadSpecColumn::from_mapping(&m));
+        let specs = state.load_specs();
+        specs
+            .record_load_spec(&plan.export_name, None, "src", &run, None, "r1")
+            .unwrap();
+        let repaired = |run: &str, columns: &[TypeMapping]| {
+            refuse_beyond_finished_run(&plan, &state, run, page(&plan, columns, &[]))
+        };
+        let refused = |columns: &[TypeMapping]| code_of(&repaired("r1", columns).unwrap_err());
+        let stop = Some(codes::RUN_COLUMN_TYPE_CHANGED);
+        assert!(repaired("r1", &[id.clone(), n(RivetType::Int32)]).is_ok());
+        assert!(repaired("r1", std::slice::from_ref(&id)).is_ok(), "gone");
+        assert_eq!(refused(&[id.clone(), n(RivetType::Int64)]), stop, "wider");
+        assert_eq!(refused(&[id.clone(), n(RivetType::Date)]), stop, "retyped");
+        let came = column("came", RivetType::Int64, true);
+        assert_eq!(refused(&[id.clone(), n(RivetType::Int32), came]), stop);
+        assert_eq!(refused(&[n(RivetType::Int32)]), stop, "a NOT NULL one gone");
+        let unknown = repaired("r0", &[id, n(RivetType::Date)]);
+        assert!(unknown.is_ok(), "a run without a record");
     }
 
     /// Columns the drift check of the run already judged are not judged again, so what it said of them stays.

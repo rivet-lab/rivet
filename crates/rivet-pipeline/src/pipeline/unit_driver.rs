@@ -653,6 +653,11 @@ impl SealedChunk {
 }
 
 impl Landed {
+    /// The columns the chunk read.
+    pub(super) fn columns(&self) -> &UnitColumns {
+        &self.shape.columns
+    }
+
     /// The durable parts, in write order.
     pub(super) fn parts(&self) -> &[PartRecord] {
         &self.parts

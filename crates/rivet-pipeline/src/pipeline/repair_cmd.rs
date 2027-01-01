@@ -26,6 +26,7 @@ use crate::pipeline::RunSummary;
 use crate::pipeline::chunked::{ChunkSource, run_chunked_sequential};
 use crate::pipeline::reconcile_cmd;
 use crate::pipeline::single;
+use crate::pipeline::unit_columns;
 
 /// Output format for the repair plan / report.
 pub enum RepairOutputFormat {
@@ -277,6 +278,10 @@ pub fn execute_repair(
 
     if !repaired.is_empty() {
         crate::test_hook::maybe_panic_at("repair_after_parts");
+        if let Some(run_id) = run_id.as_deref() {
+            let columns = std::mem::take(&mut summary.ledger.observed.columns);
+            unit_columns::refuse_beyond_finished_run(plan, state, run_id, columns)?;
+        }
         settle_repair(
             plan,
             state,

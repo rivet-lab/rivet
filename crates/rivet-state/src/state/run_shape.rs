@@ -19,6 +19,9 @@ pub(super) fn table_of_field(name: &str) -> Option<&str> {
     name.strip_prefix(SOURCE_TABLE)
 }
 
+/// The field that holds what the units of an unfinished run read; no plan has a setting of this name, so it is never compared.
+const READ_COLUMNS: &str = "read_columns";
+
 /// What shapes the bytes a run writes, one digest per field by the config key that sets it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunShape(BTreeMap<String, String>);
@@ -99,6 +102,25 @@ impl Progress<'_> {
         Ok(())
     }
 
+    /// Keep `columns`, what the units of the unfinished run `run_id` read, for a process that continues it; a run without a shape is never continued and keeps none.
+    pub fn keep_read_columns(&self, run_id: &str, columns: &str) -> Result<()> {
+        let Some(RunShape(mut fields)) = self.stored_run_shape(run_id)? else {
+            return Ok(());
+        };
+        fields.insert(READ_COLUMNS.to_string(), columns.to_string());
+        self.store.db.execute(
+            "UPDATE run_shape SET shape_json = ?2 WHERE run_id = ?1",
+            &[run_id.into(), RunShape(fields).to_json().into()],
+        )?;
+        Ok(())
+    }
+
+    /// The columns [`Self::keep_read_columns`] kept for `run_id`; `None` for a run of an older version.
+    pub fn read_columns_of(&self, run_id: &str) -> Result<Option<String>> {
+        let stored = self.stored_run_shape(run_id)?;
+        Ok(stored.and_then(|RunShape(mut fields)| fields.remove(READ_COLUMNS)))
+    }
+
     /// The fields of `now` that differ from what `run_id` was opened with.
     pub(crate) fn run_shape_changes(
         &self,
@@ -139,6 +161,28 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         )
+    }
+
+    /// The columns a run read are kept beside its shape, are no change of it, and go with it.
+    #[test]
+    fn the_columns_a_run_read_are_kept_with_its_shape() {
+        let s = StateStore::open_in_memory().expect("in-memory state");
+        let progress = s.progress();
+        progress.keep_read_columns("r1", "[1]").unwrap();
+        assert_eq!(progress.read_columns_of("r1").unwrap(), None);
+        let opened = shape(&[("compression", "zstd")]);
+        progress.record_run_shape("r1", &opened).unwrap();
+        for kept in ["[1]", "[1,2]"] {
+            progress.keep_read_columns("r1", kept).unwrap();
+            assert_eq!(
+                progress.read_columns_of("r1").unwrap().as_deref(),
+                Some(kept)
+            );
+        }
+        let changes = progress.run_shape_changes("e", "r1", &opened).unwrap();
+        assert!(changes.is_empty(), "{changes:?}");
+        progress.forget_run_shape("r1").unwrap();
+        assert_eq!(progress.read_columns_of("r1").unwrap(), None);
     }
 
     #[test]

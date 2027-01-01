@@ -1797,10 +1797,10 @@ pub(crate) mod codes {
             "RIVET_RUN_SCHEMA_DRIFT",
             "review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back",
         );
-        /// One run read a column of the source as two types whose values do not read equal.
+        /// One run read a column of the source as two types whose values do not read equal, or a repair read columns its run did not record.
         pub const RUN_COLUMN_TYPE_CHANGED: Code = drift(
             "RIVET_RUN_COLUMN_TYPE_CHANGED",
-            "let the change at the source finish, then run the export again: it reads the rows of the failed run again under the type the column has then; `rivet load` does not read the failed run",
+            "let the change at the source finish, then run the export again: it reads the rows again under the types the columns have then; `rivet load` does not read the failed run, and a refused `rivet repair` changes nothing in the run it was to repair",
         );
         /// `run --reconcile` could not obtain the source count to compare.
         pub const RUN_RECONCILE_UNVERIFIED: Code = environment(

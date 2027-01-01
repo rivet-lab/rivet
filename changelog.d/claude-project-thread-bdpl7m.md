@@ -7,6 +7,11 @@
   **Now** every page and chunk tells the columns it read and the run records what they hold together,
   under the same type policy and `on_schema_drift` as a change between two runs. A column read as
   two types that no one table can hold stops the run with `RIVET_RUN_COLUMN_TYPE_CHANGED` (exit 4).
-  A column that only an older run waiting for the same load has is loaded from it. **What to do:**
-  nothing for new runs. For files an older version staged and has not loaded yet, run the export once
+  A column that only an older run waiting for the same load has is loaded from it. A run that died
+  and is continued (`--resume`, or the next run of a checkpointed export) counts the columns it read
+  before it died; until now a column retyped in between was loaded with wrong values, integers as
+  dates of 1970. `rivet repair --execute` stops with the same code when the source columns are no
+  longer the ones the run recorded, and leaves that run as it was. **What to do:**
+  nothing for new runs. A run that died under an older version has no record of the columns it read:
+  if its table changed since, reset it and run the export again instead of continuing it. For files an older version staged and has not loaded yet, run the export once
   more before `rivet load`; where values are already missing, export the table again in full.

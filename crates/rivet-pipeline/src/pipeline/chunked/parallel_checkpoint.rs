@@ -200,7 +200,10 @@ impl Worker<'_> {
             };
             let mut debris: Vec<PartRecord> = Vec::new();
             match self.export(chunk_index, window, &mut debris) {
-                Ok(landed) => self.complete(&st, chunk_index, landed),
+                Ok(landed) => match self.keep_columns(&st, &landed) {
+                    Ok(()) => self.complete(&st, chunk_index, landed),
+                    Err(e) => self.give_up(&st, chunk_index, landed.into_parts(), e),
+                },
                 Err(e) => self.give_up(&st, chunk_index, debris, e),
             }
         }
@@ -290,6 +293,12 @@ impl Worker<'_> {
             content_fingerprint: "",
             content_md5: "",
         }
+    }
+
+    /// Keep the columns a landed chunk read for a process that continues the run.
+    fn keep_columns(&self, st: &StateStore, landed: &Landed) -> Result<()> {
+        let ChunkRun { run_id, plan, .. } = self.run;
+        self.fan.keep_columns(landed.columns(), plan, (st, run_id))
     }
 
     /// Record a chunk that landed: its parts, then the chunk itself.

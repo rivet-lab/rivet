@@ -13261,6 +13261,50 @@ seeds:
       mongo:
         na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
 
+  - name: resume-forgets-the-columns-it-takes-over
+    class: "a run that continues after a crash judges only the columns its own process read: pages from before the crash hold another type and are loaded as the later one, exit 0"
+    history: "2027-01-01 - beside run-over-a-retyped-column: an int column made a date after a crash, then `--resume`, loaded the ints of the first pages as dates of 1970 (0.35.0 does it too)"
+    scope: source
+    switch: resume-forgets-the-columns-it-takes-over
+    engines:
+      postgres:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_postgres
+          - "lib:a_continued_run_counts_the_columns_read_before_it_stopped"
+      mysql:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_mysql
+      mssql:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_mssql
+      oracle:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
+  - name: repair-puts-other-columns-into-a-run
+    class: "`rivet repair --execute` puts chunks with other columns into a finished run: `rivet load` reads a retyped column as its first type and leaves a new one out, exit 0"
+    history: "2027-01-01 - beside run-over-a-retyped-column: an int made a bigint after the run loaded 9999999057 as 1410064465 from the repaired chunk, a date as 20455"
+    scope: source
+    switch: repair-puts-other-columns-into-a-run
+    engines:
+      postgres:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_postgres
+          - "lib:a_repair_of_other_columns_is_refused"
+      mysql:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_mysql
+      mssql:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_mssql
+      oracle:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
   - name: load-omits-a-column-of-an-older-run
     class: "`rivet load` of several waiting runs takes its columns from the newest one, so a column only an older run read is left out of the warehouse, exit 0"
     history: "2027-01-01 - beside run-records-the-first-page-only: a column dropped at the source between two runs that waited for one load left its values in the staged files alone"

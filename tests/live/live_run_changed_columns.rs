@@ -72,26 +72,90 @@ fn a_column_added_while_a_run_reads_is_loaded(kind: SourceType) {
     serves_sevens(&mut s, e, "c2", FIRST_PAGE, "the round after it");
 }
 
+/// Give the table of `s` a column `c2` of times; the statements that make it a column of sevens.
+fn a_time_column_to_retype(s: &Served, e: SqlEngine) -> [String; 3] {
+    let table = &s.table;
+    let noon = e.timestamp_literal("2026-01-02 12:00:00.000001");
+    e.exec(&format!("ALTER TABLE {table} ADD c2 {}", e.timestamp()));
+    e.exec(&format!("UPDATE {table} SET c2 = {noon} WHERE id > 1"));
+    [
+        format!("ALTER TABLE {table} DROP COLUMN c2"),
+        format!("ALTER TABLE {table} ADD c2 {}", e.int64()),
+        format!("UPDATE {table} SET c2 = id * 7 WHERE id > 1"),
+    ]
+}
+
 /// A column one run reads as a time and as a number stops that run; the next run delivers the rows under the type the column has then.
 fn a_column_retyped_while_a_run_reads_stops_it(kind: SourceType) {
     let Some((mut s, e)) = with_a_round_to_read(kind) else {
         return;
     };
-    let table = s.table.clone();
-    let noon = e.timestamp_literal("2026-01-02 12:00:00.000001");
-    e.exec(&format!("ALTER TABLE {table} ADD c2 {}", e.timestamp()));
-    e.exec(&format!("UPDATE {table} SET c2 = {noon} WHERE id > 1"));
-    let change = [
-        format!("ALTER TABLE {table} DROP COLUMN c2"),
-        format!("ALTER TABLE {table} ADD c2 {}", e.int64()),
-        format!("UPDATE {table} SET c2 = id * 7 WHERE id > 1"),
-    ];
+    let change = a_time_column_to_retype(&s, e);
     s.export_rig_mut()
         .rebuilt(|r| r.leaving_its_pages_beside_a_released_claim());
     assert_refused(&run_over(&s, e, &change), RETYPED);
     s.export_rig().run_ok();
     s.w.load(s.export_rig());
     serves_sevens(&mut s, e, "c2", 1, "the run after the stopped one");
+}
+
+/// A column retyped after a run died stops the `--resume` of that run; the next run delivers the rows under the new type.
+fn a_column_retyped_after_a_crash_stops_the_resumed_run(kind: SourceType) {
+    let Some((mut s, e)) = with_a_round_to_read(kind) else {
+        return;
+    };
+    let change = a_time_column_to_retype(&s, e);
+    s.export_rig_mut().rebuilt(|r| {
+        r.leaving_its_pages_beside_a_released_claim()
+            .a_failed_run_may_leave(
+                &[Leftover::ResumePoint],
+                "the resumed run read its last page and released its claim before it was stopped",
+            )
+    });
+    let rig = s.export_rig();
+    let died = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:0");
+    assert!(!died.status.success(), "the run must die: {died:?}");
+    change.iter().for_each(|sql| e.exec(sql));
+    assert_refused(&rig.run_args(&["--resume"]), RETYPED);
+    rig.run_ok();
+    s.w.load(s.export_rig());
+    serves_sevens(&mut s, e, "c2", 1, "the run after the stopped one");
+}
+
+/// A column retyped after a run ended stops `repair --execute` of that run and leaves that run as it was; the next run delivers the rows under the new type.
+fn a_column_retyped_after_a_run_stops_its_repair(kind: SourceType) {
+    let chunks = [
+        "chunk_column: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+    ];
+    let staged = |e: SqlEngine, rig| e.staged(rig, "chunked", &chunks);
+    let Some(mut s) = Served::batch_export::<()>(kind, staged) else {
+        return;
+    };
+    let Feed::Batch(e, _) = s.feed else {
+        panic!("a batch export");
+    };
+    s.add_a_round();
+    let change = a_time_column_to_retype(&s, e);
+    let moved = |from: i64, to: i64| {
+        e.exec(&format!(
+            "UPDATE {} SET id = {to} WHERE id = {from}",
+            s.table
+        ))
+    };
+    moved(15, 25);
+    s.export_rig().run_ok();
+    moved(25, 15);
+    change.iter().for_each(|sql| e.exec(sql));
+    let rig = s.export_rig();
+    let repair = ["repair", "--export", rig.export_name(), "--execute"];
+    for _again in ["the first", "the run still owes the chunk"] {
+        assert_refused(&rig.cli(&repair), RETYPED);
+    }
+    rig.run_ok();
+    s.w.load(s.export_rig());
+    serves_sevens(&mut s, e, "c2", 1, "the run after the refused repair");
 }
 
 /// A column dropped at the source after a run read it, before the load of that run and of the next one, is loaded with its values.
@@ -149,6 +213,64 @@ fn a_column_retyped_while_a_run_reads_stops_it_mssql() {
 fn a_column_retyped_while_a_run_reads_stops_it_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_column_retyped_while_a_run_reads_stops_it(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_crash_stops_the_resumed_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_retyped_after_a_crash_stops_the_resumed_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_crash_stops_the_resumed_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_retyped_after_a_crash_stops_the_resumed_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_crash_stops_the_resumed_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_retyped_after_a_crash_stops_the_resumed_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_crash_stops_the_resumed_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_retyped_after_a_crash_stops_the_resumed_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_run_stops_its_repair_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_retyped_after_a_run_stops_its_repair(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_run_stops_its_repair_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_retyped_after_a_run_stops_its_repair(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_run_stops_its_repair_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_retyped_after_a_run_stops_its_repair(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_retyped_after_a_run_stops_its_repair_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_retyped_after_a_run_stops_its_repair(SourceType::Oracle)
 }
 
 #[test]

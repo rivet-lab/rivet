@@ -11,6 +11,7 @@ use crate::pipeline::commit::{
 };
 use crate::pipeline::governor::{GovernorHarness, WorkerFinished};
 use crate::pipeline::summary::RunSummary;
+use crate::pipeline::unit_columns::UnitColumns;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
@@ -19,6 +20,7 @@ use crate::state::StateStore;
 pub(crate) struct FanIn {
     parts: Mutex<Vec<(UnitId, PartRecord)>>,
     observed: Mutex<Observations>,
+    kept: Mutex<UnitColumns>,
     committed: Mutex<Vec<(UnitId, UnitChecksums)>>,
     errors: Mutex<Vec<(String, anyhow::Error)>>,
     finished: AtomicUsize,
@@ -46,6 +48,19 @@ impl FanIn {
     /// What a worker SAW (ADR-0029): applied on the failure path too.
     pub(crate) fn observe(&self, o: Observations) {
         locked(&self.observed).merge(o);
+    }
+
+    /// Keep the columns a unit read for a process that continues `run_id`, one worker at a time and before the unit counts as done.
+    pub(crate) fn keep_columns(
+        &self,
+        columns: &UnitColumns,
+        plan: &ResolvedRunPlan,
+        run: (&StateStore, &str),
+    ) -> Result<()> {
+        let mut kept = locked(&self.kept);
+        kept.keep_beyond(columns, plan, run)?;
+        kept.merge(columns.clone());
+        Ok(())
     }
 
     /// A unit COMMITTED: its checksums enter the ledger under that unit.
@@ -214,6 +229,14 @@ pub(crate) fn commit_unit(
     checkpoint: impl FnOnce(&RunSummary) -> Result<()>,
 ) -> Result<()> {
     let empty = parts.is_empty();
+    let outcome = match file_log {
+        Some(st) => outcome.and_then(|sums| {
+            let told = &summary.ledger.observed.columns;
+            told.keep_beyond(&observed.columns, plan, (st, &summary.run_id))?;
+            Ok(sums)
+        }),
+        None => outcome,
+    };
     let (committed, failed) = match outcome {
         Ok(c) => (Some((unit, c)), None),
         Err(e) => (None, Some(e)),
