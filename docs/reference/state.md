@@ -103,7 +103,7 @@ lease taken over while it was stalled stops with `RIVET_STATE_RUN_LEASE_LOST`; a
 not, so its row has no value. A batch run other than `time_window` removes the unpublished parts of an earlier dead run
 only when that run's row carries the mark; the parts of an unmarked run (including a row written before
 rows carried a source) stay in the destination, outside every manifest, and the run logs a WARN naming them.
-The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, or by `rivet state finish-run`) is not forgotten: the next run of a mode that removes parts, into the destination the dead run wrote to, removes them. The v40 migration only adds the column, and the
+The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, by `rivet state finish-run`, or by a run that failed, also because the destination was away) is not forgotten: every next run of a mode that removes parts, into the destination the dead run wrote to, looks for them until one of those runs succeeds. The parts of a run that recorded its own failure before its manifest was written (the destination went away during the run, or a run that took over a killed one and failed) are looked for in the same way, under the same mark. A failed run that did write its manifest published its parts: they stay, and the next run names them in one WARN. A run that succeeds into an empty folder in place of an unmounted disk counts too, so check the mount first. The v40 migration only adds the column, and the
 rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
 v40 state until that copy is put back ("Rolling back an upgrade").
 
@@ -115,6 +115,24 @@ wrote it. A run that continues after a crash declares the parts written before t
 older release wrote has none, and such a part stays declared without a checksum. The v41 migration only adds
 the two columns. The copy it leaves behind restores v40, and the previous release refuses a v41 state until
 that copy is put back ("Rolling back an upgrade").
+
+## The server a run was loaded into (v42)
+
+`load_run.target_server` and `loaded_source_run.target_server` name the server a run was loaded into: the
+lowercase host and port of `load.url` for ClickHouse, the account for Snowflake, and nothing for BigQuery,
+whose table name already holds the project. A run loaded into one server no longer counts as loaded into
+another. The v42 migration keeps every row and leaves its server empty, and an empty server counts as the
+one the next load writes to. `rivet state loads` shows the server, and `rivet state move-target` records
+that a server has a new address. The copy the migration leaves behind restores v41, and the previous release
+refuses a v42 state until that copy is put back ("Rolling back an upgrade").
+
+## The slot position rivet confirmed (v43)
+
+`cdc_slot_position` holds, per export and stream, the last position of a PostgreSQL CDC slot that rivet
+confirmed. A stream without a `checkpoint:` whose slot stands past that position is refused with
+`RIVET_SOURCE_CDC_LOG_GAP`: another reader took the changes between. `rivet state reset` for the export
+accepts the loss. The v43 migration only adds the table, empty. The copy it leaves behind restores v42, and
+the previous release refuses a v43 state until that copy is put back ("Rolling back an upgrade").
 
 ## An upgrade beside a live run of the older release
 

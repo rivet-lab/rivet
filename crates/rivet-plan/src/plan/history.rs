@@ -82,7 +82,8 @@ impl HistorySnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::plan::history::{HistorySnapshot, LastStatus};
+    use crate::state::ExportMetric;
 
     fn metric(status: &str, duration_ms: i64, retries: i64) -> ExportMetric {
         ExportMetric {

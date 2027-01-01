@@ -27,11 +27,12 @@ from unittest import mock
 
 from . import parquet_content
 from .core import Ledger, SkipCause, rivet_bin, run, run_lanes
+from .engines import SOURCES
 
 __all__ = ["verify_flat_rss", "verify_same_content_parts"]
 
 RSS_SCEN, BYTES_SCEN = "flat_rss", "same_content_parts"
-ENGINES = ("postgres", "mysql", "mssql", "oracle", "mongo")
+ENGINES = SOURCES
 #: Engines measured side by side: one process's peak RSS does not depend on a neighbour's CPU.
 RSS_WORKERS = len(ENGINES)
 #: Table sizes: below one batch, past a keyset page, and five times that.
@@ -54,10 +55,13 @@ _ENV = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 
 #: MiB. The largest peak measured per engine on 2026-10-08 (release build, the stand), plus half:
 #: batch 96 / 128 / 141 / 141 / 135 at 5 million rows in `mode: full`, CDC 187 / 123 / 301 / 274 / 116 at 600,000 changes.
-RSS_CEILING_MIB = {  # ratchet-pin: flat-rss-ceiling-mib (review 2027-02-01) sum
-    "batch": {"postgres": 144, "mysql": 192, "mssql": 212, "oracle": 212, "mongo": 203},
-    "cdc": {"postgres": 281, "mysql": 185, "mssql": 452, "mongo": 411, "oracle": 174},
-}  # ratchet-pin: end
+RSS_CEILING_MIB: dict[str, dict[str, int]] = {}  # ratchet-pin: flat-rss-ceiling-mib (review 2027-02-01) sum
+RSS_CEILING_MIB["postgres"] = {"batch": 144, "cdc": 281}
+RSS_CEILING_MIB["mysql"] = {"batch": 192, "cdc": 185}
+RSS_CEILING_MIB["mssql"] = {"batch": 212, "cdc": 452}
+RSS_CEILING_MIB["oracle"] = {"batch": 212, "cdc": 174}
+RSS_CEILING_MIB["mongo"] = {"batch": 203, "cdc": 411}
+# ratchet-pin: end
 
 
 def over_ceiling(peaks: dict[str, int | None], ceiling_mib: int) -> list[str]:
@@ -92,7 +96,7 @@ def settled(measure: Callable[[], dict[str, int | None]], failing: Callable[[dic
 
 def _flaws(path: str, engine: str, peaks: dict[str, int | None], flat: list[str | None]) -> list[str]:
     """What fails one path's peaks: a missing measurement, a peak over the engine's ceiling, or a `flat` finding."""
-    ceiling = RSS_CEILING_MIB[path][engine]
+    ceiling = RSS_CEILING_MIB[engine][path]
     return over_ceiling(peaks, ceiling) + [f for f in flat if f]
 
 
@@ -238,7 +242,7 @@ def _shown(peaks: dict[str, int | None], samples: int, only: str = "") -> str:
 
 def _grade_rss(led: Ledger, engine: str, path: str, peaks: dict[str, int | None], bad: list[str], samples: int) -> None:
     """Record one engine's peaks against the findings `bad` (none = held)."""
-    shown = f"{_shown(peaks, samples)} ceiling {RSS_CEILING_MIB[path][engine]}MiB"
+    shown = f"{_shown(peaks, samples)} ceiling {RSS_CEILING_MIB[engine][path]}MiB"
     if bad:
         led.failed(engine, "-", RSS_SCEN, path, f"flat-rss[{engine}/{path}]: {'; '.join(bad)} ({shown})", shown)
     else:
@@ -517,8 +521,8 @@ def _rss_lanes_self_test() -> None:
             verify_flat_rss(led)
             return led, time.perf_counter() - t0
 
-    engines = ("postgres", "mysql", "mssql")
-    naps = {"postgres": 0.15, "mysql": 0.05, "mssql": 0.0}
+    engines = ENGINES[:3]
+    naps = dict(zip(engines, (0.15, 0.05, 0.0)))
 
     def rows(led: Ledger) -> list[tuple]:
         return [(c.engine, c.version, c.scenario, c.store, c.status, c.detail) for c in led.cells]
@@ -579,8 +583,9 @@ def self_test() -> None:
     _seed_decimal_self_test()
     _settled_self_test()
     _rss_lanes_self_test()
-    for path, per_engine in RSS_CEILING_MIB.items():
-        assert all(v > 0 for v in per_engine.values()), f"a {path} ceiling of 0 fails every run"
+    assert set(RSS_CEILING_MIB) == set(ENGINES), "every source engine has its ceilings"
+    for engine, per_path in RSS_CEILING_MIB.items():
+        assert all(v > 0 for v in per_path.values()), f"an {engine} ceiling of 0 fails every run"
     print("self-test ok: a peak over its ceiling, a missing measurement or growth past the buffer fails flat-rss, capped or not; "
           "parts that differ, differ in number or are absent fail same-content, and so do stamped parts that "
           f"differ outside {STAMP}, in schema or in count, or whose {STAMP} did not move")

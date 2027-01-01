@@ -207,8 +207,11 @@ pub fn hex_bytes(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use chrono::NaiveDate;
+    use crate::types::delivery::{
+        Delivery, TextForm, decimal_plain, hex_bytes, iso_timestamp_nanos, iso8601_duration,
+        mysql_datetime_text, oracle_fields_text, oracle_timestamp_text, time_beyond_day, uuid36,
+    };
+    use chrono::{NaiveDate, NaiveDateTime};
 
     fn ts(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32, n: u32) -> NaiveDateTime {
         NaiveDate::from_ymd_opt(y, mo, d)

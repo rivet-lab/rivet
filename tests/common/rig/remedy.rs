@@ -338,6 +338,7 @@ impl Rig {
             name: self.name.clone(),
             tables: self.tables.clone(),
             query: self.query.clone(),
+            query_file: self.query_file.clone(),
             source_lines: self.source_lines.clone(),
             mode: self.mode.clone(),
             format: self.format,
@@ -346,6 +347,7 @@ impl Rig {
             dest_override: self.dest_override.clone(),
             dest_precreate: self.dest_precreate,
             url_env: self.url_env.clone(),
+            source_fields: self.source_fields.clone(),
             url_file: self.url_file.clone(),
             extra_exports: self.extra_exports.clone(),
             oracle_container_dir: self.oracle_container_dir.clone(),
@@ -354,6 +356,7 @@ impl Rig {
             ckpt_override: self.ckpt_override.clone(),
             cloud_dest: self.cloud_dest.clone(),
             dest_prefix_unslashed: self.dest_prefix_unslashed,
+            dest_settings: self.dest_settings.clone(),
             dest_stdout: self.dest_stdout,
             census_key: self.census_key.clone(),
             documents_were: self.documents_were.clone(),
@@ -609,7 +612,10 @@ pub fn assert_names_the_columns_left_out(out: &std::process::Output, table: &str
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Refused, Remedy, Rig, Said, Then, assert_refused, missing_sentence, not_a_walk,
+        not_the_outcome, not_the_refusal, said, same_words,
+    };
 
     const WANT: Refused<'_> = Refused::by_code("RIVET_STATE_RUN_IN_PROGRESS", 5);
 

@@ -89,11 +89,17 @@ fn diagnosed_then_vetted(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::{ExportMode, SourceType};
+    use crate::config::{Config, ExportConfig, ExportMode, SourceType};
+    use crate::error::Result;
+    use crate::plan::preflight::{
+        cdc_tables_of, diagnose_exports, diagnosed_then_vetted, get_export_diagnostic,
+    };
     use crate::source::catalog::scripted::ScriptedSource;
-    use crate::source::engine_interface::{KeepsOne, ReadsNothing};
-    use crate::source::preflight::{ProbeFacts, Reading};
+    use crate::source::engine_interface::KeptConnections;
+    use crate::source::engine_interface::NothingKept;
+    use crate::source::engine_interface::SourceLink;
+    use crate::source::engine_interface::{Engines, KeepsOne, ReadsNothing};
+    use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
 
     /// A probe that answers a million rows for each export, or refuses every one by code.
     struct ScriptedProbe {

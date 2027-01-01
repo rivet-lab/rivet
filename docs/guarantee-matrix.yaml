@@ -8,6 +8,10 @@
 #   id:      stable name.
 #   stated:  where the promise is made. `sentence` is VERBATIM (whitespace aside); the guard
 #            fails when the file no longer contains it, so a reworded promise is re-tied here.
+#   on_engines_with: capability ids of `EngineCapabilities` (`mode_chunked`, `partition_by`, ..) or `kind_<k>`, a kind of
+#            `EngineTypes::common_kinds`: an engine that refuses one, or has no such type, is not promised the sentence.
+#   engines: { only: [..], why: ".." }  the sentence itself speaks of these engines alone.
+#            A row with a column of an engine has one for EVERY engine these two keys leave (`SourceType::ALL`).
 #   held_by: one cell per column the promise covers (an engine, a store, a destination, or
 #            `all` where the promise is engine-independent). A cell is exactly one of
 #              { test: <fn>, asserts: "<text copied from the body of that test>" }
@@ -15,6 +19,8 @@
 #              { guarantee: <Id> }  the row id in CamelCase: a variant of `Guarantee` in
 #                       tests/scenarios/src/lib.rs that a boundary body declares
 #              { gap: "<why no cell holds it here>" }
+#            The column `every_engine` stands for each such engine with no column of its own; `{engine}` in its
+#            test name is the engine's name.
 #            A `test` counts only when its body would fail if the sentence were false; the
 #            quoted assertion is the evidence, and the guard fails when the body loses it.
 #   contradicted_by: what is known to break the promise today:
@@ -74,11 +80,10 @@ guarantees:
     stated:
       - file: docs/semantics.md
         sentence: "A **plain** `rivet run` (no `--resume`) never skips the chunks of a run that FINISHED"
+    on_engines_with: [mode_chunked]
     held_by:
       mysql: { test: keyset_checkpoint_without_incremental_rereads_on_a_clean_rerun, asserts: "clean re-run must FULLY re-read (2000 rows across both runs)" }
-      postgres: { test: a_plain_rerun_of_a_finished_checkpointed_export_rereads_everything_postgres, asserts: "clean re-run must FULLY re-read (2000 rows across both runs)" }
-      mssql: { test: a_plain_rerun_of_a_finished_checkpointed_export_rereads_everything_mssql, asserts: "clean re-run must FULLY re-read (2000 rows across both runs)" }
-      oracle: { test: a_plain_rerun_of_a_finished_checkpointed_export_rereads_everything_oracle, asserts: "clean re-run must FULLY re-read (2000 rows across both runs)" }
+      every_engine: { test: "a_plain_rerun_of_a_finished_checkpointed_export_rereads_everything_{engine}", asserts: "clean re-run must FULLY re-read (2000 rows across both runs)" }
 
   - id: a_live_run_refuses_a_second_run
     stated:
@@ -100,22 +105,18 @@ guarantees:
     stated:
       - file: docs/semantics.md
         sentence: "Keys the source holds outside the span the stopped run planned get new tasks, and a run that committed no part before it stopped is planned again whole, so rows that arrived past the old plan are delivered."
+    on_engines_with: [mode_chunked]
     held_by:
-      postgres: { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_postgres, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
-      mysql: { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mysql, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
-      mssql: { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
-      oracle: { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
+      every_engine: { test: "a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_{engine}", asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
       empty_table: { test: a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_postgres, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
 
   - id: a_resumed_parallel_keyset_run_reads_past_its_last_range
     stated:
       - file: docs/semantics.md
         sentence: "whose last, open-ended key range was committed reads the keys past the highest one that range delivered."
+    on_engines_with: [mode_chunked]
     held_by:
-      postgres: { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_postgres, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
-      mysql: { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mysql, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
-      mssql: { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
-      oracle: { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle, asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
+      every_engine: { test: "a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_{engine}", asserts: "exited 0 over a success manifest declaring {} row(s) for {rows} source ids" }
       a_range_that_recorded_no_key: { test: a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_postgres, asserts: "UPDATE keyset_range SET max_key = NULL WHERE export_name = '{export}'" }
 
   - id: an_unfinished_run_is_not_continued_in_another_format
@@ -123,21 +124,14 @@ guarantees:
       - file: docs/semantics.md
         sentence: "If `format` was edited while a checkpointed run was unfinished, the run is refused (`RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH`, exit 5)"
     held_by:
-      postgres: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH\", 5)" }
-      mysql: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH\", 5)" }
-      mssql: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH\", 5)" }
-      oracle: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH\", 5)" }
+      every_engine: { test: "an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_{engine}", asserts: "Refused::by_code(\"RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH\", 5)" }
 
   - id: a_cursor_is_not_continued_into_another_destination_or_format
     stated:
       - file: docs/reference/config.md
         sentence: "Another bucket, `path` or `prefix`, another store or another `format` is refused (`RIVET_STATE_CURSOR_DESTINATION_MISMATCH`, exit 5)"
     held_by:
-      postgres: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
-      mysql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
-      mssql: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
-      mongo: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
-      oracle: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
+      every_engine: { test: "an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_{engine}", asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_format: { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       another_store: { test: an_incremental_export_moved_to_another_store_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_DESTINATION_MISMATCH\", 5)" }
       a_dated_destination: { test: a_dated_destination_is_one_place_and_a_resolved_one_fills_it, asserts: "assert!(same_place(dated, \"s3://b/2026-10-08/orders/\"));" }
@@ -147,11 +141,7 @@ guarantees:
       - file: docs/reference/config.md
         sentence: "the export is refused (`RIVET_STATE_CURSOR_PAST_SOURCE`, exit 5): the table was emptied"
     held_by:
-      postgres: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
-      mysql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
-      mssql: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
-      mongo: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
-      oracle: { test: a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
+      every_engine: { test: "a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_{engine}", asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_PAST_SOURCE\", 5)" }
       a_filtered_query: { test: a_row_a_filter_hides_is_not_a_missing_one, asserts: "assert_eq!(said(&filtered, source(&[], Some(&[10]))), None);" }
 
   - id: a_renamed_export_does_not_read_its_table_again
@@ -159,11 +149,7 @@ guarantees:
       - file: docs/reference/config.md
         sentence: "is refused (`RIVET_STATE_EXPORT_RENAMED`, exit 5): the export was renamed"
     held_by:
-      postgres: { test: a_renamed_export_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
-      mysql: { test: a_renamed_export_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
-      mssql: { test: a_renamed_export_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
-      mongo: { test: a_renamed_export_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
-      oracle: { test: a_renamed_export_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
+      every_engine: { test: "a_renamed_export_is_refused_and_walked_out_{engine}", asserts: "Refused::by_code(\"RIVET_STATE_EXPORT_RENAMED\", 5)" }
       plan_and_apply: { test: a_renamed_export_is_refused_and_walked_out_postgres, asserts: "a refused plan writes no artifact" }
       partitions: { test: apply_forms_partition_like_run_postgres, asserts: "said.contains(\"RIVET_STATE_EXPORT_RENAMED\")" }
       a_loaded_query_export: { test: a_rename_that_renames_the_warehouse_table_is_not_accepted, asserts: "assert_eq!(accepted.is_ok(), moves" }
@@ -173,11 +159,7 @@ guarantees:
       - file: docs/reference/config.md
         sentence: "the run is refused (`RIVET_STATE_PROGRESS_LOST`, exit 5): the state was lost or is another one"
     held_by:
-      postgres: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
-      mysql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
-      mssql: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
-      mongo: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
-      oracle: { test: an_export_whose_state_was_lost_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
+      every_engine: { test: "an_export_whose_state_was_lost_is_refused_and_walked_out_{engine}", asserts: "Refused::by_code(\"RIVET_STATE_PROGRESS_LOST\", 5)" }
       a_loaded_export: { test: accept_refuses_another_cursor_column_a_loaded_export_and_a_partition, asserts: "assert_eq!(code(&plan, \"id\", true), \"RIVET_STATE_PROGRESS_LOST\");" }
 
   - id: a_cursor_is_not_continued_under_another_source_key_of_the_same_destination
@@ -185,11 +167,7 @@ guarantees:
       - file: docs/reference/config.md
         sentence: "is refused (`RIVET_STATE_CURSOR_SOURCE_RESPELLED`, exit 5): it is the same server reached under another address"
     held_by:
-      postgres: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
-      mysql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
-      mssql: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mssql, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
-      mongo: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mongo, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
-      oracle: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_oracle, asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
+      every_engine: { test: "an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_{engine}", asserts: "Refused::by_code(\"RIVET_STATE_CURSOR_SOURCE_RESPELLED\", 5)" }
       plan_and_apply: { test: plan_and_apply_under_another_host_spelling_are_refused_postgres, asserts: "assert_refused(&applied, refused);" }
       previous_release: { test: a_cursor_written_by_the_previous_release_is_refused_under_another_host_spelling_and_walked_out_postgres, asserts: "walks_out_of_a_respelled_source(&mut rig);" }
 
@@ -197,32 +175,22 @@ guarantees:
     stated:
       - file: docs/reference/cli.md
         sentence: "Such an export with no in-progress checkpoint exits non-zero with an actionable message"
+    on_engines_with: [mode_chunked]
     held_by:
-      postgres: { test: resume_with_nothing_in_progress_is_refused_postgres, asserts: "assert_refused(&refused, NO_CHECKPOINT);" }
-      mysql: { test: resume_with_nothing_in_progress_is_refused_mysql, asserts: "assert_refused(&refused, NO_CHECKPOINT);" }
-      mssql: { test: resume_with_nothing_in_progress_is_refused_mssql, asserts: "assert_refused(&refused, NO_CHECKPOINT);" }
-      oracle: { test: resume_with_nothing_in_progress_is_refused_oracle, asserts: "assert_refused(&refused, NO_CHECKPOINT);" }
+      every_engine: { test: "resume_with_nothing_in_progress_is_refused_{engine}", asserts: "assert_refused(&refused, NO_CHECKPOINT);" }
   - id: force_overrides_the_success_gate_on_resume
     stated:
       - file: docs/reference/cli.md
         sentence: "with `--resume`, goes past the refusal to resume into a destination prefix whose `_SUCCESS` marker is already present (`RIVET_DEST_ALREADY_COMPLETE`, exit 5, ADR-0012 M8): the run continues an interrupted run of the export if one is recorded, else it runs as a plain run does. New parts land beside the old ones, nothing is overwritten, and `manifest.json` then describes only the new run"
     held_by:
-      postgres: { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_postgres, asserts: "manifest.json describes only the new run, as the refusal says" }
-      mysql: { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_mysql, asserts: "manifest.json describes only the new run, as the refusal says" }
-      mssql: { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_mssql, asserts: "manifest.json describes only the new run, as the refusal says" }
-      mongo: { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_mongo, asserts: "manifest.json describes only the new run, as the refusal says" }
-      oracle: { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_oracle, asserts: "manifest.json describes only the new run, as the refusal says" }
+      every_engine: { test: "a_forced_resume_over_a_complete_prefix_lands_beside_it_{engine}", asserts: "manifest.json describes only the new run, as the refusal says" }
 
   - id: a_run_that_failed_before_its_first_write_leaves_the_prefix
     stated:
       - file: docs/cloud-destinations.md
         sentence: "a run that fails before its first write (the source cannot be reached, the password is wrong, the run is refused when it opens) leaves the previous `_SUCCESS`, `manifest.json` and every other object exactly as they were"
     held_by:
-      postgres: { test: a_run_that_never_connected_keeps_the_export_complete_postgres, asserts: "a run that never connected left" }
-      mysql: { test: a_run_that_never_connected_keeps_the_export_complete_mysql, asserts: "a run that never connected left" }
-      mssql: { test: a_run_that_never_connected_keeps_the_export_complete_mssql, asserts: "a run that never connected left" }
-      mongo: { test: a_run_that_never_connected_keeps_the_export_complete_mongo, asserts: "a run that never connected left" }
-      oracle: { test: a_run_that_never_connected_keeps_the_export_complete_oracle, asserts: "a run that never connected left" }
+      every_engine: { test: "a_run_that_never_connected_keeps_the_export_complete_{engine}", asserts: "a run that never connected left" }
       s3: { test: a_run_that_never_connected_keeps_the_export_complete_s3, asserts: "a run that never connected left" }
       gcs: { test: a_run_that_never_connected_keeps_the_export_complete_gcs, asserts: "a run that never connected left" }
       azure: { test: a_run_that_never_connected_keeps_the_export_complete_azure, asserts: "a run that never connected left" }
@@ -232,11 +200,7 @@ guarantees:
       - file: docs/cloud-destinations.md
         sentence: "Only on a prefix that holds no manifest yet does it leave its own `failed` manifest (0 parts, no `_SUCCESS`), so `rivet validate` exits 1 on a prefix whose only run failed."
     held_by:
-      postgres: { test: a_run_that_never_connected_keeps_the_export_complete_postgres, asserts: "`validate` on a prefix whose only run failed" }
-      mysql: { test: a_run_that_never_connected_keeps_the_export_complete_mysql, asserts: "`validate` on a prefix whose only run failed" }
-      mssql: { test: a_run_that_never_connected_keeps_the_export_complete_mssql, asserts: "`validate` on a prefix whose only run failed" }
-      mongo: { test: a_run_that_never_connected_keeps_the_export_complete_mongo, asserts: "`validate` on a prefix whose only run failed" }
-      oracle: { test: a_run_that_never_connected_keeps_the_export_complete_oracle, asserts: "`validate` on a prefix whose only run failed" }
+      every_engine: { test: "a_run_that_never_connected_keeps_the_export_complete_{engine}", asserts: "`validate` on a prefix whose only run failed" }
       s3: { test: a_run_that_never_connected_keeps_the_export_complete_s3, asserts: "`validate` on a prefix whose only run failed" }
       gcs: { test: a_run_that_never_connected_keeps_the_export_complete_gcs, asserts: "`validate` on a prefix whose only run failed" }
       azure: { test: a_run_that_never_connected_keeps_the_export_complete_azure, asserts: "`validate` on a prefix whose only run failed" }
@@ -246,41 +210,29 @@ guarantees:
       - file: docs/cloud-destinations.md
         sentence: "A run that put a part at the destination and then failed removes `_SUCCESS` and writes a `failed` manifest naming the parts it wrote"
     held_by:
-      postgres: { test: a_run_that_failed_after_a_part_withdraws_the_marker_postgres, asserts: "the failed manifest names the parts the run wrote" }
-      mysql: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mysql, asserts: "the failed manifest names the parts the run wrote" }
-      mssql: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mssql, asserts: "the failed manifest names the parts the run wrote" }
-      oracle: { test: a_run_that_failed_after_a_part_withdraws_the_marker_oracle, asserts: "the failed manifest names the parts the run wrote" }
+      every_engine: { test: "a_run_that_failed_after_a_part_withdraws_the_marker_{engine}", asserts: "the failed manifest names the parts the run wrote" }
 
   - id: the_wave_retry_reruns_an_export_whose_last_run_failed
     stated:
       - file: docs/cloud-destinations.md
         sentence: "an export whose last journaled run failed is run again by `rivet apply <config> --resume`"
     held_by:
-      postgres: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_postgres, asserts: "`apply --resume` skipped the export whose last run never connected" }
-      mysql: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mysql, asserts: "`apply --resume` skipped the export whose last run never connected" }
-      mssql: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mssql, asserts: "`apply --resume` skipped the export whose last run never connected" }
-      mongo: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo, asserts: "`apply --resume` skipped the export whose last run never connected" }
-      oracle: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle, asserts: "`apply --resume` skipped the export whose last run never connected" }
+      every_engine: { test: "a_wave_retry_reruns_the_export_whose_last_run_never_connected_{engine}", asserts: "`apply --resume` skipped the export whose last run never connected" }
 
   - id: a_replay_of_an_applied_plan_is_not_run_again
     stated:
       - file: docs/concepts.md
         sentence: "a full, chunked or keyset plan that already applied to exit 0 is not run again: a replay of the same artifact (a scheduler retry) exits 0 and names the run that applied it"
     held_by:
-      postgres: { test: a_replayed_applied_full_plan_answers_with_its_run_postgres, asserts: "nothing written under the prefix" }
-      mysql: { test: a_replayed_applied_full_plan_answers_with_its_run_mysql, asserts: "nothing written under the prefix" }
-      mssql: { test: a_replayed_applied_full_plan_answers_with_its_run_mssql, asserts: "nothing written under the prefix" }
-      oracle: { test: a_replayed_applied_full_plan_answers_with_its_run_oracle, asserts: "nothing written under the prefix" }
+      every_engine: { test: "a_plan_whose_apply_died_is_applied_again_{engine}", asserts: 'assert!(third.contains("was already applied by run"), "{third}");' }
 
   - id: an_incremental_plan_reads_what_arrived_since_on_every_apply
     stated:
       - file: docs/concepts.md
         sentence: "An incremental plan is a reusable description: every apply of it reads the cursor from state and delivers what arrived since"
+    on_engines_with: [mode_incremental]
     held_by:
-      postgres: { test: a_replayed_incremental_plan_delivers_what_arrived_since_postgres, asserts: "an incremental plan reads what arrived since" }
-      mysql: { test: a_replayed_incremental_plan_delivers_what_arrived_since_mysql, asserts: "an incremental plan reads what arrived since" }
-      mssql: { test: a_replayed_incremental_plan_delivers_what_arrived_since_mssql, asserts: "an incremental plan reads what arrived since" }
-      oracle: { test: a_replayed_incremental_plan_delivers_what_arrived_since_oracle, asserts: "an incremental plan reads what arrived since" }
+      every_engine: { test: "a_replayed_incremental_plan_delivers_what_arrived_since_{engine}", asserts: "an incremental plan reads what arrived since" }
 
   - id: run_resume_is_not_refused_over_a_marker_a_failed_run_left_alone
     stated:
@@ -294,47 +246,37 @@ guarantees:
       - file: docs/cloud-destinations.md
         sentence: "a resume that fails before it puts a part at the destination leaves that marker and its manifest in place, so a sensor polling `_SUCCESS` still sees the last whole dataset; a resume that wrote a part and then failed removes `_SUCCESS` and leaves a `failed` manifest."
     held_by:
-      postgres: { test: a_forced_resume_keeps_the_marker_until_it_writes_postgres, asserts: "a forced resume that wrote a part and then failed" }
-      mysql: { test: a_forced_resume_keeps_the_marker_until_it_writes_mysql, asserts: "a forced resume that wrote a part and then failed" }
-      mssql: { test: a_forced_resume_keeps_the_marker_until_it_writes_mssql, asserts: "a forced resume that wrote a part and then failed" }
-      oracle: { test: a_forced_resume_keeps_the_marker_until_it_writes_oracle, asserts: "a forced resume that wrote a part and then failed" }
+      every_engine: { test: "a_forced_resume_keeps_the_marker_until_it_writes_{engine}", asserts: "a forced resume that wrote a part and then failed" }
 
   - id: a_rerun_never_overwrites_the_previous_parts
     stated:
       - file: README.md
         sentence: "Parts are named per run, so a re-run never overwrites the previous one."
     held_by:
-      postgres: { test: rapid_incremental_runs_keep_every_part_postgres, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
-      mysql: { test: rapid_incremental_runs_keep_every_part_mysql, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
-      mssql: { test: rapid_incremental_runs_keep_every_part_mssql, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
+      every_engine: { test: "rapid_incremental_runs_keep_every_part_{engine}", asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
       mongo: { test: snapshot_full_mongo, asserts: "two rapid full runs must each materialise all 100 rows — no clobber" }
-      oracle: { test: rapid_incremental_runs_keep_every_part_oracle, asserts: "every incremental delta must survive; a clobbered part is silent data loss" }
 
   - id: settle_holds_a_row_until_it_is_old_enough
     stated:
       - file: docs/modes/incremental.md
         sentence: "`settle` holds each row back until it is older than `after` by the source clock:"
+    on_engines_with: [mode_incremental]
     held_by:
-      postgres: { test: settle_on_another_column_never_skips_an_out_of_order_row_postgres, asserts: "a settled row above a still-settling id must wait for it" }
-      mysql: { test: settle_on_another_column_never_skips_an_out_of_order_row_mysql, asserts: "a settled row above a still-settling id must wait for it" }
-      mssql: { test: settle_on_another_column_never_skips_an_out_of_order_row_mssql, asserts: "a settled row above a still-settling id must wait for it" }
-      oracle: { test: settle_on_another_column_never_skips_an_out_of_order_row_oracle, asserts: "a settled row above a still-settling id must wait for it" }
+      every_engine: { test: "settle_on_another_column_never_skips_an_out_of_order_row_{engine}", asserts: "a settled row above a still-settling id must wait for it" }
 
   - id: a_protective_refusal_keeps_refusing
     stated:
       - file: docs/reference/cli.md
         sentence: "Protective refusal — rivet stopped on purpose so as not to lose, duplicate or overwrite data (a foreign checkpoint, a newer state DB, a cursor-owner mismatch, ...). Retrying unchanged refuses again; a human decides"
     held_by:
-      postgres: { test: a_changed_cursor_column_is_refused_and_walked_out_postgres, asserts: 'Then::Refuses(Refused::by_code("RIVET_STATE_CURSOR_OWNER_MISMATCH", 5))' }
-      mysql: { test: a_changed_cursor_column_is_refused_and_walked_out_mysql, asserts: 'Then::Refuses(Refused::by_code("RIVET_STATE_CURSOR_OWNER_MISMATCH", 5))' }
-      mssql: { test: a_changed_cursor_column_is_refused_and_walked_out_mssql, asserts: 'Then::Refuses(Refused::by_code("RIVET_STATE_CURSOR_OWNER_MISMATCH", 5))' }
-      oracle: { test: a_changed_cursor_column_is_refused_and_walked_out_oracle, asserts: 'Then::Refuses(Refused::by_code("RIVET_STATE_CURSOR_OWNER_MISMATCH", 5))' }
+      every_engine: { test: "a_changed_cursor_column_is_refused_and_walked_out_{engine}", asserts: 'Then::Refuses(Refused::by_code("RIVET_STATE_CURSOR_OWNER_MISMATCH", 5))' }
       mongo: { test: a_newer_state_schema_is_refused_and_walked_out_mongo, asserts: "refuses_twice_and_walks_out(" }
 
   - id: check_doctor_and_plan_refuse_a_stored_cursor_run_refuses
     stated:
       - file: docs/reference/cli.md
         sentence: "`check` (with or without `--strict`), `doctor` and `plan` read the progress stored beside the config the way `rivet run` claims it, in a transaction that is rolled back so nothing is written, and stop with the refusal the run would meet"
+    on_engines_with: [mode_incremental]
     held_by:
       postgres: { test: a_stored_cursor_on_another_column_is_refused_postgres, asserts: "a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Pg, Drift::Column)" }
       mysql: { test: a_stored_cursor_on_another_column_is_refused_mysql, asserts: "a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Mysql, Drift::Column)" }
@@ -346,30 +288,25 @@ guarantees:
       - file: docs/modes/chunked.md
         sentence: "**every row is read exactly once** (structural parity, proven on all engines)"
     held_by:
-      postgres: { test: keyset_parallel_fanout_postgres, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
-      mysql: { test: keyset_parallel_fanout_mysql, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
-      mssql: { test: keyset_parallel_fanout_mssql, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
-      oracle: { test: keyset_parallel_fanout_oracle, asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
+      every_engine: { test: "keyset_parallel_fanout_{engine}", asserts: "the workers together must deliver every key once (no boundary drop or dupe)" }
 
   - id: repair_writes_beside_the_originals
     stated:
       - file: docs/semantics.md
         sentence: "**Repair writes new files alongside originals** (RR5). Rivet does **not** delete or overwrite prior destination files."
+    on_engines_with: [mode_chunked]
     held_by:
       postgres: { test: repair_execute_reexports_mismatch_and_preserves_original_file, asserts: "RR5: repair must NOT overwrite the original chunk0 file" }
-      mysql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mysql, asserts: "repair must keep both delivered parts byte for byte and add one" }
-      mssql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mssql, asserts: "repair must keep both delivered parts byte for byte and add one" }
-      oracle: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_oracle, asserts: "repair must keep both delivered parts byte for byte and add one" }
+      every_engine: { test: "a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_{engine}", asserts: "repair must keep both delivered parts byte for byte and add one" }
 
   - id: reconcile_exits_non_zero_on_a_mismatch
     stated:
       - file: docs/semantics.md
         sentence: "`rivet reconcile` exits **non-zero** when any partition is a `mismatch`"
+    on_engines_with: [mode_chunked]
     held_by:
       postgres: { test: reconcile_exits_nonzero_on_mismatch, asserts: "reconcile must exit non-zero on a detected mismatch" }
-      mysql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mysql, asserts: "a mismatch exits non-zero" }
-      mssql: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_mssql, asserts: "a mismatch exits non-zero" }
-      oracle: { test: a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_oracle, asserts: "a mismatch exits non-zero" }
+      every_engine: { test: "a_drifted_chunk_fails_reconcile_and_is_repaired_beside_its_part_{engine}", asserts: "a mismatch exits non-zero" }
 
   - id: quality_gate_fails_the_run
     stated:
@@ -388,9 +325,7 @@ guarantees:
         sentence: "If the source schema changes between runs, Rivet does not migrate the destination; it surfaces a schema-drift error"
     held_by:
       postgres: { test: chunked_range_export_enforces_on_schema_drift_fail, asserts: "a chunked (range) export with `on_schema_drift: fail` must FAIL on a dropped column" }
-      mysql: { test: chunked_export_enforces_on_schema_drift_fail_mysql, asserts: "the run must be refused by the drift gate" }
-      mssql: { test: chunked_export_enforces_on_schema_drift_fail_mssql, asserts: "the run must be refused by the drift gate" }
-      oracle: { test: chunked_export_enforces_on_schema_drift_fail_oracle, asserts: "the run must be refused by the drift gate" }
+      every_engine: { test: "chunked_export_enforces_on_schema_drift_fail_{engine}", asserts: "the run must be refused by the drift gate" }
       mongo: { gap: "a MongoDB export carries documents as JSON and records no source schema, so `on_schema_drift` has no site to refuse at; the sentence does not hold here until a document-shape drift is defined" }
 
   # ── Destination contract (docs/cloud-destinations.md, docs/reference/cli.md) ─────────────
@@ -401,11 +336,7 @@ guarantees:
       - file: README.md
         sentence: "Every part is in a manifest with its row count and MD5."
     held_by:
-      postgres: { test: validate_sees_a_truncated_part_postgres, asserts: "rig.validate_fails(how.finding());" }
-      mysql: { test: validate_sees_a_truncated_part_mysql, asserts: "rig.validate_fails(how.finding());" }
-      mssql: { test: validate_sees_a_truncated_part_mssql, asserts: "rig.validate_fails(how.finding());" }
-      mongo: { test: validate_sees_a_truncated_part_mongo, asserts: "rig.validate_fails(how.finding());" }
-      oracle: { test: validate_sees_a_truncated_part_oracle, asserts: "rig.validate_fails(how.finding());" }
+      every_engine: { test: "validate_sees_a_truncated_part_{engine}", asserts: "rig.validate_fails(how.finding());" }
     contradicted_by:
       matrix_gap:
         - "docs/attestation-matrix.yaml#a local destination reports no md5, and those parts are size-only"
@@ -415,105 +346,71 @@ guarantees:
       - file: docs/reference/cli.md
         sentence: "Exits non-zero when the manifest references a part that is missing or whose size does not match"
     held_by:
-      postgres: { test: validate_sees_a_truncated_part_postgres, asserts: "rig.validate_fails(how.finding());" }
-      mysql: { test: validate_sees_a_truncated_part_mysql, asserts: "rig.validate_fails(how.finding());" }
-      mssql: { test: validate_sees_a_truncated_part_mssql, asserts: "rig.validate_fails(how.finding());" }
-      mongo: { test: validate_sees_a_truncated_part_mongo, asserts: "rig.validate_fails(how.finding());" }
-      oracle: { test: validate_sees_a_truncated_part_oracle, asserts: "rig.validate_fails(how.finding());" }
+      every_engine: { test: "validate_sees_a_truncated_part_{engine}", asserts: "rig.validate_fails(how.finding());" }
 
   - id: validate_never_queries_the_source
     stated:
       - file: docs/cloud-destinations.md
         sentence: "For an export without `partition_by`, it **never queries the source**: only `HEAD` / `GET _SUCCESS` / `GET manifest.json` against the resolved destination."
     held_by:
-      postgres: { test: validate_never_queries_the_source_postgres, asserts: "validate opened {during_validate} connection(s) to the source" }
-      mysql: { test: validate_never_queries_the_source_mysql, asserts: "validate opened {during_validate} connection(s) to the source" }
-      mssql: { test: validate_never_queries_the_source_mssql, asserts: "validate opened {during_validate} connection(s) to the source" }
-      mongo: { test: validate_never_queries_the_source_mongo, asserts: "validate opened {during_validate} connection(s) to the source" }
-      oracle: { test: validate_never_queries_the_source_oracle, asserts: "validate opened {during_validate} connection(s) to the source" }
+      every_engine: { test: "validate_never_queries_the_source_{engine}", asserts: "validate opened {during_validate} connection(s) to the source" }
 
   - id: validate_verifies_every_partition_of_a_partitioned_export
     stated:
       - file: docs/cloud-destinations.md
         sentence: "A partition the source holds and the destination does not fails with `RIVET_VERIFY_PARTITION_NOT_DELIVERED` (exit 3)."
+    on_engines_with: [partition_by]
     held_by:
-      postgres: { test: validate_reads_every_partition_postgres, asserts: "exactly the deleted partition fails" }
-      mysql: { test: validate_reads_every_partition_mysql, asserts: "exactly the deleted partition fails" }
-      mssql: { test: validate_reads_every_partition_mssql, asserts: "exactly the deleted partition fails" }
-      oracle: { test: validate_reads_every_partition_oracle, asserts: "exactly the deleted partition fails" }
+      every_engine: { test: "validate_reads_every_partition_{engine}", asserts: "exactly the deleted partition fails" }
 
   - id: validate_refuses_a_prefix_whose_recorded_delivery_is_gone
     stated:
       - file: docs/cloud-destinations.md
         sentence: "When the state records a successful run of the export at that destination the prefix is not legacy: `rivet validate` exits 3 with `RIVET_VERIFY_DELIVERY_ABSENT`."
     held_by:
-      postgres: { test: validate_fails_on_a_recorded_delivery_that_is_gone_s3, asserts: "the verdict names the gone delivery under its verify code and the remedy" }
+      s3: { test: validate_fails_on_a_recorded_delivery_that_is_gone_s3, asserts: "the verdict names the gone delivery under its verify code and the remedy" }
 
   - id: check_and_doctor_skip_a_backfill_recipe_in_a_whole_config
     stated:
       - file: docs/cdc-full-cycle.md
         sentence: "A whole-config `check` and `doctor` take the same exports `run` runs: the recipe is the stream's baseline read, not an export of its own, so neither lists it nor probes its destination (the baseline leg takes the recipe's read settings only)."
     held_by:
-      postgres: { test: check_and_doctor_describe_the_declared_exports_postgres, asserts: "a whole-config check must not describe the backfill recipe as an export" }
-      mysql: { test: check_and_doctor_describe_the_declared_exports_mysql, asserts: "a whole-config check must not describe the backfill recipe as an export" }
-      mssql: { test: check_and_doctor_describe_the_declared_exports_mssql, asserts: "a whole-config check must not describe the backfill recipe as an export" }
-      mongo: { test: check_and_doctor_describe_the_declared_exports_mongo, asserts: "a whole-config check must not describe the backfill recipe as an export" }
-      oracle: { test: check_and_doctor_describe_the_declared_exports_oracle, asserts: "a whole-config check must not describe the backfill recipe as an export" }
+      every_engine: { test: "check_and_doctor_describe_the_declared_exports_{engine}", asserts: "a whole-config check must not describe the backfill recipe as an export" }
 
   - id: run_validate_fails_the_run_as_validate_would
     stated:
       - file: docs/reference/cli.md
         sentence: "A failed verification fails the run's exit as `rivet validate` would on that prefix"
     held_by:
-      postgres: { test: run_validate_fails_the_run_over_a_failed_validation_postgres, asserts: "gives the same prefix the same exit class" }
-      mysql: { test: run_validate_fails_the_run_over_a_failed_validation_mysql, asserts: "gives the same prefix the same exit class" }
-      mssql: { test: run_validate_fails_the_run_over_a_failed_validation_mssql, asserts: "gives the same prefix the same exit class" }
-      oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "gives the same prefix the same exit class" }
-      mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "gives the same prefix the same exit class" }
+      every_engine: { test: "run_validate_fails_the_run_over_a_failed_validation_{engine}", asserts: "gives the same prefix the same exit class" }
 
   - id: a_run_that_failed_validate_holds_the_cursor
     stated:
       - file: docs/reference/cli.md
         sentence: "A run that does not pass leaves the incremental, `keyset_incremental` or MongoDB resume cursor where it was, so the next run reads the same window again"
     held_by:
-      postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres, asserts: "the next run delivers the rows of the run that failed" }
-      mysql: { test: run_validate_failure_holds_the_incremental_cursor_mysql, asserts: "the next run delivers the rows of the run that failed" }
-      mssql: { test: run_validate_failure_holds_the_incremental_cursor_mssql, asserts: "the next run delivers the rows of the run that failed" }
-      mongo: { test: run_validate_failure_holds_the_incremental_cursor_mongo, asserts: "the next run delivers the rows of the run that failed" }
-      oracle: { test: run_validate_failure_holds_the_incremental_cursor_oracle, asserts: "the next run delivers the rows of the run that failed" }
+      every_engine: { test: "run_validate_failure_holds_the_incremental_cursor_{engine}", asserts: "the next run delivers the rows of the run that failed" }
 
   - id: success_marker_follows_the_validate_verdict
     stated:
       - file: docs/reference/cli.md
         sentence: "`_SUCCESS` is written only after the verification passes: a run that does not pass leaves none, an earlier run's included"
     held_by:
-      postgres: { test: run_validate_fails_the_run_over_a_failed_validation_postgres, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
-      mysql: { test: run_validate_fails_the_run_over_a_failed_validation_mysql, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
-      mssql: { test: run_validate_fails_the_run_over_a_failed_validation_mssql, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
-      oracle: { test: run_validate_fails_the_run_over_a_failed_validation_oracle, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
-      mongo: { test: run_validate_fails_the_run_over_a_failed_validation_mongo, asserts: "leaves no _SUCCESS, its own or an earlier run's" }
+      every_engine: { test: "run_validate_fails_the_run_over_a_failed_validation_{engine}", asserts: "leaves no _SUCCESS, its own or an earlier run's" }
 
   - id: a_run_that_failed_reconcile_is_a_failed_run
     stated:
       - file: docs/reference/cli.md
         sentence: "a run that does not pass `--reconcile` is recorded failed and leaves no `_SUCCESS`, an earlier run's included (a run that wrote no part leaves the prefix as it was, as any failed run does). Its parts stay, `rivet load` does not read them"
     held_by:
-      postgres: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_postgres, asserts: "the failed run is not loaded" }
-      mysql: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mysql, asserts: "the failed run is not loaded" }
-      mssql: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mssql, asserts: "the failed run is not loaded" }
-      oracle: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_oracle, asserts: "the failed run is not loaded" }
-      mongo: { test: a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_mongo, asserts: "the failed run is not loaded" }
+      every_engine: { test: "a_run_that_failed_reconcile_is_recorded_failed_and_not_loaded_{engine}", asserts: "the failed run is not loaded" }
 
   - id: an_unmeetable_content_verify_is_refused_before_extraction
     stated:
       - file: docs/reference/cli.md
         sentence: "An export with `verify: content` on a local or S3 destination is refused before anything is extracted (`RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE`, exit 1)"
     held_by:
-      postgres: { test: an_unmeetable_content_verify_is_refused_before_the_run_postgres, asserts: "`check` warns and does not suggest the refused command" }
-      mysql: { test: an_unmeetable_content_verify_is_refused_before_the_run_mysql, asserts: "`check` warns and does not suggest the refused command" }
-      mssql: { test: an_unmeetable_content_verify_is_refused_before_the_run_mssql, asserts: "`check` warns and does not suggest the refused command" }
-      mongo: { test: an_unmeetable_content_verify_is_refused_before_the_run_mongo, asserts: "`check` warns and does not suggest the refused command" }
-      oracle: { test: an_unmeetable_content_verify_is_refused_before_the_run_oracle, asserts: "`check` warns and does not suggest the refused command" }
+      every_engine: { test: "an_unmeetable_content_verify_is_refused_before_the_run_{engine}", asserts: "`check` warns and does not suggest the refused command" }
 
   - id: a_sensor_never_sees_a_half_built_manifest
     stated:
@@ -544,11 +441,7 @@ guarantees:
       - file: docs/reference/cli.md
         sentence: "`rivet plan` writes a plan only for a source it could read."
     held_by:
-      postgres: { test: plan_refuses_a_table_that_does_not_exist_postgres, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
-      mysql: { test: plan_refuses_a_table_that_does_not_exist_mysql, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
-      mssql: { test: plan_refuses_a_table_that_does_not_exist_mssql, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
-      oracle: { test: plan_refuses_a_table_that_does_not_exist_oracle, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
-      mongo: { test: plan_refuses_a_table_that_does_not_exist_mongo, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
+      every_engine: { test: "plan_refuses_a_table_that_does_not_exist_{engine}", asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
 
   - id: every_named_failure_has_a_stable_code_and_its_kind_decides_the_exit
     stated:
@@ -576,22 +469,14 @@ guarantees:
       - file: docs/reference/cli.md
         sentence: "The `RIVET_STATE_URL` value is **not** embedded in plan artifacts or config files. It is resolved from the environment at runtime."
     held_by:
-      postgres: { test: a_sealed_plan_carries_no_state_url_postgres, asserts: "the state URL reached a plan artifact or a config file" }
-      mysql: { test: a_sealed_plan_carries_no_state_url_mysql, asserts: "the state URL reached a plan artifact or a config file" }
-      mssql: { test: a_sealed_plan_carries_no_state_url_mssql, asserts: "the state URL reached a plan artifact or a config file" }
-      mongo: { test: a_sealed_plan_carries_no_state_url_mongo, asserts: "the state URL reached a plan artifact or a config file" }
-      oracle: { test: a_sealed_plan_carries_no_state_url_oracle, asserts: "the state URL reached a plan artifact or a config file" }
+      every_engine: { test: "a_sealed_plan_carries_no_state_url_{engine}", asserts: "the state URL reached a plan artifact or a config file" }
 
   - id: an_unusable_state_url_is_refused_never_replaced_by_sqlite
     stated:
       - file: docs/reference/cli.md
         sentence: "it is never replaced by the SQLite file"
     held_by:
-      postgres: { test: an_unusable_state_url_is_refused_and_each_remedy_runs_postgres, asserts: 'Refused::by_code("RIVET_STATE_URL_SCHEME_UNSUPPORTED", 1)' }
-      mysql: { test: an_unusable_state_url_is_refused_and_each_remedy_runs_mysql, asserts: 'Refused::by_code("RIVET_STATE_URL_SCHEME_UNSUPPORTED", 1)' }
-      mssql: { test: an_unusable_state_url_is_refused_and_each_remedy_runs_mssql, asserts: 'Refused::by_code("RIVET_STATE_URL_SCHEME_UNSUPPORTED", 1)' }
-      oracle: { test: an_unusable_state_url_is_refused_and_each_remedy_runs_oracle, asserts: 'Refused::by_code("RIVET_STATE_URL_SCHEME_UNSUPPORTED", 1)' }
-      mongo: { test: an_unusable_state_url_is_refused_and_each_remedy_runs_mongo, asserts: 'Refused::by_code("RIVET_STATE_URL_SCHEME_UNSUPPORTED", 1)' }
+      every_engine: { test: "an_unusable_state_url_is_refused_and_each_remedy_runs_{engine}", asserts: 'Refused::by_code("RIVET_STATE_URL_SCHEME_UNSUPPORTED", 1)' }
 
   # ── Source safety and memory (README.md, docs/why/, docs/concepts.md) ────────────────────
   - id: postgres_session_state_never_leaks_into_a_pool
@@ -602,6 +487,7 @@ guarantees:
         sentence: "Behind a transaction-mode pooler (pgBouncer, Odyssey) the server connection goes back to the pool with every setting as rivet found it."
       - file: docs/reference/compatibility.md
         sentence: "Its `test_decoding` reader parses the server's text of every value, so each read of the slot runs in a transaction of its own that sets the four formats and `extra_float_digits = 3` with `SET LOCAL`."
+    engines: { only: [postgres], why: "the sentence is about PostgreSQL session state behind a pooler" }
     held_by:
       postgres: { test: pg_statement_timeout_not_leaked_after_successful_export, asserts: "statement_timeout leaked to pool after successful export" }
       postgres_every_batch_shape: { test: every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres, asserts: "the run changed the session of the pooled connection" }
@@ -623,11 +509,7 @@ guarantees:
       - file: docs/why/flat-memory.md
         sentence: "Rivet's memory is bounded by how much you buffer before a flush"
     held_by:
-      postgres: { gate: verify_flat_rss, asserts: "over_ceiling(peaks, ceiling) + [f for f in flat if f]" }
-      mysql: { gate: verify_flat_rss, asserts: "over_ceiling(peaks, ceiling) + [f for f in flat if f]" }
-      mssql: { gate: verify_flat_rss, asserts: "over_ceiling(peaks, ceiling) + [f for f in flat if f]" }
-      mongo: { gate: verify_flat_rss, asserts: "over_ceiling(peaks, ceiling) + [f for f in flat if f]" }
-      oracle: { gate: verify_flat_rss, asserts: "over_ceiling(peaks, ceiling) + [f for f in flat if f]" }
+      every_engine: { gate: verify_flat_rss, asserts: "over_ceiling(peaks, ceiling) + [f for f in flat if f]" }
 
   # MongoDB is not a column here: docs/why/flat-memory.md says its `mode: full` grew from 1 million to
   # 5 million rows under every setting tried (109 -> 141 MiB by default, 102 -> 118 at best, 2026-10-09).
@@ -637,11 +519,9 @@ guarantees:
         sentence: "From a million rows on, peak resident memory does not depend on the table's size in `mode: full` and `mode: incremental` once the Parquet row group is capped"
       - file: docs/why/flat-memory.md
         sentence: "in `mode: chunked` it is set by the page (`chunk_size`), not by the table."
+    engines: { only: [postgres, mysql, mssql, oracle], why: "the same page says that MongoDB `mode: full` still grew past a million rows" }
     held_by:
-      postgres: { gate: verify_flat_rss, asserts: 'uneven(peaks, f"{m}_capped", SIZES[1], SIZES[2])' }
-      mysql: { gate: verify_flat_rss, asserts: 'uneven(peaks, f"{m}_capped", SIZES[1], SIZES[2])' }
-      mssql: { gate: verify_flat_rss, asserts: 'uneven(peaks, f"{m}_capped", SIZES[1], SIZES[2])' }
-      oracle: { gate: verify_flat_rss, asserts: 'uneven(peaks, f"{m}_capped", SIZES[1], SIZES[2])' }
+      every_engine: { gate: verify_flat_rss, asserts: 'uneven(peaks, f"{m}_capped", SIZES[1], SIZES[2])' }
       postgres_chunked: { gate: verify_flat_rss, asserts: 'grew(peaks, "chunked", SIZES[1], SIZES[2])' }
       mysql_chunked: { gate: verify_flat_rss, asserts: 'grew(peaks, "chunked", SIZES[1], SIZES[2])' }
       mssql_chunked: { gate: verify_flat_rss, asserts: 'grew(peaks, "chunked", SIZES[1], SIZES[2])' }
@@ -652,11 +532,7 @@ guarantees:
       - file: docs/why/source-safe-under-load.md
         sentence: "The longest query Rivet holds open on the source in `mode: chunked` is a single page, not a full-table scan."
     held_by:
-      postgres: { test: the_longest_statement_of_a_paged_export_is_one_page_postgres, asserts: "the longest statement held on the source answered {longest} of {total}" }
-      mysql: { test: the_longest_statement_of_a_paged_export_is_one_page_mysql, asserts: "the longest statement held on the source answered {longest} of {total}" }
-      mssql: { test: the_longest_statement_of_a_paged_export_is_one_page_mssql, asserts: "the longest statement held on the source answered {longest} of {total}" }
-      mongo: { test: the_longest_statement_of_a_paged_export_is_one_page_mongo, asserts: "the longest statement held on the source answered {longest} of {total}" }
-      oracle: { test: the_longest_statement_of_a_paged_export_is_one_page_oracle, asserts: "the longest statement held on the source answered {longest} of {total}" }
+      every_engine: { test: "the_longest_statement_of_a_paged_export_is_one_page_{engine}", asserts: "the longest statement held on the source answered {longest} of {total}" }
 
   - id: postgres_full_is_one_transaction_and_chunked_is_one_per_page
     stated:
@@ -664,6 +540,7 @@ guarantees:
         sentence: "one transaction, with the portal's snapshot, stays open until the last row"
       - file: docs/why/source-safe-under-load.md
         sentence: "there PostgreSQL opens one transaction per page as well."
+    engines: { only: [postgres], why: "the sentence is about PostgreSQL transactions" }
     held_by:
       postgres: { test: mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres, asserts: "transactions of {per:?} portions" }
 
@@ -674,11 +551,7 @@ guarantees:
       - file: docs/partitioning.md
         sentence: "the cost is the query staying visible (`Sending data`) for the whole drain."
     held_by:
-      postgres: { test: mode_full_documents_the_longest_statement_it_holds_postgres, asserts: "mode: full answered {longest} of {total} bytes to its longest statement" }
-      mysql: { test: mode_full_documents_the_longest_statement_it_holds_mysql, asserts: "mode: full answered {longest} of {total} bytes to its longest statement" }
-      mssql: { test: mode_full_documents_the_longest_statement_it_holds_mssql, asserts: "mode: full answered {longest} of {total} bytes to its longest statement" }
-      mongo: { test: mode_full_documents_the_longest_statement_it_holds_mongo, asserts: "mode: full answered {longest} of {total} bytes to its longest statement" }
-      oracle: { test: mode_full_documents_the_longest_statement_it_holds_oracle, asserts: "mode: full answered {longest} of {total} bytes to its longest statement" }
+      every_engine: { test: "mode_full_documents_the_longest_statement_it_holds_{engine}", asserts: "mode: full answered {longest} of {total} bytes to its longest statement" }
 
   - id: a_sparse_chunk_key_is_named_at_run_start
     stated:
@@ -692,11 +565,7 @@ guarantees:
       - file: docs/why/flat-memory.md
         sentence: "A CDC drain's peak RSS is O(`rollover`) — the part-size at which it flushes and checkpoints — not O(backlog)."
     held_by:
-      postgres: { gate: verify_flat_rss, asserts: 'grew(peaks, "backlog", *(n * CDC_CHANGES for n in BACKLOGS))' }
-      mysql: { gate: verify_flat_rss, asserts: 'grew(peaks, "backlog", *(n * CDC_CHANGES for n in BACKLOGS))' }
-      mssql: { gate: verify_flat_rss, asserts: 'grew(peaks, "backlog", *(n * CDC_CHANGES for n in BACKLOGS))' }
-      mongo: { gate: verify_flat_rss, asserts: 'grew(peaks, "backlog", *(n * CDC_CHANGES for n in BACKLOGS))' }
-      oracle: { gate: verify_flat_rss, asserts: 'grew(peaks, "backlog", *(n * CDC_CHANGES for n in BACKLOGS))' }
+      every_engine: { gate: verify_flat_rss, asserts: 'grew(peaks, "backlog", *(n * CDC_CHANGES for n in BACKLOGS))' }
 
   # ── CDC (README.md, docs/reference/cdc.md) ───────────────────────────────────────────────
   - id: cdc_never_silently_loses_a_change
@@ -725,6 +594,7 @@ guarantees:
     stated:
       - file: README.md
         sentence: "PostgreSQL's slot advances only after the parts are durable"
+    engines: { only: [postgres], why: "only PostgreSQL holds its log in a replication slot" }
     held_by:
       postgres: { test: postgres_cdc_crash_before_the_ack_is_reread_on_resume, asserts: "the un-acked changes are read again" }
 
@@ -734,6 +604,7 @@ guarantees:
         sentence: "**A vanished slot is a loud error, not a silent restart.**"
       - file: docs/reference/cdc.md
         sentence: "rivet **fails loudly** (exit 5, `RIVET_SOURCE_CDC_LOG_GAP`), from the first run after the baseline"
+    engines: { only: [postgres, mssql], why: "one sentence is about the PostgreSQL slot, the other about SQL Server cleanup" }
     held_by:
       postgres: { test: pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates, asserts: "a vanished slot with an existing checkpoint must fail the run, not silently re-create" }
       mssql: { test: mssql_add_column_remedy_before_the_first_changes_run_ends_in_the_log_gap_refusal, asserts: "RIVET_SOURCE_CDC_LOG_GAP" }
@@ -753,11 +624,11 @@ guarantees:
     stated:
       - file: docs/cdc-bigquery-load.md
         sentence: "the stream writes an UPDATE that changes the key as a delete of the old key and an insert of the new row"
+    engines: { only: [postgres, mysql, mssql, oracle], why: "MongoDB refuses an update of `_id`, so no key changes there" }
     held_by:
       oracle: { test: oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert, asserts: "3 -> 9 is the old row's delete then the new row's insert at one position" }
       postgres: { test: pg_cdc_pk_changing_update_captures_and_does_not_brick, asserts: "one position, the insert after the delete" }
-      mysql: { gate: verify_cdc_differential, asserts: '_DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update")' }
-      mssql: { gate: verify_cdc_differential, asserts: '_DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update")' }
+      every_engine: { gate: verify_cdc_differential, asserts: '_DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update")' }
 
   - id: a_bounded_drain_stops_at_the_log_end_as_of_open
     stated:
@@ -775,10 +646,8 @@ guarantees:
       - file: docs/reference/cdc.md
         sentence: "is byte-identical to the batch export."
     held_by:
-      postgres: { test: postgres_cdc_delivers_values_as_batch_does, asserts: "{} ledger violations:" }
-      mysql: { test: mysql_cdc_delivers_values_as_batch_does, asserts: "{} ledger violations:" }
-      mssql: { test: mssql_cdc_delivers_values_as_batch_does, asserts: "{} ledger violations:" }
-      oracle: { test: oracle_cdc_delivers_values_as_batch_does, asserts: "{} ledger violations:" }
+      every_engine: { test: "{engine}_cdc_delivers_values_as_batch_does", asserts: "{} ledger violations:" }
+      mongo: { test: mongo_cdc_delivers_values_as_batch_does, asserts: "a change and the export of one document differ" }
 
   - id: the_value_checksum_runs_on_cdc
     stated:
@@ -792,40 +661,28 @@ guarantees:
       - file: docs/reference/cdc.md
         sentence: "A failed run leaves its durable parts in the destination but **no `manifest.json` / `_SUCCESS`**"
     held_by:
-      postgres: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_postgres, asserts: "a failed CDC run leaves no manifest.json and no _SUCCESS" }
-      mysql: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mysql, asserts: "a failed CDC run leaves no manifest.json and no _SUCCESS" }
-      mssql: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mssql, asserts: "a failed CDC run leaves no manifest.json and no _SUCCESS" }
-      mongo: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mongo, asserts: "a failed CDC run leaves no manifest.json and no _SUCCESS" }
-      oracle: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_oracle, asserts: "a failed CDC run leaves no manifest.json and no _SUCCESS" }
+      every_engine: { test: "a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_{engine}", asserts: "a failed CDC run leaves no manifest.json and no _SUCCESS" }
 
   - id: a_cdc_run_writes_a_running_manifest_before_its_first_part
     stated:
       - file: docs/reference/cdc.md
         sentence: "Before its first part, a run writes a `running` manifest for each table (`manifest-<run id>.json`, no parts), so a `rivet load` with `gc_orphans` from another state DB sees the run and spares its parts."
     held_by:
-      postgres: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_postgres, asserts: "a run killed before its first manifest leaves the running marker it wrote before its first part" }
-      mysql: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mysql, asserts: "a run killed before its first manifest leaves the running marker it wrote before its first part" }
-      mssql: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mssql, asserts: "a run killed before its first manifest leaves the running marker it wrote before its first part" }
-      mongo: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mongo, asserts: "a run killed before its first manifest leaves the running marker it wrote before its first part" }
-      oracle: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_oracle, asserts: "a run killed before its first manifest leaves the running marker it wrote before its first part" }
+      every_engine: { test: "a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_{engine}", asserts: "a run killed before its first manifest leaves the running marker it wrote before its first part" }
 
   - id: each_release_is_diffed_against_debezium
     stated:
       - file: README.md
         sentence: "Each release is diffed against Debezium on the same change window."
     held_by:
-      all: { gate: verify_cdc_differential, asserts: 'DIFFERENTIAL_ENGINES = ("postgres", "mysql", "mssql", "mongo", "oracle")' }
+      all: { gate: verify_cdc_differential, asserts: 'DIFFERENTIAL_ENGINES = tuple(e.value for e in SourceEngine)' }
 
   - id: a_redelivered_cdc_event_is_byte_identical
     stated:
       - file: docs/reference/cdc.md
         sentence: "re-delivered event is **byte-identical** — same `__op`, `__pos`, and image —"
     held_by:
-      postgres: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_postgres, asserts: "the re-delivered events are byte-identical to the ones the failed run wrote" }
-      mysql: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mysql, asserts: "the re-delivered events are byte-identical to the ones the failed run wrote" }
-      mssql: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mssql, asserts: "the re-delivered events are byte-identical to the ones the failed run wrote" }
-      mongo: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_mongo, asserts: "the re-delivered events are byte-identical to the ones the failed run wrote" }
-      oracle: { test: a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_oracle, asserts: "the re-delivered events are byte-identical to the ones the failed run wrote" }
+      every_engine: { test: "a_failed_cdc_run_leaves_parts_without_a_manifest_and_redelivers_them_alike_{engine}", asserts: "the re-delivered events are byte-identical to the ones the failed run wrote" }
 
   - id: a_checkpoint_from_another_server_is_refused
     stated:
@@ -833,6 +690,7 @@ guarantees:
         sentence: "rivet refuses one written by a different server (it records `server_uuid`)."
       - file: docs/reference/cdc.md
         sentence: "rivet refuses to resume against a database whose `family_guid` differs"
+    engines: { only: [mysql, mssql, oracle], why: "the sentences name the server identities these engines record" }
     held_by:
       mysql: { test: a_mysql_checkpoint_from_another_server_is_refused, asserts: "the refusal must name BOTH servers" }
       mssql: { test: mssql_checkpoint_from_another_database_is_refused, asserts: "mssql cdc: this checkpoint was written against a different database" }
@@ -842,6 +700,7 @@ guarantees:
     stated:
       - file: docs/reference/cdc.md
         sentence: "rivet refuses to resume (`RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT`, exit 5) instead of reading from an offset in another file, with GTID on or off."
+    engines: { only: [mysql], why: "only MySQL numbers its log in files a RESET starts again" }
     held_by:
       mysql: { test: a_checkpoint_whose_binlog_name_returns_after_reset_master_is_refused, asserts: "a resume into a renumbered binlog must stop with exit 5" }
 
@@ -851,6 +710,7 @@ guarantees:
         sentence: "**SQL Server — the checkpoint follows a failover, and nothing else.**"
       - file: docs/reference/cdc.md
         sentence: "With `cdc.checkpoint:` set, rivet refuses to continue there"
+    engines: { only: [postgres, mysql, mssql, mongo], why: "the docs state nothing about an Oracle failover" }
     held_by:
       mssql: { test: mssql_checkpoint_follows_a_failover_to_the_secondary, asserts: "a replica shares the primary's log, so its checkpoint must resume there" }
       postgres: { test: a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot, asserts: "is missing but the checkpoint file holds a position" }
@@ -888,12 +748,12 @@ guarantees:
     stated:
       - file: docs/type-mapping.md
         sentence: "**DECIMAL / NUMERIC** are never silently converted to float."
+    on_engines_with: [kind_decimal]
     held_by:
       contract: { test: contract_decimal_never_maps_to_float, asserts: "{} {} must not become float, got {dt:?}" }
       postgres: { test: golden_decimal_payments_exact_sums_and_decimal128_types, asserts: "SUM(amount)×10² must equal source golden (decoding must stay exact)" }
       mysql: { test: mysql_golden_decimal_payments_exact_sums_and_decimal128_types, asserts: "mysql amount column must not downgrade to {:?}" }
-      mssql: { test: a_decimal_column_keeps_its_catalog_precision_and_scale_mssql, asserts: "must reach Parquet as Decimal128({p}, {s}), the type its catalog declares, never a float or text" }
-      oracle: { test: a_decimal_column_keeps_its_catalog_precision_and_scale_oracle, asserts: "must reach Parquet as Decimal128({p}, {s}), the type its catalog declares, never a float or text" }
+      every_engine: { test: "a_decimal_column_keeps_its_catalog_precision_and_scale_{engine}", asserts: "must reach Parquet as Decimal128({p}, {s}), the type its catalog declares, never a float or text" }
 
   - id: a_lossy_or_unmapped_type_fails_loud
     stated:
@@ -903,30 +763,39 @@ guarantees:
       strict: { test: check_strict_and_run_strict_agree_on_an_undeclared_timestamp_9_and_refuse_a_declared_lossy_one, asserts: "run --strict wrote a part" }
 
       default_policy: { test: admit_columns_refuses_unmapped_and_unwritable_columns_and_admits_the_rest, asserts: "1 column(s) need a `columns:` declaration" }
-  - id: uuid_and_json_keep_native_types
+  - id: uuid_keeps_its_native_type
     stated:
       - file: docs/type-mapping.md
         sentence: "**UUID and JSON keep native types** — Parquet gets native `LogicalType::Uuid` / `LogicalType::Json`, not opaque strings."
+    on_engines_with: [kind_uuid]
     held_by:
       postgres: { test: parquet_schema_pins_postgres_matrix_logical_types, asserts: 'assert_col(&cols, "uid", FIXED_LEN_BYTE_ARRAY, Some(Uuid));' }
+      every_engine: { test: "type_uuid_{engine}", asserts: 'assert!(got.starts_with(want), "{name}: {got}, want {want}");' }
+
+  - id: json_keeps_its_native_type
+    stated:
+      - file: docs/type-mapping.md
+        sentence: "**UUID and JSON keep native types** — Parquet gets native `LogicalType::Uuid` / `LogicalType::Json`, not opaque strings."
+    on_engines_with: [kind_json]
+    held_by:
       mysql: { test: parquet_schema_pins_mysql_matrix_logical_types, asserts: 'assert_col(&cols, "extras", BYTE_ARRAY, Some(Json));' }
+      every_engine: { test: "type_json_{engine}", asserts: 'assert!(got.starts_with(want), "{name}: {got}, want {want}");' }
+
   - id: binary_stays_binary
     stated:
       - file: docs/type-mapping.md
         sentence: "stays Arrow `Binary` in Parquet."
+    on_engines_with: [kind_binary]
     held_by:
       postgres: { test: golden_bytea_exact_binary_roundtrip, asserts: "DataType::Binary" }
+      every_engine: { test: "type_binary_{engine}", asserts: 'assert!(got.starts_with(want), "{name}: {got}, want {want}");' }
 
   - id: identical_rows_produce_same_content_parts_across_releases
     stated:
       - file: docs/semantics.md
         sentence: "With `meta_columns.exported_at` off, identical rows give parts of the same content across rivet releases: the same schema and the same rows."
     held_by:
-      postgres: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
-      mysql: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
-      mssql: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
-      mongo: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
-      oracle: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
+      every_engine: { gate: verify_same_content_parts, asserts: "parts_differ(was, now), len(now)" }
 
   - id: two_extractions_differ_only_in_the_exported_at_column
     stated:
@@ -935,8 +804,4 @@ guarantees:
       - file: docs/recipes/idempotent-warehouse-load.md
         sentence: "Every other column, `_rivet_row_hash` included, is identical."
     held_by:
-      postgres: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      mysql: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      mssql: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      mongo: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
-      oracle: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }
+      every_engine: { gate: verify_same_content_parts, asserts: "stamped_differ(_stamped(was, now), BYTES_ROWS)" }

@@ -63,7 +63,9 @@ pub fn create_format(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{CompressionType, FormatType};
+    use crate::error::Result;
+    use crate::format::{create_format, refuse_unwritable_columns};
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use std::sync::Arc;

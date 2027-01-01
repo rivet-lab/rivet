@@ -432,7 +432,14 @@ pub(crate) fn update_shows_nothing(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::codes;
+    use crate::source::cdc::ReadableColumns;
+    use crate::source::mongo::column_grants::{
+        event_pipeline, exposed_by, includes, is_hidden_only_update, privileges_reaching,
+        refuse_unless_view_only, view_fields,
+    };
+    use mongodb::bson::{Bson, Document, doc};
+    use std::collections::HashMap;
 
     fn project(body: Document) -> Vec<Document> {
         vec![doc! { "$project": body }]

@@ -16,6 +16,12 @@
 use crate::common::need::*;
 use crate::common::*;
 
+/// Everything a command printed.
+fn printed(out: &std::process::Output) -> String {
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    text(&out.stdout) + &text(&out.stderr)
+}
+
 fn load_ok(rig: &Rig) {
     let out = rig.cli(&["load"]);
     assert!(
@@ -403,7 +409,12 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
     let rig = Rig::pg_cdc(&table, &slot)
         .cdc("initial: snapshot")
         .a_failed_run_may_leave(
-            &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
+            &[
+                Leftover::OrphanPart,
+                Leftover::FileLog,
+                Leftover::CdcFlush,
+                Leftover::CdcCheckpoint,
+            ],
             "the stream delivers the rows it read before the TRUNCATE it refuses",
         )
         .dest_gcs_live(&bq.bucket, &bq.prefix)
@@ -509,6 +520,125 @@ fn a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Two streams with no `checkpoint` on one slot of the CDC server.
+struct SharedSlot {
+    source: CdcScenario,
+    second: Rig,
+}
+
+impl SharedSlot {
+    /// Two configs on one new slot, each shaped by `shape`.
+    fn new(shape: impl Fn(Rig) -> Rig) -> Self {
+        let cols = "id BIGINT PRIMARY KEY, v BIGINT";
+        let mut second = None;
+        let source = CdcScenario::pg_with("rivet_no_ckpt", cols, |rig, table| {
+            second = Some(shape(Rig::pg_cdc(table, &rig.slot())));
+            shape(rig)
+        });
+        let second = second.expect("the second config");
+        Self { source, second }
+    }
+
+    /// Both streams run, then the second one takes the row 2 from the slot before the first does.
+    fn the_second_takes_a_row(&mut self) {
+        self.source.rig.run_ok();
+        self.source.insert(1);
+        self.source.rig.run_ok();
+        self.source.insert(2);
+        self.second.run_ok();
+        self.source.insert(3);
+    }
+
+    /// `check`, `doctor` and two runs of the first stream name the other reader and deliver nothing.
+    fn the_first_is_refused(&self) {
+        let rig = &self.source.rig;
+        let before = files_under(&rig.out_dir());
+        for args in [&["check"][..], &["doctor"], &["run"], &["run"]] {
+            let out = rig.cli(args);
+            let said = printed(&out);
+            assert_eq!(out.status.code(), Some(5), "{args:?}: {said}");
+            assert!(
+                said.contains("RIVET_SOURCE_CDC_LOG_GAP")
+                    && said.contains("another reader consumed")
+                    && said.contains("recorded in the state DB"),
+                "{args:?}: {said}"
+            );
+        }
+        assert_eq!(files_under(&rig.out_dir()), before, "nothing is delivered");
+    }
+
+    /// Where the server has the shared slot confirmed.
+    fn confirmed_flush_lsn(&self) -> String {
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+            .expect("pg")
+            .query_one(
+                "SELECT confirmed_flush_lsn::text FROM pg_replication_slots WHERE slot_name = $1",
+                &[&self.source.rig.slot()],
+            )
+            .expect("the shared slot")
+            .get(0)
+    }
+
+    /// The ids the first stream delivered.
+    fn delivered(&self) -> Vec<i64> {
+        let (ids, _) = ids_and_rows(&self.source.rig.read_declared_parts());
+        ids.into_iter().collect()
+    }
+}
+
+/// Two configs on one PostgreSQL slot, neither with a `checkpoint`: the first is refused on the row the second took, and the printed re-baseline, followed as written, delivers every row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined()
+{
+    let _pg_cdc = needs::<PostgresCdc>();
+    for baseline in [true, false] {
+        let mut slot = SharedSlot::new(|rig| match baseline {
+            true => rig.cdc("initial: snapshot"),
+            false => rig,
+        });
+        slot.the_second_takes_a_row();
+        let held = slot.confirmed_flush_lsn();
+        slot.the_first_is_refused();
+        assert_eq!(slot.confirmed_flush_lsn(), held, "a refusal reads nothing");
+        follow_rebaseline_remedy(&mut slot.source.rig, baseline);
+        slot.source.insert(4);
+        slot.source.rig.run_ok();
+        assert_eq!(
+            dir_parquet_id_set(&slot.source.rig.out_dir().join("snapshot")),
+            [1, 2, 3].into(),
+            "baseline {baseline}: the re-read baseline holds the row the other stream took"
+        );
+        assert!(slot.delivered().contains(&4), "baseline {baseline}");
+    }
+}
+
+/// [`SharedSlot`] on either state backend: `rivet state reset`, the command the refusal names, accepts the loss and the stream goes on from its slot.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_state_reset_accepts_the_rows_another_reader_took_from_a_slot_without_a_checkpoint() {
+    let _stand = needs::<(PostgresCdc, PostgresState)>();
+    let kept = ScratchStateDb::new("slot_position");
+    for state in [String::new(), kept.url()] {
+        let mut slot = SharedSlot::new(|rig| rig.on_state(state.clone()));
+        slot.the_second_takes_a_row();
+        let held = slot.confirmed_flush_lsn();
+        slot.the_first_is_refused();
+        assert_eq!(slot.confirmed_flush_lsn(), held, "a refusal reads nothing");
+        let rig = &slot.source.rig;
+        let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+        assert!(reset.status.success(), "{}", printed(&reset));
+        rig.run_ok();
+        slot.source.insert(4);
+        slot.source.rig.run_ok();
+        assert_eq!(
+            slot.delivered(),
+            [1, 3, 4],
+            "the row 2 is the loss accepted"
+        );
+    }
 }
 
 /// A PostgreSQL stream the pinned older release (`RIVET_LEASE_CARRIER_BIN`, from before #649) left with its

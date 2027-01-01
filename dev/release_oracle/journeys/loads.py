@@ -341,6 +341,10 @@ def cdc_files(w: Walk) -> None:
     """CDC into files read by DuckDB, and a change file cut short and removed."""
     t = w.table("t", 200)
     w.init(t, "--mode cdc")
+    w.engine.settle()
+    w.cli(RUN, want=None, env={"RIVET_TEST_PANIC_AT": "after_file_write"}, why="the first run dies after it wrote a file")
+    w.check("the first run died", w.rc != 0, w.rc)
+    w.cli("validate -c rivet.yaml", want=3, code="RIVET_VERIFY_DELIVERY_UNFINISHED", why="the baseline was cut off")
     for k in (0, 1001, 1011):
         if k:
             w.engine.change(t, k, True)

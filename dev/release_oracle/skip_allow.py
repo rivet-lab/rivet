@@ -14,6 +14,7 @@ from enum import Enum
 
 from . import perf_matrix
 from .core import SkipCause
+from .engines import SQL_SOURCES
 from .known_red import RENEWED
 from .red_axes import SourceEngine
 
@@ -91,7 +92,7 @@ STAND_SKIPS = (
     *((f"no_secret_in_output/slot-reach/{sl}", Scope.NONE, f"no command connects to the {sl} credential slot on the stand, so its cells are clean but ungraded",
        f"a stub or cloud account answers the {sl} slot") for sl in ("ambient", "snowflake")),
     *(("memory", e, f"the island sets no RIVET_SCALE_{e.value.upper()}_URL, so the scale-memory pair of tables is not measured on {e.value}; flat_rss grades peak RSS over 10 thousand, 1 million and 5 million seeded rows",
-       "the island names a batch-tier database with a large row-count ratio per engine, or the stage is retired for flat_rss") for e in (SourceEngine.POSTGRES, SourceEngine.MYSQL, SourceEngine.MSSQL, SourceEngine.MONGO)),
+       "the island names a batch-tier database with a large row-count ratio per engine, or the stage is retired for flat_rss") for e in SourceEngine if e is not SourceEngine.ORACLE),
     ("cloud_legs", Scope.NONE, "the gate host has no cloud credentials or bucket, so the cloud tier (no_silent_null_cloud, no_secret_in_output_cloud, no_debris_after_stop_cloud) is not graded",
      "the gate host is given a test project and bucket"),
 )
@@ -109,7 +110,7 @@ EXCUSES: tuple[Excuse, ...] = (
     *(Excuse("no_silent_null_load_cloud", e, "-",
              _reviewed("the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse; "
                        "closes when the gate host is given both"), _EXPIRES)
-      for e in (SourceEngine.POSTGRES, SourceEngine.MYSQL, SourceEngine.MSSQL, SourceEngine.ORACLE)),
+      for e in map(SourceEngine, SQL_SOURCES)),
 )
 
 

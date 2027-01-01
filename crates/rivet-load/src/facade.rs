@@ -4,7 +4,7 @@ pub mod load {
     pub use crate::load::{
         Append, Ask, COMPACTED_PREFIX, CdcLoadReport, ChangelogDrift, ChangelogTarget,
         CompactReport, GcsStore, JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind,
-        Ownership, Refused, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table,
+        Ownership, Refused, Seen, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table,
         adoptable, before_write, check_loaded_rows, check_staged_rows, column_list,
         create_current_view, ensure_safe_load_uris, ensure_target_own, is_safe_load_ident,
         no_attempt_made, open_store, probe_load_target, probe_with, refuse_stale_buffer, refused,
@@ -53,6 +53,9 @@ pub mod load {
             split_runs, take_table_lease, up_to_date_label, up_to_date_line,
             whole_pass_into_buffer_note, whole_table_run_joins_the_log, whole_table_run_note,
         };
+    }
+    pub mod key_change {
+        pub use crate::load::key_change::refuse_merge_by_another_key;
     }
     pub mod merge {
         pub use crate::load::merge::{

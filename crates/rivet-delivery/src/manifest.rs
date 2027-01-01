@@ -432,7 +432,16 @@ pub use crate::error::ManifestInconsistency;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::ManifestInconsistency;
+    use crate::manifest::is_table_metadata;
+    use crate::manifest::{
+        MANIFEST_FILENAME, MANIFEST_MAX_BYTES, MANIFEST_VERSION, ManifestDestination, ManifestPart,
+        ManifestSource, ManifestStatus, PartStatus, QUARANTINE_PREFIX, RunManifest,
+        SNAPSHOT_LEG_INFIX, SUCCESS_FILENAME, identity_source, is_run_unique_manifest_name,
+        parse_success_marker, part_id_after, run_unique_manifest_name, snapshot_family,
+        success_marker_body,
+    };
+    use crate::state::file_token;
 
     /// The files of an Iceberg table are known by their directory and their endings; a part or a stranger's file there is not one.
     #[test]
@@ -850,7 +859,7 @@ pub fn guard_manifest_mode(
 
 #[cfg(test)]
 mod mode_guard_tests {
-    use super::*;
+    use crate::manifest::{ExtractionMetadata, RunManifest, guard_manifest_mode};
 
     #[test]
     fn pre_extraction_manifests_parse_with_none() {

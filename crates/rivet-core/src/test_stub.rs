@@ -126,6 +126,9 @@ pub(crate) mod http {
         /// The query string without its `?`, empty when there was none.
         pub query: String,
         pub authorization: String,
+        /// The `Range` and `If-Match` headers, empty when there were none.
+        pub range: String,
+        pub if_match: String,
         /// The JSON body, `null` when there was none.
         pub body: serde_json::Value,
         /// The body as text, which a ClickHouse statement is.
@@ -166,6 +169,65 @@ pub(crate) mod http {
     impl Stand {
         /// Serve `script`, which is handed each request and how many earlier requests had the same method and path.
         pub fn start(script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static) -> Self {
+            Self::start_with_headers(move |request, nth| {
+                let (status, body) = script(request, nth);
+                let exception = exception_code(&body)
+                    .map(|c| format!("X-ClickHouse-Exception-Code: {c}\r\n"))
+                    .unwrap_or_default();
+                (status, exception, body.into_bytes())
+            })
+        }
+
+        /// A bucket whose every object is what `object` says at that request, its entity tag and its bytes, served as a GCS endpoint serves it: whole, by a range, and on an `If-Match` when it `holds` to one.
+        pub fn bucket(
+            holds: bool,
+            object: impl Fn(usize) -> (&'static str, Vec<u8>) + Send + 'static,
+        ) -> Self {
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            Self::start_with_headers(move |request, _| {
+                let (tag, bytes) = object(asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+                let tagged = match tag {
+                    "" => String::new(),
+                    t => format!("ETag: {t}\r\n"),
+                };
+                let size = bytes.len();
+                if !request.query.contains("alt=media") {
+                    let stat = format!(r#"{{"size":"{size}","etag":"{tag}"}}"#);
+                    return (200, String::new(), stat.into_bytes());
+                }
+                if holds && !request.if_match.is_empty() && request.if_match != tag {
+                    return (412, String::new(), Vec::new());
+                }
+                let Some((from, to)) = request
+                    .range
+                    .strip_prefix("bytes=")
+                    .and_then(|r| r.split_once('-'))
+                else {
+                    return (200, tagged, bytes);
+                };
+                let number = |n: &str| n.parse::<usize>().ok();
+                let (start, end) = match number(from) {
+                    Some(start) => (start, number(to).map_or(size, |last| size.min(last + 1))),
+                    None => (size - size.min(number(to).unwrap_or(0)), size),
+                };
+                match bytes.get(start..end) {
+                    Some(part) if start < end => (
+                        206,
+                        format!(
+                            "{tagged}Content-Range: bytes {start}-{}/{size}\r\n",
+                            end - 1
+                        ),
+                        part.to_vec(),
+                    ),
+                    _ => (416, String::new(), Vec::new()),
+                }
+            })
+        }
+
+        /// [`Stand::start`] with a script that also gives header lines, each ended by CRLF.
+        fn start_with_headers(
+            script: impl Fn(&Seen, usize) -> (u16, String, Vec<u8>) + Send + 'static,
+        ) -> Self {
             let listener = crate::test_stub::bind();
             let endpoint = format!(
                 "http://{}",
@@ -188,17 +250,15 @@ pub(crate) mod http {
                         log.push(request.clone());
                         nth
                     };
-                    let (status, body) = script(&request, nth);
-                    let exception = exception_code(&body)
-                        .map(|c| format!("X-ClickHouse-Exception-Code: {c}\r\n"))
-                        .unwrap_or_default();
+                    let (status, headers, body) = script(&request, nth);
                     crate::lenient::best_effort(
                         "answering a stub request",
                         write!(
                             stream,
-                            "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
-                        ),
+                        )
+                        .and_then(|()| stream.write_all(&body)),
                     );
                 }
             });
@@ -240,6 +300,7 @@ pub(crate) mod http {
         let mut first = line.split_whitespace();
         let (method, target) = (first.next()?.to_string(), first.next()?.to_string());
         let (mut length, mut authorization) = (0usize, String::new());
+        let (mut range, mut if_match) = (String::new(), String::new());
         loop {
             let mut header = String::new();
             reader.read_line(&mut header).ok()?;
@@ -251,6 +312,8 @@ pub(crate) mod http {
             match name.to_ascii_lowercase().as_str() {
                 "content-length" => length = value.trim().parse().ok()?,
                 "authorization" => authorization = value.trim().to_string(),
+                "range" => range = value.trim().to_string(),
+                "if-match" => if_match = value.trim().to_string(),
                 _ => {}
             }
         }
@@ -261,6 +324,8 @@ pub(crate) mod http {
             path: target.split('?').next().unwrap_or("").to_string(),
             query: target.split('?').nth(1).unwrap_or("").to_string(),
             authorization,
+            range,
+            if_match,
             body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
             text: String::from_utf8_lossy(&body).into_owned(),
         })
@@ -269,8 +334,10 @@ pub(crate) mod http {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::test_stub::{bind, stderr_of};
+    use std::net::TcpStream;
     use std::sync::mpsc;
+    use std::time::Duration;
 
     /// A log that prints every record to stderr.
     struct Printed;
@@ -386,7 +453,9 @@ pub(crate) mod warn_log {
 
     #[cfg(test)]
     mod tests {
-        use super::*;
+        use crate::test_stub::warn_log::{
+            CAPTURE, captured_warnings_mentioning, install_warn_capture,
+        };
         use log::Log;
 
         /// A record at `level` that says `text`, handed to the capture directly.

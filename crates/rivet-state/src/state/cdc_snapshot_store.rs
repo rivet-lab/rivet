@@ -228,7 +228,9 @@ impl BaselineLog<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::cdc_snapshot_store::joins_capture;
+    use crate::state::run_status_store::RunScope;
+    use crate::state::{ProgressKey, StateStore};
 
     const P: &str = "b/cdc/customers/snapshot";
 

@@ -1,20 +1,17 @@
 //! The staged-part range checks graded under each warehouse.
 
-#[cfg(test)]
-use crate::destination::gcs::GcsStore;
-use parquet::file::metadata::ParquetMetaData;
-use rivet_load::facade::load::target_range::*;
-
 mod tests {
-    use super::*;
-    use crate::types::target::BIGQUERY_TEMPORAL_RANGES;
-    use crate::types::target::CLICKHOUSE_TEMPORAL_RANGES;
+    use crate::destination::gcs::GcsStore;
+    use crate::types::target::{BIGQUERY_TEMPORAL_RANGES, CLICKHOUSE_TEMPORAL_RANGES};
     use arrow::array::{Date32Array, TimestampMicrosecondArray};
     use arrow::record_batch::RecordBatch;
     use parquet::arrow::ArrowWriter;
-    use parquet::file::metadata::ParquetMetaDataReader;
+    use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
     use parquet::file::properties::{EnabledStatistics, WriterProperties};
     use parquet::schema::types::ColumnPath;
+    use rivet_load::facade::load::target_range::{
+        Ranges, holds_temporal, refuse_null_lists, refuse_outside_ranges,
+    };
     use std::sync::Arc;
 
     const BQ_MIN_DAY: i32 = -719_162;
@@ -217,7 +214,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("p.parquet"), buf).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = crate::load::partition_budget::read_footer(&store, "p.parquet").unwrap();
+        let meta = crate::load::partition_budget::read_footer(&store, "p.parquet")
+            .unwrap()
+            .0;
         let err = refuse_null_lists(&store, "p.parquet", "gs://b/p.parquet", &meta, cdc).err()?;
         assert_eq!(
             crate::error::error_code(&err),

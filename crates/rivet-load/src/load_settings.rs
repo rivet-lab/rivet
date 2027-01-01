@@ -174,7 +174,11 @@ pub fn keyset_continued_key(export: &crate::config::ExportConfig) -> Option<&str
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::load::BaseSupport;
+    use crate::load_settings::{
+        CdcLayout, LoadMode, cdc_layout, continued_key, load_mode_of, resolved_deleted_flag,
+        resolved_layout, resolved_partition,
+    };
 
     #[test]
     fn ledger_str_names_each_mode_stably() {

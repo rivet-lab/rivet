@@ -70,9 +70,13 @@ fn source_client() -> postgres::Client {
     c
 }
 
+/// The values of `column` in the change files and, where the export took one, in its baseline.
 fn parquet_column_values(rig: &Rig, column: &str) -> BTreeSet<String> {
-    dir_parquet_display(&rig.out_dir(), column)
-        .into_iter()
+    let (changes, baseline) = (rig.out_dir(), rig.out_dir().join("snapshot"));
+    let taken = baseline.is_dir().then_some(baseline);
+    std::iter::once(changes)
+        .chain(taken)
+        .flat_map(|dir| dir_parquet_display(&dir, column))
         .flatten()
         .collect()
 }
@@ -326,6 +330,8 @@ fn a_declared_text_over_a_column_the_stream_spells_alike_is_delivered_in_one_spe
             put(&mut scn, literal);
             let name = scn.rig.export_name().to_string();
             both_check_spellings_accept(&scn.rig, &name);
+            scn.rig.run_ok();
+            scn.sql(&format!("UPDATE {} SET v = v", scn.table));
             scn.rig.run_ok();
             let want: String = source_client()
                 .query_one(&format!("SELECT v::text FROM {}", scn.table), &[])

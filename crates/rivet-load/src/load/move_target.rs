@@ -109,8 +109,10 @@ pub fn move_target(config_path: &str, from: &Secret, to: &Secret) -> Result<Vec<
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::LoadRecord;
+    use crate::error::Result;
+    use crate::load::move_target::{Moved, move_tables, move_target, said, unknown_server};
+    use crate::load::orchestrate::take_leases_of;
+    use crate::state::{LoadRecord, StateStore, TargetTable};
 
     /// A state holding one successful load of each `(server, table)`.
     fn state_with(loads: &[(&str, &str)]) -> StateStore {

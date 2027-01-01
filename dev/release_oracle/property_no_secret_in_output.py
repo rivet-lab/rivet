@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover
     import readiness  # type: ignore
     from core import Ledger, SkipCause, Status, rivet_bin  # type: ignore
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools import registry  # noqa: E402
 from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
@@ -53,7 +54,7 @@ SPECIALS = "@:/?#&%é"
 EXPORT = "canary_orders"
 TIMEOUT_S = 90
 CONNECT_VARIANTS = (("plain", {}, ()), ("trace-json", {"RUST_LOG": "trace"}, ("--json-errors",)))
-SCHEME = {"postgres": "postgresql", "mysql": "mysql", "mssql": "sqlserver", "oracle": "oracle", "mongo": "mongodb"}
+SCHEME = {e: registry.url_of(registry.stand_entries()[e]).partition("://")[0] for e in source_keys()}
 AMBIENT_ECOSYSTEM = ("PGPASSWORD", "MYSQL_PWD", "MSSQL_SA_PASSWORD", "SNOWSQL_PWD", "AWS_SECRET_ACCESS_KEY",
                      "AWS_SESSION_TOKEN", "AZURE_STORAGE_KEY", "AZURE_STORAGE_SAS_TOKEN", "DATABASE_URL")
 SECRET_ENV_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|URL")
@@ -550,7 +551,7 @@ DB = {"oracle": "rivet"}
 MODE_FIELDS = {"full": {}, "incremental": {"cursor_column": "id"}, "chunked": {"chunk_column": "id", "chunk_size": 100},
                "time_window": {"time_column": "created_at", "days_window": 7}, "cdc": {"cdc": {}}}
 FILL = {"CONFIG": "cfg", "EXPORT": EXPORT, "RUN_ID": "canary-run", "SHELL": "bash", "PLAN_FILE": "plan", "ENV_VAR": "env",
-        "SOURCE": "url", "PATH": "file", "OUTPUT": "out", "DIR": "dir"}
+        "SOURCE": "url", "PATH": "file", "OUTPUT": "out", "DIR": "dir", "SERVER": "server"}
 SA_KEY: list[str] = []
 SHOW = False
 
@@ -861,7 +862,7 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     return Scene(root, argv + argv_extra, env, roles, stubs, forbidden=forbidden)
 
 
-DEST_CREDENTIAL_FIELD = re.compile(r"_env$|_file$|_profile$|^allow_anonymous$")
+DEST_CREDENTIAL_FIELD = re.compile(r"_env$|(?<!^ca)_file$|_profile$|^allow_anonymous$")
 PATH_SHAPES = ("file", "dir", "empty", "bad-json")
 
 
@@ -1043,6 +1044,8 @@ def fill(arg: Arg, spec: Spec, cfg: dict, env: dict[str, str], root: Path) -> st
         p = root / "plan.json"
         p.write_text("{}")
         return str(p)
+    if v == "SERVER":
+        return "http://moved.invalid" if arg.flag == "--from" else cfg.get("load", {}).get("url") or "http://now.invalid"
     if v in FILL:
         return FILL[v]
     raise KeyError(f"no fill for required argument {v} of `rivet {spec.command.name}`")
@@ -1511,6 +1514,8 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
 
 def _self_test() -> None:
     """Prove the oracle catches a planted leak in every sink and form, and the stubs count and speak."""
+    fields = ["credentials_file", "ca_file", "aws_profile", "access_key_env", "endpoint"]
+    assert [f for f in fields if DEST_CREDENTIAL_FIELD.search(f)] == ["credentials_file", "aws_profile", "access_key_env"]
     c = canary("self-test")
     assert find_hits({"r": c}, {"a": b"clean\nnothing here"}) == []
     for name, needle in forms(c).items():

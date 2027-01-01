@@ -142,10 +142,13 @@ fn mssql_reads(native: &str, src: Kind, tgt: Kind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::error::codes;
+    use crate::mssql::MssqlEngine;
+    use crate::mssql::cdc::LEGACY_LOB_REMEDY;
     use crate::types::override_table::{override_is_read, resolve_column};
-    use crate::types::{ColumnOverrides, SourceColumn, TimeUnit};
+    use crate::types::{
+        ColumnOverrides, EngineTypes, RivetType, SourceColumn, TimeUnit, TypeMapping,
+    };
 
     /// The text of the refusal `resolve_column` raises for a pair the table does not read.
     fn refusal_message(

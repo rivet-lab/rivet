@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Rivet config (rivet-cli 0.34.0)",
+  "title": "Rivet config (rivet-cli 0.35.0)",
   "description": "Top-level Rivet configuration root.\n\nOperators write this struct as YAML (typically `rivet.yaml`).  The\n`JsonSchema` derive is the source of truth for the `schemas/rivet.schema.json`\nartifact and the `rivet schema config` command's output (v0.7.3 P0).",
   "type": "object",
   "properties": {
@@ -806,7 +806,7 @@
           "default": null
         },
         "checkpoint": {
-          "description": "Persist/resume the source log position to this file. Omit to tail from the\ncurrent position without checkpointing.",
+          "description": "Persist/resume the source log position to this file. Omit to tail from the\ncurrent position without checkpointing. PostgreSQL resumes from its slot\neither way; without the file the state DB holds the last position rivet\nconfirmed, and a slot another reader moved past it is refused.",
           "type": [
             "string",
             "null"
@@ -1054,6 +1054,7 @@
           ]
         },
         "endpoint": {
+          "description": "Address of an S3-compatible, GCS-compatible or Azure Blob service to use instead of the\nprovider's own, e.g. `https://s3.corp.example.com`. A loopback address needs nothing\nelse; any other host also needs `allow_remote_endpoint: true`.",
           "type": [
             "string",
             "null"
@@ -1123,6 +1124,21 @@
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "allow_remote_endpoint": {
+          "description": "Allow `endpoint` to name a host other than this machine: every exported file goes to\nthat host, in requests signed with this destination's credential. Off by default.",
+          "type": "boolean"
+        },
+        "allow_plaintext": {
+          "description": "Allow a remote `endpoint` to be `http://`: every exported row, and a SAS or OAuth token,\nthen crosses the network unencrypted. Only for a network path that is already trusted.\nNeeds `allow_remote_endpoint: true` too. Off by default.",
+          "type": "boolean"
+        },
+        "ca_file": {
+          "description": "PEM file of the private CA that signed the certificate of `endpoint`, trusted beside the\nbuilt-in public roots. A relative path is read beside the config file.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

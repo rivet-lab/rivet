@@ -64,9 +64,11 @@ import sys
 import time
 from collections import Counter
 
+from ..pytools import registry
 from . import type_edges
 from . import type_legs
 from .cdc_position import READERS, MysqlReader, position_findings
+from .engines import SOURCES, SQL_SOURCES
 
 META = ("__op", "__pos", "__seq")
 
@@ -297,14 +299,7 @@ def ledger(engine: str, mode: str) -> tuple[dict, set[str]]:
 
 def pos_order(engine: str) -> str:
     """A text expression over `__pos` whose lexical order is the engine's change order."""
-    return {
-        "postgres": "lpad(split_part(json_extract_string(__pos, '$.lsn'), '/', 1), 8, '0') || "
-        "lpad(split_part(json_extract_string(__pos, '$.lsn'), '/', 2), 8, '0')",
-        "mysql": "lpad(regexp_extract(json_extract_string(__pos, '$.file'), '([0-9]+)$', 1), 12, '0') || "
-        "lpad(json_extract_string(__pos, '$.pos'), 20, '0')",
-        "mssql": "json_extract_string(__pos, '$.lsn')",
-        "oracle": "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')",
-    }.get(engine, "__pos")
+    return registry.spelled("position_key").get(engine, "__pos")
 
 
 def _qi(c: str) -> str:
@@ -550,6 +545,36 @@ def plain_projection(query: str) -> tuple[str, list[str]] | None:
     return (m.group(2), [c.strip().strip("`") for c in m.group(1).split(",")]) if m else None
 
 
+#: One identifier as `rivet init` writes it: bare, or in the quotes of its engine.
+_NAME = r'(?:"[^"]+"|\[[^\]]+\]|`[^`]+`|\w+)'
+
+
+def named_table(query: str) -> tuple[str, list[str]] | None:
+    """`(table, columns)`, unquoted, of a query that only names columns of one table in the quotes of any engine, `None` for any other query."""
+    m = re.fullmatch(rf"\s*select\s+({_NAME}(?:\s*,\s*{_NAME})*)\s+from\s+({_NAME}(?:\.{_NAME})?)\s*;?\s*", query, re.I)
+    bare = lambda text: [n.strip('"[]`') for n in re.findall(_NAME, text)]  # noqa: E731
+    return (".".join(bare(m.group(2))), bare(m.group(1))) if m else None
+
+
+def projected_key(ora, spec: dict, renders: dict) -> list[str]:
+    """The primary key of the one table the spec's query names columns of, when the query names the whole key; empty for any other query."""
+    named = named_table(spec.get("query") or "") if spec["engine"] in ("postgres", "mssql") else None
+    if not named:
+        return []
+    key = _source(ora, {**spec, "table": named[0], "query": None}, renders)[1]
+    return key if set(key) <= set(named[1]) else []
+
+
+#: The Latin letter each Cyrillic look-alike lands as in BigQuery (the fold of crates/rivet-core/src/types/ident.rs, written again on purpose).
+LOOKALIKES = str.maketrans("\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0406\u0408\u0405", "aeopcyxijsdhABEKMHOPCTXIJS")
+
+
+def landed_names(cols: list[str], held: set[str]) -> dict[str, str]:
+    """`{source column: its Latin name}` for each look-alike column the warehouse table holds under the Latin name and not under its own."""
+    latin = {c: c.translate(LOOKALIKES) for c in cols}
+    return {c: n for c, n in latin.items() if n != c and c not in held and n in held and n not in cols}
+
+
 #: MySQL result field type codes the DuckDB scanner reads as one naive TIMESTAMP, whichever the column is: code -> catalog name.
 MYSQL_TEMPORAL = {7: "TIMESTAMP", 12: "DATETIME"}
 
@@ -625,7 +650,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
     engine, table, query = spec["engine"], spec.get("table") or "", spec.get("query")
     whole = re.fullmatch(r"\s*select\s+\*\s+from\s+([\w.]+)(\s+order\s+by\s+[\w\s,.]+)?\s*;?\s*", query or "", re.I)
     only: list[str] = []
-    if whole and engine in ("postgres", "mysql", "mssql", "oracle"):
+    if whole and engine in SQL_SOURCES:
         table, query = whole.group(1), None
     elif engine == "mysql" and (proj := plain_projection(query or "")):
         table, query, only = proj[0], None, proj[1]
@@ -756,6 +781,10 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
                     f"N{_lit(spec['capture_instance'])}"
                 ) + ")"
             )
+            if hit and hit[0][0] is None and spec.get("owner_url"):
+                # The login may not see the table's definition: the stand's own login names it.
+                ora.db.sql(f"DETACH ms; ATTACH {_lit(_attach({**spec, 'url': spec['owner_url']})['mssql'])} AS ms (TYPE mssql, READ_ONLY)")
+                return _source(ora, {**spec, "owner_url": None}, renders)
             if hit and hit[0][0] is None:
                 raise Unreachable(f"capture instance `{spec['capture_instance']}`: its source table was dropped, the change table remains")
             if hit:
@@ -899,15 +928,17 @@ def _proj(col: str, st: str, dt: str, own: str) -> str:
 
 
 def key_match(ora, left: str, la: str, right: str, ra: str, key: list[str]) -> str:
-    """`la.k = ra.k` per key column: by value when either side is numeric (an Oracle NUMBER reaches DuckDB as text from the source and as DECIMAL(38,9) from BigQuery), else as text."""
+    """`la.k = ra.k` per key column: by value when either side is numeric (an Oracle NUMBER reaches DuckDB as text from the source and as DECIMAL(38,9) from BigQuery), else as text. Each side is one text of its own column, so DuckDB joins by hash and not row by row."""
     lt, rt = dict(_columns(ora, left)), dict(_columns(ora, right))
+
+    def by_value(c: str) -> str:
+        return f"coalesce(CAST(TRY_CAST({c} AS DECIMAL(38,9)) AS VARCHAR), CAST({c} AS VARCHAR))"
 
     def one(k: str) -> str:
         a, b = f"{la}.{_qi(k)}", f"{ra}.{_qi(k)}"
-        text = f"CAST({a} AS VARCHAR) = CAST({b} AS VARCHAR)"
         if not (_is_num(lt.get(k, "")) or _is_num(rt.get(k, ""))):
-            return text
-        return f"coalesce(TRY_CAST({a} AS DECIMAL(38,9)) = TRY_CAST({b} AS DECIMAL(38,9)), {text})"
+            return f"CAST({a} AS VARCHAR) = CAST({b} AS VARCHAR)"
+        return f"{by_value(a)} = {by_value(b)}"
 
     return " AND ".join(one(k) for k in key)
 
@@ -948,12 +979,13 @@ def compare(
     verbatim: frozenset = frozenset(),
     key: list | None = None,
     text_dest: frozenset = frozenset(),
+    ns_counts: frozenset = frozenset(),
 ) -> dict:
-    """Column pairing, per-column counts and the canon multiset difference between `src` and `dst`. `bits`: MySQL BIT(n) columns (bytes as an unsigned integer); `numbers`: source columns read as numeric text; `defects`: known_defect column -> its `defect_samples`, the only source values that may differ (per `key` row when one is known); `duck`: the ledger's DuckDB render per column, applied alike to both sides; `canons`: the ledger's canon per column; `verbatim`: text columns compared as their exact text, never through a canon; `text_dest`: columns a `columns:` override delivers as text, whose delivered side the source's DuckDB render never rewrites."""
+    """Column pairing, per-column counts and the canon multiset difference between `src` and `dst`. `bits`: MySQL BIT(n) columns (bytes as an unsigned integer); `numbers`: source columns read as numeric text; `defects`: known_defect column -> its `defect_samples`, the only source values that may differ (per `key` row when one is known); `duck`: the ledger's DuckDB render per column, applied alike to both sides; `canons`: the ledger's canon per column; `verbatim`: text columns compared as their exact text, never through a canon; `text_dest`: columns a `columns:` override delivers as text, whose delivered side the source's DuckDB render never rewrites; `ns_counts`: columns a warehouse holds as an INT64 count of nanoseconds since the epoch."""
     import decimal
     import struct
 
-    from .value_diff import _secs, canon
+    from .value_diff import _secs, canon, nanos_instant
 
     defects, duck, canons = defects or {}, duck or {}, canons or {}
     scols = _columns(ora, src)
@@ -992,6 +1024,7 @@ def compare(
     exact = {i for i, (s, st, _, dt) in enumerate(pairs) if s in verbatim and st == dt == "VARCHAR"}
     bit = {i for i, p in enumerate(pairs) if p[0] in bits or (p[1] == "BLOB" and p[3] in INT_BITS)}
     nanos = {i for i, (_, st, _, dt) in enumerate(pairs) if "TIMESTAMP_NS" in (st, dt)}
+    counts = {i for i, (s, _, _, dt) in enumerate(pairs) if s in ns_counts and dt == "BIGINT"}
     how = {i: canons[p[0]] for i, p in enumerate(pairs) if p[0] in canons}
 
     def cell(i: int, v: object) -> object:
@@ -1015,6 +1048,8 @@ def compare(
             return int.from_bytes(v, "big")
         if i in nanos and (isinstance(v, int) or (isinstance(v, str) and v.lstrip("-").isdigit())):
             return ("ts", _secs(decimal.Decimal(v).scaleb(-9)))
+        if i in counts and str(v).lstrip("-").isdigit():
+            return nanos_instant(int(v))
         return _numtext(v) if i in numeric or how.get(i) in ("number", "float64") else v
 
     def text(i: int, v: object) -> str:
@@ -1788,11 +1823,14 @@ def grade(spec: dict) -> dict:
                     src = (f"(SELECT * FROM {src} WHERE ({c} IS NOT NULL AND {_bound(c, '>', low, native.get(col))}) "
                            f"OR {ident} IN (SELECT {ident} FROM got))")
                 if spec.get("settle") and windows:
-                    # `settle:` holds young rows back by rivet's own clock: the upper edge is rivet's cursor_high, a named partial.
+                    # `settle:` holds young rows back: what lies below rivet's cursor_high is graded, and the row it stopped at must be a young one.
                     w = windows[-1]
                     c = spec["cursor_expr"] if w["cursor_column"] == "_rivet_coalesced_cursor" and spec.get("cursor_expr") else _qi(w["cursor_column"])
-                    src = f"(SELECT * FROM {src} WHERE {_bound(c, '<=', w['cursor_high'], native.get(w['cursor_column']))})"
-                    partial.append("`settle:` holds young rows back by rivet's clock: rows past rivet's cursor_high are not graded")
+                    delivered = _bound(c, "<=", w["cursor_high"], native.get(w["cursor_column"]))
+                    low_edge = _bound(c, ">", w["cursor_low"], native.get(w["cursor_column"])) if w.get("cursor_low") is not None else "TRUE"
+                    this_run = f"{delivered} AND {low_edge}" if spec["new_manifests"] else "FALSE"
+                    extra += settle_findings(ora, src, c, _qi(spec["settle"]["column"]) if spec["settle"].get("column") else c, delivered, this_run, spec)
+                    src = f"(SELECT * FROM {src} WHERE {delivered})"
             legs = [
                 f"SELECT *, {i} AS __mseq FROM {_parts(ora, ps, fmt)}"
                 for i, ps in enumerate(declared_parts(out_dir, [m]) for m in graded) if ps
@@ -1826,8 +1864,9 @@ def grade(spec: dict) -> dict:
         f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, src, dst, key, partial, spec.get("overrides"), were)
         if spec.get("nothing_new") and not cumulative:
             if f["src_count"] == 0:
-                raise Unreachable("the run wrote no new Success manifest, and the source holds no row")
-            extra.append(f"DELIVERY: the run exited 0 and wrote no new Success manifest while the source holds {f['src_count']} row(s)")
+                notes.append("the source holds no row, and the run declared none")
+            else:
+                extra.append(f"DELIVERY: the run exited 0 and wrote no new Success manifest while the source holds {f['src_count']} row(s)")
         first = (_load(out_dir, graded[0]).get("source") or {}).get("extraction") or {} if graded and cumulative and not cdc else {}
         if first.get("cursor_low") is not None and f["only_src"] and low is None:
             extra.append(f"DELTA: the first run in this destination resumed from cursor_low {first['cursor_low']!r}, a cursor no graded run of this stream ended at")
@@ -1851,6 +1890,19 @@ def grade(spec: dict) -> dict:
     if partial:
         out["partial"] = "; ".join(partial)
     return out
+
+
+def settle_findings(ora, rel: str, cursor: str, column: str, delivered: str, this_run: str, spec: dict) -> list[str]:
+    """What a `settle:` run got wrong about its window: a row past `delivered` that was old enough when the run began and has no young row at or before it, or a row `this_run` delivered that is young even now."""
+    aged_since = f"CAST({_lit(spec['since'])} AS TIMESTAMPTZ) - to_seconds({int(spec['settle']['after_secs'])})"
+    held = ora.scalar(
+        f"WITH held_back AS (SELECT {cursor} AS c, coalesce(CAST({column} AS TIMESTAMPTZ) < {aged_since}, TRUE) AS aged "
+        f"FROM {rel} WHERE {cursor} IS NOT NULL AND NOT ({delivered})) "
+        "SELECT count(*) FROM held_back h WHERE aged AND NOT EXISTS (SELECT 1 FROM held_back y WHERE NOT y.aged AND y.c <= h.c)"
+    )
+    early = ora.scalar(f"SELECT count(*) FROM {rel} WHERE {this_run} AND CAST({column} AS TIMESTAMPTZ) > now() - to_seconds({int(spec['settle']['after_secs'])})")
+    out = [f"SETTLE: {held} row(s) older than the window, with no young row before them, were held back"] if held else []
+    return out + ([f"SETTLE: {early} row(s) younger than the window were delivered"] if early else [])
 
 
 def duplicate_deliveries(ora, rel: str, key: list[str], graded: list[str]) -> list[str]:
@@ -2016,7 +2068,7 @@ def grade_load(spec: dict) -> dict:
         fq = loaded[0][0]
         leaf = fq.split(".")[-1]
         src, key, native = _source(ora, spec, renders)
-        key = spec.get("key") or key
+        key = spec.get("key") or key or projected_key(ora, spec, renders)
         ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         src = "source_rows"
         n_src = ora.scalar("SELECT count(*) FROM source_rows")
@@ -2129,6 +2181,11 @@ def grade_load(spec: dict) -> dict:
                 sql = f"SELECT * FROM `{fq}` WHERE `{c}` IS NULL OR `{c}` >= TIMESTAMP('0001-01-01')"
                 ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS SELECT * FROM bigquery_query('bq', {_lit(sql)})")
         have = [c for c, _ in _columns(ora, "wh_all")]
+        for name, latin in (landed_names([c for c, _ in _columns(ora, "source_rows")], set(have)) if target == "bigquery" else {}).items():
+            ora.db.sql(f"ALTER TABLE source_rows RENAME COLUMN {_qi(name)} TO {_qi(latin)}")
+            native = {latin if c == name else c: t for c, t in native.items()}
+            key = [latin if k == name else k for k in key]
+            notes.append(f"`{name}` is graded under the Latin name it lands as, `{latin}`")
         keep = ", ".join(_qi(c) for c in have if not c.startswith(WAREHOUSE_META)) or "1"
         if key and (("__pos" in have or "_rivet_src" in have) or (spec.get("delta") and not cdc)):
             require_key(ora, "wh_all", key, "the warehouse table")
@@ -2155,7 +2212,7 @@ def grade_load(spec: dict) -> dict:
             stale = ora.scalar(f"SELECT count(*) FROM wh w WHERE NOT EXISTS (SELECT 1 FROM source_rows s WHERE {on})")
             if stale:
                 ora.db.sql(f"DELETE FROM wh w WHERE NOT EXISTS (SELECT 1 FROM source_rows s WHERE {on})")
-                partial.append(f"{stale} warehouse key(s) the source no longer holds are not graded: a delta load cannot express a delete")
+                notes.append(f"{stale} warehouse key(s) the source no longer holds stay: a delta load cannot express a delete")
         if (cdc or "__pos" in have) and key:
             on = key_match(ora, "source_rows", "s", "wh_all", "w", key)
             if not spec.get("snapshot"):
@@ -2205,7 +2262,8 @@ def grade_load(spec: dict) -> dict:
         elif engine == "mongo":
             src = f"(SELECT * EXCLUDE (document) FROM {src})"
             partial.append("Mongo: `document` is graded in ClickHouse only, elsewhere only `_id`")
-        f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key)
+        ns_counts = frozenset(c for c, r in row_of.items() if target == "bigquery" and str(r.get("delivery")).startswith("Timestamp(ns"))
+        f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key, ns_counts=ns_counts)
         if target == "bigquery" and any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in f["pairs"]):
             # DuckDB's BigQuery reader types TIMESTAMP and DATETIME alike; BigQuery's own catalog tells them apart.
             proj, ds_, tbl = fq.split(".")
@@ -2648,12 +2706,15 @@ def _self_test() -> None:
     _mongo_document_self_test()
     _range_window_self_test()
     _window_clause_self_test()
+    _settle_self_test()
     _standing_delivery_self_test()
     _zone_less_self_test()
     _absent_table_self_test()
     _folded_duplicate_self_test()
     _key_absent_self_test()
     _mssql_query_projection_self_test()
+    _projected_key_self_test()
+    _landed_names_self_test()
     _mysql_server_render_self_test()
     _mssql_scaled_native_self_test()
     _oracle_declared_scale_self_test()
@@ -2750,6 +2811,35 @@ def _absent_table_self_test() -> None:
     unfinished = absent_table("clickhouse", "d.t", 40, [], "", True)
     assert not unfinished["failures"] and "none" in unfinished["notes"][0], "a prefix that holds manifests and no Success one owes no table"
     assert not recipe_load(1)["failures"] and recipe_load(2)["failures"], "a recipe loaded beside its stream is a FAIL"
+
+
+def _projected_key_self_test() -> None:
+    """A query that only names columns of one table takes the table's key when it names the whole key; any other query takes none."""
+    from unittest import mock
+
+    pg, ms = 'SELECT "id", "part", "v" FROM "t"', "SELECT [id], [part], [v]\nFROM [dbo].[t]\n"
+    assert named_table(pg) == ("t", ["id", "part", "v"]) and named_table(ms) == ("dbo.t", ["id", "part", "v"])
+    asked: list[str] = []
+
+    def source(_ora, spec: dict, _renders: dict) -> tuple[str, list[str], dict]:
+        """The composite key of the table asked for."""
+        asked.append(spec["table"])
+        return "src", ["id", "part"], {}
+
+    with mock.patch(f"{__name__}._source", source):
+        keyed = [projected_key(None, {"engine": e, "query": q, "table": None}, {}) for e, q in (("postgres", pg), ("mssql", ms))]
+        assert keyed == [["id", "part"]] * 2 and asked == ["t", "dbo.t"], f"the table's key: {keyed} of {asked}"
+        for q in ('SELECT "id", "v" FROM "t"', pg + " WHERE id > 1", 'SELECT "id" AS "part", "id" FROM "t"', 'SELECT "id", "part" FROM "t", "u"',
+                  'SELECT max("id"), "part" FROM "t"', 'SELECT DISTINCT "id", "part" FROM "t"', "", None):
+            assert projected_key(None, {"engine": "postgres", "query": q, "table": None}, {}) == [], f"no key for {q!r}"
+
+
+def _landed_names_self_test() -> None:
+    """Only a look-alike column the warehouse holds under its Latin name, and the source does not also have, is graded under that name."""
+    odd = "\u0441omment"
+    assert landed_names(["id", odd], {"id", "comment"}) == {odd: "comment"}
+    for cols, held in ((["id", odd], {"id", odd}), (["id", odd], {"id"}), (["id", odd, "comment"], {"id", "comment"}), (["id", "comment"], {"id", "comment"})):
+        assert landed_names(cols, held) == {}, f"no rename for {cols} landed as {held}"
 
 
 def _mssql_query_projection_self_test() -> None:
@@ -3116,6 +3206,25 @@ def _window_clause_self_test() -> None:
             assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
 
 
+def _settle_self_test() -> None:
+    """An aged row held back is a finding unless a young row lies at or before it; so is a delivered row that is young even now, but only this run's."""
+    spec = {"since": dt.datetime.now(dt.timezone.utc).isoformat(), "settle": {"after_secs": 3600}}
+
+    def said(ages: str, delivered: str, this_run: str) -> list[str]:
+        rel = f"(SELECT id, now() - to_minutes(age) AS t FROM (VALUES {ages}) v(id, age))"
+        return settle_findings(ora, rel, '"id"', '"t"', delivered, this_run, spec)
+
+    with _Mem() as ora:
+        ora.db.sql("SET TimeZone = 'UTC'")
+        assert said("(1, 120), (2, 5), (3, 120)", "id <= 1", "id <= 1") == [], "a young row holds back what follows it"
+        for ages in ("(1, 120), (2, 120), (3, 5)", "(1, 120), (2, NULL), (3, 5)"):
+            held = said(ages, "id <= 1", "id <= 1")
+            assert len(held) == 1 and "1 row(s) older" in held[0], (ages, held)
+        early = said("(1, 120), (2, 5)", "id <= 2", "id <= 2")
+        assert len(early) == 1 and "1 row(s) younger" in early[0], early
+        assert said("(1, 5), (2, 120)", "id <= 2", "id > 1 AND id <= 2") == [], "a row an earlier run delivered may have changed since"
+
+
 def _standing_delivery_self_test() -> None:
     """The newest manifest of each directory stands: an older run's copy beside it does not, another partition's does."""
     import tempfile
@@ -3213,6 +3322,10 @@ def _compare_self_test() -> None:
     assert diff("SELECT 1234567890123456.78::DECIMAL(20,2) AS m", "SELECT 1234567890123456.78::DOUBLE AS m") == (1, 1), \
         "a decimal delivered through a double loses its cents"
     assert diff("SELECT 0.10::DECIMAL(10,2) AS m", "SELECT 0.1::DOUBLE AS m") == (0, 0)
+    seventh, held = "SELECT 1 AS id, '2026-06-23 10:00:00.1234567' AS t", "SELECT 1 AS id, {}::BIGINT AS t"
+    for ns, want in (("1782208800123456700", (0, 0)), ("1782208800123456600", (1, 1)), ("1782208800123456", (1, 1)), ("NULL", (1, 1))):
+        assert diff(seventh, held.format(ns), ns_counts=frozenset({"t"})) == want, f"INT64 nanoseconds {ns} beside a datetime2(7)"
+    assert diff(seventh, held.format("1782208800123456700")) == (1, 1), "a count of a column the ledger does not deliver in nanoseconds is a number"
     flags = "SELECT * FROM (VALUES (1, {}), (2, {}), (3, {})) v(id, b)"
     assert diff(flags.format(1, 0, 5), flags.format(0, 1, 1), defects={"b": ["5"]}, key=["id"]) == (2, 0), \
         "a swap between rows is not excused by a sample on a third row"
@@ -3260,7 +3373,9 @@ def _anchor_self_test() -> None:
     """Where a stream anchors, and the keys a PostgreSQL slot's pending changes name."""
     import tempfile
 
-    for engine in ("mysql", "oracle", "mongo", "postgres"):
+    for engine in SOURCES:
+        if engine == "mssql":
+            continue
         assert anchor_action(engine, False, True) == "begin", f"{engine}: no slot/checkpoint yet, so this run anchors at its open"
     assert anchor_action("mssql", False, False) == "owe_all", "SQL Server with no checkpoint reads its whole capture instance"
     assert anchor_action("postgres", True, False) == "slot", "a slot found existing anchored before this run"

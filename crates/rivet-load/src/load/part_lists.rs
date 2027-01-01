@@ -130,14 +130,20 @@ pub fn first_null_list<'c>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::destination::gcs::GcsStore;
+    use crate::load::part_lists::{first_null_list, is_list, list_columns};
+    use crate::load::part_pos::{Chunk, Chunks};
     use crate::load::partition_budget;
-    use arrow::array::{ArrayRef, Int32Array, ListArray};
-    use arrow::datatypes::{Field, Int32Type, Schema};
+    use arrow::array::{Array, ArrayRef, Int32Array, ListArray, RecordBatch, StringArray};
+    use arrow::datatypes::{DataType, Field, Int32Type, Schema};
+    use bytes::Bytes;
     use parquet::arrow::ArrowWriter;
-    use parquet::basic::{LogicalType, Repetition};
+    use parquet::basic::{ConvertedType, LogicalType, Repetition};
+    use parquet::file::metadata::ParquetMetaData;
     use parquet::file::properties::{EnabledStatistics, WriterProperties};
     use parquet::file::reader::Length;
+    use parquet::schema::types::Type;
+    use std::sync::Arc;
 
     fn lists(rows: &[Option<Vec<Option<i32>>>]) -> ListArray {
         ListArray::from_iter_primitive::<Int32Type, _, _>(rows.iter().cloned())
@@ -166,7 +172,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("p.parquet"), out).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = partition_budget::read_footer(&store, "p.parquet").unwrap();
+        let meta = partition_budget::read_footer(&store, "p.parquet")
+            .unwrap()
+            .0;
         (dir, store, meta)
     }
 

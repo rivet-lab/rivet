@@ -308,8 +308,8 @@ class Oracle(Src):
 
     def fp(self, o, t):
         from .value_diff import oracle_rows
-        rows = oracle_rows(self.owner_url, "SELECT id, v, (CAST(SYS_EXTRACT_UTC(created_at) AS DATE) - "
-                                           f"DATE '1970-01-01') * 86400 e FROM {t}")
+        rows = oracle_rows(self.owner_url, "SELECT id, v, ROUND((CAST(SYS_EXTRACT_UTC(created_at) AS DATE) - "
+                                           f"DATE '1970-01-01') * 86400) e FROM {t}")
         return _join((r["ID"], r["V"], r["E"]) for r in rows)
 
 
@@ -351,13 +351,12 @@ class Mongo(Src):
 #: Per cdc-load engine: the source class, the URL env vars it needs, its non-UTC zone (None: no variant).
 #: Oracle's capture URL is RIVET_UPG_ORACLE_CDC_URL, not RIVET_CDC_ORACLE_URL, which would switch on
 #: other stages' Oracle CDC cells.
-CDC_LOAD_ENGINES: dict[str, tuple[type[Src], tuple[str, ...], str | None]] = {
-    "mysql": (MySQL, ("RIVET_CDC_MYSQL_URL",), "+09:00"),
-    "postgres": (Postgres, ("RIVET_CDC_POSTGRES_URL",), "Asia/Tokyo"),
-    "mssql": (MSSQL, ("RIVET_CDC_MSSQL_URL",), "+09:00"),
-    "oracle": (Oracle, ("RIVET_UPG_ORACLE_CDC_URL", "RIVET_ORACLE_ORACLE_URL"), "Asia/Tokyo"),
-    "mongo": (Mongo, ("RIVET_CDC_MONGO_URL",), None),
-}
+CDC_LOAD_ENGINES: dict[str, tuple[type[Src], tuple[str, ...], str | None]] = {}
+CDC_LOAD_ENGINES["mysql"] = (MySQL, ("RIVET_CDC_MYSQL_URL",), "+09:00")
+CDC_LOAD_ENGINES["postgres"] = (Postgres, ("RIVET_CDC_POSTGRES_URL",), "Asia/Tokyo")
+CDC_LOAD_ENGINES["mssql"] = (MSSQL, ("RIVET_CDC_MSSQL_URL",), "+09:00")
+CDC_LOAD_ENGINES["oracle"] = (Oracle, ("RIVET_UPG_ORACLE_CDC_URL", "RIVET_ORACLE_ORACLE_URL"), "Asia/Tokyo")
+CDC_LOAD_ENGINES["mongo"] = (Mongo, ("RIVET_CDC_MONGO_URL",), None)
 
 #: The engines whose previous-release init writes a baseline, so a table can be empty AT one.
 EMPTY_BASELINE_ENGINES = ("mysql", "postgres")

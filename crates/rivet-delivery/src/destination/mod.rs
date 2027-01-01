@@ -156,12 +156,13 @@ fn code_write_failure(err: anyhow::Error, remote_key: &str) -> anyhow::Error {
         return err;
     }
     let verdict = crate::error::retry::classify_error(&err);
+    let said = match crate::error::store_connect_failure(&err) {
+        Some(failed) => format!("{}; `{remote_key}` was not written", failed.told()),
+        None => format!("the destination refused the write of `{remote_key}`"),
+    };
     err.context(
-        crate::error::CodedError::new(
-            crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
-            format!("the destination refused the write of `{remote_key}`"),
-        )
-        .over(verdict),
+        crate::error::CodedError::new(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN, said)
+            .over(verdict),
     )
 }
 
@@ -199,6 +200,9 @@ impl<D: Destination> Destination for CodedWrites<D> {
 
 /// A raw probe error cut to its cause, without the store's request and response, for one operator-visible line.
 pub fn trim_probe_error(err: &anyhow::Error) -> String {
+    if let Some(failed) = crate::error::store_connect_failure(err) {
+        return failed.told();
+    }
     let raw = format!("{err:#}");
     let flat = raw.replace(['\n', '\r'], " ");
     let lower = flat.to_ascii_lowercase();
@@ -339,7 +343,9 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::destination::{
+        Destination, WriteCommitProtocol, create_destination, local, log_capabilities,
+    };
 
     /// A destination that is not retry-safe warns about partial artifacts only when retries are configured; a retry-safe one never does.
     #[test]
@@ -533,7 +539,8 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod coded_writes_tests {
-    use super::*;
+    use crate::config::DestinationConfig;
+    use crate::destination::{code_write_failure, create_destination};
 
     /// The error `failure` leaves after the write coder.
     fn write(failure: fn() -> anyhow::Error) -> anyhow::Error {

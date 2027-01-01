@@ -492,9 +492,12 @@ pub(super) fn shell_quote(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::journal::PlanSnapshot;
-    use crate::pipeline::summary::FailedAfterDelivery;
+    use crate::journal::{PlanSnapshot, RunEvent};
+    use crate::pipeline::report::{
+        RunReport, collect_plan_warnings, collect_schema_changes, render_markdown, report_dir,
+        resume_command, shell_quote, write_run_report,
+    };
+    use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
 
     fn fresh_summary(status: &str, files_committed: usize) -> RunSummary {
         fresh_summary_with(status, files_committed, true)

@@ -1,22 +1,25 @@
 //! The load orchestrator graded over the fake loader and the real warehouse dialects.
 
 #[cfg(test)]
-use crate::error::Result;
-use crate::load;
-use crate::load::ledger::ledger_status;
-use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
-use crate::load::partition_budget::budgeted_uris;
-use crate::load::result::Work;
-use crate::load::staging::{
-    bucket_writers, cleanup_target_leased, maybe_gc_orphans, still_writing,
-};
-use crate::state::{LoadRecord, StateStore};
 use rivet_load::facade::load::orchestrate::*;
 
 mod load_ledger_tests {
     use crate::load_tests::orchestrate::live_only_decisions;
+    use rivet_load::facade::load::orchestrate::{
+        IncrementalReport, LedgerSignal, LegLedger, LoadCtx, LoadJob, RebaselineAction,
+        aggregate_load_failures, build_missing_base, cdc_ok_line, cdc_work, execute_load,
+        failures_of, full_leg, hand_off_state, holds_whole_table_pass, load_incremental_job,
+        load_one_cdc_base, open_state, ownership_after_leg, rebaseline_action, rebaseline_refusal,
+        rebaseline_shape, rebuild_note, reconnect, require_pk, resolve_run_id, take_table_lease,
+        up_to_date_line,
+    };
 
-    use super::*;
+    use crate::error::Result;
+    use crate::load;
+    use crate::load::ledger::ownership_of;
+    use crate::load::result::Work;
+    use crate::load::staging::{bucket_writers, cleanup_target_leased};
+    use crate::state::{LoadRecord, StateStore};
 
     #[test]
     fn the_shared_pool_helpers_keep_state_leases_and_failures() {
@@ -1781,6 +1784,260 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
+    /// Record `key` as the source key run `run` of `plan` read under.
+    fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
+        let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
+        state
+            .load_specs()
+            .record_load_spec(&plan.export_name, None, "", &[], key.as_deref(), run)
+            .unwrap();
+    }
+
+    /// Stage run `run` of `mode`, ended in minute `at`, which renamed `renamed` when given.
+    fn stage_ended(
+        dir: &tempfile::TempDir,
+        run: &str,
+        mode: &str,
+        at: u32,
+        renamed: Option<(&str, &str)>,
+    ) {
+        let part = format!("part-{run}.parquet");
+        let mut m = live_only_decisions::success_manifest(run, &part);
+        m.mode = mode.into();
+        m.finished_at = format!("2026-08-22T00:{at:02}:00Z");
+        m.renamed_columns = renamed.map(|(from, to)| {
+            vec![
+                serde_json::from_value(
+                    serde_json::json!({"from": from, "to": to, "parts_before": 0}),
+                )
+                .unwrap(),
+            ]
+        });
+        live_only_decisions::write_at(
+            dir,
+            &format!("p/manifest-{run}.json"),
+            &serde_json::to_vec(&m).unwrap(),
+        );
+        live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
+    }
+
+    /// The two cycles of a stream over a table loaded under `loaded` that holds `rows` in its table and its log, with `runs` staged oldest first.
+    fn cycles_after_a_key_change(
+        plan: impl FnOnce(&tempfile::TempDir) -> load::plan::LoadPlan,
+        loaded: Option<&[&str]>,
+        rows: [u64; 2],
+        runs: &[(&str, Option<&[&str]>)],
+    ) -> Vec<Cycle> {
+        use load::ObjectKind::{Table, View};
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = plan(&dir);
+        delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+        keyed(&state, &plan, "r-0", loaded);
+        for (i, (mode, key)) in runs.iter().enumerate() {
+            let run = format!("r-{}", 9 - i);
+            stage_ended(&dir, &run, mode, u32::try_from(i).unwrap(), None);
+            keyed(&state, &plan, &run, *key);
+        }
+        let served = match plan.layout.compacts() {
+            true => Table,
+            false => View,
+        };
+        let one = |id: &str| {
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", served)
+                .with_kind("rekeyed__changes", Table)
+                .holding("rekeyed", rows[0])
+                .holding("rekeyed__changes", rows[1]);
+            match plan.layout.compacts() {
+                true => cdc_base_cycle(&dir, &state, &plan, id, fake),
+                false => cycle(&dir, &state, &plan, id, fake),
+            }
+        };
+        vec![one("L1"), one("L2")]
+    }
+
+    /// A CDC plan of `layout` for the table `rekeyed`.
+    fn rekeyed(
+        layout: load::plan::CdcLayout,
+    ) -> impl FnOnce(&tempfile::TempDir) -> load::plan::LoadPlan {
+        move |dir| plan_of(dir, "rekeyed", load::plan::LoadMode::Cdc, layout)
+    }
+
+    /// Runs that recorded another key than the loaded one, or than each other, stop the load on every cycle in both layouts, with nothing written.
+    #[test]
+    fn a_changed_source_key_stops_a_stream_load_on_every_cycle() {
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        let (id, two): (&[&str], &[&str]) = (&["id"], &["id", "code"]);
+        let mut wrong = Vec::new();
+        for layout in [LogAndView, BaseAndBuffer] {
+            for (why, loaded, rows, runs) in [
+                ("after a load", Some(id), [3, 3], &[("cdc", Some(two))][..]),
+                (
+                    "between two waiting runs",
+                    None,
+                    [0, 0],
+                    &[("cdc", Some(id)), ("cdc", Some(two))][..],
+                ),
+                (
+                    "beside a run without a key",
+                    None,
+                    [0, 0],
+                    &[("cdc", Some(id)), ("cdc", None), ("cdc", Some(two))][..],
+                ),
+                (
+                    "a new baseline over a full log",
+                    Some(id),
+                    [3, 3],
+                    &[("full", Some(two))][..],
+                ),
+            ] {
+                for seen in cycles_after_a_key_change(rekeyed(layout), loaded, rows, runs) {
+                    let coded = seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+                    let said = "PRIMARY KEY of the source table of `db.rekeyed` changed from (id) to (id, code)";
+                    let told = seen.refusal.as_ref().is_some_and(|r| r.contains(said));
+                    let kept = seen.typed && seen.writes.is_empty() && seen.ledger[0] == "refused";
+                    if !(coded && told && kept) {
+                        wrong.push(format!("{layout:?} {why}: {seen:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A key that is the same, unknown, declared in the config, or changed over a table that keeps no older row is no stop.
+    #[test]
+    fn a_stream_load_under_one_key_is_not_stopped() {
+        use load::plan::CdcLayout::{self, BaseAndBuffer, LogAndView};
+        let (id, two, turned): (&[&str], &[&str], &[&str]) =
+            (&["id"], &["id", "code"], &["code", "id"]);
+        let declared = |layout: CdcLayout| {
+            move |dir: &tempfile::TempDir| {
+                let mut plan = rekeyed(layout)(dir);
+                plan.load.pk = load::plan::KeyColumns::Columns(vec!["id".into()]);
+                plan
+            }
+        };
+        let flagged = |dir: &tempfile::TempDir| load::plan::LoadPlan {
+            deleted_flag: true,
+            ..rekeyed(BaseAndBuffer)(dir)
+        };
+        let stopped = |cycles: Vec<Cycle>| {
+            cycles.into_iter().any(|c| {
+                c.refusal
+                    .is_some_and(|r| r.contains("PRIMARY KEY of the source table"))
+            })
+        };
+        let changed = &[("cdc", Some(two))][..];
+        for layout in [LogAndView, BaseAndBuffer] {
+            for (why, loaded, rows, runs) in [
+                (
+                    "another order",
+                    Some(two),
+                    [3, 3],
+                    &[("cdc", Some(turned))][..],
+                ),
+                ("no recorded key", Some(id), [3, 3], &[("cdc", None)][..]),
+                ("no loaded key", None, [3, 3], changed),
+                ("emptied tables", Some(id), [0, 0], changed),
+                ("nothing new", Some(id), [3, 3], &[][..]),
+            ] {
+                let seen = cycles_after_a_key_change(rekeyed(layout), loaded, rows, runs);
+                assert!(!stopped(seen), "{layout:?} {why}");
+            }
+            let seen = cycles_after_a_key_change(declared(layout), Some(id), [3, 3], changed);
+            assert!(!stopped(seen), "{layout:?} a declared key");
+        }
+        let seen = cycles_after_a_key_change(rekeyed(LogAndView), Some(id), [3, 0], changed);
+        assert!(!stopped(seen), "a view over an emptied log");
+        let incremental = |dir: &tempfile::TempDir| {
+            plan_of(
+                dir,
+                "rekeyed",
+                load::plan::LoadMode::Incremental,
+                LogAndView,
+            )
+        };
+        let seen = cycles_after_a_key_change(incremental, Some(id), [3, 3], changed);
+        assert!(!stopped(seen), "no stream");
+        for (leg, rows, with_flag, want) in [
+            ("full", [3, 0], true, false),
+            ("full", [3, 3], true, true),
+            ("full", [3, 0], false, true),
+            ("cdc", [3, 0], true, true),
+        ] {
+            let runs = &[(leg, Some(two))][..];
+            let seen = match with_flag {
+                true => cycles_after_a_key_change(flagged, Some(id), rows, runs),
+                false => cycles_after_a_key_change(rekeyed(BaseAndBuffer), Some(id), rows, runs),
+            };
+            assert_eq!(
+                stopped(seen),
+                want,
+                "{leg} over a base, {rows:?} {with_flag}"
+            );
+        }
+    }
+
+    /// A key column the source renamed is the same key, loaded or waiting.
+    #[test]
+    fn a_renamed_key_column_is_not_a_changed_key() {
+        let seen = |key: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+            delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+            keyed(&state, &plan, "r-0", Some(&["code"]));
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            keyed(&state, &plan, "r-1", Some(&["code"]));
+            stage_ended(&dir, "r-2", "cdc", 2, Some(("code", "tag")));
+            keyed(&state, &plan, "r-2", Some(key));
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", load::ObjectKind::View)
+                .with_kind("rekeyed__changes", load::ObjectKind::Table)
+                .holding("rekeyed__changes", 3);
+            let said = cycle(&dir, &state, &plan, "L1", fake).refusal;
+            said.unwrap_or_default()
+        };
+        assert!(!seen(&["tag"]).contains("PRIMARY KEY"));
+        assert!(
+            seen(&["id"]).contains("changed from (tag) to (id)"),
+            "{}",
+            seen(&["id"])
+        );
+    }
+
+    /// `rivet compact` merges only by the key its loaded rows were read under.
+    #[test]
+    fn a_compact_waits_for_the_load_that_carries_a_changed_key() {
+        let state = StateStore::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = rekeyed(load::plan::CdcLayout::BaseAndBuffer)(&dir);
+        let target = crate::state::TargetTable::from("db.rekeyed");
+        let refused = |plan: &load::plan::LoadPlan, state| {
+            let out = load::key_change::refuse_merge_by_another_key(plan, state, &target);
+            out.err().map(|e| {
+                assert!(e.is::<load::Refused>(), "{e:#}");
+                (crate::error::classify_exit(&e), format!("{e:#}"))
+            })
+        };
+        assert_eq!(refused(&plan, Some(&state)), None, "nothing loaded yet");
+        delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+        keyed(&state, &plan, "r-0", Some(&["id"]));
+        assert_eq!(refused(&plan, Some(&state)), None, "the loaded key");
+        plan.pk = vec!["id".into(), "code".into()];
+        assert_eq!(refused(&plan, None), None, "no state");
+        let (exit, said) = refused(&plan, Some(&state)).expect("another key");
+        assert_eq!(exit, 5);
+        assert!(
+            said.contains("under the key (id), and the newest run recorded (id, code)"),
+            "{said}"
+        );
+        plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+        assert_eq!(refused(&plan, Some(&state)), None, "a declared key");
+    }
+
     /// The first pass or baseline that delivers the table again, a table that is there, and earlier runs still staged beside the new one are all loaded.
     #[test]
     fn a_load_that_brings_the_whole_table_is_not_stopped_by_a_missing_one() {
@@ -3469,18 +3726,31 @@ mod load_ledger_tests {
 
 /// The DECISIONS the live-only load orchestrator makes, graded offline.
 mod live_only_decisions {
-    use super::*;
     use crate::destination::gcs::GcsStore;
+    use crate::load;
+    use crate::load::ledger::{closing_status, ledger_load_id, ledger_status};
+    use crate::load::partition_budget::budgeted_uris;
     use crate::load::pin::{
         late_runs_refusal, late_runs_stop, respelled_refusal, respelled_stop,
         runs_loaded_with_the_pin, runs_older_than, skipped_runs_note,
     };
     use crate::load::staging::{
-        CleanupVerdict, cleanup_target, cleanup_verdict, ledger_says_active, prefix_has_active_run,
-        prefix_is_active,
+        CleanupVerdict, cleanup_target, cleanup_target_leased, cleanup_verdict, ledger_says_active,
+        maybe_gc_orphans, prefix_has_active_run, prefix_is_active, still_writing,
     };
     use crate::load_tests::orchestrate;
+    use crate::state::StateStore;
     use load::plan::{CdcLayout, LoadMode, LoadPlan};
+    use rivet_load::facade::load::orchestrate::{
+        LoadCtx, LoadInputs, LogPass, SplitRuns, active_run_note, append_passes, cdc_done_line,
+        cdc_ok_line, cleanable_runs, closing_record_applies, conflicting_source_ident,
+        consumable_run_ids, full_done_line, generate_run_id, needs_source_engine, no_outcome_error,
+        no_success_note, prepare_load, rebaseline_stop, remaining_run_ids, require_pk,
+        runs_by_pass, snapshot_over_full_table, snapshot_over_full_table_refusal,
+        snapshot_over_full_table_stop, source_conflict_refusal, spec_manifest_column_drift,
+        split_runs, take_table_lease, up_to_date_label, whole_pass_into_buffer_note,
+        whole_table_run_joins_the_log, whole_table_run_note,
+    };
 
     /// `ledger_status`: a `Refused` stop, however deep under context, is `refused`; anything else is `failed`.
     #[test]
@@ -5419,7 +5689,8 @@ mod address_tests {
 }
 
 mod checkpoint_keys_tests {
-    use super::*;
+    use crate::load;
+    use rivet_load::facade::load::orchestrate::refuse_unloadable_checkpoint_keys;
 
     /// A config with one CDC export `orders` of `source_type`, its checkpoint `./o.ckpt` holding `idt`.
     fn cfg_with_ckpt(
@@ -5504,10 +5775,10 @@ mod checkpoint_keys_tests {
 }
 
 mod filled_columns_tests {
-    use super::*;
     use crate::load::plan::{LoadMode, LoadTarget};
     use crate::manifest::{ColumnFill, RunManifest};
     use crate::types::FillValue;
+    use rivet_load::facade::load::orchestrate::filled_specs;
 
     /// A run that says `column`'s earlier rows hold `value`.
     fn said(column: &str, value: &str) -> (String, RunManifest) {

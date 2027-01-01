@@ -1,6 +1,6 @@
 //! Warehouse load layer — the `TargetLoader` seam, its per-warehouse adapters, and the warehouse-neutral load driver.
 
-pub use crate::destination::gcs::{GcsStore, StoreWriter};
+pub use crate::destination::gcs::{GcsStore, Seen, StoreWriter};
 pub use crate::manifest::COMPACTED_PREFIX;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
 use anyhow::Result;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 pub(crate) mod cdc;
 pub(crate) mod compact;
+pub(crate) mod key_change;
 pub(crate) mod ledger;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
@@ -1349,7 +1350,8 @@ pub fn open_store(dest: &crate::config::DestinationConfig) -> Result<GcsStore> {
 
 #[cfg(test)]
 mod ask_within_tests {
-    use super::*;
+    use crate::load::{Ask, ask_within, plan};
+    use std::sync::Arc;
 
     /// A check whose thread died says so; only a check that ran out of time names the budget.
     #[test]

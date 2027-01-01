@@ -126,7 +126,7 @@ are all of another source.
 
 ## Amendment 2026-12-31: a boundary belongs to one source
 
-`export_progression` is keyed by `export_name` and `source` (state schema v43), as `export_state` is by its
+`export_progression` is keyed by `export_name` and `source` (state schema v44), as `export_state` is by its
 `prefix`. Before that two configs over two databases with an export of one name shared one boundary: the
 lower one was never recorded (PG3), `rivet state progression` showed it for both, and a reset of one cleared
 it for both. A row stored without a source stays visible to every source until that source records its own.

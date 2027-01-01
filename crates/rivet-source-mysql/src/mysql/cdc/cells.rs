@@ -53,7 +53,7 @@ pub(super) fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, 
     let mut undecodable = Vec::new();
     let vals = r
         .unwrap()
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(i, bv)| match binlog_value_to_rivet(bv) {
             Some(v) => v,
@@ -67,10 +67,10 @@ pub(super) fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, 
 }
 
 /// `None` ⇒ this cell has no faithful representation.
-pub(in crate::mysql) fn binlog_value_to_rivet(bv: &BinlogValue<'_>) -> Option<RivetValue> {
+pub(in crate::mysql) fn binlog_value_to_rivet(bv: BinlogValue<'_>) -> Option<RivetValue> {
     match bv {
         BinlogValue::Value(v) => Some(crate::mysql::cell_fix::cell_of(v)),
-        BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j.clone()) {
+        BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j) {
             Ok(json) => Some(RivetValue::Bytes(mysql_style_json(&json).into_bytes())),
             Err(_) => None,
         },

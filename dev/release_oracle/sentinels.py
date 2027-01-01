@@ -44,7 +44,9 @@ def _risky(engine: str, name: str, coltype: str, literal: str, prelude: str = ""
                  written_null=written_null)
 
 
-PG = [
+#: engine -> its probe tables; each engine enters its own below.
+TABLES: dict[str, list] = {}
+TABLES["postgres"] = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id INT PRIMARY KEY, ts TIMESTAMP, tstz TIMESTAMPTZ, d DATE, "
@@ -81,7 +83,7 @@ PG = [
 
 MYSQL_UTF8 = "SET NAMES utf8mb4;"
 MYSQL_ZERO = MYSQL_UTF8 + "SET SESSION sql_mode = '';"
-MYSQL = [
+TABLES["mysql"] = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id INT PRIMARY KEY, dt DATETIME(6), ts TIMESTAMP(6) NULL, "
@@ -111,7 +113,7 @@ MYSQL = [
     _risky("mysql", "rivet_sent_year_zero", "YEAR", "0000", MYSQL_ZERO),
 ]
 
-MSSQL = [
+TABLES["mssql"] = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id INT PRIMARY KEY, dt DATETIME, dt2 DATETIME2(6), "
@@ -138,7 +140,7 @@ MSSQL = [
     _risky("mssql", "rivet_sent_variant", "SQL_VARIANT", "CAST(1 AS INT)"),
 ]
 
-ORACLE = [
+TABLES["oracle"] = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id NUMBER(10) PRIMARY KEY, d DATE, ts TIMESTAMP(6), "
@@ -172,7 +174,6 @@ ORACLE = [
     ),
 ]
 
-TABLES = {"postgres": PG, "mysql": MYSQL, "mssql": MSSQL, "oracle": ORACLE}
 
 
 def _oracle_exec(url: str, statements: list[str]) -> str:

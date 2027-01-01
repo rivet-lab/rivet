@@ -127,10 +127,12 @@ impl ResolvedRunPlan {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{CompressionType, FormatType};
+    use crate::plan::ResolvedRunPlan;
+    use crate::plan::shape::{KEYS, NOT_SHAPING, SHAPING};
     use crate::plan::test_support::test_plan;
     use crate::state::FoundTable;
+    use std::collections::BTreeSet;
 
     /// The field names of `ResolvedRunPlan`, read from its declaration.
     fn plan_fields() -> Vec<String> {

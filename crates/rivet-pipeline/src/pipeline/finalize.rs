@@ -670,7 +670,7 @@ fn put_manifest(
 }
 
 /// Write the run copy, then the `_SUCCESS`, that the run `manifest.json` names left missing at `dest`, when that is `run`.
-fn seal_an_unmarked_run(
+pub(super) fn seal_an_unmarked_run(
     dest: &crate::config::DestinationConfig,
     run: &str,
 ) -> std::result::Result<(), Delivery> {
@@ -782,6 +782,38 @@ pub(crate) fn mark_unmarked_runs(
         .destination
         .written_as(plan.destination_written.as_deref());
     mark_unmarked_runs_of(state, &plan.export_name, &written, family)
+}
+
+/// The destination `run` of `plan` wrote to: under the prefix of its own start where that is known, else the one `plan` resolves now.
+pub(super) fn destination_of_run(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    family: &str,
+    run: &str,
+) -> Result<crate::config::DestinationConfig> {
+    let written = plan
+        .destination
+        .written_as(plan.destination_written.as_deref());
+    Ok(prefix_of_run(state, run, &written, family)?.unwrap_or_else(|| plan.destination.clone()))
+}
+
+/// The success manifest `run` published at `written`: `manifest.json` where it names the run, else the run's own copy.
+pub(super) fn published_manifest(
+    written: &crate::config::DestinationConfig,
+    run: &str,
+) -> Result<Option<crate::manifest::RunManifest>> {
+    use crate::manifest::{MANIFEST_FILENAME, ManifestStatus, run_unique_manifest_name};
+    let dest = crate::destination::create_destination(written)?;
+    if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
+        return Ok(None);
+    }
+    for name in [MANIFEST_FILENAME, &run_unique_manifest_name(run)] {
+        let held = manifest_at(&*dest, name)?.map(|(m, _)| m);
+        if let Some(m) = held.filter(|m| m.run_id == run) {
+            return Ok((m.status == ManifestStatus::Success).then_some(m));
+        }
+    }
+    Ok(None)
 }
 
 /// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
@@ -1318,8 +1350,21 @@ pub(crate) mod tests {
         );
     }
 
-    use super::*;
     use crate::config::{DestinationConfig, DestinationType};
+    use crate::manifest::destination_uri_for_manifest;
+    use crate::pipeline::finalize::{
+        check_run_integrity, check_success_gate_for_resume, destination_has_success,
+        finalize_export, finalize_export_records, finalize_manifest, finalize_validate_manifest,
+        manifest_describes_completed_parts, manifest_landed_line, mark_before_a_run,
+        mark_unmarked_runs_of, may_replace_the_manifest, needs_run, note_an_unmarked_prefix,
+        prefix_guard_applies, release_held_marker, repair_missing_split_marker,
+        rerun_warning_message, run_put_nothing_at_the_destination, seal_an_unmarked_run,
+        should_downgrade_validated, warn_if_prefix_has_completed_run,
+    };
+    use crate::pipeline::manifest_writer::{Delivery, Marker};
+    use crate::pipeline::quality_readback::SplitQuality;
+    use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
+    use crate::state::StateStore;
 
     fn cfg_local(path: Option<&str>, prefix: Option<&str>) -> DestinationConfig {
         DestinationConfig {

@@ -146,7 +146,11 @@ pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::pg_numeric_wire::{
+        NUMERIC_NAN, NUMERIC_NEG, NUMERIC_NINF, NUMERIC_PINF, NUMERIC_POS, PgNumericWire,
+        numeric_wire_plain_at_display_scale,
+    };
+    use postgres_types::{FromSql, Type};
 
     #[test]
     fn the_wire_reader_takes_numeric_and_no_other_type() {
@@ -344,7 +348,10 @@ mod tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use super::*;
+    use crate::source::pg_numeric_wire::{
+        NUMERIC_NAN, NUMERIC_NINF, NUMERIC_PINF, numeric_wire_plain_at_display_scale,
+        numeric_wire_to_scaled_i128,
+    };
     use crate::types::decimal_plain;
 
     /// The PG `numeric` wire payload for `unscaled * 10^-scale` with display scale `scale`.

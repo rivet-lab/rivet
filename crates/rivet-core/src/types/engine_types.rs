@@ -137,7 +137,10 @@ impl EngineTypes for UnreadTypes {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::engine::SourceType;
+    use crate::types::RivetType;
+    use crate::types::engine_types::{EngineTypes, UnreadTypes};
+    use crate::types::override_table::Kind;
 
     /// An unread engine reads no pair, claims no engine fact and labels a native type as it is written.
     #[test]

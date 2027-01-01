@@ -224,7 +224,16 @@ pub fn readable_through_source(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::source::cdc::ReadableColumns;
+    use crate::source::column_grants::{
+        KeyCatalog, changes_only_hidden, first_grants_change, grants_difference, is_partial,
+        kept_positions, project_row, projection_sql, readable_through_source,
+        require_readable_keys,
+    };
+    use crate::sql::dialect::SqlEngine;
+    use crate::sql::quote_ident;
+    use std::collections::HashMap;
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
