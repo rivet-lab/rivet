@@ -641,6 +641,22 @@ mod tests {
         assert_eq!(back.read[0].refusal.as_deref(), Some("cast it"));
     }
 
+    /// Workers of one run keep the columns of each unit, and a unit that repeats them writes nothing.
+    #[test]
+    fn the_workers_of_a_run_keep_the_columns_of_every_unit() {
+        let (plan, state) = continued_plan();
+        let fan = crate::pipeline::fan_in::FanIn::default();
+        let keep = |name: &str| {
+            let told = page(&plan, &[column(name, RivetType::Int64, true)], &[]);
+            fan.keep_columns(&told, &plan, (&state, "r1")).unwrap();
+            let kept = state.progress().read_columns_of("r1").unwrap().unwrap();
+            shape(&UnitColumns::from_json(&kept).unwrap().read).len()
+        };
+        assert_eq!([keep("a"), keep("b")], [1, 2]);
+        state.progress().keep_read_columns("r1", "").unwrap();
+        assert_eq!(keep("a"), 0, "told before");
+    }
+
     /// A run an older rivet left with parts and no columns is judged by the columns of the last finished run.
     #[test]
     fn a_run_of_an_older_rivet_is_judged_by_the_last_finished_run() {
