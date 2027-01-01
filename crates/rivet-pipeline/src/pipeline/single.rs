@@ -7,7 +7,7 @@ use crate::error::{Result, registered_code};
 use crate::journal::RunEvent;
 use crate::pipeline::BatchRunner;
 use crate::pipeline::RunSummary;
-use crate::pipeline::chunked;
+use crate::pipeline::chunked::{self, attempt};
 use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use crate::pipeline::finalize;
 use crate::pipeline::job::meta_conn::MetaConn;
@@ -88,12 +88,7 @@ pub(crate) fn run_with_reconnect(
         };
         let mut src = match opened {
             Ok(mut s) => {
-                if let (Some(collection), Some(incarnation)) = (
-                    crate::sql::strip_select_star_from(&plan.base_query),
-                    plan.collection_incarnation.as_deref(),
-                ) {
-                    s.pin_incarnation(collection, incarnation);
-                }
+                pin_to_plan(&mut *s, plan);
                 s
             }
             Err(e) => {
@@ -120,7 +115,7 @@ pub(crate) fn run_with_reconnect(
         match run_export(
             Reader {
                 engines,
-                src: &mut *src,
+                src: &mut src,
                 types,
             },
             state,
@@ -141,6 +136,9 @@ pub(crate) fn run_with_reconnect(
                 &plan.export_name,
                 &e,
             ) {
+                ExportRetry::Retry if a_unit_was_retried(summary.retries, attempt) => {
+                    return Err(e);
+                }
                 ExportRetry::Retry => last_err = Some(e),
                 ExportRetry::BailDuplicateGuard(err) => return Err(err),
                 ExportRetry::BailOriginal => return Err(e),
@@ -174,6 +172,11 @@ enum ExportRetry {
     BailDuplicateGuard(anyhow::Error),
     /// Caller must propagate the *original* error (either permanent, or we have exhausted the retry budget).
     BailOriginal,
+}
+
+/// Whether a unit of this attempt spent retries of its own: the whole read is not repeated on top of them.
+fn a_unit_was_retried(retries: u32, attempt: u32) -> bool {
+    retries > attempt
 }
 
 /// Should a CONNECT failure end the run immediately, before any backoff?
@@ -222,8 +225,61 @@ fn decide_export_retry(
 /// The run's held reader and the engine assembly that opens a fresh one.
 pub(crate) struct Reader<'a> {
     pub(crate) engines: crate::source::engine_interface::Engines,
-    pub(crate) src: &'a mut dyn Source,
+    pub(crate) src: &'a mut Box<dyn Source>,
     pub(crate) types: TypesFrom<'a>,
+}
+
+impl Reader<'_> {
+    /// Read one unit of a run that reads several one after another. Once the run has delivered a part the unit has retries of its own, over a fresh connection that stays the reader's; before that the caller repeats the whole read.
+    pub(super) fn read_unit<T>(
+        &mut self,
+        plan: &ResolvedRunPlan,
+        unit: &str,
+        summary: &mut RunSummary,
+        mut read: impl FnMut(&mut dyn Source) -> Result<T>,
+    ) -> Result<T> {
+        if summary.files_committed_here() == 0 {
+            return read(&mut **self.src);
+        }
+        let engines = self.engines;
+        let src = std::cell::RefCell::new(&mut *self.src);
+        let tally = attempt::RetryTally::default();
+        let unit = attempt::run_with_retries(
+            plan,
+            unit,
+            &tally,
+            |attempt| {
+                if !attempt::reuses_idle_connection(attempt) {
+                    **src.borrow_mut() = fresh_source(engines, plan)?;
+                }
+                Ok(())
+            },
+            |()| read(&mut ***src.borrow_mut()),
+            |()| {},
+        );
+        tally.fold_into(summary);
+        unit
+    }
+}
+
+/// A new connection to the source of `plan`, which reads its collection under the UUID the plan is bound to.
+fn fresh_source(
+    engines: crate::source::engine_interface::Engines,
+    plan: &ResolvedRunPlan,
+) -> Result<Box<dyn Source>> {
+    let mut src = engines.create_source(&plan.source)?;
+    pin_to_plan(&mut *src, plan);
+    Ok(src)
+}
+
+/// Make `src` read the collection of `plan` under the UUID the plan is bound to, if it is.
+fn pin_to_plan(src: &mut dyn Source, plan: &ResolvedRunPlan) {
+    if let (Some(collection), Some(incarnation)) = (
+        crate::sql::strip_select_star_from(&plan.base_query),
+        plan.collection_incarnation.as_deref(),
+    ) {
+        src.pin_incarnation(collection, incarnation);
+    }
 }
 
 /// The one query a non-chunked `plan` reads, refused for a source that has none.
@@ -274,13 +330,30 @@ pub(crate) fn run_export(
             );
         }
         BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
-            return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
+            let reader = Reader {
+                engines,
+                src,
+                types,
+            };
+            return run_chunked_sequential(reader, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::KeysetParallel => {
-            return keyset::run_keyset_parallel(engines, src, plan, summary, Some(state), progress);
+            return keyset::run_keyset_parallel(
+                engines,
+                &mut **src,
+                plan,
+                summary,
+                Some(state),
+                progress,
+            );
         }
         BatchRunner::KeysetSequential => {
-            return keyset::run_keyset(src, plan, summary, Some(state), progress);
+            let reader = Reader {
+                engines,
+                src,
+                types,
+            };
+            return keyset::run_keyset(reader, plan, summary, Some(state), progress);
         }
         BatchRunner::Single => {}
     }
@@ -293,7 +366,7 @@ pub(crate) fn run_export(
     let query = single_query(plan)?;
 
     run_single_export(
-        src,
+        &mut **src,
         &query,
         cursor_state.as_ref(),
         plan,
@@ -644,6 +717,45 @@ mod tests {
             !should_fail_fast_on_connect(1, &dead),
             "past the first attempt the backoff is already spent — the fast path is pointless"
         );
+    }
+
+    /// A unit has retries of its own only once the run has delivered a part; before that its first error goes back to the caller.
+    #[test]
+    fn a_unit_is_read_again_only_after_a_delivered_part() {
+        let mut plan = test_plan();
+        plan.tuning.max_retries = 1;
+        let read = |delivered: usize| {
+            let mut summary = RunSummary {
+                files_committed: delivered,
+                ..RunSummary::default()
+            };
+            let mut src: Box<dyn Source> = Box::new(empty_source());
+            let mut reads = 0;
+            let reset =
+                || crate::test_stub::socket_failed(std::io::ErrorKind::ConnectionReset, "reset");
+            let out: Result<()> = Reader {
+                engines: crate::pipeline::TEST_ENGINES,
+                src: &mut src,
+                types: TypesFrom::Question,
+            }
+            .read_unit(&plan, "chunk 1", &mut summary, |_| {
+                reads += 1;
+                Err(reset())
+            });
+            assert!(out.is_err());
+            (reads, summary.retries, summary.reconnects)
+        };
+        assert_eq!(read(0), (1, 0, 0));
+        assert_eq!(read(1), (1, 1, 1), "the retry dials, which fails offline");
+    }
+
+    /// A run whose unit spent its own retries is not read again from the start, or `max_retries` would count twice.
+    #[test]
+    fn a_read_whose_unit_was_retried_is_not_repeated() {
+        assert!(!a_unit_was_retried(0, 0));
+        assert!(!a_unit_was_retried(2, 2));
+        assert!(a_unit_was_retried(3, 0));
+        assert!(a_unit_was_retried(3, 2));
     }
 
     #[test]

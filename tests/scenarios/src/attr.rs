@@ -9184,10 +9184,10 @@ define_scenarios! {
     SabotageTakeawaySourceSessionRange => {
         matrix: Sabotage,
         id: "takeaway_source_session_range",
-        what: "every session of the login a live run (range-chunked, no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        what: "the session of the login a live run (range-chunked, no checkpoint) reads as is killed on the server once a part is delivered (a login the cell creates: pg_terminate_backend, KILL; Oracle: ALTER SYSTEM KILL SESSION): the chunk or page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
         codes: &[],
         needs: CHUNKED,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_run_whose_source_session_is_killed_delivers", stem: "a_range_run_whose_source_session_is_killed_delivers" }),
     };
     SabotageTakeawaySourceSessionRangeCheckpoint => {
         matrix: Sabotage,
@@ -9200,10 +9200,10 @@ define_scenarios! {
     SabotageTakeawaySourceSessionKeyset => {
         matrix: Sabotage,
         id: "takeaway_source_session_keyset",
-        what: "every session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes",
+        what: "the session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as is killed on the server once a part is delivered (a login the cell creates: pg_terminate_backend, KILL; Oracle: ALTER SYSTEM KILL SESSION): the chunk or page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
         codes: &[],
         needs: STRATEGIES,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_run_whose_source_session_is_killed_delivers", stem: "a_keyset_run_whose_source_session_is_killed_delivers" }),
     };
     SabotageTakeawaySourceSessionKeysetCheckpoint => {
         matrix: Sabotage,
@@ -9212,6 +9212,21 @@ define_scenarios! {
         codes: &[],
         needs: STRATEGIES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly", stem: "a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly" }),
+    };
+    SabotageTakeawaySourceSessionRangeParallel => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_range_parallel",
+        what: "every session of the login a live run (range-chunked, `parallel: 2`, no checkpoint) reads as killed on the server in the middle of a read: what was being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_range_parallel_run_whose_source_sessions_are_killed_delivers", stem: "a_range_parallel_run_whose_source_sessions_are_killed_delivers" }),
+    };
+    SabotageTakeawaySourceSessionKeysetParallel => {
+        matrix: Sabotage,
+        id: "takeaway_source_session_keyset_parallel",
+        what: "every connection of a live run (key ranges, `parallel: 2`; MongoDB at `parallel: 2` and 1) cut once a part is delivered, and no new one let through until the run tries again: the page being read is read again over a new connection, and the same run delivers the source, each row once, and `validate` passes",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_sabotage.rs", body: "a_keyset_parallel_run_whose_connections_are_cut_delivers", stem: "a_keyset_parallel_run_whose_connections_are_cut_delivers" }),
     };
     SabotageTakeawaySourceSessionCdc => {
         matrix: Sabotage,
