@@ -2615,7 +2615,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
         Stage("upgrade from a field state cloud", lambda led: field_state.verify_upgrade_from_field_state(led, cloud=True), frozenset({STAND}),
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
-        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", *at(perf.CH_URL)),
+        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", "minio", *at(perf.CH_URL)),
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
         measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),

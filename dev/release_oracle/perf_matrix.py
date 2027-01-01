@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import perf_table
 from .live_owners import SOURCE_ENGINES
 
 SCENARIO = "perf_regression"
@@ -33,13 +34,13 @@ GROUPS: dict[str, tuple[str, ...]] = {
 KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
 
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
-_ONE_TABLE = NotApplicable("a SQL Server stream reads one table: twenty tables are twenty streams, which `cdc` and `cdc-conns-tables` measure")
+_ONE_TABLE = NotApplicable("a change stream of the engine reads one table: twenty tables are twenty streams, which `cdc` and `cdc-conns-tables` measure")
 _ONE_SCAN = NotApplicable("the engine has no SQL: `init` refuses every batch mode but `full`")
 
 #: The cells the product has no path for; every other (stage, source engine) pair runs.
 NO_PATH: dict[tuple[str, str], NotApplicable] = {
     **{(stage, "mongo"): _ONE_SCAN for stage in ("keyset", "incremental", "resume", "batch-conns-keyset", "load-clickhouse-delta")},
-    ("cdc-20-tables", "mssql"): _ONE_TABLE,
+    **{("cdc-20-tables", e): _ONE_TABLE for e in SOURCE_ENGINES if not perf_table.streams_many(e)},
     ("cdc-spill", "oracle"): _NO_BUFFER,
     ("cdc-spill", "mongo"): _NO_BUFFER,
 }

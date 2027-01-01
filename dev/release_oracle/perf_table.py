@@ -38,6 +38,11 @@ def row_count() -> int:
     return spec()["rows"]
 
 
+def streams_many(engine: str) -> bool:
+    """Whether one change stream of rivet reads several tables of `engine`."""
+    return spec()["engines"][engine].get("tables_in_a_stream") != 1
+
+
 def native(engine: str, name: str) -> str:
     """`name` as the engine's catalog holds it."""
     return name.upper() if engine == "oracle" else name
@@ -94,7 +99,7 @@ def create(engine: str, name: str, rows: int, captured: bool = False) -> list[st
     """The statements that make table `name` anew with rows 1..`rows`, none of them when `rows` is 0; a `captured` one is ready for a CDC stream."""
     e, filled = spec()["engines"][engine], append(engine, name, 1, rows, captured) if rows else []
     if engine == "mongo":
-        return [drop(engine, name)[:-1], *([f"db.createCollection('{name}')"] if captured else []), *filled]
+        return [drop(engine, name)[:-1], *([e["create"].format(t=name)] if captured else []), *filled]
     columns = ", ".join(f"{c} {t}{' PRIMARY KEY' if c == 'id' else '' if c in spec()['nulls'] else ' NOT NULL'}" for c, (t, _) in _columns(engine, captured).items())
     capture = [s.format(t=name) for s in e.get("capture", ())] if captured else []
     return [drop(engine, name)[:-1], f"CREATE TABLE {name} ({columns})", *filled, e["after"].format(t=name, T=name.upper()), *capture]

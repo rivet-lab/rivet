@@ -10,12 +10,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..pytools import registry
+from ..pytools.e2e import s3_make_bucket
 from . import perf_matrix, perf_stream, perf_table
 from .core import Ledger, container_for_port, docker_exec, run
-from .perf import CH_AUTH, DELTA, REPS, ROWS, Sample, _best, _cells, _ch, _CountingProxy, _failed, _grade_all, _sql, _timed, binaries, measured_reps
+from .perf import CH_AUTH, CH_URL, DELTA, REPS, ROWS, Sample, _best, _cells, _ch, _CountingProxy, _failed, _grade_all, _sql, _timed, binaries, measured_reps
+from .perf_reference import proxied
 from .scenarios import MINIO_ACCESS_KEY, MINIO_SECRET_KEY
 
-BUCKET, STORE_PORT = "rivet-oracle", 9000
+BUCKET, STORE = "rivet-oracle", registry.stand_entries()["minio"]
 FULL, LATER, CHANGED = perf_matrix.GROUPS["load"]
 
 
@@ -25,14 +27,16 @@ class Target:
 
     database: str
     store: _CountingProxy
+    store_url: str
     warehouse: _CountingProxy
+    warehouse_url: str
 
     def point(self, config: dict, key: str) -> None:
         """Send the exports of `config` to the prefix and load them into the database."""
         for export in config["exports"]:
-            export["destination"] = {"type": "s3", "bucket": BUCKET, "prefix": f"{self.database}/", "region": "us-east-1", "endpoint": f"http://127.0.0.1:{self.store.port}",
+            export["destination"] = {"type": "s3", "bucket": BUCKET, "prefix": f"{self.database}/", "region": "us-east-1", "endpoint": self.store_url,
                                      "access_key_env": "MINIO_ACCESS_KEY", "secret_key_env": "MINIO_SECRET_KEY"}
-        config["load"] = {"target": "clickhouse", "url": f"http://127.0.0.1:{self.warehouse.port}", "database": self.database, "user": CH_AUTH[0],
+        config["load"] = {"target": "clickhouse", "url": self.warehouse_url, "database": self.database, "user": CH_AUTH[0],
                           "password_env": "CLICKHOUSE_PASSWORD", "pk": [key]}
 
     def empty(self) -> None:
@@ -52,15 +56,15 @@ class Target:
     def close(self) -> None:
         """Drop the database and the staged files."""
         _ch(f"DROP DATABASE IF EXISTS {self.database} SYNC")
-        if minio := container_for_port(STORE_PORT):
-            docker_exec(minio, "sh", "-c", f"MC_HOST_s=http://{MINIO_ACCESS_KEY}:{MINIO_SECRET_KEY}@127.0.0.1:{STORE_PORT} mc rm --recursive --force s/{BUCKET}/{self.database}/")
+        if minio := container_for_port(STORE["host_port"]):
+            docker_exec(minio, "sh", "-c", f"mc alias set s {STORE['url']} {MINIO_ACCESS_KEY} {MINIO_SECRET_KEY} >/dev/null && mc rm --recursive --force s/{BUCKET}/{self.database}/")
         self.store.close()
         self.warehouse.close()
 
 
 def target() -> Target:
     """A new target."""
-    return Target(registry.mint("perf_load"), _CountingProxy(("127.0.0.1", STORE_PORT)), _CountingProxy(("127.0.0.1", 8123)))
+    return Target(registry.mint("perf_load"), *proxied("", STORE["url"]), *proxied("", CH_URL))
 
 
 @dataclass(frozen=True)
@@ -191,6 +195,7 @@ def changes(engine: str, url: str, builds: dict[str, Path]) -> Iterator[tuple[st
 
 def verify(led: Ledger, olds: dict[str, Path]) -> None:
     """Every load stage of every source engine, this binary against the earlier releases."""
+    s3_make_bucket(STORE["url"], BUCKET, MINIO_ACCESS_KEY, MINIO_SECRET_KEY)
     builds, later = binaries(olds), dict(_cells(led, LATER))
     for first, measure in ((FULL, batch), (CHANGED, changes)):
         for engine, url in _cells(led, first):

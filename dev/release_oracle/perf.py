@@ -890,13 +890,9 @@ def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: st
                       tag: str) -> int | None:
     """Connections ONE batch run of `binary` over `rivet_perf` opens on the previous release's init config,
     counted through a proxy after a warm-up run. None when a run failed."""
-    import urllib.parse
+    from .perf_reference import proxied
 
-    u = urllib.parse.urlsplit(url)
-    proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0))
-    host = u.netloc.rsplit("@", 1)
-    via = urllib.parse.urlunsplit(u._replace(netloc=(host[0] + "@" if len(host) == 2 else "")
-                                             + f"127.0.0.1:{proxy.port}"))
+    proxy, via = proxied(engine, url)
     try:
         d = _init_dir(prev, root, f"bconns_{engine}_{mode}_{tag}", via, perf_table.native(engine, perf_table.table()), mode)
         if d is None:
