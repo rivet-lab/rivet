@@ -2594,7 +2594,7 @@ mod numeric_cell_tests {
         use arrow::array::AsArray as _;
         use arrow::datatypes::Decimal128Type;
         let read = |cell| {
-            arrow_convert::build_pg_decimal_list(10, 2, 0, &rows_typed(1231, vec![cell, None]))
+            arrow_convert::build_pg_decimal_list(10, 2, &std::sync::Arc::new(arrow::datatypes::Field::new("item", arrow::datatypes::DataType::Decimal128(10, 2), true)), 0, &rows_typed(1231, vec![cell, None]))
         };
         let held = [cell(0, 2, &[1, 2500]), None, cell(0x4000, 2, &[3])];
         let lists = read(array_cell(&held)).unwrap();
