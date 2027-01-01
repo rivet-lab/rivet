@@ -1298,6 +1298,16 @@ impl CdcScenario {
         s
     }
 
+    /// [`Self::pg`] in a database of its own, whose slot reads no other cell's transactions: PostgreSQL 14 sends those through `pgoutput` too, each one empty.
+    pub fn pg_in_its_own_database(label: &str, cols: &str) -> Self {
+        let db = pg::CdcDb::new(label);
+        #[expect(clippy::reversed_empty_ranges, reason = "no row before the slot")]
+        let mut s = Self::pg_seeded_on(db.url(), label, cols, 1..=0, |r, _| r);
+        s._guards.push(Box::new(db));
+        s.rig.run_ok();
+        s
+    }
+
     /// [`Self::pg`] shaped before the first run, unpinned — see [`Self::mysql_with`].
     pub fn pg_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
         #[expect(clippy::reversed_empty_ranges, reason = "no row before the slot")]
@@ -1311,12 +1321,23 @@ impl CdcScenario {
         ids: std::ops::RangeInclusive<i64>,
         shape: impl FnOnce(Rig, &str) -> Rig,
     ) -> Self {
+        Self::pg_seeded_on(env::postgres_cdc_url(), label, cols, ids, shape)
+    }
+
+    /// [`Self::pg_seeded_with`] in the database at `url`.
+    fn pg_seeded_on(
+        url: &str,
+        label: &str,
+        cols: &str,
+        ids: std::ops::RangeInclusive<i64>,
+        shape: impl FnOnce(Rig, &str) -> Rig,
+    ) -> Self {
         let table = unique_name(label);
         let slot = unique_name(&format!("{label}_slot"));
         let sguard = pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(env::postgres_cdc_url(), postgres::NoTls)
-            .expect("connect postgres-cdc");
-        let tguard = pg::pg_table_on(env::postgres_cdc_url(), &table, cols);
+        let mut client =
+            postgres::Client::connect(url, postgres::NoTls).expect("connect postgres-cdc");
+        let tguard = pg::pg_table_on(url, &table, cols);
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
         if !rows.is_empty() {
             let values = rows.join(", ");
@@ -1326,7 +1347,7 @@ impl CdcScenario {
         }
         pg::anchor_slot(&mut client, &slot, &[&table]);
         Self {
-            rig: shape(Rig::pg_cdc(&table, &slot), &table),
+            rig: shape(Rig::pg_cdc(&table, &slot).source_url(url), &table),
             table,
             exec: ScnExec::Pg(Box::new(client)),
             _guards: vec![Box::new(tguard), Box::new(sguard)],

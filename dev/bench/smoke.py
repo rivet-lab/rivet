@@ -55,6 +55,24 @@ ENG = {}  # set in main() from ENGINES[args.engine]
 _PG_ADMIN = ["psql", "-U", "rivet", "-d", "rivet_bench", "-tAqc", ""]  # q via stdin
 
 
+def _deltas(c0, c1, keys):
+    """The change of each native counter, raw."""
+    return {k: c1.get(k, 0) - c0.get(k, 0) for k in keys}
+
+
+def _pg_harm(c0, c1, keys):
+    """PostgreSQL's counter changes under the names and units docs/bench/matrix.yaml declares."""
+    d = _deltas(c0, c1, keys)
+    return {**{k: d[k] for k in ("tup_returned", "tup_fetched", "blks_read", "blk_read_time")},
+            "temp_mb": d["temp_bytes"] / 1e6, "wal_kb": d["wal_bytes"] / 1024}
+
+
+def _sql_export(table):
+    """What a full SQL export reads, with a 64 MB batch budget, twice the default."""
+    return (f"    query: \"SELECT * FROM {table}\"\n    mode: full\n"
+            f"    tuning:\n      batch_size_memory_mb: 64\n")
+
+
 def _pg_sql(q):
     return sh(["docker", "exec", "rivet-mongo-postgres-1", "psql", "-U", "rivet",
                "-d", "rivet_bench", "-tAc", q]).stdout.strip()
@@ -107,6 +125,7 @@ PG_ENGINE = {
     "url": lambda tool: PG_URL_NOSSL if tool in ("sling", "ingestr") else PG_URL,
     # Per-tool connection recipes (how each tool READS this engine).
     "rivet_type": "postgres",
+    "export": _sql_export, "chunked": True, "harm": _pg_harm,
     "duckdb_install": "INSTALL postgres; LOAD postgres;",
     "duckdb_attach": (f"ATTACH 'host={PG['host']} port={PG['port']} dbname={PG['db']} "
                       f"user={PG['user']} password={PG['pw']}' AS src (TYPE postgres, READ_ONLY)"),
@@ -165,6 +184,7 @@ MY_ENGINE = {
     "container": "rivet-mongo-mysql-1",
     "url": lambda tool: "mysql://rivet:rivet@localhost:3306/rivet_bench",
     "rivet_type": "mysql",
+    "export": _sql_export, "chunked": True, "harm": _deltas,
     "duckdb_install": "INSTALL mysql; LOAD mysql;",
     "duckdb_attach": ("ATTACH 'host=localhost port=3306 user=rivet password=rivet "
                       "database=rivet_bench' AS src (TYPE mysql, READ_ONLY)"),
@@ -233,6 +253,7 @@ MS_ENGINE = {
                   "-d", "rivet_bench", "-h", "-1", "-Q", "SELECT v FROM bench_probe WHERE id={i}"],
     "url": lambda tool: "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet_bench",
     "rivet_type": "mssql",
+    "export": _sql_export, "chunked": True, "harm": _deltas,
     "duckdb_install": None,      # no native mssql scanner → duckdb skips
     "duckdb_attach": None,
     "clickhouse_fn": None,       # mssql only via ODBC → clickhouse skips
@@ -285,6 +306,7 @@ MG_ENGINE = {
     "probe_mode": "none",         # mongosh cold-start too slow to probe meaningfully
     "url": lambda tool: "mongodb://127.0.0.1:27018/rivet_bench?directConnection=true",
     "rivet_type": "mongo",
+    "export": lambda t: f"    table: {t}\n    mode: full\n", "chunked": False, "harm": _deltas,
     "duckdb_install": None, "duckdb_attach": None, "clickhouse_fn": None,
     "odbc_conn": None,
     # mongo: db goes in the stream name (db.collection), not the URL path.
@@ -570,20 +592,10 @@ def timed(cmd, cwd=None, env=None) -> tuple[float, float, int, str]:
 def a_rivet(table, dest: Path):
     dest.mkdir(parents=True, exist_ok=True)
     cfg = dest / "rivet.yaml"
-    # Batch snapshot export: mode:full → one clean parquet file, streamed via a
-    # server-side cursor (bounded memory). A 64 MB batch budget: twice the
-    # default. chunked
-    # mode is the source-safety option for huge/resumable tables (separate).
-    if ENG["rivet_type"] == "mongo":
-        # Mongo isn't SQL: name the collection via `table:`, mode:full only.
-        select = f"    table: {table}\n    mode: full\n"
-    else:
-        select = (f"    query: \"SELECT * FROM {table}\"\n    mode: full\n"
-                  f"    tuning:\n      batch_size_memory_mb: 64\n")
     cfg.write_text(
         f"source:\n  type: {ENG['rivet_type']}\n  url: \"{ENG['url']('rivet')}\"\n"
         f"exports:\n  - name: {table}\n"
-        f"{select}"
+        f"{ENG['export'](table)}"
         f"    format: parquet\n    compression: zstd\n"
         f"    destination:\n      type: local\n      path: {dest}\n"
     )
@@ -787,7 +799,7 @@ def main():
               or (tool == "clickhouse-local" and not ENG.get("clickhouse_fn"))
               or (tool == "odbc2parquet" and not ENG.get("odbc_conn"))
               or (tool == "dlt" and not ENG.get("dlt_url"))
-              or (tool == "rivet-chunked" and ENG["name"] == "mongo"))
+              or (tool == "rivet-chunked" and not ENG["chunked"]))
         if na:
             print(f"  {tool:<16} n/a ({ENG['name']})"); continue
         if tool == "clickhouse-local":
@@ -835,18 +847,7 @@ def main():
             "conns": g["conns"], "cpu_ms": (cpu1 - cpu0) / 1000,
         }
         # Engine-native counter deltas keyed to matrix.yaml harm_metrics.<engine>.
-        if ENG["name"] == "postgres":
-            m.update({
-                "tup_returned": c1.get("tup_returned", 0) - c0.get("tup_returned", 0),
-                "tup_fetched": c1.get("tup_fetched", 0) - c0.get("tup_fetched", 0),
-                "temp_mb": (c1.get("temp_bytes", 0) - c0.get("temp_bytes", 0)) / 1e6,
-                "blks_read": c1.get("blks_read", 0) - c0.get("blks_read", 0),
-                "blk_read_time": c1.get("blk_read_time", 0) - c0.get("blk_read_time", 0),
-                "wal_kb": (c1.get("wal_bytes", 0) - c0.get("wal_bytes", 0)) / 1024,
-            })
-        else:  # mysql/mssql/mongo: raw native counter deltas
-            for k in ENG["counter_keys"]:
-                m[k] = c1.get(k, 0) - c0.get(k, 0)
+        m.update(ENG["harm"](c0, c1, ENG["counter_keys"]))
         # Anti-drift guard: every metric matrix.yaml declares must be captured.
         gap = declared - set(m)
         if gap:
