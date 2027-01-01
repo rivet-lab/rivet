@@ -39,6 +39,23 @@ fn still_read(row: &CdcPositionRow) -> Option<Vec<String>> {
     Some(crate::config::cdc_captured_tables(export))
 }
 
+/// What of `row` its config reads no more, `None` when it reads it all; of a stream it still reads only the tables that left it, and only where they are `asked`, as a baseline covers what such a table missed.
+fn read_no_more(row: CdcPositionRow, asked: bool) -> Option<CdcPositionRow> {
+    let Some(theirs) = still_read(&row) else {
+        return Some(row);
+    };
+    let mut by = row.reader.clone()?;
+    by.tables
+        .retain(|was| !theirs.iter().any(|now| may_be_one_table(was, now)));
+    let left = asked
+        && !by.tables.is_empty()
+        && !seeded!("cdc-table-moved-out-loses-its-position", true, false);
+    left.then_some(CdcPositionRow {
+        reader: Some(by),
+        ..row
+    })
+}
+
 /// Whether two names as configs write them may be one table: a name without its schema is that of any.
 fn may_be_one_table(a: &str, b: &str) -> bool {
     let bare = |name: &str| name.rsplit('.').next().unwrap_or_default().to_lowercase();
@@ -154,9 +171,12 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             return Ok(Vec::new());
         };
         let mut rows = Vec::new();
+        let mut left = Vec::new();
         if let Some(own) = own {
             rows = Self::made_from(&own, state.of_config(self.me.config())?);
-            rows.retain(|row| self.edited(row) && still_read(row).is_none());
+            rows.retain(|row| self.edited(row));
+            rows = self.of_no_reader(rows);
+            left.clone_from(&own.left);
             rows.push(own);
         }
         rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -166,11 +186,14 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             || (!gained.is_empty() && !seeded!("cdc-joined-table-loses-its-position", true, false))
         {
             let mut before = state.before_a_change_of(&self.stream)?;
-            before.retain(|row| {
-                gained.iter().any(|table| reads(row, table))
-                    && self.was_read_here(row)
-                    && still_read(row).is_none()
-            });
+            before.retain(|row| self.was_read_here(row));
+            before = self.of_no_reader(before);
+            if self.changes_only {
+                before.extend(left);
+                before.extend(self.left_by_another_export(state.of_config(self.me.config())?));
+            }
+            before.retain(|row| gained.iter().any(|table| reads(row, table)));
+            before.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
             rows.extend(before);
         }
         let last_of = |table: &String| self.last_of(table, &rows);
@@ -187,6 +210,37 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             from.insert(at, row.clone());
         }
         Ok(from)
+    }
+
+    /// What of `rows` no config reads any more.
+    fn of_no_reader(&self, rows: Vec<CdcPositionRow>) -> Vec<CdcPositionRow> {
+        rows.into_iter()
+            .filter_map(|row| read_no_more(row, self.changes_only))
+            .collect()
+    }
+
+    /// Of `rows` of this config, what it holds for the tables that left an export it still has and that none but this one reads now: such a table came from there, whatever the place of this export is.
+    fn left_by_another_export(&self, rows: Vec<CdcPositionRow>) -> Vec<CdcPositionRow> {
+        let Ok(config) = Config::load(self.me.config()) else {
+            return Vec::new();
+        };
+        let others = config
+            .exports
+            .iter()
+            .filter(|e| e.cdc.is_some() && e.name != self.stream.export);
+        let read: Vec<String> = others
+            .flat_map(crate::config::cdc_captured_tables)
+            .collect();
+        let is_read = |was: &String| read.iter().any(|now| may_be_one_table(was, now));
+        rows.into_iter()
+            .filter(|row| row.stream != self.stream && row.stream.source == self.stream.source)
+            .filter(|row| still_read(row).is_some())
+            .filter_map(|row| read_no_more(row, true))
+            .filter(|row| {
+                let by = row.reader.as_ref();
+                by.is_some_and(|by| !by.tables.iter().any(is_read))
+            })
+            .collect()
     }
 
     /// The last written of `rows`, the latest first, that read `table`; of a stream with a variable the last that took its values and that no edit made another of, where there is one.
@@ -340,6 +394,10 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
     /// Keep `position` on the stream's row, `None` to start over, and with it the streams an edit of this config made this one from.
     fn keep(&self, position: Option<&str>) -> Result<()> {
         let own = self.own_row()?;
+        let left = own
+            .as_ref()
+            .map(|own| self.left_of(own))
+            .unwrap_or_default();
         let mut from = own
             .as_ref()
             .map(|own| own.came_from.clone())
@@ -354,7 +412,24 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             }
         }
         let rows = self.keeper()?.cdc_positions();
-        rows.record(&self.stream, &self.reader, position, &from)
+        rows.record(&self.stream, &self.reader, position, &from, &left)
+    }
+
+    /// What `own` held for each table the export captures no more, as it stood when the stream last read it.
+    fn left_of(&self, own: &CdcPositionRow) -> Vec<CdcPositionRow> {
+        let gone = |was: &&String| {
+            let now = &self.reader.tables;
+            !now.iter().any(|now| may_be_one_table(was, now))
+        };
+        let read = own.reader.iter().flat_map(|by| &by.tables);
+        let mut left: Vec<CdcPositionRow> =
+            read.filter(gone).map(|table| own.of_table(table)).collect();
+        let before = own.left.iter().filter(|row| {
+            let was = row.reader.iter().flat_map(|by| &by.tables);
+            was.into_iter().any(|was| gone(&was))
+        });
+        left.extend(before.cloned());
+        left
     }
 
     /// Refuse a stream another config reads too, over other tables: each would skip the changes the other read; writes nothing.
@@ -406,10 +481,11 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                 let (here, name) = (&self.stream.destination, &was.export);
                 if !continues_at(&was.destination, here, name) {
                     log::warn!(
-                        "cdc: the destination of export '{}' was changed, and the stream goes on \
-                         where it stopped: the changes delivered before this run stay in {}, and \
-                         none of them is written to {} again",
+                        "cdc: export '{}' goes on where export '{}' stopped, into another place: the \
+                         changes delivered before this run stay in {}, and none of them is written \
+                         to {} again",
                         self.stream.export,
+                        was.export,
                         was.destination,
                         self.stream.destination
                     );
@@ -937,6 +1013,87 @@ mod tests {
                 let joined = of("a", "t1, t2, t3");
                 joined.start_over().unwrap();
                 assert_eq!(joined.load().unwrap(), None, "{engine}: told to start over");
+            }
+        });
+    }
+
+    /// A table that leaves an export which keeps its name goes on from where that export last read it, in either order of the next runs, wherever the new export delivers; a third reader of it starts as a new one, and a table put back goes on from there too.
+    #[test]
+    fn a_table_moved_out_of_an_export_brings_its_position() {
+        each_backend(|state, dir| {
+            for engine in ["mysql", "oracle", "mongo", PINNED] {
+                for (case, out) in [("{export}", "moved"), ("of_shop", "of_moved")]
+                    .into_iter()
+                    .flat_map(|(shop, moved)| [(true, shop, moved), (false, shop, moved)])
+                    .map(|(first, shop, moved)| (first, [shop, moved]))
+                {
+                    let [to_shop, to_moved] = out;
+                    let dir = dir.join(format!("{engine}_{case}_{to_moved}"));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let path = dir.join("c.yaml").display().to_string();
+                    let config = |exports: &[(&str, &str, &str)]| {
+                        let mut text = String::new();
+                        for (export, table, out) in exports {
+                            let of = Of {
+                                engine,
+                                slot: export,
+                                export,
+                                table,
+                                out,
+                                ..O
+                            };
+                            let id = match engine {
+                                "mysql" => format!(", server_id: {}", 7 + text.len()),
+                                _ => String::new(),
+                            };
+                            let one = yaml_of(&dir, of).replace(", checkpoint: ./o.ckpt", &id);
+                            let (head, body) = one.split_once("exports:\n").unwrap();
+                            if text.is_empty() {
+                                text = format!("{head}exports:\n");
+                            }
+                            text += body;
+                        }
+                        std::fs::write(&path, text).unwrap();
+                        Config::load(&path).unwrap()
+                    };
+                    let position = |config: &Config, name: &str| {
+                        let export = config.exports.iter().find(|e| e.name == name).unwrap();
+                        StreamPosition::of(config, export, &path, Some(state))
+                    };
+                    let whole = [("shop", "t1, t2", to_shop)];
+                    let old = config(&whole);
+                    position(&old, "shop").save(&at(3)).unwrap();
+                    let split = config(&[("shop", "t1", to_shop), ("moved", "t2", to_moved)]);
+                    if case {
+                        position(&split, "shop").save(&at(6)).unwrap();
+                        position(&split, "shop").save(&at(7)).unwrap();
+                    }
+                    let moved = position(&split, "moved");
+                    assert_eq!(
+                        moved.load().unwrap(),
+                        Some(at(3)),
+                        "{engine} {case} {to_moved}"
+                    );
+                    let again = config(&whole);
+                    assert_eq!(
+                        position(&again, "shop").load().unwrap(),
+                        Some(at(3)),
+                        "{engine} {case} {to_moved}: put back"
+                    );
+                    let split = config(&[
+                        ("shop", "t1", to_shop),
+                        ("moved", "t2", to_moved),
+                        ("audit", "t2", "elsewhere"),
+                    ]);
+                    position(&split, "moved").save(&at(9)).unwrap();
+                    assert_eq!(
+                        position(&split, "audit").load().unwrap(),
+                        None,
+                        "{engine} {case} {to_moved}: a second reader"
+                    );
+                    position(&split, "shop").save(&at(12)).unwrap();
+                    assert_eq!(position(&split, "moved").load().unwrap(), Some(at(9)));
+                }
             }
         });
     }

@@ -98,14 +98,74 @@ pub struct CdcPositionRow {
     pub came_from: Vec<CdcStream>,
     /// When it was written, later in the order of the text.
     pub updated_at: String,
+    /// What the row held for each table the stream read once and its export captures no more, when it last did.
+    pub left: Vec<CdcPositionRow>,
+}
+
+impl CdcPositionRow {
+    /// This row as it stands for `table` alone.
+    pub fn of_table(&self, table: &str) -> Self {
+        let tables = vec![table.to_string()];
+        Self {
+            reader: self.reader.clone().map(|by| CdcReader { tables, ..by }),
+            left: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// `left` as a `left_behind` holds it.
+    fn left_behind(left: &[Self]) -> String {
+        let entry = |row: &Self| {
+            let by = row.reader.as_ref();
+            serde_json::json!({
+                "table": by.and_then(|by| by.tables.first()),
+                "config": by.map(|by| &by.config),
+                "config_mark": by.map(|by| mark_of(&by.spelling)),
+                "slot": by.map(|by| &by.slot),
+                "position": row.position,
+                "updated_at": row.updated_at,
+            })
+        };
+        serde_json::json!(left.iter().map(entry).collect::<Vec<_>>()).to_string()
+    }
+
+    /// This row with the tables a `left_behind` names.
+    fn with_left(mut self, entries: &str) -> Self {
+        let entries: Vec<serde_json::Value> = serde_json::from_str(entries).unwrap_or_default();
+        let row = |entry: serde_json::Value| {
+            let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).map(String::from);
+            Some(Self {
+                stream: self.stream.clone(),
+                reader: Some(CdcReader {
+                    config: text("config")?,
+                    spelling: spelled_in(&text("config_mark")?),
+                    tables: vec![text("table")?],
+                    slot: text("slot")?,
+                }),
+                position: text("position"),
+                came_from: self.came_from.clone(),
+                updated_at: text("updated_at")?,
+                left: Vec::new(),
+            })
+        };
+        self.left = entries.into_iter().filter_map(row).collect();
+        self
+    }
+
+    /// This row and what it holds for each table its stream left, a row each.
+    fn and_left(mut self) -> Vec<Self> {
+        let mut rows = std::mem::take(&mut self.left);
+        rows.insert(0, self);
+        rows
+    }
 }
 
 /// The columns [`row_of`] reads, in its order.
-const COLUMNS: &str = "export_name, source, destination, config, config_mark, tables, slot, position, came_from, updated_at";
+const COLUMNS: &str = "export_name, source, destination, config, config_mark, tables, slot, position, came_from, updated_at, left_behind";
 
 /// One row of `cdc_position`.
 fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
-    CdcPositionRow {
+    let row = CdcPositionRow {
         stream: CdcStream {
             export: r.text(0),
             source: r.text(1),
@@ -123,7 +183,9 @@ fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
         position: r.opt_text(7),
         came_from: r.opt_text(8).as_deref().map(named_in).unwrap_or_default(),
         updated_at: r.text(9),
-    }
+        left: Vec::new(),
+    };
+    row.with_left(&r.opt_text(10).unwrap_or_default())
 }
 
 /// What the store knows of the log positions its change streams read up to.
@@ -165,7 +227,7 @@ impl CdcPositions<'_> {
         Ok(rows)
     }
 
-    /// The rows `stream` may have had before its destination, its source or its name was changed, the last written first.
+    /// The rows `stream` may have had before its destination, its source or its name was changed, and of each table it left, the last written first.
     pub fn before_a_change_of(&self, stream: &CdcStream) -> Result<Vec<CdcPositionRow>> {
         let rows = self.store.db.query(
             &format!(
@@ -181,25 +243,31 @@ impl CdcPositions<'_> {
             ],
             row_of,
         )?;
-        Ok(rows.into_iter().filter(|r| &r.stream != stream).collect())
+        let before = rows.into_iter().filter(|r| &r.stream != stream);
+        Ok(before.flat_map(CdcPositionRow::and_left).collect())
     }
 
-    /// Every row the config at `config` wrote.
+    /// Every row the config at `config` wrote, and of each table a stream of it left.
     pub fn of_config(&self, config: &str) -> Result<Vec<CdcPositionRow>> {
-        self.store.db.query(
+        let rows = self.store.db.query(
             &format!("SELECT {COLUMNS} FROM cdc_position WHERE config = ?1"),
             &[config.into()],
             row_of,
-        )
+        )?;
+        Ok(rows
+            .into_iter()
+            .flat_map(CdcPositionRow::and_left)
+            .collect())
     }
 
-    /// Record `position` as where `stream` goes on from, `None` when it starts over, and `came_from` as the streams an edit of its config made it from.
+    /// Record `position` as where `stream` goes on from, `None` when it starts over, `came_from` as the streams an edit of its config made it from, and `left` as what it held for the tables it reads no more.
     pub fn record(
         &self,
         stream: &CdcStream,
         reader: &CdcReader,
         position: Option<&str>,
         came_from: &[CdcStream],
+        left: &[CdcPositionRow],
     ) -> Result<()> {
         let key = |of: &CdcStream| -> [StateParam; 3] {
             [&of.export, &of.source, &of.destination].map(|part| part.as_str().into())
@@ -210,8 +278,8 @@ impl CdcPositions<'_> {
             self.store.db.execute(
                 "INSERT INTO cdc_position
                     (export_name, source, destination, config, config_mark, tables, slot,
-                     position, updated_at, came_from)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     position, updated_at, came_from, left_behind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (export_name, source, destination) DO UPDATE SET
                     config      = excluded.config,
                     config_mark = excluded.config_mark,
@@ -219,6 +287,7 @@ impl CdcPositions<'_> {
                     slot        = excluded.slot,
                     position    = excluded.position,
                     came_from   = excluded.came_from,
+                    left_behind = excluded.left_behind,
                     updated_at  = excluded.updated_at",
                 &[
                     export,
@@ -231,6 +300,9 @@ impl CdcPositions<'_> {
                     position.into(),
                     chrono::Utc::now().to_rfc3339().into(),
                     (!came_from.is_empty()).then(|| names_of(came_from)).into(),
+                    (!left.is_empty())
+                        .then(|| CdcPositionRow::left_behind(left))
+                        .into(),
                 ],
             )?;
             for CdcPositionRow { stream: old, .. } in self.of_0_35(stream)? {
@@ -290,11 +362,11 @@ mod tests {
                     .map(|r| (r.reader.map(|by| by.config), r.position))
             };
             assert_eq!(at(&a), None);
-            p.record(&a, &by("/a.yaml"), Some("1"), &[]).unwrap();
-            p.record(&b, &by("/b.yaml"), Some("2"), &[]).unwrap();
-            p.record(&a, &by("/c.yaml"), Some("3"), &[]).unwrap();
+            p.record(&a, &by("/a.yaml"), Some("1"), &[], &[]).unwrap();
+            p.record(&b, &by("/b.yaml"), Some("2"), &[], &[]).unwrap();
+            p.record(&a, &by("/c.yaml"), Some("3"), &[], &[]).unwrap();
             assert_eq!(at(&a), Some((Some("/c.yaml".into()), Some("3".into()))));
-            p.record(&a, &by("/c.yaml"), None, &[]).unwrap();
+            p.record(&a, &by("/c.yaml"), None, &[], &[]).unwrap();
             assert_eq!(at(&a), Some((Some("/c.yaml".into()), None)));
             assert_eq!(at(&b), Some((Some("/b.yaml".into()), Some("2".into()))));
         }
@@ -314,13 +386,14 @@ mod tests {
             let renamed = stream(&y, "h", "b");
             let started_over = stream(&x, "h", "c");
             for (i, of) in [&moved, &respelled, &renamed].into_iter().enumerate() {
-                p.record(of, &by("c"), Some(&i.to_string()), &[]).unwrap();
+                p.record(of, &by("c"), Some(&i.to_string()), &[], &[])
+                    .unwrap();
             }
-            p.record(&stream(&y, "h", "z"), &by("c"), Some("9"), &[])
+            p.record(&stream(&y, "h", "z"), &by("c"), Some("9"), &[], &[])
                 .unwrap();
-            p.record(&stream(&y, "h3", "b"), &by("c"), Some("9"), &[])
+            p.record(&stream(&y, "h3", "b"), &by("c"), Some("9"), &[], &[])
                 .unwrap();
-            p.record(&started_over, &by("c"), None, &[]).unwrap();
+            p.record(&started_over, &by("c"), None, &[], &[]).unwrap();
             let now = stream(&x, "h", "b");
             let found = || -> Vec<CdcStream> {
                 let rows: Vec<CdcPositionRow> = p.before_a_change_of(&now).unwrap();
@@ -335,7 +408,7 @@ mod tests {
                     moved.clone()
                 ]
             );
-            p.record(&now, &by("c"), Some("7"), &[]).unwrap();
+            p.record(&now, &by("c"), Some("7"), &[], &[]).unwrap();
             assert_eq!(
                 found(),
                 [started_over, renamed, respelled, moved],
@@ -354,7 +427,7 @@ mod tests {
             let elsewhere = stream(&e, "other", "out");
             for of in [&gone, &kept, &elsewhere] {
                 s.cdc_positions()
-                    .record(of, &by("c"), Some("1"), &[])
+                    .record(of, &by("c"), Some("1"), &[], &[])
                     .unwrap();
             }
             s.cursors().reset(&e, &gone.source).unwrap();
@@ -374,13 +447,13 @@ mod tests {
             let [a, b, c] = ["a", "b", "c"].map(|to| stream(&format!("{e}_l"), "h", to));
             let p = s.cdc_positions();
             let from = || p.of(&c).unwrap().unwrap().came_from;
-            p.record(&a, &by(&config), Some("1"), &[]).unwrap();
-            p.record(&c, &by(&config), Some("2"), &[]).unwrap();
+            p.record(&a, &by(&config), Some("1"), &[], &[]).unwrap();
+            p.record(&c, &by(&config), Some("2"), &[], &[]).unwrap();
             assert_eq!(from(), []);
             let both = [a.clone(), b];
-            p.record(&c, &by(&config), Some("3"), &both).unwrap();
+            p.record(&c, &by(&config), Some("3"), &both, &[]).unwrap();
             assert_eq!(from(), both);
-            p.record(&a, &by(&config), Some("5"), &[]).unwrap();
+            p.record(&a, &by(&config), Some("5"), &[], &[]).unwrap();
             let last = || {
                 let rows = p.of_config(&config).unwrap();
                 assert_eq!(rows.len(), 2);

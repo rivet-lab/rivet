@@ -587,6 +587,14 @@ defects:
     oracle: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
     mongo: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
 
+  - id: cdc-table-moved-out-loses-its-position
+    what: "a table of a CDC export moves to an export of its own while the first keeps its name: the first is still read, so its row is not asked and the new export starts at the current position, and the changes since the first last read the table are never delivered, exit 0"
+    postgres: { caught_by: ["lib:a_table_moved_out_of_an_export_brings_its_position"] }
+    mysql: { caught_by: ["lib:a_table_moved_out_of_an_export_brings_its_position"] }
+    mssql: { na: "SQL Server takes no `tables:`, so no export gives a table away" }
+    oracle: { caught_by: ["lib:a_table_moved_out_of_an_export_brings_its_position"] }
+    mongo: { caught_by: ["lib:a_table_moved_out_of_an_export_brings_its_position"] }
+
   - id: cdc-joined-table-loses-its-position
     what: "a table another CDC stream read is added to an export that keeps its own name: only that export's row is asked, so the changes of the table between the two positions are never delivered, exit 0"
     postgres: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }

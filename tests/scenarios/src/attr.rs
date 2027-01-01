@@ -9589,6 +9589,14 @@ define_scenarios! {
         needs: CDC_TABLES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_table_that_joins_a_stream_brings_its_position", stem: "a_table_that_joins_a_stream_brings_its_position" }),
     };
+    SabotageCdcPositionOfAMovedTable => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_table_moved_out",
+        what: "a table of a CDC export moves to an export of its own while the first keeps its name, either of the two run first: the changes since the first last read it are delivered, and PostgreSQL refuses the new slot",
+        codes: &[],
+        needs: CDC_TABLES,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_table_moved_out_of_a_stream_brings_its_position", stem: "a_table_moved_out_of_a_stream_brings_its_position" }),
+    };
     SabotageCdcPositionOfAVariable => {
         matrix: Sabotage,
         id: "cdc_position_of_two_values_of_a_variable",

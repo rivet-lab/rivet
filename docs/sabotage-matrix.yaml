@@ -1523,6 +1523,14 @@ scenarios:
     oracle: { test: a_table_that_joins_a_stream_brings_its_position_oracle }
     mongo: { test: a_table_that_joins_a_stream_brings_its_position_mongo }
 
+  - id: cdc_position_of_a_table_moved_out
+    what: "a table of a CDC export moves to an export of its own while the first keeps its name, either of the two run first: the changes since the first last read it are delivered, and PostgreSQL refuses the new slot"
+    needs: [mode_cdc, cdc_multi_table]
+    postgres: { test: a_table_moved_out_of_a_stream_brings_its_position_postgres }
+    mysql: { test: a_table_moved_out_of_a_stream_brings_its_position_mysql }
+    oracle: { test: a_table_moved_out_of_a_stream_brings_its_position_oracle }
+    mongo: { test: a_table_moved_out_of_a_stream_brings_its_position_mongo }
+
   - id: cdc_position_of_two_values_of_a_variable
     what: "one CDC config read into two places by a variable, in turns, with an edit elsewhere in the file between: each place goes on from its own position and holds every change"
     postgres: { test: two_values_of_a_variable_are_two_streams_postgres }

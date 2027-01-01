@@ -147,15 +147,20 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   into one, under a new name or an old one, the position that stands first in the log counts: a change
   may be delivered twice, none is skipped. On PostgreSQL each slot has its own log, so a changes-only
   stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
-  earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is a new stream
-  and starts as a first run does. One config file run into two places by a variable in `name:` or in the destination is two streams, and no edit of the file moves one
-  onto the position of the other; only the first run of a new value goes on from the last stream of the
-  file, and on PostgreSQL only through the same slot.
-  A table moved out of an export that keeps its name (`shop: [t1, t2]` becomes `shop: [t1]` and
-  `moved: [t2]`) is not covered: its new export starts at the current position with a warning, so the
-  changes to that table since the last run of `shop` are not delivered. Run `shop` once more before the
-  edit, with no writes to the table until the new export has run, or give the new export
-  `initial: snapshot`. After a changed destination the run warns that the changes
+  earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is
+  a new stream and starts as a first run does. One config file run into two places by a variable in
+  `name:` or in the destination is two streams, and no edit of the file moves one onto the position of
+  the other; only the first run of a new value goes on from the last stream of the file, and on
+  PostgreSQL only through the same slot.
+  A table that leaves an export which keeps its name (`shop: [t1, t2]` becomes `shop: [t1]` and
+  `moved: [t2]`) brings its position too, whichever of the two runs first and wherever the new export
+  delivers: the row of `shop` keeps what it held for `t2` (`left_behind`), and the export that reads the
+  table goes on from there, as `shop` does when the table is put back. On PostgreSQL the new export has a
+  slot of its own, which does not hold those changes, so it is refused, `RIVET_SOURCE_CDC_LOG_GAP`
+  (exit 5): give it `initial: snapshot`, or accept the gap with `rivet state reset`. An export with a
+  baseline reads the table in full instead. A second export of a table another
+  one still reads is a new stream, and so is an export in another config file, unless it keeps the
+  destination as written. After a changed destination the run warns that the changes
   delivered before stay in the old place: move those files too, or take a new baseline.
 - **Another server at the address.** The position names its server's log (on MongoDB, a place only that
   log holds), so a stream whose address now leads to another server is refused. On PostgreSQL that is
@@ -175,8 +180,9 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
 
 On PostgreSQL the row is what the slot is compared with: a slot that stands past it is refused with
 `RIVET_SOURCE_CDC_LOG_GAP`, as another reader took the changes between. The v45 migration moves the rows
-of `cdc_slot_position` (v43, PostgreSQL slots only) into the new table. The copy it leaves behind restores
-the state before it, and the previous release refuses a v45 state until that copy is put back ("Rolling
+of `cdc_slot_position` (v43, PostgreSQL slots only) into the new table. The v46 migration adds
+the column `left_behind`. The copy it leaves behind restores
+the state before it, and the previous release refuses a v46 state until that copy is put back ("Rolling
 back an upgrade").
 
 ## An upgrade beside a live run of the older release

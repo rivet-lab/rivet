@@ -569,6 +569,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             FROM cdc_slot_position;
         DROP TABLE cdc_slot_position;"#,
     ),
+    (46, "ALTER TABLE cdc_position ADD COLUMN left_behind TEXT;"),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -1067,6 +1068,10 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
             FROM cdc_slot_position;
         DROP TABLE cdc_slot_position;
         END IF; END $$;"#,
+    ),
+    (
+        46,
+        "ALTER TABLE cdc_position ADD COLUMN IF NOT EXISTS left_behind TEXT;",
     ),
 ];
 

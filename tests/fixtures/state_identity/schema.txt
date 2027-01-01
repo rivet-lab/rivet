@@ -9,7 +9,8 @@ table cdc_position
   column position TEXT notnull=0 default=None pk=0
   column came_from TEXT notnull=0 default=None pk=0
   column updated_at TEXT notnull=1 default='' pk=0
-  sql CREATE TABLE cdc_position ( export_name TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, config TEXT, config_mark TEXT, tables TEXT, slot TEXT, position TEXT, came_from TEXT, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (export_name, source, destination) )
+  column left_behind TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE cdc_position ( export_name TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, config TEXT, config_mark TEXT, tables TEXT, slot TEXT, position TEXT, came_from TEXT, updated_at TEXT NOT NULL DEFAULT '', left_behind TEXT, PRIMARY KEY (export_name, source, destination) )
   index <auto pk> unique=1 partial=0 on (export_name,source,destination) sql -
 table cdc_snapshot
   column export_name TEXT notnull=1 default=None pk=1
@@ -298,4 +299,4 @@ table strategy_snapshot
   column probe_w INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
   index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
-schema_version 45
+schema_version 46

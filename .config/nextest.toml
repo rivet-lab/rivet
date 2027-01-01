@@ -509,6 +509,7 @@ test(=live_cdc_position::a_stop_while_the_position_is_moved_costs_nothing_oracle
 test(=live_cdc_position::a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_oracle) or
 test(=live_cdc_position::a_table_that_joins_a_stream_brings_its_position_oracle) or
 test(=live_cdc_position::an_edited_stream_goes_on_from_its_position_oracle) or
+test(=live_cdc_position::a_table_moved_out_of_a_stream_brings_its_position_oracle) or
 test(=live_cdc_position::two_values_of_a_variable_are_two_streams_oracle) or
 test(=live_cdc_run_aggregate::cdc_entry_counts_the_snapshot_legs_oracle) or
 test(=live_cdc_schema_drift::a_column_retyped_while_a_run_is_open_lands_as_written_oracle) or
