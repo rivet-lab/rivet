@@ -54,11 +54,11 @@ fn marks_now(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<(Column
             (schema, name),
         )
         .my()?;
-    let mark = |(column, definition, altered, over): (_, _, Option<String>, Option<bool>)| {
+    let mark = |(column, definition, altered, over): (_, String, Option<String>, Option<bool>)| {
         let mark = ColumnMark {
             column,
             number: None,
-            definition,
+            definition: character_sets::spelled_once(definition),
             rows: altered?,
             signs: None,
         };
@@ -73,7 +73,7 @@ pub(super) struct Watched {
     pub(super) table: String,
     /// `lower_case_table_names` other than 0.
     pub(super) folds: bool,
-    /// The character set a column declared without one gets.
+    /// The character set a column declared without one gets: the one there is now, until a statement names another.
     pub(super) set: String,
     /// The text columns there are now, each with its type.
     pub(super) texts: Vec<(String, String)>,
@@ -135,18 +135,23 @@ impl Gathered {
             }
             return;
         }
-        let Some(((table, at), alter)) = altered_table(&toks)
-            .and_then(named)
-            .and_then(|(table, at)| Some(((table, at), alter_of(toks.get(at..)?, &self.of))))
-        else {
+        let Some((table, at)) = altered_table(&toks).and_then(named) else {
             return;
         };
+        let rest = toks.get(at..).unwrap_or_default();
+        if !(self.of.is(&table) || self.of.is_copy(&table)) {
+            return;
+        }
+        if let Some(set) = default_set(rest) {
+            self.of.set = set;
+        }
+        let alter = alter_of(rest, &self.of);
         if self.of.is(&table) {
             self.alters.push(alter);
-        } else if self.of.is_copy(&table) {
+        } else {
             self.of_copy.push(by_name(alter));
         }
-        if renames_table(toks.get(at..).unwrap_or_default()).is_some() {
+        if renames_table(rest).is_some() {
             self.of_copy.clear();
         }
     }
@@ -211,6 +216,15 @@ fn name_at(toks: &[Tok<'_>], at: usize) -> Option<String> {
         Tok::Word(w) => Some((*w).to_string()),
         Tok::Quoted { .. } | Tok::Blank(_) | Tok::Punct(_) => tok.identifier(),
     }
+}
+
+/// The character set the specifications `toks` leave as the one of a column declared without any.
+fn default_set(toks: &[Tok<'_>]) -> Option<String> {
+    let of_a_part = ["add", "drop", "modify", "change", "rename", "alter"];
+    let of_the_table = |spec: &&[Tok<'_>]| !of_a_part.iter().any(|w| word_is(spec, 0, w));
+    let specs = specs(toks)?;
+    let mut told = specs.into_iter().filter(of_the_table);
+    told.find_map(character_sets::named)
 }
 
 /// What the specifications `toks` of an `ALTER TABLE` make of the columns of `of`.
@@ -581,6 +595,29 @@ mod tests {
             let told = gathered(&[&format!("ALTER TABLE t {sql}")], false);
             assert_eq!(told.iter().map(shown).collect::<Vec<_>>(), [want], "{sql}");
         }
+    }
+
+    /// A column declared without a character set gets the one the table was given last, by the same statement too.
+    #[test]
+    fn a_text_gets_the_default_of_its_time() {
+        let told = gathered(
+            &[
+                "ALTER TABLE t MODIFY w TEXT",
+                "ALTER TABLE t ENGINE=InnoDB DEFAULT CHARSET=utf8",
+                "ALTER TABLE t MODIFY w TEXT, ADD v TEXT CHARACTER SET big5",
+                "ALTER TABLE t MODIFY w TEXT, COLLATE = sjis_bin",
+                "ALTER TABLE u CHARACTER SET ascii",
+                "ALTER TABLE t CONVERT TO CHARACTER SET ucs2",
+                "ALTER TABLE t MODIFY w TEXT",
+            ],
+            false,
+        );
+        let sets: Vec<_> = told
+            .iter()
+            .flat_map(|a| &a.retyped)
+            .filter_map(|(_, to)| character_sets::cut(to).1)
+            .collect();
+        assert_eq!(sets, ["latin1", "utf8mb3", "sjis", "ucs2", "ucs2"]);
     }
 
     /// Only statements about the table count, however it is named.

@@ -26,6 +26,14 @@ pub(super) fn cut(mark: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The mark `definition` with its character set under the one name rivet keeps: a server before 8.0.30 calls `utf8mb3` `utf8`.
+pub(super) fn spelled_once(definition: String) -> String {
+    match cut(&definition) {
+        (of, Some(set)) => of_type(of, set),
+        (_, None) => definition,
+    }
+}
+
 /// The character set a specification names, by itself or through a collation; `None` for none, and for the default.
 pub(super) fn named(spec: &[Tok<'_>]) -> Option<String> {
     let word = |at: usize| match spec.get(at) {
@@ -90,7 +98,7 @@ pub(super) fn holds_all(from: &str, to: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::mysql::character_sets::{cut, holds_all, of_type};
+    use crate::mysql::character_sets::{cut, holds_all, of_type, spelled_once};
 
     /// A set of Unicode has the letters of every other one, one without the supplementary planes all but theirs, and a set of one region its own and those of ASCII.
     #[test]
@@ -121,6 +129,8 @@ mod tests {
         assert_eq!(of_type("text", "UTF8"), "text character set utf8mb3");
         assert_eq!(of_type("text character set a", "b"), "text character set b");
         assert_eq!(cut("char(3) character set big5"), ("char(3)", Some("big5")));
+        let old = spelled_once("text character set utf8".to_string());
+        assert_eq!(old, of_type("text", "utf8mb3"));
         assert_eq!(cut("int"), ("int", None));
         let label = "enum('a character set b')";
         assert_eq!(cut(label), (label, None));
