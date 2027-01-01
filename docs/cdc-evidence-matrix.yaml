@@ -629,6 +629,14 @@ defects:
     oracle: { na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds" }
     mongo: { caught_by: ["a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo"] }
 
+  - id: mongo-doctor-calls-a-mongos-standalone
+    what: "a preflight check fails a deployment the run reads, because it knows one of the two kinds that serve the stream"
+    postgres: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mysql: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mssql: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    oracle: { na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment" }
+    mongo: { caught_by: ["lib:a_hello_answer_names_the_deployment"] }
+
   - id: mongo-cdc-absent-collection-passes
     what: "a change stream over a relation the source does not hold reports success with zero rows on every run"
     postgres: { na: "a missing table is refused by the schema probe of the SQL engines (RIVET_SOURCE_TABLE_NOT_FOUND)" }

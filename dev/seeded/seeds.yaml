@@ -5232,6 +5232,22 @@ seeds:
         cells: [a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo]
       oracle:
         na: "change streams on a standalone are MongoDB's; the SQL engines' CDC prerequisites have their own seeds"
+  - name: mongo-doctor-calls-a-mongos-standalone
+    class: "a preflight check fails a deployment the run reads, because it knows one of the two kinds that serve the stream"
+    history: "2027-01-01 - `doctor` exited 1 on a sharded cluster with `server 7.0.37 is standalone` while `run` exited 0 on the same config, through 0.35.0"
+    scope: source
+    switch: mongo-doctor-calls-a-mongos-standalone
+    engines:
+      postgres:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mysql:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mssql:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
+      mongo:
+        cells: [lib:a_hello_answer_names_the_deployment]
+      oracle:
+        na: "a router in front of several shards is MongoDB's; the SQL engines have no such deployment"
   - name: mongo-cdc-absent-collection-passes
     class: "a change stream over a relation the source does not hold reports success with zero rows on every run"
     history: "2026-12-27 - the live run of check_equals_run: `mode: cdc` over a misspelled MongoDB collection exited 0 with 0 rows, `check` and `doctor` said good; in a database that holds other collections the run logged a warning, in an empty one nothing"

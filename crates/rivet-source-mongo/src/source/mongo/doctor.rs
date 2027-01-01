@@ -45,18 +45,23 @@ impl EngineDoctor for mongo::MongoEngine {
 
 /// The replica-set requirement and the declared capture-fidelity tier of a probed server.
 fn mongo_capability_verdicts(cap: &cdc::MongoCdcCapability) -> Vec<DoctorCheck> {
+    let version = &cap.server_version;
+    let (serves, detail) = match cap.deployment {
+        cdc::Deployment::ReplicaSet => (true, format!("replica set (server {version})")),
+        cdc::Deployment::Sharded => (
+            true,
+            format!("sharded cluster through mongos (server {version})"),
+        ),
+        cdc::Deployment::Standalone => (
+            false,
+            format!("server {version} is standalone — change streams unavailable"),
+        ),
+    };
     let replica_set = DoctorCheck::new(
         "CDC replica set".into(),
-        cap.is_replica_set,
-        Some(if cap.is_replica_set {
-            format!("replica set (server {})", cap.server_version)
-        } else {
-            format!(
-                "server {} is standalone — change streams unavailable",
-                cap.server_version
-            )
-        }),
-        (!cap.is_replica_set).then(|| {
+        serves,
+        Some(detail),
+        (!serves).then(|| {
             "MongoDB change streams require a replica set (a single-node one is fine): restart \
                  mongod with --replSet and run rs.initiate()"
                 .to_string()
@@ -140,27 +145,41 @@ fn mongo_checks(
 
 #[cfg(test)]
 mod tests {
+    use crate::source::mongo::cdc::{Deployment, MongoCdcCapability};
     use crate::source::mongo::doctor::mongo_capability_verdicts;
 
     /// A standalone fails with the replica-set remedy; the tier hints an upgrade only below 6.0.
     #[test]
     fn mongo_capability_verdicts_fail_a_standalone_and_hint_only_below_six() {
-        let cap = |is_replica_set, major| crate::source::mongo::cdc::MongoCdcCapability {
-            is_replica_set,
+        let cap = |deployment, major| MongoCdcCapability {
+            deployment,
             server_version: format!("{major}.0.1"),
             major,
         };
-        let v = mongo_capability_verdicts(&cap(true, 6));
+        let v = mongo_capability_verdicts(&cap(Deployment::ReplicaSet, 6));
         assert_eq!(v.len(), 2);
         assert_eq!((v[0].name.as_str(), v[0].ok), ("CDC replica set", true));
         assert_eq!(v[0].detail.as_deref(), Some("replica set (server 6.0.1)"));
         assert_eq!(v[0].hint, None);
         assert_eq!((v[1].name.as_str(), v[1].ok), ("CDC capture tier", true));
-        assert_eq!(v[1].detail.as_deref(), Some(cap(true, 6).tier()));
+        assert_eq!(
+            v[1].detail.as_deref(),
+            Some(cap(Deployment::ReplicaSet, 6).tier())
+        );
         assert_eq!(v[1].hint, None, "6.0 is the full tier: no upgrade hint");
-        assert_eq!(mongo_capability_verdicts(&cap(true, 7))[1].hint, None);
+        assert_eq!(
+            mongo_capability_verdicts(&cap(Deployment::ReplicaSet, 7))[1].hint,
+            None
+        );
 
-        let v = mongo_capability_verdicts(&cap(false, 5));
+        let v = mongo_capability_verdicts(&cap(Deployment::Sharded, 6));
+        assert_eq!((v[0].ok, v[0].hint.as_deref()), (true, None));
+        assert_eq!(
+            v[0].detail.as_deref(),
+            Some("sharded cluster through mongos (server 6.0.1)")
+        );
+
+        let v = mongo_capability_verdicts(&cap(Deployment::Standalone, 5));
         assert!(!v[0].ok, "a standalone cannot open a change stream");
         assert_eq!(
             v[0].detail.as_deref(),
