@@ -2950,6 +2950,46 @@ fn a_publication_made_after_its_slot_is_one_verdict_for_every_command() {
         let ways = vec![made_again, over_a_new_slot];
         rig.refuses_twice_and_walks_out(&["run"], &[], want, ways);
     }
+    a_slot_another_session_holds_is_checked_too(made);
+}
+
+/// `check` and `doctor` never hold the slot they look at: they give their answer while another session, whose temporary slot it is, keeps every other reader out.
+fn a_slot_another_session_holds_is_checked_too(made: &str) {
+    for gap in [false, true] {
+        let db = CdcDb::new("oc_latepub");
+        let _t = pg_table_on(db.url(), "t", "id int PRIMARY KEY");
+        let slot = unique_name("oc_latepub").to_lowercase();
+        let mut holder = db.connect();
+        holder
+            .execute(
+                "SELECT pg_create_logical_replication_slot($1, 'pgoutput', true)",
+                &[&slot],
+            )
+            .unwrap();
+        if gap {
+            holder.batch_execute(&insert_into("t", "id", "1")).unwrap();
+        }
+        holder.batch_execute(made).unwrap();
+        let refused = db
+            .connect()
+            .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
+            .unwrap_err();
+        assert_eq!(
+            refused.code(),
+            Some(&postgres::error::SqlState::OBJECT_IN_USE)
+        );
+        let rig = Rig::pg_cdc("t", &slot)
+            .source_url(db.url())
+            .cdc("publication: late");
+        if gap {
+            rig.refused_before_the_run(false, &[], Refused::by_code(LOG_GAP, 5));
+        } else {
+            for command in ["check", "doctor"] {
+                let out = rig.cli(&[command]);
+                assert!(out.status.success(), "{command}:\n{}", text(&out));
+            }
+        }
+    }
 }
 
 /// The slot the rig's config names.

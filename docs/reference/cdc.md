@@ -650,8 +650,11 @@ Notes:
     left rivet's own publication (dropped and created again, or removed by hand) stops the run
     with the same code: drop the slot and re-baseline.
     `rivet check` and `rivet doctor` answer the same while the publication is newer than what the
-    slot still holds: they read the slot's first 1,000 changes, for at most 2 seconds, and move
-    nothing. Past that they leave the answer to the run, and say so when the 2 seconds ran out.
+    slot still holds: they read the first 1,000 changes, for at most 2 seconds, through a
+    temporary copy of the slot, so they neither move nor hold the slot and a run beside them goes
+    on. The copy takes one free replication slot and is gone when the command ends; the server
+    may write what it reads, such as large values, to temporary files. A gap past those changes
+    is left to the run, and the command says so when the server ended the read.
   - **Names.** A name of 0 or over 63 bytes (or one holding a NUL) is refused with
     `RIVET_CONFIG_CDC_SHAPE_INVALID`; the key on a MySQL, SQL Server, MongoDB or Oracle
     source is refused with the same code; two exports that resolve to one publication

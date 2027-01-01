@@ -14,11 +14,15 @@ const IN_DOUBT_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_publication p, pg_re
         AND current_setting('server_version_num')::pg_catalog.int4 >= 140000 \
         AND age(p.xmin) <= age(s.catalog_xmin))";
 
-/// The first changes of the slot, which stays where it is: streamed, so a large transaction ends the read at its first 64 kB.
+/// A temporary copy of the slot at its position, named by this session: the slot itself is never held, so a run beside it is not refused, and the server drops the copy with the session.
+const COPY_SQL: &str = "SELECT slot_name::pg_catalog.text FROM pg_copy_logical_replication_slot(\
+     $1, ('rivet_check_' || pg_backend_pid())::pg_catalog.name, true)";
+
+/// The first changes of the copy, streamed: a large transaction is not decoded whole before the first of them is sent.
 const FIRST_CHANGES_SQL: &str = "SELECT count(*) FROM pg_logical_slot_peek_binary_changes(\
      $1, NULL, $2, 'proto_version', '2', 'publication_names', $3, 'streaming', 'on')";
 
-/// The limits the read of the first changes has on the server.
+/// The limits each statement of the look has on the server.
 const LIMITS_SQL: &str = "SET logical_decoding_work_mem = '64kB'; SET statement_timeout = '2s'";
 
 /// How many rows the read asks for: PostgreSQL 14 also sends two for each transaction that changed no table.
@@ -29,9 +33,9 @@ const FIRST_CHANGES: i32 = 1000;
 enum Found {
     /// A change the publication did not exist for.
     Gap,
-    /// None among the first changes, or another reader holds the slot.
+    /// None among the first changes.
     Nothing,
-    /// The time ran out before the first change.
+    /// The time ran out, or the server made no copy of the slot.
     NotReached,
     /// The read failed as the run's would.
     Failed,
@@ -50,8 +54,16 @@ fn found(refused: Option<&postgres::Error>, skipped: bool) -> Found {
 fn found_by_code(code: Option<&SqlState>) -> Found {
     match code {
         Some(code) if *code == SqlState::UNDEFINED_OBJECT => Found::Gap,
-        Some(code) if *code == SqlState::OBJECT_IN_USE => Found::Nothing,
-        Some(code) if *code == SqlState::QUERY_CANCELED => Found::NotReached,
+        Some(code)
+            if [
+                SqlState::QUERY_CANCELED,
+                SqlState::CONFIGURATION_LIMIT_EXCEEDED,
+                SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            ]
+            .contains(code) =>
+        {
+            Found::NotReached
+        }
         Some(_) | None => Found::Failed,
     }
 }
@@ -67,28 +79,39 @@ pub(super) fn in_doubt(client: &mut Client, at: SlotRef<'_>) -> Result<bool> {
     Ok(row.get(0))
 }
 
-/// Refuse what the run is refused at its first read: a change the publication did not exist for.
-pub(super) fn refuse_an_older_change(source: SourceLink<'_>, at: SlotRef<'_>) -> Result<()> {
-    let (mut client, skipped) = pgoutput_stream::connect_watched(source.url, source.tls)?;
-    client.batch_execute(LIMITS_SQL).pg()?;
+/// Read the first changes of a copy of the slot of `at`.
+fn read_the_first_changes(
+    client: &mut Client,
+    at: SlotRef<'_>,
+) -> std::result::Result<(), postgres::Error> {
+    client.batch_execute(LIMITS_SQL)?;
+    let copy: String = client
+        .query_typed_one(COPY_SQL, &[(&at.slot, Type::NAME)])?
+        .get(0);
     let option = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, at.publication);
-    let refused = client
+    client
         .query_typed_one(
             FIRST_CHANGES_SQL,
             &[
-                (&at.slot, Type::NAME),
+                (&copy, Type::NAME),
                 (&FIRST_CHANGES, Type::INT4),
                 (&option, Type::TEXT),
             ],
         )
-        .err();
+        .map(|_| ())
+}
+
+/// Refuse what the run is refused at its first read: a change the publication did not exist for.
+pub(super) fn refuse_an_older_change(source: SourceLink<'_>, at: SlotRef<'_>) -> Result<()> {
+    let (mut client, skipped) = pgoutput_stream::connect_watched(source.url, source.tls)?;
+    let refused = read_the_first_changes(&mut client, at).err();
     match (found(refused.as_ref(), skipped.take()), refused) {
         (Found::Gap, _) => Err(pgoutput_stream::publication_gap(at.slot, at.publication)),
-        (Found::NotReached, _) => {
+        (Found::NotReached, Some(e)) => {
             log::warn!(target: "rivet::source::postgres::cdc",
                 "pg cdc: not checked: whether slot '{}' holds changes older than publication '{}', \
-                 which the run would refuse; the server did not reach the first one in 2 s",
-                at.slot, at.publication
+                 which the run would refuse; the server ended the look at a copy of the slot: {}",
+                at.slot, at.publication, e.as_db_error().map_or("", |said| said.message())
             );
             Ok(())
         }
@@ -97,7 +120,7 @@ pub(super) fn refuse_an_older_change(source: SourceLink<'_>, at: SlotRef<'_>) ->
             &POSTGRES,
             e,
         )),
-        (Found::Failed | Found::Nothing, _) => Ok(()),
+        (Found::Failed | Found::NotReached | Found::Nothing, _) => Ok(()),
     }
 }
 
@@ -106,7 +129,7 @@ mod tests {
     use crate::source::postgres::late_publication::{Found, found, found_by_code};
     use postgres::error::SqlState;
 
-    /// A missing publication is a gap, also where the server only skips the rows; a busy slot is not one, and time running out is told apart from a failure.
+    /// A missing publication is a gap, also where the server only skips the rows; time running out and a server with no room for a copy are told apart from a failure.
     #[test]
     fn each_end_of_the_first_read_has_its_own_verdict() {
         assert_eq!(
@@ -115,8 +138,15 @@ mod tests {
         );
         for (code, verdict) in [
             (Some(SqlState::UNDEFINED_OBJECT), Found::Gap),
-            (Some(SqlState::OBJECT_IN_USE), Found::Nothing),
             (Some(SqlState::QUERY_CANCELED), Found::NotReached),
+            (
+                Some(SqlState::CONFIGURATION_LIMIT_EXCEEDED),
+                Found::NotReached,
+            ),
+            (
+                Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
+                Found::NotReached,
+            ),
             (Some(SqlState::INSUFFICIENT_PRIVILEGE), Found::Failed),
             (None, Found::Failed),
         ] {
