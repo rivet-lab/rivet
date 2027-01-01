@@ -17,6 +17,8 @@ crate::enum_with_all! {
         Snowflake,
         /// Columnar warehouse with the most faithful Parquet autoload of the warehouse targets.
         ClickHouse,
+        /// An Iceberg v3 table made of the Parquet files themselves.
+        Iceberg,
     }
 }
 
@@ -27,13 +29,14 @@ impl ExportTarget {
             "duckdb" | "duck" => Some(Self::DuckDb),
             "snowflake" | "sf" => Some(Self::Snowflake),
             "clickhouse" | "ch" => Some(Self::ClickHouse),
+            "iceberg" => Some(Self::Iceberg),
             _ => None,
         }
     }
 
     /// Every spelling [`parse`](Self::parse) accepts, for "unknown target" error messages.
     pub fn valid_target_names() -> &'static str {
-        "bigquery (bq), duckdb (duck), snowflake (sf), clickhouse (ch)"
+        "bigquery (bq), duckdb (duck), snowflake (sf), clickhouse (ch), iceberg"
     }
 
     pub fn label(self) -> &'static str {
@@ -42,6 +45,7 @@ impl ExportTarget {
             Self::DuckDb => "duckdb",
             Self::Snowflake => "snowflake",
             Self::ClickHouse => "clickhouse",
+            Self::Iceberg => "iceberg",
         }
     }
 
@@ -52,6 +56,7 @@ impl ExportTarget {
             ExportTarget::DuckDb => duckdb::resolve(&input),
             ExportTarget::Snowflake => snowflake::resolve(&input),
             ExportTarget::ClickHouse => clickhouse::resolve(&input),
+            ExportTarget::Iceberg => iceberg::resolve(&input),
         };
         if input.fidelity.is_unsafe_for_strict_mode() && spec.status == TargetStatus::Ok {
             spec.status = TargetStatus::Warn;
@@ -101,7 +106,7 @@ impl ExportTarget {
             ExportTarget::BigQuery => Some(bigquery_recovery_sql(specs, table)),
             ExportTarget::Snowflake => Some(snowflake_recovery_sql(specs, table)),
             ExportTarget::ClickHouse => Some(clickhouse_recovery_sql(specs, table)),
-            ExportTarget::DuckDb => None,
+            ExportTarget::DuckDb | ExportTarget::Iceberg => None,
         }
     }
 }
@@ -191,6 +196,7 @@ pub enum TargetType {
     Snowflake(SfType),
     ClickHouse(ChType),
     DuckDb(DuckType),
+    Iceberg(IceType),
     /// No type: the column does not map (a `Fail` row), rendered `-`.
     Unmapped,
 }
@@ -291,6 +297,29 @@ pub enum DuckType {
     List(Box<DuckType>),
 }
 
+/// An Iceberg v3 column type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IceType {
+    Boolean,
+    Int,
+    Long,
+    Float,
+    Double,
+    /// `decimal(p, s)`.
+    Decimal(u8, i8),
+    Date,
+    Time,
+    Timestamp,
+    TimestampTz,
+    TimestampNs,
+    TimestampTzNs,
+    String,
+    Binary,
+    Uuid,
+    /// `list<T>`.
+    List(Box<IceType>),
+}
+
 impl BqType {
     /// A date or timestamp column, or a list of them.
     pub fn is_temporal(&self) -> bool {
@@ -334,6 +363,12 @@ impl From<DuckType> for TargetType {
     }
 }
 
+impl From<IceType> for TargetType {
+    fn from(t: IceType) -> Self {
+        Self::Iceberg(t)
+    }
+}
+
 impl std::fmt::Display for TargetType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -341,6 +376,7 @@ impl std::fmt::Display for TargetType {
             Self::Snowflake(t) => t.fmt(f),
             Self::ClickHouse(t) => t.fmt(f),
             Self::DuckDb(t) => t.fmt(f),
+            Self::Iceberg(t) => t.fmt(f),
             Self::Unmapped => f.write_str("-"),
         }
     }
@@ -438,6 +474,30 @@ impl std::fmt::Display for DuckType {
             Self::Uuid => "UUID",
             Self::Interval => "INTERVAL",
             Self::List(inner) => return write!(f, "{inner}[]"),
+        };
+        f.write_str(name)
+    }
+}
+
+impl std::fmt::Display for IceType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Boolean => "boolean",
+            Self::Int => "int",
+            Self::Long => "long",
+            Self::Float => "float",
+            Self::Double => "double",
+            Self::Decimal(p, s) => return write!(f, "decimal({p}, {s})"),
+            Self::Date => "date",
+            Self::Time => "time",
+            Self::Timestamp => "timestamp",
+            Self::TimestampTz => "timestamptz",
+            Self::TimestampNs => "timestamp_ns",
+            Self::TimestampTzNs => "timestamptz_ns",
+            Self::String => "string",
+            Self::Binary => "binary",
+            Self::Uuid => "uuid",
+            Self::List(inner) => return write!(f, "list<{inner}>"),
         };
         f.write_str(name)
     }
@@ -780,6 +840,76 @@ mod duckdb {
             RivetType::List { inner } => match native(inner).target_type {
                 Some(inner) => Resolved::ok(DuckType::List(Box::new(inner))),
                 None => Resolved::fail("LIST of unsupported element: -"),
+            },
+            RivetType::Unsupported { .. } => Resolved::fail(unsupported_reason(t)),
+        }
+    }
+}
+
+mod iceberg {
+    use crate::types::target::{
+        IceType, Resolved, TargetColumnSpec, TargetInput, unsupported_reason,
+    };
+    use crate::types::{RivetType, TimeUnit};
+
+    pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
+        native(input.rivet_type).into_spec(input)
+    }
+
+    /// The Iceberg v3 type a column's Parquet form is read as, or why there is none.
+    fn native(t: &RivetType) -> Resolved<IceType> {
+        match t {
+            RivetType::Bool => Resolved::ok(IceType::Boolean),
+            RivetType::Int16 | RivetType::Int32 => Resolved::ok(IceType::Int),
+            RivetType::Int64 => Resolved::ok(IceType::Long),
+            RivetType::UInt64 => Resolved::fail(
+                "Iceberg has no unsigned integer: declare the column `decimal(20,0)` under `columns:`",
+            ),
+            RivetType::Float32 => Resolved::ok(IceType::Float),
+            RivetType::Float64 => Resolved::ok(IceType::Double),
+            RivetType::Decimal { precision, scale } if *scale < 0 || *precision > 38 => {
+                Resolved::fail(format!(
+                    "an Iceberg decimal has at most 38 digits and no negative scale; \
+                     decimal({precision},{scale}) does not fit: declare the column `text` under \
+                     `columns:`"
+                ))
+            }
+            RivetType::Decimal { precision, scale } => {
+                Resolved::ok(IceType::Decimal(*precision, *scale))
+            }
+            RivetType::Date => Resolved::ok(IceType::Date),
+            RivetType::Time {
+                unit: TimeUnit::Microsecond,
+            } => Resolved::ok(IceType::Time),
+            RivetType::Time {
+                unit: TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Nanosecond,
+            } => Resolved::fail(
+                "an Iceberg time counts microseconds: declare the column `time` or `text` under \
+                 `columns:`",
+            ),
+            RivetType::Timestamp { unit, timezone } => match (unit, timezone.is_some()) {
+                (TimeUnit::Microsecond, false) => Resolved::ok(IceType::Timestamp),
+                (TimeUnit::Microsecond, true) => Resolved::ok(IceType::TimestampTz),
+                (TimeUnit::Nanosecond, false) => Resolved::ok(IceType::TimestampNs),
+                (TimeUnit::Nanosecond, true) => Resolved::ok(IceType::TimestampTzNs),
+                (TimeUnit::Second | TimeUnit::Millisecond, _) => Resolved::fail(
+                    "an Iceberg timestamp counts microseconds or nanoseconds: declare the column \
+                     `timestamp` under `columns:`",
+                ),
+            },
+            RivetType::String
+            | RivetType::Text
+            | RivetType::Enum
+            | RivetType::Json
+            | RivetType::Interval => Resolved::ok(IceType::String),
+            RivetType::Binary => Resolved::ok(IceType::Binary),
+            RivetType::Uuid => Resolved::ok(IceType::Uuid),
+            RivetType::List { inner } => match native(inner).target_type {
+                Some(IceType::List(_)) => {
+                    Resolved::fail("a list of lists: declare the column `text` under `columns:`")
+                }
+                Some(inner) => Resolved::ok(IceType::List(Box::new(inner))),
+                None => Resolved::fail("list of unsupported element: -"),
             },
             RivetType::Unsupported { .. } => Resolved::fail(unsupported_reason(t)),
         }
@@ -1189,6 +1319,60 @@ mod clickhouse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Iceberg column has the type its Parquet form is read as, spelled as the metadata spells it, or a refusal.
+    #[test]
+    fn an_iceberg_type_is_spelled_as_the_metadata_spells_it() {
+        use crate::types::TimeUnit;
+        let target = ExportTarget::parse("iceberg").expect("a target");
+        assert_eq!(target, ExportTarget::Iceberg);
+        let decimal = |precision, scale| RivetType::Decimal { precision, scale };
+        let stamp = |unit, zone: Option<&str>| RivetType::Timestamp {
+            unit,
+            timezone: zone.map(Into::into),
+        };
+        let list = |inner| RivetType::List {
+            inner: Box::new(inner),
+        };
+        let micro = TimeUnit::Microsecond;
+        let nano = TimeUnit::Nanosecond;
+        for (ty, want) in [
+            (RivetType::Bool, "boolean"),
+            (RivetType::Int16, "int"),
+            (RivetType::Int64, "long"),
+            (RivetType::Float32, "float"),
+            (RivetType::Float64, "double"),
+            (decimal(38, 0), "decimal(38, 0)"),
+            (decimal(12, 2), "decimal(12, 2)"),
+            (RivetType::Date, "date"),
+            (RivetType::Time { unit: micro }, "time"),
+            (stamp(micro, None), "timestamp"),
+            (stamp(micro, Some("UTC")), "timestamptz"),
+            (stamp(nano, None), "timestamp_ns"),
+            (stamp(nano, Some("UTC")), "timestamptz_ns"),
+            (RivetType::Json, "string"),
+            (RivetType::Binary, "binary"),
+            (RivetType::Uuid, "uuid"),
+            (list(RivetType::Int32), "list<int>"),
+        ] {
+            let spec = iceberg::resolve(&input(&ty));
+            assert_eq!(spec.status, TargetStatus::Ok, "{ty:?}: {:?}", spec.note);
+            assert_eq!(spec.target_type.to_string(), want, "{ty:?}");
+        }
+        for ty in [
+            RivetType::UInt64,
+            decimal(39, 0),
+            decimal(5, -1),
+            RivetType::Time { unit: nano },
+            stamp(TimeUnit::Second, None),
+            stamp(TimeUnit::Millisecond, Some("UTC")),
+            list(list(RivetType::Int32)),
+            list(RivetType::UInt64),
+        ] {
+            let spec = iceberg::resolve(&input(&ty));
+            assert_eq!(spec.status, TargetStatus::Fail, "{ty:?}");
+        }
+    }
 
     #[test]
     fn a_target_type_equals_its_own_name_and_no_other() {

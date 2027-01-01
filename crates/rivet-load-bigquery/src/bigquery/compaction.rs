@@ -230,6 +230,7 @@ pub(crate) fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) ->
         | TargetType::Snowflake(_)
         | TargetType::ClickHouse(_)
         | TargetType::DuckDb(_)
+        | TargetType::Iceberg(_)
         | TargetType::Unmapped => format!("TIMESTAMP '{d} 00:00:00+00'"),
     }
 }

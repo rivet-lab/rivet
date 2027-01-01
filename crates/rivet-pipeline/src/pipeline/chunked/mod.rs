@@ -1,6 +1,6 @@
 //! **Layer: Execution** (with bounded persistence writes)
 
-mod attempt;
+pub(in crate::pipeline) mod attempt;
 mod detect;
 mod exec;
 pub(crate) mod math;
@@ -718,7 +718,12 @@ pub(super) fn ensure_chunk_checkpoint_plan(
 }
 
 /// Epic G: record the highest completed `chunk_index` for this run as the new committed boundary.
-pub(crate) fn record_chunked_commit(state: &StateStore, export_name: &str, run_id: &str) {
+pub(crate) fn record_chunked_commit(
+    state: &StateStore,
+    export_name: &str,
+    source: &str,
+    run_id: &str,
+) {
     let tasks = match state.chunk_tasks().list_chunk_tasks_for_run(run_id) {
         Ok(t) => t,
         Err(e) => {
@@ -736,9 +741,10 @@ pub(crate) fn record_chunked_commit(state: &StateStore, export_name: &str, run_i
         .map(|t| t.chunk_index)
         .max();
     if let Some(idx) = highest
-        && let Err(e) = state
-            .progression()
-            .record_committed_chunked(export_name, idx, run_id)
+        && let Err(e) =
+            state
+                .progression()
+                .record_committed_chunked(export_name, source, idx, run_id)
     {
         log::warn!(
             "export '{}': committed boundary update failed: {:#}",
@@ -1507,9 +1513,9 @@ mod tests {
             .complete_chunk_task("run-a", 2, 30, Some("c2.parquet"))
             .unwrap();
 
-        record_chunked_commit(&state, "orders", "run-a");
+        record_chunked_commit(&state, "orders", "a", "run-a");
 
-        let p = state.progression().get_progression("orders").unwrap();
+        let p = state.progression().get_progression("orders", "a").unwrap();
         let boundary = p.committed.expect("must have committed boundary");
         assert_eq!(boundary.strategy, "chunked");
         assert_eq!(
@@ -1532,9 +1538,9 @@ mod tests {
             .insert_chunk_tasks("run-b", &[(1, 10), (11, 20)])
             .unwrap();
 
-        record_chunked_commit(&state, "orders", "run-b");
+        record_chunked_commit(&state, "orders", "a", "run-b");
 
-        let p = state.progression().get_progression("orders").unwrap();
+        let p = state.progression().get_progression("orders", "a").unwrap();
         assert!(
             p.committed.is_none(),
             "no completed tasks → no committed boundary"

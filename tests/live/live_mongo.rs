@@ -17,7 +17,7 @@
 //!   downstream `PARSE_JSON` (BigQuery / Snowflake) reconstructs it losslessly.
 //! - **reconcile / resume / heterogeneous-`_id` guard** — the operational surface.
 
-use crate::common::need::{DuckDb, Mongo, MongoRs, needs};
+use crate::common::need::{DuckDb, Mongo, MongoAuth, MongoRs, needs};
 use crate::common::*;
 
 const PORT: u16 = 27017; // standalone mongo
@@ -669,4 +669,48 @@ fn mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
             }
         }
     }
+}
+
+/// The harm counters need `clusterMonitor`; a plain `read` login is refused them, and the export still delivers every document.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_readonly_login_exports_despite_denied_harm_probe() {
+    let (_mongo, _duckdb) = needs::<(MongoAuth, DuckDb)>();
+
+    // The `reader` login has `read` on harmdb but NOT `clusterMonitor`, so the
+    // Tier-2 source-harm probe (serverStatus) is Unauthorized. The export must
+    // ignore that and still read every document.
+    let rig = Rig::mongo_batch("t").source_url(&mongo_auth_reader_url());
+    rig.run_ok();
+    assert_eq!(
+        duckdb_dir_parquet_distinct_strings(&rig.out_dir(), "_id").len(),
+        3,
+        "the read-only export must still read every document"
+    );
+}
+
+/// The refusal half of the auth row: WRONG credentials must fail LOUD naming
+/// authentication — never a hung run, a silent empty export, or a partial one.
+/// The oracle names the ONE thing that can produce the failure (the exit-status
+/// rule): stderr must say auth, and the out dir must hold zero parquet.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_wrong_password_fails_loud_and_writes_nothing() {
+    let _mongo = needs::<MongoAuth>();
+    let bad =
+        "mongodb://reader:WRONGPASS@127.0.0.1:27020/harmdb?authSource=harmdb&directConnection=true";
+    let rig = Rig::mongo_batch("t").source_url(bad);
+    let err = rig.run_expect_fail().to_lowercase();
+    assert!(
+        err.contains("refused the login"),
+        "the failure must NAME the refused login, not a generic timeout: {err}"
+    );
+    let parts = std::fs::read_dir(rig.out_dir())
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().is_some_and(|x| x == "parquet"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(parts, 0, "nothing may be exported off a refused login");
 }

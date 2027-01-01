@@ -32,6 +32,53 @@ stacks:
 # 1M-row harness fixture, expensive to rebuild). Nothing else is permanent.
 databases: [rivet, rivet_bench]
 
+# Per engine: the stand service whose changes the CDC tools read, the seeded table the scenario runner exports, and how its own client and SQL spell what the tools write.
+dialects:
+  postgres:
+    cdc_service: postgres-cdc
+    golden: {table: orders, pk: id, cursor: updated_at}
+    scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
+    default_schema: public
+    set_knob: "\\set {} {}\n"
+    raw_client: [-At, -F, "|"]
+    fixtures: [users, orders, events, page_views, content_items, orders_sparse, orders_coalesce]
+    timestamp6: TIMESTAMP(6)
+    varchar64: VARCHAR(64)
+    position_key: "lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',1)),8,'0') || lpad(upper(split_part(json_extract_string(__pos,'$.lsn'),'/',2)),8,'0')"
+    retention: slot_lag_bytes
+  mysql:
+    cdc_service: mysql-cdc
+    golden: {table: orders, pk: id, cursor: updated_at}
+    scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
+    default_schema: ''
+    set_knob: "SET @{} = {};\n"
+    raw_client: [-N, -B]
+    fixtures: [users, orders, events, page_views, content_items, orders_sparse, orders_coalesce]
+    timestamp6: DATETIME(6)
+    varchar64: VARCHAR(64)
+    position_key: "lpad(regexp_extract(json_extract_string(__pos,'$.file'),'(\\d+)$',1),12,'0') || lpad(json_extract_string(__pos,'$.pos'),20,'0')"
+    retention: binlog_bytes
+  mssql:
+    cdc_service: mssql-cdc
+    golden: {table: dbo.users, pk: id, cursor: updated_at}
+    scenario_table: "IF OBJECT_ID('dbo.{t}','U') IS NOT NULL DROP TABLE dbo.{t}; CREATE TABLE dbo.{t}(id BIGINT PRIMARY KEY, v NVARCHAR(50));"
+    default_schema: dbo
+    set_knob: ":setvar {} {}\n"
+    raw_client: [-h, "-1", -W, -s, "|"]
+    fixtures: [users, orders, events, page_views, content_items]
+    timestamp6: DATETIME2(6)
+    varchar64: NVARCHAR(64)
+    position_key: "json_extract_string(__pos,'$.lsn')"
+    retention: change_table_rows
+  oracle:
+    default_schema: '@user@'
+  mongo:
+    cdc_service: mongo-rs
+    golden: {table: orders, pk: _id, cursor: null}
+    default_schema: ''
+    position_key: "__pos::VARCHAR"
+    retention: oplog_window_s
+
 seeded_token: rivet_seeded
 
 seeded_marker:

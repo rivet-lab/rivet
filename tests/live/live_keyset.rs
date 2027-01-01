@@ -410,7 +410,7 @@ fn keyset_export_persists_v18_forensics_columns() {
     // succeeded — the point is the row exists from the OPEN probe, not finalize.
     let schema_cols: String = conn
         .query_row(
-            "SELECT columns_json FROM export_schema WHERE export_name = ?1",
+            "SELECT columns_json FROM export_schema WHERE export_name LIKE ?1 || '#at %'",
             [&export],
             |r| r.get(0),
         )
@@ -1935,7 +1935,7 @@ fn array_columns_reach_the_value_checksum() {
 /// operator to run, never once run by the suite.
 ///
 /// Its only reference anywhere in the tree is inside an assertion STRING
-/// (`live_mysql_reconcile_repair.rs`: the report must point at "rivet validate
+/// (`live_reconcile_repair.rs`: the report must point at "rivet validate
 /// --depth full"). That report says, correctly, that reconcile compares the
 /// source to a number rivet RECORDED and that this is the check which re-reads
 /// the files — so the remediation the product hands out led to a code path no

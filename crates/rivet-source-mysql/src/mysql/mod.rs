@@ -131,7 +131,7 @@ impl MysqlSource {
         warn_proxy_kind(proxy_kind);
         Self {
             pool,
-            at: dial::address(url),
+            at: crate::source::silence::address(url),
             proxy_kind,
             described: Default::default(),
             session: std::sync::Arc::new(SessionPlan {
@@ -242,14 +242,18 @@ impl MysqlSource {
     }
 }
 
-/// The largest packet the driver splits its own writes at, given so it does not ask the server.
-const CLIENT_MAX_ALLOWED_PACKET: usize = 64 * 1024 * 1024;
+/// The largest packet the driver takes or sends, the protocol's own maximum, given so it does not ask the server.
+const CLIENT_MAX_ALLOWED_PACKET: usize = 1024 * 1024 * 1024;
 
 /// Options under which the driver's handshake reads no `@@` variable (`@@socket`, `@@max_allowed_packet`).
 fn session_opts(builder: OptsBuilder) -> OptsBuilder {
     builder
         .prefer_socket(false)
-        .max_allowed_packet(Some(CLIENT_MAX_ALLOWED_PACKET))
+        .max_allowed_packet(Some(seeded!(
+            "mysql-client-packet-of-64-mib",
+            CLIENT_MAX_ALLOWED_PACKET / 16,
+            CLIENT_MAX_ALLOWED_PACKET
+        )))
 }
 
 /// Apply an enforced [`TlsConfig`] to the driver's SSL options; anything else stays plaintext.
@@ -925,8 +929,7 @@ mod session_set_tests {
     fn the_session_options_ask_the_server_for_no_variable() {
         let opts = Opts::from(session_opts(OptsBuilder::new()));
         assert!(!opts.get_prefer_socket());
-        assert_eq!(opts.get_max_allowed_packet(), Some(64 * 1024 * 1024));
-        assert_eq!(CLIENT_MAX_ALLOWED_PACKET, 67_108_864);
+        assert_eq!(opts.get_max_allowed_packet(), Some(1_073_741_824));
     }
 
     /// A source over rivet's own pool keeps each connection's settings, so a reused connection is not set again.
@@ -1115,19 +1118,13 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
-        let schema = schema.map_or("DATABASE()".to_string(), |s| {
-            format!("'{}'", s.replace('\'', "''"))
-        });
-        let sql = format!(
-            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
-             AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
-            name.replace('\'', "''")
-        );
+        let sql = "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
+             AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-            guard.conn().query(sql).my()
+            guard.conn().exec(sql, (schema, name)).my()
         })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }

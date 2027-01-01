@@ -8,7 +8,9 @@ use rivet::cli_for_tests::Leaf;
 use rivet::config::SourceType;
 
 use crate::doc_commands_guard::{parsed_commands_of, user_pages};
-use crate::journey_registry::{Exit, Journey, Parsed, REGISTRY, Start, Step, Unhappy, read};
+use crate::journey_registry::{
+    Exit, Journey, Mutation, Parsed, REGISTRY, Start, Step, Unhappy, read,
+};
 
 /// The text of the committed registry.
 fn committed_text() -> String {
@@ -82,17 +84,21 @@ fn cells_text(journeys: &[Journey], cells: &[CapabilityCell]) -> String {
             continue;
         }
         let given = engines(cells, journey);
+        let broken = (start != Start::Stream).then_some(("_broken", "walk_the_breakages"));
+        let walks = [("", "walk")].into_iter().chain(broken).collect::<Vec<_>>();
         for kind in SourceType::ALL {
             let (id, key) = (&journey.id, kind.key_name());
             if !given.contains(key) {
                 continue;
             }
-            if features.contains(&format!("\n{key} = [")) {
-                out.push_str(&format!("#[cfg(feature = \"{key}\")]\n"));
+            let feature = features.contains(&format!("\n{key} = ["));
+            let feature = feature.then(|| format!("#[cfg(feature = \"{key}\")]\n"));
+            let feature = feature.unwrap_or_default();
+            for (name, walk) in &walks {
+                out.push_str(&format!(
+                    "{feature}#[test]\n#[ignore = \"live: requires docker compose stand\"]\nfn {id}{name}_{key}() {{\n    {walk}(\"{id}\", SourceType::{kind:?})\n}}\n\n"
+                ));
             }
-            out.push_str(&format!(
-                "#[test]\n#[ignore = \"live: requires docker compose stand\"]\nfn {id}_{key}() {{\n    walk(\"{id}\", SourceType::{kind:?})\n}}\n\n"
-            ));
         }
     }
     out
@@ -151,7 +157,7 @@ fn runs_step(journey: &Journey, path: &Unhappy) -> bool {
     journey
         .commands()
         .iter()
-        .any(|c| c.parsed.leaf == path.step)
+        .any(|c| c.parsed.leaf == path.cmd.parsed.leaf)
 }
 
 #[test]
@@ -251,15 +257,19 @@ fn every_walk_and_every_unhappy_path_is_listed_once() {
         }
         let mut paths = BTreeSet::new();
         for path in &journey.unhappy {
-            let (id, step) = (&journey.id, path.step.path());
+            let (id, step) = (&journey.id, path.cmd.parsed.leaf.path());
+            let code = match path.mutation {
+                Mutation::Refuse(code) => code.id,
+                Mutation::Kill => "killed",
+            };
             assert!(
                 runs_step(journey, path),
                 "{id}: an unhappy path at `{step}`, which the journey does not run"
             );
             assert!(
-                paths.insert((step, path.mutation)),
-                "{id}: {:?} at `{step}` is listed twice",
-                path.mutation
+                paths.insert((step, code)),
+                "{id}: {code} at `{step}` is listed twice, again after step {}",
+                path.after
             );
         }
     }

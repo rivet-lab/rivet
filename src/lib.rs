@@ -184,4 +184,5 @@ mod pipeline_tests;
 pub(crate) mod targets;
 pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
 pub(crate) use rivet_load_clickhouse::facade::clickhouse;
+pub(crate) use rivet_load_iceberg::facade::iceberg;
 pub(crate) use rivet_load_snowflake::facade::snowflake;

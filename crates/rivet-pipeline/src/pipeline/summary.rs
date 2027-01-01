@@ -47,6 +47,8 @@ pub enum FailedAfterDelivery {
     Reconcile,
     /// Only the `_SUCCESS` marker is missing.
     Marker,
+    /// `--validate` did not pass, or the state did not take the end of the run.
+    Gate,
 }
 
 /// Accumulates operational data during a pipeline run for summary and metrics.
@@ -135,6 +137,8 @@ pub struct RunSummary {
     pub reconciled: Option<bool>,
     /// What failed this run once every row it read was at the destination; `None` when it did not fail, or failed before that.
     pub failed_after_delivery: Option<FailedAfterDelivery>,
+    /// Whether the end of this run is recorded and its notification is settled.
+    pub(crate) told: bool,
     /// Committed parts accumulated during the run, in commit order.
     pub manifest_parts: Vec<ManifestPart>,
     /// xxh3 fingerprint of the dest-facing column schema for this run, in the canonical `xxh3:<16-hex>` form produced by [`crate::state::schema_fingerprint`].
@@ -283,6 +287,7 @@ impl RunSummary {
             source_count: None,
             reconciled: None,
             failed_after_delivery: None,
+            told: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -298,7 +303,7 @@ impl RunSummary {
             cursor_high: None,
             from_first_key: None,
             open_mappings: None,
-            pending_baselines: Default::default(),
+            pending_baselines: crate::pipeline::schema_drift::baselines_of(plan),
             open_primary_key: None,
             open_finer_than_microsecond: Vec::new(),
             journal,
@@ -350,6 +355,7 @@ impl RunSummary {
             source_count: None,
             reconciled: None,
             failed_after_delivery: None,
+            told: false,
             manifest_parts: Vec::new(),
             schema_fingerprint: None,
             manifest_verification: None,
@@ -486,7 +492,7 @@ impl RunSummary {
         format!(
             "{} {:<name$}  {:<mode$}  {}",
             icon,
-            self.export_name,
+            crate::redact::one_line(&self.export_name),
             self.mode,
             body,
             name = NAME_COL,
@@ -497,7 +503,7 @@ impl RunSummary {
     /// Build the block as a string.
     fn render(&self) -> String {
         let mut rows: Vec<Row> = Vec::with_capacity(16);
-        rows.push(("run_id", self.run_id.clone()));
+        rows.push(("run_id", crate::redact::one_line(&self.run_id)));
         rows.push(self.status_row());
         rows.push(self.tuning_row());
         rows.push(("rows", fmt_thousands(self.total_rows)));
@@ -515,7 +521,7 @@ impl RunSummary {
         rows.extend(dest_retries_row());
         rows.extend(self.outcome_rows());
         rows.extend(self.error_row());
-        format_block(&self.export_name, &rows)
+        format_block(&crate::redact::one_line(&self.export_name), &rows)
     }
 
     /// `status`, annotated with the skip reason when the run was skipped.
@@ -543,7 +549,9 @@ impl RunSummary {
     /// `output` — where the files landed, so a newcomer isn't left guessing after a successful export.
     fn output_row(&self) -> Option<Row> {
         if self.files_produced > 0 {
-            self.destination_uri.clone().map(|uri| ("output", uri))
+            self.destination_uri
+                .as_deref()
+                .map(|uri| ("output", crate::redact::one_line(uri)))
         } else {
             None
         }
@@ -1104,6 +1112,14 @@ mod tests {
         );
         assert!(block.ends_with('\n'), "block should end with a newline");
         assert!(block.contains("── orders "));
+        s.destination_uri = Some("file:///out/a\nb".into());
+        assert_eq!(
+            s.output_row(),
+            Some(("output", r"file:///out/a\nb".to_string()))
+        );
+        s.files_produced = 0;
+        assert_eq!(s.output_row(), None);
+        s.files_produced = 11;
         assert!(
             block.contains("1,000,908"),
             "rows should be formatted with thousands separator: {}",

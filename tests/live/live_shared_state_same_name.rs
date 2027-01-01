@@ -62,12 +62,10 @@ fn ids(k: i64, from: i64, to: i64) -> Vec<i64> {
 
 /// The legs of the fleet, shaped by `shape` (CDC or batch), seeded with five rows each.
 fn fleet(bq: &BqLive, shape: fn(Rig, &str, &BqLive, &str) -> Rig) -> Vec<Leg> {
-    let engines = [
-        SourceType::Mysql,
-        SourceType::Postgres,
-        SourceType::Mssql,
-        SourceType::Mongo,
-    ];
+    let engines: Vec<SourceType> = SourceType::ALL
+        .into_iter()
+        .filter(|e| *e != SourceType::Oracle)
+        .collect();
     needs_streams::<PostgresState>(&engines);
     let mut legs = Vec::new();
     let cols = "id BIGINT PRIMARY KEY, v INT";

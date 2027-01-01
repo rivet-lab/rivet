@@ -118,7 +118,7 @@ Each entry in the `exports` list defines one export job.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `name` | string | **yes** | — | Unique identifier for this export. State is keyed by it: exports that share one state database need different names, and a run refuses progress stored under its name for another table (`RIVET_STATE_CURSOR_STREAM_MISMATCH`) |
+| `name` | string | **yes** | — | Unique identifier for this export. State is keyed by it together with the source: in one state database, exports of one source need different names, and a run refuses progress stored under its name for another table (`RIVET_STATE_CURSOR_STREAM_MISMATCH`). Two configs over two databases may use one name; the columns `on_schema_drift` compares with are kept per source and destination, so the first run after either changes has nothing to compare with |
 | `query` | string | one of query/query_file/table/tables | — | Inline SQL SELECT query |
 | `query_file` | string | | — | Path to `.sql` file (relative to config dir) |
 | `table` | string | | — | Whole-table shortcut (`name` or `schema.table`) — enables PK auto-chunking; required for `chunk_by_key` / `chunk_size_memory_mb` |
@@ -375,7 +375,7 @@ MySQL spatial columns (`GEOMETRY`, `POINT`, `LINESTRING`, `POLYGON`, `MULTIPOINT
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `cursor_column` | string | **yes** | — | Primary progression column. Must be **strictly per-row-distinct and monotonically increasing** — resume uses `WHERE cursor > last_value`, so rows that *tie* on the high-watermark value and become visible after it is passed are skipped. A low-resolution `updated_at` (second granularity) can tie; prefer a sequence/identity id or a sub-value-unique timestamp. See [semantics.md → Known non-guarantees](../semantics.md#known-non-guarantees). With a date/time cursor and no `settle`, a re-update with an equal timestamp and a late commit are lost (the run exits 0); `settle` is the remedy, and `rivet check` and `rivet run` warn when it is missing. |
+| `cursor_column` | string | **yes** | — | Primary progression column. Must be **strictly per-row-distinct and monotonically increasing** — resume uses `WHERE cursor > last_value`, so rows that *tie* on the high-watermark value and become visible after it is passed are skipped. A low-resolution `updated_at` (second granularity) can tie; prefer a sequence/identity id or a sub-value-unique timestamp. See [semantics.md → Known non-guarantees](../semantics.md#known-non-guarantees). With a date/time cursor and no `settle`, a re-update with an equal timestamp and a late commit are lost (the run exits 0); `settle` is the remedy, and `rivet check` and `rivet run` warn when it is missing. In any other mode it is not used: every command that reads the config warns about it, and the export reads by its own mode. |
 | `cursor_fallback_column` | string | when `coalesce` | — | Fallback column used when primary is `NULL`. Only valid with `incremental_cursor_mode: coalesce` |
 | `incremental_cursor_mode` | `single_column` \| `coalesce` | no | `single_column` | `coalesce` progresses on `COALESCE(primary, fallback)`. See [modes/incremental-coalesce.md](../modes/incremental-coalesce.md) and [ADR-0007](../adr/0007-cursor-policy-contracts.md). |
 | `settle` | object | no | — | Hold rows back until they stop changing: `{ after: 1h }` ages the cursor itself, `{ after: 1h, column: server_time }` ages another date/timestamp column. A row exports only once it is older than `after` (`s`/`m`/`h`/`d`) by the source clock. See [modes/incremental.md § Settle window](../modes/incremental.md#settle-window). |
@@ -533,6 +533,13 @@ A run of such an export over a state database that has no record of it reads the
 | `webhook_url` | string | Slack incoming webhook URL |
 | `webhook_url_env` | string | Env var containing webhook URL |
 | `on` | list | Events to notify on: `failure`, `schema_change`, `degraded` |
+
+`failure` is sent whenever an export of `rivet run`, or of `rivet apply` over a config, ends with a non-zero exit:
+the read failed, a check after the read did (`--validate`, `--reconcile`, `quality:`, a missing
+`_SUCCESS`, a state database that did not take the end of the run), or the export was refused before it
+began, a second run beside a live one (exit 2) included. A run stopped before any export began, by a state
+database that cannot be opened for example, sends one message that names every export. Nothing is sent for
+a config that cannot be loaded, a process that was killed, or `rivet apply` of a plan file.
 
 Example:
 

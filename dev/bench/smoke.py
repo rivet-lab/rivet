@@ -294,8 +294,7 @@ MG_ENGINE = {
     "dlt_url": None, "dlt_schema": None,   # dlt needs its mongo source, not sql_table
 }
 
-ENGINES = {"postgres": PG_ENGINE, "mysql": MY_ENGINE, "mssql": MS_ENGINE,
-           "mongo": MG_ENGINE}
+ENGINES = {e["rivet_type"]: e for n, e in list(globals().items()) if n.endswith("_ENGINE")}
 
 
 def sh(cmd, **kw):

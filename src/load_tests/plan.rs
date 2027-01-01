@@ -1841,7 +1841,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
             .unwrap();
         assert!(
             plan.rename_warnings.iter().any(|w| {
-                w.contains("EXEC sp_rename N'dbo.purchases.\u{441}omment', N'comment'")
+                w.contains("EXEC sp_rename N'[dbo].[purchases].[\u{441}omment]', N'comment'")
                     && w.contains(crate::source::cdc::checkpoint_identity::RECOVER)
             }),
             "{:?}",
@@ -1907,7 +1907,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert_eq!(
             act(SourceType::Mssql, Some("dbo.purchases")),
             format!(
-                "EXEC sp_rename N'dbo.purchases.\u{441}omment', N'comment', N'COLUMN'; (on a \
+                "EXEC sp_rename N'[dbo].[purchases].[\u{441}omment]', N'comment', N'COLUMN'; (on a \
                  table enabled for change data capture: let `rivet run` drain the stream first \
                  — disabling the capture instance drops its change table — then rename and \
                  re-enable. {})",
@@ -1916,7 +1916,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         );
         assert_eq!(
             act(SourceType::Mongo, Some("purchases")),
-            "db.purchases.updateMany({}, {$rename: {\"\u{441}omment\": \"comment\"}})"
+            "db.getCollection(\"purchases\").updateMany({}, {$rename: {\"\u{441}omment\": \"comment\"}})"
         );
         assert_eq!(
             act(SourceType::Mysql, None),

@@ -183,7 +183,7 @@ impl StateDb {
     pub fn shape_rows(&self, export: &str) -> Vec<(String, i64)> {
         self.rows(
             "SELECT column_name, max_byte_len FROM export_shape \
-             WHERE export_name = $1 ORDER BY column_name",
+             WHERE export_name LIKE $1 || '#at %' ORDER BY column_name",
             &[export],
         )
         .iter()
@@ -384,6 +384,16 @@ impl StateDb {
     /// Undo [`StateDb::hold_the_ledger_rows_of`].
     pub fn release_the_ledger_rows_of(&self, table: &str) {
         self.allow_writes(&format!("held_{table}"), "loaded_source_run");
+    }
+
+    /// Make the state refuse the row every run ends with.
+    pub fn refuse_the_end_of_runs(&self) {
+        self.fail_writes("lost_end", "insert", "export_metrics", "1 = 1");
+    }
+
+    /// Undo [`StateDb::refuse_the_end_of_runs`].
+    pub fn take_the_end_of_runs(&self) {
+        self.allow_writes("lost_end", "export_metrics");
     }
 
     /// Install the trigger `name`, which fails every `write` (`insert`, `update`) of a row of the state table `table` that `when` holds for.
@@ -625,11 +635,12 @@ pub fn ledger_load_statuses(cfg: &std::path::Path, target_table: &str) -> Vec<St
     StateDb::next_to_config(cfg).load_statuses(target_table)
 }
 
-/// `(status, rows_loaded)` of every load whose target table is `table` (bare or qualified, any case), oldest first, from the backend the run used.
+/// `(status, rows_loaded)` of every load whose target table is `table` (bare or qualified, any case; a table at an address by the name it is loaded under), oldest first, from the backend the run used.
 pub fn ledger_loads(cfg: &std::path::Path, table: &str) -> Vec<(String, i64)> {
     StateDb::next_to_config(cfg)
         .rows(
-            "SELECT target_table, status, rows_loaded FROM load_run ORDER BY finished_at",
+            "SELECT CASE WHEN target_table LIKE '%://%' THEN export_name ELSE target_table END, \
+             status, rows_loaded FROM load_run ORDER BY finished_at",
             &[],
         )
         .iter()
@@ -667,6 +678,33 @@ impl ScratchStateDb {
     pub fn client(&self) -> postgres::Client {
         postgres::Client::connect(&self.url(), postgres::NoTls).expect("scratch state DB")
     }
+    /// Fail every write as the server fails it on a full disk (SQLSTATE 53100).
+    pub fn fill_up(&self) {
+        self.answer_writes(
+            "RAISE EXCEPTION 'could not extend file: No space left on device' \
+             USING ERRCODE = '53100'",
+        );
+    }
+
+    /// Undo [`ScratchStateDb::fill_up`].
+    pub fn free_up(&self) {
+        self.answer_writes("RETURN NULL");
+    }
+
+    /// Run the PL/pgSQL statement `answer` before every write of any state table.
+    fn answer_writes(&self, answer: &str) {
+        self.client()
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION state_disk() RETURNS trigger LANGUAGE plpgsql AS $$ \
+                 BEGIN {answer}; END $$; \
+                 DO $$ DECLARE t text; BEGIN \
+                 FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP \
+                 EXECUTE format('CREATE OR REPLACE TRIGGER state_disk BEFORE INSERT OR UPDATE \
+                 ON %I FOR EACH STATEMENT EXECUTE FUNCTION state_disk()', t); END LOOP; END $$"
+            ))
+            .expect("change what the state's disk answers");
+    }
+
     /// Close it to new connections and end the sessions it has.
     pub fn cut_off(&self) {
         let mut c = postgres::Client::connect(STATE_ADMIN, postgres::NoTls).expect("state server");

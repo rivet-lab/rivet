@@ -895,37 +895,47 @@ def ns_text(ns: int) -> str:
 
 def read_files(parts: list[str], fmt: str, key: str = "id"):
     """As `read_parts`, for an explicit list of part files."""
-    import duckdb
-
     if not parts:
         return None
+    if fmt == "parquet":
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        return (*read_arrow(pa.concat_tables([pq.read_table(p) for p in parts], promote_options="permissive"), key), len(parts))
+    src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, quote='\"', escape='\"', allow_quoted_nulls=false, max_line_size=33554432)"
+    return (*read_relation(src, {}, key), len(parts))
+
+
+def read_arrow(tbl, key: str):
+    """(types by column, rows by `key`) of an Arrow table, a type DuckDB would narrow read as its text."""
+    import pyarrow as pa
+
+    wide = {f.name.lower(): f"DECIMAL({f.type.precision},{f.type.scale})" for f in tbl.schema if pa.types.is_decimal256(f.type)}
+    wide.update({f.name.lower(): "TIMESTAMP WITH TIME ZONE" for f in tbl.schema if pa.types.is_timestamp(f.type) and f.type.unit == "ns" and f.type.tz})
+    for f in tbl.schema:
+        if f.name.lower() in wide:
+            tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, tbl.column(f.name).cast(pa.string()))
+        elif pa.types.is_timestamp(f.type) and f.type.unit == "ns":
+            texts = pa.array([None if v is None else ns_text(v) for v in tbl.column(f.name).cast(pa.int64()).to_pylist()], pa.string())
+            tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, texts)
+            wide[f.name.lower()] = "TIMESTAMP_NS"
+    return read_relation("nsn_parts", wide, key, nsn_parts=tbl)
+
+
+def read_relation(src: str, wide: dict[str, str], key: str, **views):
+    """(types by column, rows by `key`) of what DuckDB reads from `src` over the registered `views`; `wide` names the types already read as text."""
+    import duckdb
+
     with duckdb.connect() as con:
         con.execute("SET TimeZone = 'UTC'")
-        wide: dict[str, str] = {}
-        if fmt == "parquet":
-            import pyarrow as pa
-            import pyarrow.parquet as pq
-
-            tbl = pa.concat_tables([pq.read_table(p) for p in parts], promote_options="permissive")
-            wide = {f.name.lower(): f"DECIMAL({f.type.precision},{f.type.scale})" for f in tbl.schema if pa.types.is_decimal256(f.type)}
-            wide.update({f.name.lower(): "TIMESTAMP WITH TIME ZONE" for f in tbl.schema if pa.types.is_timestamp(f.type) and f.type.unit == "ns" and f.type.tz})
-            for f in tbl.schema:
-                if f.name.lower() in wide:
-                    tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, tbl.column(f.name).cast(pa.string()))
-                elif pa.types.is_timestamp(f.type) and f.type.unit == "ns":
-                    texts = pa.array([None if v is None else ns_text(v) for v in tbl.column(f.name).cast(pa.int64()).to_pylist()], pa.string())
-                    tbl = tbl.set_column(tbl.schema.get_field_index(f.name), f.name, texts)
-                    wide[f.name.lower()] = "TIMESTAMP_NS"
-            con.register("nsn_parts", tbl)
-            src = "nsn_parts"
-        else:
-            src = f"read_csv({parts!r}, header=true, all_varchar=true, union_by_name=true, quote='\"', escape='\"', allow_quoted_nulls=false, max_line_size=33554432)"
+        for name, tbl in views.items():
+            con.register(name, tbl)
         desc = {r[0].lower(): wide.get(r[0].lower(), r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {src}").fetchall()}
         sel = ", ".join(f'CAST("{k}" AS VARCHAR{"[]" if t.endswith("[]") else ""}) AS "{k}"' if "TIME ZONE" in t or t in TEXT_READ else f'"{k}"' for k, t in desc.items())
         cur = con.execute(f"SELECT {sel} FROM {src}")
         names = [d[0].lower() for d in cur.description]
         rows = [dict(zip(names, r)) for r in cur.fetchall()]
-        return desc, ({int(r[key]): r for r in rows} if key else rows), len(parts)
+        return desc, ({int(r[key]): r for r in rows} if key else rows)
 
 
 DUCK_TYPE = {
@@ -1064,7 +1074,7 @@ def grade_run(engine: str, cell: str, p: core.Proc, check: core.Proc, fidelity: 
         nulled.append(unwarned)
     if nulled:
         return Result(cell, DELIVERED, NULLED, f"{len(nulled)} non-NULL values delivered as NULL, e.g. {nulled[:3]}", fidelity=fidelity)
-    if wrong and excused_by_fidelity(engine, wrong_vals, fidelity, col.native, target):
+    if wrong and expect is None and excused_by_fidelity(engine, wrong_vals, fidelity, col.native, target):
         return Result(cell, DECLARED, "", f"{len(wrong)} values changed under fidelity {fidelity}", fidelity=fidelity)
     if wrong:
         return Result(cell, DELIVERED, WRONG, f"{len(wrong)} values changed under fidelity {fidelity or '?'}, e.g. {wrong[:3]}", fidelity=fidelity)
@@ -1766,6 +1776,10 @@ def self_test() -> None:
         col1 = Col("c00", "INT", "Int32", "int", ("7",))
         assert grade_run("mysql", "x", _proc(0), _proc(0), "exact", Path(t), "csv", col1, 1, "none", ["7"], reader=crasher).klass == NOT_GRADED
         assert grade_run("mysql", "x", _proc(0), _proc(0), "exact", Path(t), "csv", col1, 1, "none", ["7"], reader=liar).klass == "", "a liar reader is caught by the canary, not by one cell"
+        pair = Col("c", "rivet_pair", "server_text", "other", ("ROW(1,'a')",))
+        for held, klass in (("(1,a)", ""), ("(1,zz)", WRONG)):
+            got = grade_run("postgres", "x", _proc(0), _proc(0), "logical_string", Path(t), "csv", pair, 1, "none", list(pair.lits), reader=lambda out, fmt, held=held: ({"id": "INTEGER", "c": "VARCHAR"}, {1: {"id": 1, "c": held}}, 1), expect=["(1,a)"])
+            assert got.klass == klass, f"fidelity logical_string excuses no change of the source's own text: {got}"
     ran = _reader_self_test()
     print(f"self-test ok: {len(ax['targets'])} override targets, {len(ax['modes'])} modes, grader classes fire on their harm; second reader {'ran' if ran else 'NOT RUN (no pyarrow or duckdb)'}; mongo grader {'ran' if mongo_ran else 'NOT RUN (no pymongo)'}")
 

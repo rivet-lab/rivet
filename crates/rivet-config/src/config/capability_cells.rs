@@ -47,6 +47,17 @@ fn connection(target: LoadTargetKind) -> &'static str {
         LoadTargetKind::Clickhouse => {
             "url: \"http://localhost:8123\", database: d, user: u, password_env: CH_PASSWORD"
         }
+        LoadTargetKind::Iceberg => "",
+    }
+}
+
+/// The export's `load:` block that lets a stream load with no key, where the target has layouts.
+fn keyless_layout(target: LoadTargetKind) -> &'static str {
+    match target {
+        LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Clickhouse => {
+            "    load: { layout: log_view }\n"
+        }
+        LoadTargetKind::Iceberg => "",
     }
 }
 
@@ -60,7 +71,7 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
              destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
         )
     };
-    let checkpointed = "    cdc: { checkpoint: ./t.ckpt }\n";
+    let checkpointed = "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt }\n";
     match capability {
         Capability::Mode(ExportMode::Cdc) => Some(build("cdc", checkpointed, "")),
         Capability::Mode(mode) => Some(build(mode.as_str(), mode_setting(engine, mode), "")),
@@ -70,7 +81,7 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
         ),
         Capability::CdcLoad(target) => Some(build(
             "cdc",
-            &format!("{checkpointed}    load: {{ layout: log_view }}\n"),
+            &format!("{checkpointed}{}", keyless_layout(target)),
             &format!(
                 "load: {{ target: {}, {} }}\n",
                 target.label(),
@@ -79,16 +90,20 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
         )),
         Capability::ContinuousCdc => Some(build(
             "cdc",
-            "    cdc: { checkpoint: ./t.ckpt, until_current: false }\n",
+            "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt, until_current: false }\n",
             "",
         )),
-        Capability::CdcResumeWithoutCheckpoint => Some(build("cdc", "", "")),
-        Capability::BaselineWithoutCheckpoint => {
-            Some(build("cdc", "    cdc: { initial: snapshot }\n", ""))
+        Capability::CdcResumeWithoutCheckpoint => {
+            Some(build("cdc", "    cdc: { capture_instance: dbo_t }\n", ""))
         }
+        Capability::BaselineWithoutCheckpoint => Some(build(
+            "cdc",
+            "    cdc: { capture_instance: dbo_t, initial: snapshot }\n",
+            "",
+        )),
         Capability::CdcPublication => Some(build(
             "cdc",
-            "    cdc: { checkpoint: ./t.ckpt, publication: pub }\n",
+            "    cdc: { capture_instance: dbo_t, checkpoint: ./t.ckpt, publication: pub }\n",
             "",
         )),
         Capability::CdcMultiTable => {

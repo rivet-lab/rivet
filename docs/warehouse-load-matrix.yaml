@@ -9,7 +9,7 @@
 # This grades the plain load of each warehouse, not `rivet load`, which declares the schema (docs/type-capability-matrix.yaml).
 
 axis: ExportTarget
-engines: [duckdb, bigquery, snowflake, clickhouse]
+engines: [duckdb, bigquery, snowflake, clickhouse, iceberg]
 
 scenarios:
   - id: type_bool
@@ -19,6 +19,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_int16
     what: "a column read as `int16` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -27,6 +28,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_int32
     what: "a column read as `int32` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -35,6 +37,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_int64
     what: "a column read as `int64` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -43,6 +46,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_float32
     what: "a column read as `float32` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -51,6 +55,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_float64
     what: "a column read as `float64` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -59,6 +64,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_decimal
     what: "a column read as `decimal` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -67,6 +73,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_date
     what: "a column read as `date` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -75,6 +82,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_timestamp
     what: "a column read as `timestamp` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -83,6 +91,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_timestamp_tz
     what: "a column read as `timestamp_tz` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -91,6 +100,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_text
     what: "a column read as `text` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -99,6 +109,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_binary
     what: "a column read as `binary` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -107,6 +118,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_json
     what: "a column read as `json` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -115,6 +127,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_time
     what: "a column read as `time` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -123,6 +136,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_uuid
     what: "a column read as `uuid` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -131,6 +145,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: type_interval
     what: "a column read as `interval` is read off the Parquet file as the type `rivet check --target` prints for a plain load"
@@ -139,6 +154,7 @@ scenarios:
     bigquery: { test: bigquery_validates_postgres_type_matrix_parquet, oracle: independent }
     snowflake: { test: snowflake_validates_postgres_type_matrix_parquet, oracle: independent }
     clickhouse: { test: clickhouse_validates_postgres_type_matrix_parquet, oracle: independent }
+    iceberg: { test: iceberg_validates_postgres_type_matrix_parquet, oracle: independent }
 
   - id: standard_scalars_bigquery
     what: "BigQuery: bool, integers, floats, date, text, binary and enum resolve to their native type and a plain load reads that type"

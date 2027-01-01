@@ -582,6 +582,12 @@ pub fn registered_code(err: &anyhow::Error) -> Option<Code> {
     named_code(err).or_else(|| stop_cause(err).surface())
 }
 
+/// Whether `err` is of the config codes, raised for what the config names before the source is asked: every command ends with that code.
+pub fn is_config_fault(err: &anyhow::Error) -> bool {
+    named_code(err).is_some_and(|c| c.id.starts_with("RIVET_CONFIG_"))
+        && !seeded!("pre-run-command-hides-a-config-fault", true, false)
+}
+
 /// The code an error in the chain names itself, without the surface code of a library error: whether a caller still has to name one.
 pub fn named_code(err: &anyhow::Error) -> Option<Code> {
     let err = stop_cause(err);
@@ -1129,7 +1135,7 @@ pub(crate) mod codes {
             "RIVET_STATE_SCHEMA_NEWER",
             "upgrade rivet, or point this binary at a state DB it created",
         );
-        /// The pre-migration copy of the state (the SQLite `.bak` beside the file, the PostgreSQL `rivet_state_backup_v<N>` schema) could not be written; the schema was not migrated.
+        /// The pre-migration copy of the state (the SQLite `.bak` beside the file, the PostgreSQL `rivet_state_backup_v<N>_<oid>` schema) could not be written; the schema was not migrated.
         pub const STATE_BACKUP_FAILED: Code = environment(
             "RIVET_STATE_BACKUP_FAILED",
             Retry::ByCause,
@@ -1253,7 +1259,7 @@ pub(crate) mod codes {
         /// A batch run's export lease stopped being its own while it ran, so it publishes no manifest and no `_SUCCESS`.
         pub const STATE_RUN_LEASE_LOST: Code = busy(
             "RIVET_STATE_RUN_LEASE_LOST",
-            "run the export again: another run took over its lease while this one was stalled, and this run published no manifest and no `_SUCCESS`",
+            "run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS`",
         );
         /// `rivet plan` could not read the source it plans over (no connection, a refused login, a missing table or collection).
         pub const PLAN_SOURCE_UNREADABLE: Code = environment(
@@ -2064,6 +2070,16 @@ pub(crate) mod codes {
         pub const STATE_COPY_TARGET_NOT_EMPTY: Code = refusal(
             "RIVET_STATE_COPY_TARGET_NOT_EMPTY",
             "copy into a PostgreSQL database (or schema) that holds no rivet state",
+        );
+        /// `rivet state copy` found a live run or load on the SQLite state it reads.
+        pub const STATE_COPY_BESIDE_LIVE_RUN: Code = busy(
+            "RIVET_STATE_COPY_BESIDE_LIVE_RUN",
+            "wait for the run or load the message names, or stop it, then copy again; nothing was copied",
+        );
+        /// The SQLite state was copied to a PostgreSQL state, and a command would go on from the old file.
+        pub const STATE_COPIED_AWAY: Code = refusal(
+            "RIVET_STATE_COPIED_AWAY",
+            "set RIVET_STATE_URL to the PostgreSQL state the message names; to go back to the file, delete the mark the message names",
         );
         /// A table copied by `rivet state copy` holds another row count than its source.
         pub const STATE_COPY_COUNT_MISMATCH: Code = integrity(

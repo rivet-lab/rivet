@@ -31,6 +31,7 @@ use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
 use crate::source::query::{BuiltQuery, build_export_query};
+use crate::source::silence::Server;
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
@@ -279,13 +280,10 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         .ora()?
         .set_stmtcachesize(0)
         .set_transport_connect_timeout(Some(crate::source::TCP_WAIT));
-    let conn = crate::source::source_answered(
-        SourceType::Oracle,
-        url,
-        crate::source::LOGIN_WAIT,
-        move || oracledb::connect(config),
-    )?
-    .map_err(|e| dial_failed(url, &e))?;
+    let again = config.clone();
+    let server = Server::at(url, move |at| login(at, again.clone()).map(drop));
+    let conn = login(url, config)?;
+    crate::source::silence::watch_connections_to(parts.port, &server);
     conn.execute(SESSION_PIN, &[]).ora()?;
     let signed_year: &[&str] = seeded!(
         "oracle-session-signed-year-pin",
@@ -296,6 +294,15 @@ pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> 
         conn.execute(sql, &[]).ora()?;
     }
     Ok(conn)
+}
+
+/// Log in to the server at `url`, which `config` names.
+fn login(url: &str, config: oracledb::Config) -> Result<Connection> {
+    let wait = crate::source::LOGIN_WAIT;
+    crate::source::source_answered(SourceType::Oracle, url, wait, move || {
+        oracledb::connect(config)
+    })?
+    .map_err(|e| dial_failed(url, &e))
 }
 
 /// The error of a dial of `url` that the driver ended with `e`.
@@ -1287,7 +1294,8 @@ impl OracleSource {
         ) {
             return Ok(described);
         }
-        let Some(parts) = crate::sql::single_relation(query, false).filter(|p| p.len() <= 2) else {
+        let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Oracle, query);
+        let Some(parts) = crate::sql::single_relation(&read, false).filter(|p| p.len() <= 2) else {
             return Ok(None);
         };
         let qualified = parts

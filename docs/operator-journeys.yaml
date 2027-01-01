@@ -6,7 +6,8 @@
 # steps:    cli: the words after `rivet`, exit: ok (default), killed or an exit class; with: optional flag sets, one at a time.
 #           source: a change to the source table. edit: a change to the config.
 # branches: another continuation after the first `after` steps.
-# unhappy:  what can go wrong at a step: refused with a code or killed, and the command that leads out. Only J04's are walked live so far.
+# unhappy:  what can go wrong after the first `after` steps: `cli:` is refused with `code:`, or killed where no code is given. `remedy:` leads out
+#           (none: the page's remedy is no command of rivet), and `then:`, or else `cli:` again, ends well.
 # owed:     an engine the owner wants in the journey and the capability seam still refuses.
 journeys:
   - id: j01_quickstart
@@ -53,8 +54,8 @@ journeys:
           - cli: "state accept --config {config} --export {export}"
           - cli: "run --config {config} --validate"
     unhappy:
-      - step: run
-        mutation: refuse
+      - after: 1
+        cli: "run --config {config} --validate --reconcile"
         code: RIVET_STATE_CURSOR_OWNER_MISMATCH
         remedy: "state reset --config {config} --export {export}"
 
@@ -104,8 +105,8 @@ journeys:
       - cli: "validate --config {config}"
       - cli: "state move-slot --config {config} --export {export}"
     unhappy:
-      - step: compact
-        mutation: kill
+      - after: 9
+        cli: "compact --config {config}"
         remedy: "compact --config {config}"
 
   - id: j08_cdc_direct
@@ -154,27 +155,30 @@ journeys:
           - cli: "state finish-run --config {config} --run-id {run_id}"
           - cli: "run --config {config} --export {export}"
     unhappy:
-      - step: repair
-        mutation: refuse
+      - after: 1
+        cli: "repair --config {config} --export {export}"
         code: RIVET_STATE_CHUNK_RUN_UNFINISHED
         remedy: "run --config {config} --export {export} --resume"
-      - step: run
-        mutation: refuse
+      - after: 2
+        cli: "run --config {config} --export {export} --resume"
         code: RIVET_DEST_COMMITTED_PART_GONE
         remedy: "state reset-chunks --config {config} --export {export}"
-      - step: run
-        mutation: refuse
+        then: "run --config {config} --export {export}"
+      - after: 1
+        cli: "run --config {config} --export {export} --resume"
         code: RIVET_DEST_PREFIX_UNLISTABLE
-        remedy: "run --config {config} --export {export} --resume"
-      - step: run
-        mutation: refuse
+      - after: 2
+        cli: "run --config {config} --export {export} --resume"
         code: RIVET_DEST_ALREADY_COMPLETE
-      - step: run
-        mutation: refuse
+        then: "run --config {config} --export {export} --resume --force"
+      - after: 2
+        cli: "run --config {config} --export {export} --resume"
         code: RIVET_DEST_PREFIX_FOREIGN_EXPORT
-      - step: repair
-        mutation: refuse
+        then: "run --config {config} --export {export}"
+      - after: 2
+        cli: "repair --config {config} --export {export} --execute"
         code: RIVET_DEST_MANIFEST_MISSING
+        remedy: "run --config {config} --export {export}"
 
   - id: j10_verify_with_duckdb
     docs: [docs/recipes/verify-your-export.md, docs/reference/cli.md]
@@ -193,16 +197,16 @@ journeys:
       - cli: "run --config {config} --validate"
 
   - id: j13_state_refusals
-    docs: [docs/getting-started.md, docs/reference/state.md]
+    docs: [docs/getting-started.md, docs/reference/state.md, docs/reference/cli.md]
     needs: [mode_full]
     steps:
       - cli: "run --config {config}"
       - cli: "state show --config {config}"
     unhappy:
-      - { step: run, mutation: refuse, code: RIVET_STATE_SCHEMA_NEWER }
-      - { step: run, mutation: refuse, code: RIVET_STATE_MIGRATION_LOCKED }
-      - { step: run, mutation: refuse, code: RIVET_STATE_LOCK_TIMEOUT }
-      - { step: run, mutation: refuse, code: RIVET_STATE_BACKUP_FAILED }
+      - { after: 1, cli: "run --config {config}", code: RIVET_STATE_SCHEMA_NEWER }
+      - { after: 1, cli: "run --config {config}", code: RIVET_STATE_MIGRATION_LOCKED }
+      - { after: 1, cli: "--lock-wait 2 run --config {config}", code: RIVET_STATE_LOCK_TIMEOUT }
+      - { after: 1, cli: "run --config {config}", code: RIVET_STATE_BACKUP_FAILED }
 
   - id: j14_airflow
     docs: [docs/recipes/airflow/README.md, docs/getting-started.md, docs/pilot/pilot-walkthrough.md]
@@ -219,8 +223,8 @@ journeys:
       - cli: "check --config {config} --type-report"
         with: ["--strict", "--target clickhouse"]
     unhappy:
-      - step: check
-        mutation: refuse
+      - after: 1
+        cli: "check --config {config} --type-report --strict"
         code: RIVET_TYPE_UNSAFE_MAPPING
 
   - id: j16_tooling

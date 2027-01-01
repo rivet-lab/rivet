@@ -16,81 +16,6 @@ fn mssql_cdc_rig(table: &str, ci: &str, ckpt: &std::path::Path, out: &std::path:
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_resume_captures_only_new_changes() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let d = tempfile::tempdir().unwrap();
-    let table = unique_name("rivet_cdc_ms");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-
-    let ckpt = d.path().join("cdc.ckpt");
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10),(2,20)"));
-    wait_for_capture(&ci, 2);
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out1).run_ok();
-    assert_eq!(manifest_rows(&out1), 2, "run 1 captures the 2 changes");
-
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (3,30),(4,40)"));
-    wait_for_capture(&ci, 4);
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out2).run_ok();
-    assert_eq!(
-        manifest_rows(&out2),
-        2,
-        "resume must capture only the 2 new changes (LSN resume), not re-read all 4"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(3, "insert".to_string()), (4, "insert".to_string())],
-        "the resumed parquet must hold exactly the NEW changes (count 2 cannot tell new-2 from wrong-2)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_orders_the_changes_of_one_transaction() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    const N: i64 = 200;
-    let d = tempfile::tempdir().unwrap();
-    let table = unique_name("rivet_cdc_ms_seq");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, counter BIGINT)"
-    ));
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1, 0)"));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-
-    let ckpt = d.path().join("cdc.ckpt");
-    mssql_cdc_exec(&format!(
-        "BEGIN TRAN; DECLARE @i INT = 1; WHILE @i <= {N} BEGIN \
-         UPDATE dbo.{table} SET counter = @i WHERE id = 1; SET @i = @i + 1; END; COMMIT;"
-    ));
-    wait_for_capture(&ci, 2 * N);
-
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out).run_ok();
-
-    assert_intra_transaction_seq(&out, N);
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_sum_reconciles_across_intra_txn_updates() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let d = tempfile::tempdir().unwrap();
@@ -142,47 +67,6 @@ fn mssql_cdc_sum_reconciles_across_intra_txn_updates() {
     assert_eq!(
         source_sum, target_sum,
         "deduped-by-(__pos,__seq) SUM(v) must equal the source's SUM(v)"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_idle_first_run_then_change_is_captured() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let d = tempfile::tempdir().unwrap();
-    let table = unique_name("rivet_cdc_msidle");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-
-    let ckpt = d.path().join("cdc.ckpt");
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out1).run_ok();
-    assert_eq!(manifest_rows(&out1), 0, "idle run 1 captures nothing");
-
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10)"));
-    wait_for_capture(&ci, 1);
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out2).run_ok();
-    assert_eq!(
-        manifest_rows(&out2),
-        1,
-        "the change between an idle run and the next run must be captured, not skipped"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(1, "insert".to_string())],
-        "the captured parquet must hold exactly THE change (a count of 1 could be a wrong row)"
     );
 }
 
@@ -282,10 +166,8 @@ fn gremlin_mssql_capture_job_stall_loses_nothing() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_update_and_delete_carry_the_row() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+/// SQL Server's typed columns after an UPDATE equal a batch export of the row, a DELETE carries the typed key, and a deleted legacy LOB is refused.
+pub(crate) fn typed_columns_of_an_update_and_a_delete() {
     let d = tempfile::tempdir().unwrap();
     CdcScenario::mssql_with(
         "rivet_cdc_updel",
@@ -303,56 +185,6 @@ fn mssql_cdc_update_and_delete_carry_the_row() {
     );
     legacy_lob_delete_is_refused_by_code(d.path());
     max_types_delete_delivers_the_values(d.path());
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_initial_snapshot_covers_preexisting_rows() {
-    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
-    let table = unique_name("rivet_cdc_init");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10),(2,20)"));
-    wait_for_capture(&ci, 2);
-
-    let rig = Rig::mssql_cdc(&table, &ci)
-        .cdc("initial: snapshot")
-        .cdc("until_current: true");
-    let out = rig.out_dir();
-    let cfg = rig.config_path();
-
-    run_rivet_ok(&cfg);
-    assert_eq!(manifest_rows(&out.join("snapshot")), 2);
-    assert_eq!(
-        duckdb_dir_parquet_id_set(&out.join("snapshot"))
-            .into_iter()
-            .collect::<Vec<i64>>(),
-        vec![1, 2],
-        "snapshot parquet must hold exactly the pre-existing ids (independent re-read)"
-    );
-    assert_eq!(
-        manifest_rows(&out),
-        0,
-        "anchor at max LSN ⇒ nothing to drain"
-    );
-
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (3,30)"));
-    wait_for_capture(&ci, 3);
-    run_rivet_ok(&cfg);
-    assert_eq!(manifest_rows(&out), 1, "the post-snapshot change streams");
-    assert_eq!(
-        cdc_id_ops(&out),
-        vec![(3, "insert".to_string())],
-        "streamed parquet must hold exactly the post-snapshot change (not just a count of 1)"
-    );
 }
 
 #[test]
@@ -513,57 +345,6 @@ fn mssql_cdc_two_underscored_tables_do_not_cross_route() {
         cdc_id_ops(&rig.out_dir_for(&t2)),
         vec![(20, "insert".to_string()), (21, "insert".to_string())],
         "export '{t2}' must hold ONLY its own rows"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_crash_before_the_ack_is_reread_on_resume() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let d = tempfile::tempdir().unwrap();
-    let table = unique_name("rivet_cdc_mscrash");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id INT PRIMARY KEY, v INT)"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-    let ckpt = d.path().join("cdc.ckpt");
-
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10),(2,20)"));
-    wait_for_capture(&ci, 2);
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out1).run_ok();
-    assert_eq!(manifest_rows(&out1), 2);
-
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (3,30),(4,40)"));
-    wait_for_capture(&ci, 4);
-    let crash_out = d.path().join("crash");
-    std::fs::create_dir_all(&crash_out).unwrap();
-    let crashed = mssql_cdc_rig(&table, &ci, &ckpt, &crash_out)
-        .run_with_envs(&[("RIVET_TEST_PANIC_AT", "cdc_after_flush_before_ack")]);
-    assert!(
-        !crashed.status.success(),
-        "the injected crash must fail the run"
-    );
-
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    mssql_cdc_rig(&table, &ci, &ckpt, &out2).run_ok();
-    assert_eq!(
-        manifest_rows(&out2),
-        2,
-        "crash before the checkpoint → resume re-reads exactly the 2 un-checkpointed changes"
-    );
-    assert_eq!(
-        cdc_id_ops(&out2),
-        vec![(3, "insert".to_string()), (4, "insert".to_string())],
-        "the re-read parquet must hold exactly the un-acked changes"
     );
 }
 
@@ -746,39 +527,6 @@ fn mssql_state_reset_lifts_a_lost_checkpoint_refusal() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let mut s = CdcScenario::mssql_with("cdc_ckrst", "id INT PRIMARY KEY, v INT", |r, _| r);
     assert_state_reset_lifts_a_lost_checkpoint_refusal(&mut s);
-}
-
-/// A resume past change-table retention.
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
-fn mssql_cdc_rebaseline_remedy_recovers_the_lost_rows() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let mut s = CdcScenario::mssql("cdc_retgap", "id INT PRIMARY KEY, v INT");
-    s.insert(1);
-    s.settle();
-    s.rig.run_ok();
-    s.insert(2);
-    s.insert(3);
-    s.settle();
-    mssql_cdc_exec(&format!(
-        "DECLARE @lw binary(10) = sys.fn_cdc_get_max_lsn(); \
-         EXEC sys.sp_cdc_cleanup_change_table @capture_instance = N'dbo_{}', \
-         @low_water_mark = @lw, @threshold = 5000;",
-        s.table
-    ));
-    assert_refused_alike(&s.rig, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
-    let said = s.rig.run_expect_fail();
-    assert!(
-        said.contains("older than the SQL Server CDC change-table retention")
-            && said.contains(REBASELINE_REMEDY),
-        "the retention refusal names the re-baseline remedy:\n{said}"
-    );
-    follow_rebaseline_remedy(&mut s.rig, false);
-    assert_eq!(
-        dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
-        [1, 2, 3].into(),
-        "the remedy's baseline holds the rows the cleanup removed from the change table"
-    );
 }
 
 /// Rows moved by `ALTER TABLE ... SWITCH`, out of or into a captured table, stop the stream on every run, and the printed re-baseline delivers the source.
@@ -1003,66 +751,6 @@ fn mssql_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_delivers_a_column_added_to_the_source() {
-    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
-    let d = tempfile::tempdir().unwrap();
-    let table = unique_name("rivet_cdc_msdrift");
-    let ci1 = format!("dbo_{table}_v1");
-    let ci2 = format!("dbo_{table}_v2");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, v INT)"
-    ));
-    mssql_cdc_exec(&format!(
-        "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
-         @role_name=NULL, @capture_instance=N'{ci1}';"
-    ));
-    let _g1 = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci1.clone(),
-    };
-
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1,10)"));
-    wait_for_capture(&ci1, 1);
-    let ckpt1 = d.path().join("cdc1.ckpt");
-    let out1 = d.path().join("out1");
-    std::fs::create_dir_all(&out1).unwrap();
-    mssql_cdc_rig(&table, &ci1, &ckpt1, &out1).run_ok();
-    assert!(
-        !duckdb_dir_parquet_has_column(&out1, "w"),
-        "ci1 predates the added column"
-    );
-
-    mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} ADD w VARCHAR(20)"));
-    mssql_cdc_exec(&format!(
-        "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
-         @role_name=NULL, @capture_instance=N'{ci2}';"
-    ));
-    let _g2 = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci2.clone(),
-    };
-    mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20,'hello')"));
-    wait_for_capture(&ci2, 1);
-
-    let ckpt2 = d.path().join("cdc2.ckpt");
-    let out2 = d.path().join("out2");
-    std::fs::create_dir_all(&out2).unwrap();
-    mssql_cdc_rig(&table, &ci2, &ckpt2, &out2).run_ok();
-    assert!(
-        duckdb_dir_parquet_has_column(&out2, "w"),
-        "the new capture instance must expose the column added after ci1"
-    );
-    assert!(
-        duckdb_dir_parquet_distinct_strings(&out2, "w").contains("hello"),
-        "the added column's value must be captured, not nulled"
-    );
-    insert_then_legacy_lob_delete_in_one_drain_is_refused(d.path());
-    legacy_lob_delete_refusal_remedy_delivers_the_deleted_values();
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
 fn mssql_cdc_until_current_terminates_under_sustained_writes() {
     let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
@@ -1115,86 +803,6 @@ fn mssql_cdc_until_current_terminates_under_sustained_writes() {
             ids.len()
         );
     }
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_until_current_open_bound_two_runs_lose_nothing() {
-    let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
-    let table = unique_name("rivet_cdc_msob");
-    let ci = format!("dbo_{table}");
-    mssql_cdc_drop_table(&format!("dbo.{table}"));
-    mssql_cdc_exec(&format!(
-        "CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, v INT)"
-    ));
-    enable_cdc(&table, &ci);
-    let _guard = MssqlCdcTable {
-        table: table.clone(),
-        ci: ci.clone(),
-    };
-
-    let vals: Vec<String> = (0..30).map(|i| format!("({i},{i})")).collect();
-    mssql_cdc_exec(&format!(
-        "INSERT INTO dbo.{table} VALUES {}",
-        vals.join(",")
-    ));
-    wait_for_capture(&ci, 30);
-
-    let table_bg = table.clone();
-    let mut bg = BgWriter::spawn(move |stop_bg| {
-        let mut i = 10_000i64;
-        while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-            mssql_cdc_try_exec(&format!("INSERT INTO dbo.{table_bg} VALUES ({i},{i})"));
-            i += 1;
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    });
-
-    let rig = Rig::mssql_cdc(&table, &ci).cdc("until_current: true");
-    let cfg = rig.config_path();
-    let elapsed = run_rivet_bounded(&cfg, Duration::from_secs(30));
-    bg.stop();
-    assert!(
-        elapsed.is_some(),
-        "run 1 must terminate at the open-time max-LSN bound under sustained writes"
-    );
-
-    let total = mssql_cdc_query_i64(&format!("SELECT COUNT(*) FROM dbo.{table}"));
-    wait_for_capture(&ci, total);
-    let elapsed2 = run_rivet_bounded(&cfg, Duration::from_secs(60));
-    assert!(
-        elapsed2.is_some(),
-        "run 2 (no writers) must drain the tail and exit"
-    );
-
-    let got: std::collections::BTreeSet<i64> = duckdb_dir_parquet_i64(&rig.out_dir(), "id")
-        .into_iter()
-        .collect();
-    let sum: i64 = got.iter().sum();
-    assert_eq!(
-        i64::try_from(got.len()).unwrap(),
-        total,
-        "distinct dest ids must match the source count"
-    );
-    assert_eq!(
-        sum,
-        mssql_cdc_query_i64(&format!("SELECT ISNULL(SUM(id),0) FROM dbo.{table}")),
-        "dest id sum must match the source"
-    );
-    assert_eq!(
-        got.first().copied(),
-        Some(mssql_cdc_query_i64(&format!(
-            "SELECT MIN(id) FROM dbo.{table}"
-        ))),
-        "dest min id must match the source"
-    );
-    assert_eq!(
-        got.last().copied(),
-        Some(mssql_cdc_query_i64(&format!(
-            "SELECT MAX(id) FROM dbo.{table}"
-        ))),
-        "dest max id must match the source"
-    );
 }
 
 #[test]
@@ -2024,14 +1632,7 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_chk_nocdc").to_lowercase();
     let db = format!("nocdc_{table}");
-    mssql_cdc_exec(&format!(
-        "IF DB_ID(N'{db}') IS NOT NULL DROP DATABASE [{db}]; CREATE DATABASE [{db}];"
-    ));
-    let _db_guard = NoCdcDb(db.clone());
-    mssql_cdc_exec(&format!(
-        "USE [{db}]; CREATE TABLE dbo.{table}(id INT PRIMARY KEY, amount INT); \
-         INSERT INTO dbo.{table} VALUES (1, 10);"
-    ));
+    let _db_guard = NoCdcDb::holding(&db, &table);
 
     let ckpt = d.path().join("cdc.ckpt");
     let out = d.path().join("out");
@@ -2058,8 +1659,24 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
     );
 }
 
-/// Drops the CDC-less database the check test stands up.
-struct NoCdcDb(String);
+/// Drops a database a test stands up for itself.
+pub(crate) struct NoCdcDb(String);
+
+impl NoCdcDb {
+    /// A new database `db` with CDC off, whose table `dbo.{table}` holds the row of `id` and `v` 1.
+    pub(crate) fn holding(db: &str, table: &str) -> Self {
+        mssql_cdc_exec(&format!(
+            "IF DB_ID(N'{db}') IS NOT NULL DROP DATABASE [{db}]; CREATE DATABASE [{db}];"
+        ));
+        let held = Self(db.to_string());
+        mssql_cdc_exec(&format!(
+            "USE [{db}]; CREATE TABLE dbo.{table}(id BIGINT PRIMARY KEY, v INT, amount INT); \
+             INSERT INTO dbo.{table} (id, v) VALUES (1, 1);"
+        ));
+        held
+    }
+}
+
 impl Drop for NoCdcDb {
     fn drop(&mut self) {
         let db = self.0.clone();
@@ -2459,7 +2076,7 @@ impl Drop for ForkDb {
 }
 
 /// `check`, `doctor` and `run` refuse the export of `rig` as `want`.
-fn assert_refused_alike(rig: &Rig, want: Refused<'_>) {
+pub(crate) fn assert_refused_alike(rig: &Rig, want: Refused<'_>) {
     let said = rig.run_after(&["check"], &[], Pairing::SameRefusal);
     assert_refused(&said.preflight, want);
     assert_refused(&said.run, want);
@@ -2631,28 +2248,6 @@ fn recreate_capture_instance(table: &str) {
     ));
 }
 
-/// Retention cleanup past changes no run has read yet, before the first changes run.
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
-fn mssql_cdc_log_gone_before_the_first_changes_run_is_refused() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let mut s = baselined_with_two_unread_updates("cdc_pingap", |r| r);
-    mssql_cdc_exec(&format!(
-        "DECLARE @lw binary(10) = (SELECT MAX(__$start_lsn) FROM cdc.dbo_{t}_CT); \
-         EXEC sys.sp_cdc_cleanup_change_table @capture_instance = N'dbo_{t}', \
-         @low_water_mark = @lw, @threshold = 5000;",
-        t = s.table
-    ));
-    assert_log_gap_refusal(&s);
-    assert_log_gap_refusal(&s);
-    follow_rebaseline_remedy(&mut s.rig, true);
-    assert_eq!(
-        dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
-        [1, 2, 3].into(),
-        "the remedy's run is graded against the source by the rig oracle; its baseline holds every key"
-    );
-}
-
 /// The capture instance disabled and re-enabled before the first changes run.
 #[test]
 #[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + the rivet-duckdb oracle"]
@@ -2795,37 +2390,6 @@ fn mssql_a_legacy_pinned_anchor_below_the_instance_start_is_refused_until_rebase
         dir_parquet_id_set(&s.rig.out_dir().join("snapshot")),
         [1].into(),
         "the remedy's baseline holds the row inserted after the legacy anchor"
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_table_switched_over_a_baseline_is_refused_then_continues() {
-    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
-    let mut pair = ["a", "b"].map(|x| {
-        CdcScenario::mssql_with(
-            &format!("cdc_switch_{x}"),
-            "id INT PRIMARY KEY, v INT",
-            |r, _| r,
-        )
-    });
-    let (ta, tb) = (pair[0].table.clone(), pair[1].table.clone());
-    a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
-        Rig::mssql_cdc(&ta, &format!("dbo_{ta}")),
-        [&ta, &tb],
-        &|r, t| r.repoint(t).capture_instance(&format!("dbo_{t}")),
-        &mut |t, op| {
-            let s = pair
-                .iter_mut()
-                .find(|s| s.table == t)
-                .expect("a table of the pair");
-            match op {
-                Churn::Insert(id) => s.insert(id),
-                Churn::Update(id) => s.update(id),
-                Churn::Delete(id) => s.delete(id),
-            }
-            s.settle();
-        },
     );
 }
 
@@ -3092,6 +2656,13 @@ fn max_types_delete_delivers_the_values(root: &std::path::Path) {
         Some(&[0xCD, 0x01][..]),
         "varbinary(max) delete keeps its bytes"
     );
+}
+
+/// A deleted legacy LOB is refused in the drain that inserted it, and the remedy it prints delivers the values.
+pub(crate) fn a_legacy_lob_delete_is_refused_and_its_remedy_delivers() {
+    let d = tempfile::tempdir().unwrap();
+    insert_then_legacy_lob_delete_in_one_drain_is_refused(d.path());
+    legacy_lob_delete_refusal_remedy_delivers_the_deleted_values();
 }
 
 /// A drain that reads an insert and then a legacy-LOB delete refuses, keeping the checkpoint and writing no part.

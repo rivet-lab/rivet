@@ -33,21 +33,22 @@ impl Progression<'_> {
     pub fn record_committed_incremental(
         &self,
         export_name: &str,
+        source: &str,
         cursor: &str,
         run_id: &str,
     ) -> Result<()> {
-        if let Some(stored) = self.committed_cursor(export_name)?
+        if let Some(stored) = self.committed_cursor(export_name, source)?
             && !cursor_advances(&stored, cursor)
         {
             return Ok(());
         }
         let now = Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_progression (
-                export_name,
+                export_name, source,
                 last_committed_strategy, last_committed_cursor, last_committed_chunk_index,
                 last_committed_run_id, last_committed_at
-             ) VALUES (?1, 'incremental', ?2, NULL, ?3, ?4)
-             ON CONFLICT(export_name) DO UPDATE SET
+             ) VALUES (?1, ?2, 'incremental', ?3, NULL, ?4, ?5)
+             ON CONFLICT(export_name, source) DO UPDATE SET
                 last_committed_strategy = 'incremental',
                 last_committed_cursor = excluded.last_committed_cursor,
                 last_committed_chunk_index = NULL,
@@ -55,28 +56,42 @@ impl Progression<'_> {
                 last_committed_at = excluded.last_committed_at";
         self.store.db.execute(
             sql,
-            &[export_name.into(), cursor.into(), run_id.into(), now.into()],
+            &[
+                export_name.into(),
+                source.into(),
+                cursor.into(),
+                run_id.into(),
+                now.into(),
+            ],
         )?;
         Ok(())
     }
 
-    /// Stored committed cursor for `export_name`.
-    fn committed_cursor(&self, export_name: &str) -> Result<Option<String>> {
-        let sql = "SELECT last_committed_cursor FROM export_progression WHERE export_name = ?1";
+    /// Stored committed cursor of `export_name` on `source`.
+    fn committed_cursor(&self, export_name: &str, source: &str) -> Result<Option<String>> {
+        let sql = "SELECT last_committed_cursor FROM export_progression \
+                   WHERE export_name = ?1 AND source = ?2";
         Ok(self
             .store
             .db
-            .query_opt(sql, &[export_name.into()], |r| r.opt_text(0))?
+            .query_opt(sql, &[export_name.into(), source.into()], |r| r.opt_text(0))?
             .flatten())
     }
 
     /// Stored chunked boundary index for `column` (`last_committed_chunk_index` / `last_verified_chunk_index`).
-    fn chunk_boundary_index(&self, export_name: &str, column: &str) -> Result<Option<i64>> {
-        let sql = format!("SELECT {column} FROM export_progression WHERE export_name = ?1");
+    fn chunk_boundary_index(
+        &self,
+        export_name: &str,
+        source: &str,
+        column: &str,
+    ) -> Result<Option<i64>> {
+        let sql = format!(
+            "SELECT {column} FROM export_progression WHERE export_name = ?1 AND source = ?2"
+        );
         Ok(self
             .store
             .db
-            .query_opt(&sql, &[export_name.into()], |r| r.opt_i64(0))?
+            .query_opt(&sql, &[export_name.into(), source.into()], |r| r.opt_i64(0))?
             .flatten())
     }
 
@@ -84,22 +99,23 @@ impl Progression<'_> {
     pub fn record_committed_chunked(
         &self,
         export_name: &str,
+        source: &str,
         highest_chunk_index: i64,
         run_id: &str,
     ) -> Result<()> {
         if let Some(stored) =
-            self.chunk_boundary_index(export_name, "last_committed_chunk_index")?
+            self.chunk_boundary_index(export_name, source, "last_committed_chunk_index")?
             && highest_chunk_index < stored
         {
             return Ok(());
         }
         let now = Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_progression (
-                export_name,
+                export_name, source,
                 last_committed_strategy, last_committed_cursor, last_committed_chunk_index,
                 last_committed_run_id, last_committed_at
-             ) VALUES (?1, 'chunked', NULL, ?2, ?3, ?4)
-             ON CONFLICT(export_name) DO UPDATE SET
+             ) VALUES (?1, ?2, 'chunked', NULL, ?3, ?4, ?5)
+             ON CONFLICT(export_name, source) DO UPDATE SET
                 last_committed_strategy = 'chunked',
                 last_committed_cursor = NULL,
                 last_committed_chunk_index = excluded.last_committed_chunk_index,
@@ -109,6 +125,7 @@ impl Progression<'_> {
             sql,
             &[
                 export_name.into(),
+                source.into(),
                 highest_chunk_index.into(),
                 run_id.into(),
                 now.into(),
@@ -121,21 +138,23 @@ impl Progression<'_> {
     pub fn record_verified_chunked(
         &self,
         export_name: &str,
+        source: &str,
         highest_chunk_index: i64,
         run_id: &str,
     ) -> Result<()> {
-        if let Some(stored) = self.chunk_boundary_index(export_name, "last_verified_chunk_index")?
+        if let Some(stored) =
+            self.chunk_boundary_index(export_name, source, "last_verified_chunk_index")?
             && highest_chunk_index < stored
         {
             return Ok(());
         }
         let now = Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_progression (
-                export_name,
+                export_name, source,
                 last_verified_strategy, last_verified_cursor, last_verified_chunk_index,
                 last_verified_run_id, last_verified_at
-             ) VALUES (?1, 'chunked', NULL, ?2, ?3, ?4)
-             ON CONFLICT(export_name) DO UPDATE SET
+             ) VALUES (?1, ?2, 'chunked', NULL, ?3, ?4, ?5)
+             ON CONFLICT(export_name, source) DO UPDATE SET
                 last_verified_strategy = 'chunked',
                 last_verified_cursor = NULL,
                 last_verified_chunk_index = excluded.last_verified_chunk_index,
@@ -145,6 +164,7 @@ impl Progression<'_> {
             sql,
             &[
                 export_name.into(),
+                source.into(),
                 highest_chunk_index.into(),
                 run_id.into(),
                 now.into(),
@@ -153,33 +173,12 @@ impl Progression<'_> {
         Ok(())
     }
 
-    pub fn get_progression(&self, export_name: &str) -> Result<ExportProgression> {
-        let sql = "SELECT
-                last_committed_strategy, last_committed_cursor, last_committed_chunk_index,
-                last_committed_run_id, last_committed_at,
-                last_verified_strategy, last_verified_cursor, last_verified_chunk_index,
-                last_verified_run_id, last_verified_at
-             FROM export_progression WHERE export_name = ?1";
-        Ok(self
-            .store
-            .db
-            .query_opt(sql, &[export_name.into()], |r| ExportProgression {
-                export_name: export_name.to_string(),
-                committed: boundary_from_row(
-                    r.opt_text(0),
-                    r.opt_text(1),
-                    r.opt_i64(2),
-                    r.opt_text(3),
-                    r.opt_text(4),
-                ),
-                verified: boundary_from_row(
-                    r.opt_text(5),
-                    r.opt_text(6),
-                    r.opt_i64(7),
-                    r.opt_text(8),
-                    r.opt_text(9),
-                ),
-            })?
+    /// The boundaries `source` holds for `export_name`.
+    pub fn get_progression(&self, export_name: &str, source: &str) -> Result<ExportProgression> {
+        let held = self.list_progression(source)?;
+        Ok(held
+            .into_iter()
+            .find(|p| p.export_name == export_name)
             .unwrap_or_else(|| ExportProgression {
                 export_name: export_name.to_string(),
                 committed: None,
@@ -187,38 +186,54 @@ impl Progression<'_> {
             }))
     }
 
-    /// Delete the progression row for an export (committed + verified boundary).
-    pub fn delete_progression(&self, export_name: &str) -> Result<usize> {
+    /// Delete the boundaries `source` holds for an export, with those a release up to 0.35 stored without a source.
+    pub fn delete_progression(&self, export_name: &str, source: &str) -> Result<usize> {
         self.store.db.execute(
-            "DELETE FROM export_progression WHERE export_name = ?1",
-            &[export_name.into()],
+            "DELETE FROM export_progression WHERE export_name = ?1 AND source IN (?2, '')",
+            &[export_name.into(), source.into()],
         )
     }
 
-    pub fn list_progression(&self) -> Result<Vec<ExportProgression>> {
+    /// The boundaries of every export on `source`; one it has not recorded yet is the one a release up to 0.35 stored without a source.
+    pub fn list_progression(&self, source: &str) -> Result<Vec<ExportProgression>> {
         let sql = "SELECT export_name,
                         last_committed_strategy, last_committed_cursor, last_committed_chunk_index,
                         last_committed_run_id, last_committed_at,
                         last_verified_strategy, last_verified_cursor, last_verified_chunk_index,
                         last_verified_run_id, last_verified_at
-                 FROM export_progression ORDER BY export_name";
-        self.store.db.query(sql, &[], |r| ExportProgression {
-            export_name: r.text(0),
-            committed: boundary_from_row(
-                r.opt_text(1),
-                r.opt_text(2),
-                r.opt_i64(3),
-                r.opt_text(4),
-                r.opt_text(5),
-            ),
-            verified: boundary_from_row(
-                r.opt_text(6),
-                r.opt_text(7),
-                r.opt_i64(8),
-                r.opt_text(9),
-                r.opt_text(10),
-            ),
-        })
+                 FROM export_progression WHERE source IN (?1, '')
+                 ORDER BY export_name, source DESC";
+        let rows = self
+            .store
+            .db
+            .query(sql, &[source.into()], |r| ExportProgression {
+                export_name: r.text(0),
+                committed: boundary_from_row(
+                    r.opt_text(1),
+                    r.opt_text(2),
+                    r.opt_i64(3),
+                    r.opt_text(4),
+                    r.opt_text(5),
+                ),
+                verified: boundary_from_row(
+                    r.opt_text(6),
+                    r.opt_text(7),
+                    r.opt_i64(8),
+                    r.opt_text(9),
+                    r.opt_text(10),
+                ),
+            })?;
+        let mut held: Vec<ExportProgression> = vec![];
+        for row in rows {
+            match held.last_mut().filter(|p| p.export_name == row.export_name) {
+                Some(own) => {
+                    own.committed = own.committed.take().or(row.committed);
+                    own.verified = own.verified.take().or(row.verified);
+                }
+                None => held.push(row),
+            }
+        }
+        Ok(held)
     }
 }
 
@@ -267,7 +282,7 @@ mod tests {
     #[test]
     fn progression_unknown_export_returns_empty() {
         let s = store();
-        let p = s.progression().get_progression("orders").unwrap();
+        let p = s.progression().get_progression("orders", "a").unwrap();
         assert!(p.committed.is_none());
         assert!(p.verified.is_none());
     }
@@ -276,12 +291,12 @@ mod tests {
     fn committed_chunked_boundary_does_not_regress() {
         let s = store();
         s.progression()
-            .record_committed_chunked("orders", 40, "runA")
+            .record_committed_chunked("orders", "a", 40, "runA")
             .unwrap();
         s.progression()
-            .record_committed_chunked("orders", 9, "runB")
+            .record_committed_chunked("orders", "a", 9, "runB")
             .unwrap();
-        let p = s.progression().get_progression("orders").unwrap();
+        let p = s.progression().get_progression("orders", "a").unwrap();
         let idx = p
             .committed
             .expect("committed boundary present")
@@ -289,11 +304,11 @@ mod tests {
             .expect("chunked boundary carries a chunk_index");
         assert_eq!(idx, 40, "boundary must not regress from 40 to 9");
         s.progression()
-            .record_committed_chunked("orders", 55, "runC")
+            .record_committed_chunked("orders", "a", 55, "runC")
             .unwrap();
         let idx2 = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap()
@@ -302,11 +317,11 @@ mod tests {
         assert_eq!(idx2, 55, "a higher index must advance the boundary");
 
         s.progression()
-            .record_committed_chunked("orders", 55, "runD")
+            .record_committed_chunked("orders", "a", 55, "runD")
             .unwrap();
         let c = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -328,11 +343,11 @@ mod tests {
     fn committed_incremental_records_cursor_and_run() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "2024-06-01", "run-1")
+            .record_committed_incremental("orders", "a", "2024-06-01", "run-1")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -346,14 +361,14 @@ mod tests {
     fn committed_cursor_does_not_regress_lexicographically() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "2024-06-10", "run-10")
+            .record_committed_incremental("orders", "a", "2024-06-10", "run-10")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "2024-01-01", "run-01")
+            .record_committed_incremental("orders", "a", "2024-01-01", "run-01")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -364,11 +379,11 @@ mod tests {
     fn committed_chunked_records_chunk_index() {
         let s = store();
         s.progression()
-            .record_committed_chunked("orders", 41, "run-A")
+            .record_committed_chunked("orders", "a", 41, "run-A")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -381,12 +396,12 @@ mod tests {
     fn verified_and_committed_are_independent() {
         let s = store();
         s.progression()
-            .record_committed_chunked("orders", 10, "run-A")
+            .record_committed_chunked("orders", "a", 10, "run-A")
             .unwrap();
         s.progression()
-            .record_verified_chunked("orders", 5, "run-A")
+            .record_verified_chunked("orders", "a", 5, "run-A")
             .unwrap();
-        let p = s.progression().get_progression("orders").unwrap();
+        let p = s.progression().get_progression("orders", "a").unwrap();
         assert_eq!(p.committed.as_ref().unwrap().chunk_index, Some(10));
         assert_eq!(p.verified.as_ref().unwrap().chunk_index, Some(5));
     }
@@ -395,14 +410,14 @@ mod tests {
     fn switching_strategy_updates_committed_row() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "2024-01-01", "inc-1")
+            .record_committed_incremental("orders", "a", "2024-01-01", "inc-1")
             .unwrap();
         s.progression()
-            .record_committed_chunked("orders", 7, "chunk-1")
+            .record_committed_chunked("orders", "a", 7, "chunk-1")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -415,14 +430,14 @@ mod tests {
     fn roast_committed_numeric_cursor_advances_past_lexicographic_boundary() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "999", "run-999")
+            .record_committed_incremental("orders", "a", "999", "run-999")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "1000", "run-1000")
+            .record_committed_incremental("orders", "a", "1000", "run-1000")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -439,14 +454,14 @@ mod tests {
     fn committed_numeric_cursor_does_not_regress() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "1000", "run-1000")
+            .record_committed_incremental("orders", "a", "1000", "run-1000")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "999", "run-999")
+            .record_committed_incremental("orders", "a", "999", "run-999")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -462,24 +477,24 @@ mod tests {
     fn committed_float_cursor_advances_across_integer_boundary() {
         let s = store();
         s.progression()
-            .record_committed_incremental("scores", "9.9", "run-1")
+            .record_committed_incremental("scores", "a", "9.9", "run-1")
             .unwrap();
         s.progression()
-            .record_committed_incremental("scores", "10", "run-2")
+            .record_committed_incremental("scores", "a", "10", "run-2")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("scores")
+            .get_progression("scores", "a")
             .unwrap()
             .committed
             .unwrap();
         assert_eq!(b.cursor.as_deref(), Some("10"));
         s.progression()
-            .record_committed_incremental("scores", "9.95", "run-3")
+            .record_committed_incremental("scores", "a", "9.95", "run-3")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("scores")
+            .get_progression("scores", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -490,14 +505,14 @@ mod tests {
     fn committed_equal_cursor_is_a_no_op() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "100", "run-1")
+            .record_committed_incremental("orders", "a", "100", "run-1")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "100", "run-2")
+            .record_committed_incremental("orders", "a", "100", "run-2")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -513,24 +528,24 @@ mod tests {
     fn committed_rfc3339_cursor_advances_and_does_not_regress() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "2024-06-01T00:00:00Z", "run-1")
+            .record_committed_incremental("orders", "a", "2024-06-01T00:00:00Z", "run-1")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "2024-06-02T00:00:00Z", "run-2")
+            .record_committed_incremental("orders", "a", "2024-06-02T00:00:00Z", "run-2")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
         assert_eq!(b.cursor.as_deref(), Some("2024-06-02T00:00:00Z"));
         s.progression()
-            .record_committed_incremental("orders", "2024-05-31T00:00:00Z", "run-3")
+            .record_committed_incremental("orders", "a", "2024-05-31T00:00:00Z", "run-3")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -541,14 +556,14 @@ mod tests {
     fn committed_mixed_kind_cursor_falls_back_to_string_order() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "abc", "run-1")
+            .record_committed_incremental("orders", "a", "abc", "run-1")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "123", "run-2")
+            .record_committed_incremental("orders", "a", "123", "run-2")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -559,14 +574,14 @@ mod tests {
     fn committed_large_integer_cursor_compares_exactly() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "9007199254740992", "run-1")
+            .record_committed_incremental("orders", "a", "9007199254740992", "run-1")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "9007199254740993", "run-2")
+            .record_committed_incremental("orders", "a", "9007199254740993", "run-2")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -577,14 +592,14 @@ mod tests {
     fn switching_chunked_to_incremental_writes_cursor() {
         let s = store();
         s.progression()
-            .record_committed_chunked("orders", 7, "chunk-1")
+            .record_committed_chunked("orders", "a", 7, "chunk-1")
             .unwrap();
         s.progression()
-            .record_committed_incremental("orders", "100", "inc-1")
+            .record_committed_incremental("orders", "a", "100", "inc-1")
             .unwrap();
         let b = s
             .progression()
-            .get_progression("orders")
+            .get_progression("orders", "a")
             .unwrap()
             .committed
             .unwrap();
@@ -609,34 +624,34 @@ mod tests {
     fn delete_progression_removes_only_the_named_export() {
         let s = store();
         s.progression()
-            .record_committed_incremental("orders", "100", "run-o")
+            .record_committed_incremental("orders", "a", "100", "run-o")
             .unwrap();
         s.progression()
-            .record_committed_incremental("users", "9", "run-u")
+            .record_committed_incremental("users", "a", "9", "run-u")
             .unwrap();
 
         assert_eq!(
-            s.progression().delete_progression("orders").unwrap(),
+            s.progression().delete_progression("orders", "a").unwrap(),
             1,
             "deleting an existing progression row reports one row removed"
         );
         assert!(
             s.progression()
-                .get_progression("orders")
+                .get_progression("orders", "a")
                 .unwrap()
                 .committed
                 .is_none()
         );
         assert!(
             s.progression()
-                .get_progression("users")
+                .get_progression("users", "a")
                 .unwrap()
                 .committed
                 .is_some(),
             "delete must be scoped to the named export"
         );
         assert_eq!(
-            s.progression().delete_progression("orders").unwrap(),
+            s.progression().delete_progression("orders", "a").unwrap(),
             0,
             "deleting an absent progression row is a no-op (zero rows)"
         );
@@ -646,16 +661,41 @@ mod tests {
     fn list_progression_sorted_by_name() {
         let s = store();
         s.progression()
-            .record_committed_incremental("gamma", "3", "r")
+            .record_committed_incremental("gamma", "a", "3", "r")
             .unwrap();
         s.progression()
-            .record_committed_incremental("alpha", "1", "r")
+            .record_committed_incremental("alpha", "a", "1", "r")
             .unwrap();
         s.progression()
-            .record_committed_incremental("beta", "2", "r")
+            .record_committed_incremental("beta", "a", "2", "r")
             .unwrap();
-        let all = s.progression().list_progression().unwrap();
+        let all = s.progression().list_progression("a").unwrap();
         let names: Vec<_> = all.iter().map(|p| p.export_name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta", "gamma"]);
+    }
+
+    /// Two configs with an export of one name hold a boundary each; one stored without a source shows until the source records its own.
+    #[test]
+    fn a_boundary_is_of_its_source() {
+        let s = store();
+        let p = s.progression();
+        let committed = |source: &str| {
+            let held = p.get_progression("orders", source).unwrap().committed;
+            held.and_then(|b| b.chunk_index)
+        };
+        let verified = |source: &str| {
+            let held = p.get_progression("orders", source).unwrap().verified;
+            held.and_then(|b| b.chunk_index)
+        };
+        p.record_committed_chunked("orders", "", 40, "old").unwrap();
+        p.record_verified_chunked("orders", "", 40, "old").unwrap();
+        assert_eq!((committed("a"), verified("a")), (Some(40), Some(40)));
+        p.record_committed_chunked("orders", "b", 3, "rb").unwrap();
+        assert_eq!((committed("b"), verified("b")), (Some(3), Some(40)));
+        p.record_committed_chunked("orders", "a", 50, "ra").unwrap();
+        assert_eq!((committed("a"), committed("b")), (Some(50), Some(3)));
+        assert_eq!(p.list_progression("a").unwrap().len(), 1);
+        assert_eq!(p.delete_progression("orders", "a").unwrap(), 2);
+        assert_eq!((committed("a"), committed("b")), (None, Some(3)));
     }
 }

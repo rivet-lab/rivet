@@ -2029,9 +2029,8 @@ fn census_violations(rig: &Rig, want: i64) -> Vec<String> {
     }
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres-cdc (wal_level=logical) + duckdb"]
-fn postgres_cdc_delivers_values_as_batch_does() {
+/// Every type of the ledger is delivered by a change as the batch export and the source have it.
+pub(crate) fn the_pg_ledger_streams_as_it_exports() {
     let ((_pg_cdc, _duckdb), (_clickhouse, _gcs)) =
         needs::<((PostgresCdc, DuckDb), (ClickHouse, FakeGcs))>();
     use postgres::NoTls;
@@ -2158,9 +2157,8 @@ fn assert_ledger_delivered(st: &Stand<'_>, n: i64, mut bad: Vec<String>) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_delivers_values_as_batch_does() {
+/// Every type of the ledger is delivered by a change as the batch export and the source have it.
+pub(crate) fn the_my_ledger_streams_as_it_exports() {
     let ((_mysql_cdc, _duckdb), (_clickhouse, _gcs)) =
         needs::<((MysqlCdc, DuckDb), (ClickHouse, FakeGcs))>();
     use mysql::prelude::Queryable;
@@ -2203,9 +2201,8 @@ fn mysql_cdc_delivers_values_as_batch_does() {
     assert_ledger_delivered(&st, n, duckdb_ledger_verdict(&lg, &st, n));
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql with SQL Server Agent + CDC + duckdb"]
-fn mssql_cdc_delivers_values_as_batch_does() {
+/// Every type of the ledger is delivered by a change as the batch export and the source have it.
+pub(crate) fn the_ms_ledger_streams_as_it_exports() {
     let ((_mssql_cdc, _duckdb), (_clickhouse, _gcs)) =
         needs::<((InTurn<MssqlCdc>, DuckDb), (ClickHouse, FakeGcs))>();
     let lg = ledger("mssql");
@@ -2245,11 +2242,9 @@ fn mssql_cdc_delivers_values_as_batch_does() {
     assert_ledger_delivered(&st, n, duckdb_ledger_verdict(&lg, &st, n));
 }
 
-/// DuckDB has no Oracle scanner, so the source leg is Oracle's own rendering through its client; parts and state DBs are read by DuckDB.
+/// Every type of the ledger is delivered by a change as the batch export and the source have it.
 #[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites + duckdb"]
-fn oracle_cdc_delivers_values_as_batch_does() {
+pub(crate) fn the_ora_ledger_streams_as_it_exports() {
     let ((_oracle, _duckdb), (_clickhouse, _gcs)) =
         needs::<((InTurn<Oracle>, DuckDb), (ClickHouse, FakeGcs))>();
     const DECLARED: &str = "TIMESTAMP(9)";
@@ -2327,3 +2322,57 @@ fn a_snowflake_decimal_with_scale_past_37_is_refused_by_the_resolver() {
         spec.target_type
     );
 }
+
+/// A change delivers every value of every type as a batch export of the row does.
+fn a_change_delivers_the_values_of_a_batch(kind: SourceType) {
+    match kind {
+        SourceType::Postgres => the_pg_ledger_streams_as_it_exports(),
+        SourceType::Mysql => the_my_ledger_streams_as_it_exports(),
+        SourceType::Mssql => the_ms_ledger_streams_as_it_exports(),
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => the_ora_ledger_streams_as_it_exports(),
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => unreachable!("this build has no Oracle source"),
+        SourceType::Mongo => crate::live_cdc_mongo::every_bson_type_streams_as_it_exports(),
+    }
+}
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_delivers_values_as_batch_does() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_change_delivers_the_values_of_a_batch(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_delivers_values_as_batch_does() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_change_delivers_the_values_of_a_batch(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_delivers_values_as_batch_does() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_change_delivers_the_values_of_a_batch(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_delivers_values_as_batch_does() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_change_delivers_the_values_of_a_batch(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_delivers_values_as_batch_does() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_change_delivers_the_values_of_a_batch(SourceType::Mongo)
+}
+
+// @generated end

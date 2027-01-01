@@ -16,7 +16,7 @@ fn read_parquet_batches(path: &std::path::Path) -> (SchemaRef, Vec<RecordBatch>)
 }
 
 /// RAII drop guard for the ad-hoc fixture table (same pattern as
-/// `tests/live_mssql_resume.rs`'s `MssqlCursorCleanup`).
+/// `MssqlTable`).
 struct MssqlCleanup(String);
 impl Drop for MssqlCleanup {
     fn drop(&mut self) {

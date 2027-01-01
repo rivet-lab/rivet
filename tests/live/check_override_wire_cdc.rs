@@ -6,6 +6,7 @@
 use crate::check_override_wire::check_and_run_refuse_alike_by;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_axis::delivered;
 use crate::live_int_to_float_override::readback_only;
 use rivet::config::SourceType;
 use std::collections::BTreeSet;
@@ -351,6 +352,7 @@ fn a_full_capture_instance_then_altered(label: &str, alter: &[&str]) -> (Rig, Ms
         "EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'{table}', \
          @role_name=NULL, @capture_instance=N'{ci}'"
     ));
+    wait_for_a_max_lsn();
     for statement in alter {
         mssql_cdc_exec(&format!("ALTER TABLE dbo.{table} {statement}"));
     }
@@ -440,6 +442,71 @@ fn doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reache
     );
     a_run_over_an_instance_with_no_readable_floor_succeeds(&scn.rig);
     doctor_calls_an_instance_in_no_catalog_missing_at_once(&scn.table);
+}
+
+/// Before the first scan of the capture job the database has no max LSN: `doctor` does not call CDC disabled, the baseline is taken, and the changes since the instance began follow it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_capture_job_that_has_not_scanned_yet_is_not_called_cdc_off() {
+    let (mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
+    let db = unique_name("cdcw_unscanned");
+    let on = |sql: &str| mssql_cdc_exec(&format!("USE [{db}]; {sql}"));
+    let job = |enabled: u8| {
+        format!(
+            "EXEC msdb.dbo.sp_update_job @job_name = N'cdc.{db}_capture', @enabled = {enabled};"
+        )
+    };
+    let _db = crate::live_cdc_mssql::NoCdcDb::holding(&db, "t");
+    on("EXEC sys.sp_cdc_enable_db;");
+    on(&format!(
+        "EXEC sys.sp_cdc_add_job @job_type = N'capture', @start_job = 0; {}",
+        job(0)
+    ));
+    on(
+        "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N't', @role_name = NULL, \
+        @capture_instance = N'dbo_t'; INSERT dbo.t (id, v) VALUES (2, 2);",
+    );
+    let max_lsn =
+        format!("USE [{db}]; SELECT CASE WHEN sys.fn_cdc_get_max_lsn() IS NULL THEN 0 ELSE 1 END");
+    assert_eq!(mssql_cdc_query_i64(&max_lsn), 0, "fixture: no scan yet");
+
+    let rig = Rig::mssql_cdc("dbo.t", "dbo_t")
+        .source_url(&mssql_cdc.url().replace("/rivet", &format!("/{db}")))
+        .cdc_line("initial: snapshot");
+    let report = doctor_json(&rig);
+    assert_eq!(report["all_ok"], true, "{report}");
+    assert!(
+        report.to_string().contains("has not scanned the log yet"),
+        "{report}"
+    );
+    rig.run_ok();
+    let kind = SourceType::Mssql;
+    assert_eq!(delivered(kind, &rig.out_dir().join("snapshot")), [1, 2]);
+
+    on(&format!(
+        "INSERT dbo.t (id, v) VALUES (3, 3); {} EXEC sys.sp_cdc_start_job @job_type = N'capture';",
+        job(1)
+    ));
+    let captured = format!("USE [{db}]; SELECT COUNT(*) FROM cdc.dbo_t_CT");
+    let asked = std::time::Instant::now();
+    while mssql_cdc_query_i64(&captured) < 2 {
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(60),
+            "fixture: nothing captured"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert_eq!(
+        doctor_all_ok(&rig),
+        true,
+        "the anchor before the instance is no lost position"
+    );
+    rig.run_ok();
+    assert_eq!(
+        delivered(kind, &rig.out_dir()),
+        [2, 3],
+        "every change since the instance began"
+    );
 }
 
 #[test]

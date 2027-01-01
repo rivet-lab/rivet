@@ -49,9 +49,10 @@ impl Eng {
     }
 
     fn col(self) -> &'static str {
-        match self {
-            Eng::Oracle => "V",
-            Eng::Mysql | Eng::Postgres | Eng::Mssql => "v",
+        if matches!(self, Eng::Oracle) {
+            "V"
+        } else {
+            "v"
         }
     }
 

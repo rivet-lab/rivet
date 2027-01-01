@@ -366,6 +366,33 @@ def pairs(spec: dict) -> dict:
         return {"pairs": [[int(a), int(b)] for a, b in con.execute(sql).fetchall()]}
 
 
+def table_pairs(spec: dict) -> dict:
+    """`(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, its deletion vectors applied."""
+    import duckdb
+
+    sql = (
+        f"SELECT CAST({_qi(spec['key'])} AS BIGINT), CAST({_qi(spec['value'])} AS BIGINT) "
+        "FROM iceberg_scan(?) ORDER BY 1, 2"
+    )
+    with duckdb.connect() as con:
+        con.execute("INSTALL iceberg; LOAD iceberg")
+        return {"pairs": [[int(a), int(b)] for a, b in con.execute(sql, [spec["dir"]]).fetchall()]}
+
+
+def table_types(spec: dict) -> dict:
+    """The column types of the Iceberg table at `dir`, and how many rows it and the Parquet files at `dir` do not share."""
+    import duckdb
+
+    table, files = "iceberg_scan($dir)", "read_parquet($dir || '/*.parquet')"
+    both = "SELECT count(*) FROM ((FROM {}) EXCEPT ALL (FROM {}))"
+    with duckdb.connect() as con:
+        con.execute("INSTALL iceberg; LOAD iceberg")
+        at = {"dir": spec["dir"]}
+        types = con.execute(f"DESCRIBE FROM {table}", at).fetchall()
+        apart = [con.execute(both.format(a, b), at).fetchone()[0] for a, b in ((table, files), (files, table))]
+    return {"types": {name: kind for name, kind, *_ in types}, "apart": sum(apart)}
+
+
 def in_run_order(root: str, manifests: list[str]) -> list[str]:
     """The named manifests ordered by when their run finished."""
     return sorted(manifests, key=lambda n: (str(_load(root, n).get("finished_at") or ""), n))
@@ -1899,6 +1926,8 @@ def load_run_filter(spec: dict) -> str:
     name, a schema dot folded to `_`) and by `<dataset>.<table>`, never by the export name."""
     load = spec["load"]
     leaf = str(spec.get("table") or spec["export"]).replace(".", "_")
+    if load.get("target") == "iceberg":
+        return f"export_name = {_lit(leaf)} AND contains(target_table, '://')"
     # BigQuery writes `<project>.<dataset>.<table>`, Snowflake `<database>.<schema>.<table>`, ClickHouse `<database>.<table>`.
     target = load.get("target")
     fq = (f"{load.get('database') or 'default'}.{leaf}" if target == "clickhouse"
@@ -1981,8 +2010,8 @@ def grade_load(spec: dict) -> dict:
     engine, cdc = spec["engine"], spec["mode"] == "cdc"
     load = spec["load"]
     target = str(load.get("target"))
-    if target not in ("clickhouse", "bigquery", "snowflake"):
-        return {"skip": f"load target `{target}`: the rig oracle grades clickhouse, bigquery and snowflake"}
+    if target not in ("clickhouse", "bigquery", "snowflake", "iceberg"):
+        return {"skip": f"load target `{target}`: the rig oracle grades clickhouse, bigquery, snowflake and iceberg"}
     rows, forms, renders, config = _prep(engine, cdc)
     kw = {"state": spec["state"]} if spec.get("state") else {}
     if target == "bigquery":
@@ -2045,6 +2074,14 @@ def grade_load(spec: dict) -> dict:
                 unhexed += [f"CAST({_qi(c)} AS UUID) AS {_qi(c)}" for c in uuid_scalars]
                 rel = f"(SELECT * REPLACE ({', '.join(unhexed)}) FROM {rel})"
             buffered = 0
+        elif target == "iceberg":
+            if not fq.startswith("file://"):
+                return {"skip": f"`{fq}` is no local table: the rig oracle reads Iceberg tables on a local disk"}
+            at = fq.removeprefix("file://")
+            if not os.path.isfile(os.path.join(at, "metadata", "version-hint.text")):
+                return absent_table(target, fq, n_src, notes)
+            ora.db.sql("INSTALL iceberg; LOAD iceberg")
+            rel, wh_types, buffered = f"iceberg_scan({_lit(at)})", {}, False
         elif target == "snowflake":
             sf_db, sf_schema = fq.split(".")[:2]
             sql = (f"SELECT table_name, table_type FROM {sf_db}.INFORMATION_SCHEMA.TABLES "
@@ -2334,6 +2371,7 @@ def _self_test() -> None:
         "export_name = 'public_users_pg' AND ends_with(target_table, '.d.public_users_pg')"
     assert "'q'" in load_run_filter({"export": "q", "table": None, "load": bq}), "a query export is keyed by its name"
     assert "'db.t'" in load_run_filter({"export": "x", "table": "t", "load": {"target": "clickhouse", "database": "db"}})
+    assert load_run_filter({"export": "x", "table": "s.t", "load": {"target": "iceberg"}}) == "export_name = 's_t' AND contains(target_table, '://')"
     assert transient(RuntimeError("PerformWork() - CURL error [35]=SSL connect error"))
     assert transient(RuntimeError("PerformWork() - CURL error [28]=Timeout was reached"))
     assert transient(RuntimeError("Transaction (Process ID 61) was deadlocked ... chosen as the deadlock victim"))
@@ -3455,12 +3493,12 @@ def verdict_of(run, spec: dict) -> dict:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["grade"], ["grade-load"], ["grade-stdout"], ["image"], ["pairs"]):
+    if sys.argv[1:] in (["grade"], ["grade-load"], ["grade-stdout"], ["image"], ["pairs"], ["table_pairs"], ["table_types"]):
         from . import duck
         from .stand_health import UNAVAILABLE_EXIT
 
         spec = json.load(sys.stdin)
-        run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs}[sys.argv[1]]
+        run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs, "table_pairs": table_pairs, "table_types": table_types}[sys.argv[1]]
         try:
             sys.stdout.write(json.dumps(verdict_of(run, spec), default=str))
         except duck.OracleUnavailable as e:

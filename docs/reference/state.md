@@ -35,7 +35,13 @@ checkpoints, the CDC snapshot records, the load journal and load specs, metrics 
 
 - A state of an older release is brought to this release's schema on an in-memory copy; the file
   itself is only read, and keeps its schema version. It is the way back: unset `RIVET_STATE_URL`
-  to use it again (it does not see what the runs did after the copy).
+  and delete the mark below to use it again (it does not see what the runs did after the copy).
+- The copy leaves a mark beside the file, `.rivet_state.db.copied`, that names the PostgreSQL state.
+  While it is there, a command that would use the file (a job that was not given `RIVET_STATE_URL`)
+  is refused, `RIVET_STATE_COPIED_AWAY` (exit 5), before it reads or writes anything. A copy that
+  failed takes its mark back; one that was killed leaves it, and is run again.
+- A run or load that is live on the SQLite state refuses the copy, `RIVET_STATE_COPY_BESIDE_LIVE_RUN`
+  (exit 2): what it records after the copy would stay in the file.
 - The copy is one transaction. Each table's row count is compared with the source before the
   commit (`RIVET_STATE_COPY_COUNT_MISMATCH`, exit 3, commits nothing).
 - The target must hold no rivet state: a database, or a schema reached through `search_path`
@@ -57,6 +63,27 @@ table and source since v38, so configs of one export name reading different data
 state each load by their own spec and their own `rivet init` key. A row written before v38 has no
 source and stays the spec of any source of that name until the source records its own; the v38
 migration rebuilds the table, and the copy it leaves behind restores the v37 shape.
+
+## When the PostgreSQL state server goes away
+
+A session the server closed (a restart, a failover, an idle timeout) is opened again before the next
+statement, and the run goes on; a statement that was inside a transaction fails, and the transaction is
+not repeated. When a statement has no answer for 30 seconds, rivet opens a second connection and asks
+the server there. A server that answers is waited for, so a slow statement or a lock is never cut short.
+One that does not answer ends the command with exit 2: `RIVET_STATE_BACKEND_FAILED`, or
+`RIVET_STATE_RUN_LEASE_LOST` when the run's lease expired meanwhile. Such a run publishes no manifest;
+run the export again once the server answers.
+
+The state connection asks an idle server for a sign of life after 30 seconds (`tcp_user_timeout` and
+TCP keepalive). Settings of your own in the state URL (`keepalives`, `keepalives_idle`,
+`tcp_user_timeout`) are kept.
+
+## A NUL character in the PostgreSQL state
+
+PostgreSQL text cannot hold the character U+0000. A cursor or key that holds one is stored in the
+PostgreSQL state as `rivet:escaped:` and the text with `\0` for the character and `\\` for a
+backslash. Every `rivet` command shows the text itself; only a query of your own against the state
+tables sees the escape. Every other text is stored as it is.
 
 ## The shape a run was opened with (v39)
 
@@ -108,9 +135,10 @@ state as the previous release left it, and prints one line naming it:
 
 - **SQLite**: the file `<state>.v<old version>.<UTC time>.bak` beside the state, for example
   `.rivet_state.db.v32.20261017T101530Z.bak`.
-- **PostgreSQL**: the schema `rivet_state_backup_v<old version>` in the state database, for example
-  `rivet_state_backup_v32`, holding every state table with its rows, keys, indexes and defaults
-  (a serial column gets a sequence of its own, at the same position). The copy is written in the
+- **PostgreSQL**: the schema `rivet_state_backup_v<old version>_<oid>` in the state database, for
+  example `rivet_state_backup_v42_2200`, where `<oid>` is the oid of the schema the state is in, so
+  two states in two schemas of one database have a copy each. It holds every state table with its
+  rows, keys, indexes and defaults (a serial column gets a sequence of its own, at the same position). The copy is written in the
   migration's transaction. A schema of that name that already exists (a second migration attempt
   from the same version) is kept as it is, and the line says so.
 
@@ -176,41 +204,32 @@ rm -f "$STATE-wal" "$STATE-shm"
 
 ### PostgreSQL
 
-A database holds one copy per old version: the schema `rivet_state_backup_v<old version>`. When
-one database holds more than one rivet state (schemas reached through `search_path`), the first
-state migrated writes the copy and every other state's migration keeps it, so those states have no
-copy of their own. Before upgrading such a database, dump each state schema yourself
-(`pg_dump -n <schema>`) and roll back from that dump; the block below refuses that database.
-
 Connect exactly as rivet does (`psql "$RIVET_STATE_URL" -v ON_ERROR_STOP=1`): the same database
 and the same `search_path`, so that `current_schema()` below is the schema rivet's tables live in.
-The block drops every table the newer release migrated and moves the copies back; the newest
-`rivet_state_backup_v*` schema is the one the last migration wrote. It stops without changing
-anything when `current_schema()` holds no rivet state, or when another schema of the database holds
-one too, because the copy then cannot be told to be this state's.
+The block drops every table the newer release migrated and moves the copies back; of this state's
+copies, the one of the highest version is the one the last migration wrote. It stops without changing
+anything when `current_schema()` holds no rivet state, or when that state has no copy. A copy
+without an oid in its name (`rivet_state_backup_v41`) was written by an upgrade to 0.35 or earlier
+and does not say whose it is: the block leaves it alone.
 
 ```sql
 BEGIN;
 DO $$
 DECLARE
-  copy text := (SELECT nspname FROM pg_namespace WHERE nspname LIKE 'rivet_state_backup_v%'
-                ORDER BY substr(nspname, 21)::int DESC LIMIT 1);
-  states text := (SELECT string_agg(schemaname, ', ' ORDER BY schemaname) FROM pg_tables
-                  WHERE tablename = 'export_state' AND schemaname NOT LIKE 'rivet_state_backup_v%');
+  copy text := (SELECT c.nspname FROM pg_namespace c, pg_namespace s
+                WHERE s.nspname = current_schema()
+                  AND c.nspname ~ ('^rivet_state_backup_v[0-9]+_' || s.oid || '$')
+                ORDER BY substring(c.nspname FROM 'v([0-9]+)_[0-9]+$')::int DESC LIMIT 1);
   t text;
   n int := 0;
 BEGIN
-  IF copy IS NULL THEN
-    RAISE EXCEPTION 'no rivet_state_backup_v* schema in this database: nothing to roll back to';
-  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = current_schema()
                  AND tablename = 'export_state') THEN
     RAISE EXCEPTION 'schema % holds no rivet state: connect with the search_path rivet uses',
       current_schema();
   END IF;
-  IF states <> current_schema() THEN
-    RAISE EXCEPTION 'schemas % each hold a rivet state, and % holds one copy for this database: it is not known to be this state''s. Restore from your own dump of %',
-      states, copy, current_schema();
+  IF copy IS NULL THEN
+    RAISE EXCEPTION 'no copy of the state in schema %: nothing to roll back to', current_schema();
   END IF;
   FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = copy ORDER BY 1 LOOP
     EXECUTE format('DROP TABLE IF EXISTS %I.%I CASCADE', current_schema(), t);
