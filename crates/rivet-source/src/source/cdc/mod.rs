@@ -178,6 +178,21 @@ impl Position {
         &self.0
     }
 
+    /// A position its engine writes as one text.
+    pub fn of_text(text: impl Into<String>) -> Self {
+        Self::new(Json::String(text.into()))
+    }
+
+    /// The text of a position its engine writes as one.
+    pub fn text(&self) -> Result<&str> {
+        self.0.as_str().ok_or_else(|| {
+            crate::error::coded(
+                codes::INTERNAL_SOURCE_INVARIANT,
+                format!("a slot position is not one text: {}", self.0),
+            )
+        })
+    }
+
     /// Load a persisted checkpoint, or `None` on first run (absent).
     pub fn load(path: &Path) -> Result<Option<Self>> {
         match std::fs::read_to_string(path) {

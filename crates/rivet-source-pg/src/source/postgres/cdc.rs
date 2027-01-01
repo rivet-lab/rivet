@@ -896,7 +896,7 @@ impl PgChangeStream {
         if let Some(position) = &self.slot.position
             && seeded!("pg-slot-advanced-before-its-record", false, true)
         {
-            position.0.record(lsn)?;
+            position.0.record(&Position::of_text(lsn))?;
         }
         self.client
             .query_typed(
@@ -1588,14 +1588,14 @@ mod tests {
     #[test]
     fn a_slot_is_recorded_before_it_is_advanced() {
         use crate::connect::postgres::wire_recorder::recording_server;
-        use crate::source::engine_interface::KeptSlotPosition;
-        struct Last(std::cell::RefCell<Option<String>>);
-        impl crate::source::engine_interface::SlotPosition for Last {
-            fn confirmed(&self) -> crate::error::Result<Option<String>> {
+        use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
+        struct Last(std::cell::RefCell<Option<Position>>);
+        impl SlotPosition for Last {
+            fn confirmed(&self) -> crate::error::Result<Option<Position>> {
                 Ok(self.0.borrow().clone())
             }
-            fn record(&self, lsn: &str) -> crate::error::Result<()> {
-                self.0.replace(Some(lsn.to_string()));
+            fn record(&self, position: &Position) -> crate::error::Result<()> {
+                self.0.replace(Some(position.clone()));
                 Ok(())
             }
         }
@@ -1609,9 +1609,9 @@ mod tests {
             stream.advance_slot("0/10").is_err(),
             "the recorder moves no slot"
         );
-        assert_eq!(kept.0.confirmed().unwrap().as_deref(), Some("0/10"));
+        assert_eq!(kept.0.confirmed().unwrap(), Some(Position::of_text("0/10")));
         assert!(stream.advance_slot("0/1'").is_err());
-        assert_eq!(kept.0.confirmed().unwrap().as_deref(), Some("0/10"));
+        assert_eq!(kept.0.confirmed().unwrap(), Some(Position::of_text("0/10")));
     }
 
     /// A name in doubt is proven by the batch's own spelling of it, with one read of the batch and one of the catalog however many changes bear it.
