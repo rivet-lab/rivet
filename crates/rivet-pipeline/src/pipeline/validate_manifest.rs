@@ -2060,6 +2060,8 @@ mod tests {
     /// Wraps a real `LocalDestination` and fails one named operation with a store error that carries `SAS_IN_STORE_ERROR`.
     struct StoreErrorAt(LocalDestination, &'static str);
     const SAS_IN_STORE_ERROR: &str = "QxSasCanaryForValidate0123Vm";
+    /// A signature no credential setting registered: only its parameter name tells what it is.
+    const SIGNATURE_IN_STORE_ERROR: &str = "QxSignatureOfNoSetting0123Vm";
     impl StoreErrorAt {
         fn fails(&self, op: &str, k: &str) -> Result<()> {
             let hit = match op {
@@ -2069,7 +2071,7 @@ mod tests {
             };
             if hit && self.1 == op {
                 test_bail!(
-                    "Unexpected (persistent) at {op}, context: {{ uri: http://h/c/{k}?{SAS_IN_STORE_ERROR}, status: 500 }}"
+                    "Unexpected (persistent) at {op}, context: {{ uri: http://h/c/{k}?sig={SIGNATURE_IN_STORE_ERROR}&{SAS_IN_STORE_ERROR}, status: 500 }}"
                 )
             }
             Ok(())
@@ -2114,17 +2116,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_store_error_in_a_failure_detail_never_carries_a_registered_credential() {
-        crate::redact::mask_value_in_output(SAS_IN_STORE_ERROR);
-        let mut plain = Failure::ListPrefixError {
-            detail: "permission denied (simulated) ?page=2&limit=10".into(),
-        };
-        plain.redact_store_text();
-        assert!(
-            matches!(&plain, Failure::ListPrefixError { detail } if detail == "permission denied (simulated) ?page=2&limit=10"),
-            "a store error without a credential is unchanged: {plain:?}"
-        );
+    /// Fails every store read of a verification in turn and looks for `credential` in the verdict, as text and as JSON.
+    fn every_store_error_shows_no(credential: &str) {
         for (op, with_dataset) in [
             ("head-manifest", true),
             ("read-manifest", true),
@@ -2154,10 +2147,25 @@ mod tests {
                 "{op}: the store's own words are kept: {shown}"
             );
             assert!(
-                !shown.contains(SAS_IN_STORE_ERROR),
+                !shown.contains(credential),
                 "{op}: credential in the verification output: {shown}"
             );
         }
+    }
+
+    #[test]
+    fn a_store_error_in_a_failure_detail_never_carries_a_registered_credential() {
+        every_store_error_shows_no(SIGNATURE_IN_STORE_ERROR);
+        crate::redact::mask_value_in_output(SAS_IN_STORE_ERROR);
+        every_store_error_shows_no(SAS_IN_STORE_ERROR);
+        let mut plain = Failure::ListPrefixError {
+            detail: "permission denied (simulated) ?page=2&limit=10".into(),
+        };
+        plain.redact_store_text();
+        assert!(
+            matches!(&plain, Failure::ListPrefixError { detail } if detail == "permission denied (simulated) ?page=2&limit=10"),
+            "a store error without a credential is unchanged: {plain:?}"
+        );
     }
 
     struct SuccessMarkerOversized(LocalDestination);
