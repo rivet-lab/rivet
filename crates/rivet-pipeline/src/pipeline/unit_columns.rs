@@ -7,7 +7,7 @@ use crate::pipeline::{RunSummary, manifest_writer, schema_drift};
 use crate::plan::ResolvedRunPlan;
 use crate::plan::type_probe::unit_mappings;
 use crate::source::Described;
-use crate::state::{LoadSpecColumn, StateStore};
+use crate::state::{LoadSpecColumn, ReadColumns, StateStore};
 use crate::types::TypeMapping;
 use crate::types::policy::TypePolicy;
 use anyhow::OrCode as _;
@@ -155,8 +155,8 @@ impl UnitColumns {
         {
             return Ok(());
         }
-        let progress = state.progress();
-        let mut all = match progress.read_columns_of(run_id)? {
+        let read = ReadColumns::of_run(state, run_id);
+        let mut all = match read.kept()? {
             Some(json) => Self::from_json(&json)?,
             None => {
                 let mut all = Self::of_an_older_rivet(plan, state, run_id)?;
@@ -165,7 +165,7 @@ impl UnitColumns {
             }
         };
         if all.merge(new.clone()) {
-            progress.keep_read_columns(run_id, &all.to_json()?)?;
+            read.keep(&all.to_json()?)?;
         }
         Ok(())
     }
@@ -215,7 +215,7 @@ impl UnitColumns {
         let Some(state) = state.filter(|_| plan.strategy.is_resumable()) else {
             return Ok(self);
         };
-        let mut all = match state.progress().read_columns_of(run_id)? {
+        let mut all = match ReadColumns::of_run(state, run_id).kept()? {
             Some(json) => Self::from_json(&json)?,
             None => Self::of_an_older_rivet(plan, state, run_id)?,
         };
@@ -409,7 +409,7 @@ mod tests {
     use crate::plan::ResolvedRunPlan;
     use crate::plan::test_support::test_plan;
     use crate::source::{Described, Finer};
-    use crate::state::{LoadSpecColumn, StateStore};
+    use crate::state::{LoadSpecColumn, ReadColumns, StateStore};
     use crate::types::policy::TypePolicy;
     use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
 
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn the_state_keeps_what_a_later_process_needs_and_no_more() {
         let (mut plan, state) = continued_plan();
-        let kept = || state.progress().read_columns_of("r1").unwrap();
+        let kept = || ReadColumns::of_run(&state, "r1").kept().unwrap();
         let refused = column("n", RivetType::Int32, true).with_refusal("cast it");
         let told = page(&plan, &[refused], &[]);
         let before = kept();
@@ -704,11 +704,11 @@ mod tests {
         let keep = |name: &str| {
             let told = page(&plan, &[column(name, RivetType::Int64, true)], &[]);
             fan.keep_columns(&told, &plan, (&state, "r1")).unwrap();
-            let kept = state.progress().read_columns_of("r1").unwrap().unwrap();
+            let kept = ReadColumns::of_run(&state, "r1").kept().unwrap().unwrap();
             shape(&UnitColumns::from_json(&kept).unwrap().read).len()
         };
         assert_eq!([keep("a"), keep("b")], [1, 2]);
-        state.progress().keep_read_columns("r1", "").unwrap();
+        ReadColumns::of_run(&state, "r1").keep("").unwrap();
         assert_eq!(keep("a"), 0, "told before");
     }
 

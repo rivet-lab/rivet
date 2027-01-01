@@ -68,7 +68,7 @@ pub use progression::Progression;
 pub use progression::{Boundary, ExportProgression};
 #[allow(unused_imports)]
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
-pub use run_shape::{RunShape, source_table_field};
+pub use run_shape::{ReadColumns, RunShape, source_table_field};
 pub use run_status_store::Runs;
 pub use run_status_store::{FinishOutcome, RunScope, RunsAt};
 pub use run_status_store::{OnLeaseLoss, RecordedRun};
