@@ -396,8 +396,8 @@ impl Debris {
     }
 }
 
-/// Whether a run of `strategy` reads the rows of an unfinished earlier run again; a time window has moved on since, so what it read before is kept.
-pub(super) fn reads_a_dead_runs_rows_again(strategy: &ExtractionStrategy) -> bool {
+/// Whether a run of `strategy` reads the rows of an unfinished earlier run again, whenever that run was; a time window moves on with the day.
+fn reads_a_dead_runs_rows_again(strategy: &ExtractionStrategy) -> bool {
     match strategy {
         ExtractionStrategy::Snapshot => !seeded!("dead-snapshot-parts-kept", true, false),
         ExtractionStrategy::Incremental(_)
@@ -407,7 +407,19 @@ pub(super) fn reads_a_dead_runs_rows_again(strategy: &ExtractionStrategy) -> boo
     }
 }
 
-/// The labels of the modes whose run leaves a dead run's parts where they are: a time window and a change stream.
+/// Whether a run of `plan` reads every row the earlier run `run_id` of its export read: a time window does when that run read a window too (`windowed`) and counted back from the same day.
+pub(super) fn reads_the_rows_of(plan: &ResolvedRunPlan, run_id: &str, windowed: bool) -> bool {
+    let same_window = || {
+        windowed
+            && matches!(plan.strategy, ExtractionStrategy::TimeWindow { .. })
+            && !seeded!("window-run-keeps-the-parts-of-its-day", true, false)
+            && crate::pipeline::summary::run_day(run_id, &plan.export_name)
+                .is_some_and(|day| plan.window_day.get() <= day)
+    };
+    reads_a_dead_runs_rows_again(&plan.strategy) || same_window()
+}
+
+/// The labels of the modes whose run can leave a dead run's parts where they are: a time window and a change stream.
 const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
     ExtractionStrategy::TIME_WINDOW_LABEL,
     crate::pipeline::cdc_job::MODE_LABEL,
@@ -442,9 +454,6 @@ fn plan_dead_parts_removal(
     plan: &ResolvedRunPlan,
     continued: Option<&str>,
 ) -> Result<Debris> {
-    if !reads_a_dead_runs_rows_again(&plan.strategy) {
-        return Ok(Debris::default());
-    }
     let dead = dead_runs(state, plan).map_err(|e| {
             crate::error::coded_over(
                 crate::error::codes::STATE_BACKEND_FAILED,
@@ -458,6 +467,10 @@ fn plan_dead_parts_removal(
     let dead: Vec<RecordedRun> = dead
         .into_iter()
         .filter(|run| Some(run.run_id.as_str()) != continued)
+        .filter(|run| {
+            let windowed = run.mode.as_deref() == Some(ExtractionStrategy::TIME_WINDOW_LABEL);
+            reads_the_rows_of(plan, &run.run_id, windowed)
+        })
         .collect();
     Debris::of_runs(plan, &dead, Recorded::Unfinished)
 }
@@ -470,6 +483,7 @@ pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Re
     let own = RecordedRun {
         run_id: run_id.to_string(),
         on_lease_loss: OnLeaseLoss::Stops,
+        mode: None,
     };
     Debris::of_runs(plan, &[own], Recorded::Closed)
 }
@@ -483,6 +497,7 @@ pub(super) fn remove_abandoned_parts(
     let abandoned = RecordedRun {
         run_id: run_id.to_string(),
         on_lease_loss: OnLeaseLoss::Stops,
+        mode: None,
     };
     Debris::of_runs(plan, &[abandoned], Recorded::Closed)?.apply(state, plan)
 }
@@ -842,6 +857,37 @@ mod tests {
         let (state, _, part) = dead_run_with_a_part(dir.path(), &plan);
         remove(&state, &plan).unwrap();
         assert_eq!(names(dir.path()), vec![part]);
+    }
+
+    /// A time window removes the parts of a dead window run of its own day, which read the same window, and keeps those of the day before and of another mode.
+    #[test]
+    fn a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = plan_of(dir.path(), time_window());
+        let state = StateStore::open_in_memory().unwrap();
+        let today = plan.window_day.get();
+        let yesterday = today.pred_opt().unwrap();
+        let window = ExtractionStrategy::TIME_WINDOW_LABEL;
+        let runs = [
+            (yesterday, window, 1),
+            (today, "full", 2),
+            (today, window, 3),
+        ];
+        let parts = runs.map(|(day, mode, n)| {
+            let run = format!("orders_{}T00000{n}.123_4242", day.format("%Y%m%d"));
+            start(&state, &plan, &run).unwrap();
+            state
+                .metrics()
+                .project_running_aggregate(&run, &plan.export_name, mode, "parquet")
+                .unwrap();
+            let part = part_of(&run, &plan, "1a2b3c4d5e6f7a8b");
+            std::fs::write(dir.path().join(&part), b"x").unwrap();
+            part
+        });
+        remove(&state, &plan).unwrap();
+        let mut left = names(dir.path());
+        left.retain(|n| n.ends_with(".parquet"));
+        assert_eq!(left, [&*parts[0], &*parts[1]]);
     }
 
     /// A plan of `strategy` into `dir`.

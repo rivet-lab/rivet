@@ -14315,7 +14315,7 @@ seeds:
 
   - name: failed-manifest-keeps-its-parts
     class: "the parts of a run that failed stay beside the next delivery because the failed manifest names them, so a reader of every file sees their rows twice"
-    history: "2027-01-01 - asked by the owner on PR 2177: a failed run of any batch mode but time_window left its parts for good (PostgreSQL: 408 to 800 rows for 400)"
+    history: "2027-01-01 - asked by the owner on PR 2177: a failed run of any batch mode left its parts for good (PostgreSQL: 408 to 800 rows for 400)"
     scope: source
     switch: failed-manifest-keeps-its-parts
     engines:
@@ -14329,6 +14329,23 @@ seeds:
         cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
       mongo:
         cells: [the_parts_of_a_failed_run_go_with_the_next_run_mongo, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+
+  - name: window-run-keeps-the-parts-of-its-day
+    class: "a time_window run leaves the parts of a run of the same day that failed or died, although it reads the same window again, so a reader of every file sees the rows twice"
+    history: "2027-01-01 - asked on PR 2177: a failed and a killed time_window run, then a good one: 800 rows for 400 on PostgreSQL, MySQL, SQL Server and Oracle"
+    scope: source
+    switch: window-run-keeps-the-parts-of-its-day
+    engines:
+      postgres:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_postgres, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mysql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mysql, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mssql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mssql, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      oracle:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mongo:
+        na: "a MongoDB source has no time_window mode"
 
   - name: unit-read-refused-as-duplicate
     class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"

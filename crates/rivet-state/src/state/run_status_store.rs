@@ -56,7 +56,12 @@ impl OnLeaseLoss {
 pub struct RecordedRun {
     pub run_id: String,
     pub on_lease_loss: OnLeaseLoss,
+    /// The mode the run read in, when it recorded a part or its end.
+    pub mode: Option<String>,
 }
+
+/// The mode a `run_status` row's run recorded in its metrics.
+const MODE_OF_THE_RUN: &str = "(SELECT MAX(m.mode) FROM export_metrics m WHERE m.run_id = run_status.run_id AND m.mode <> '')";
 
 /// The `run_status` rows of `?1` (export) reading `?2` (source), or recorded before sources were: the one place a run history is scoped.
 fn own_runs() -> &'static str {
@@ -561,13 +566,14 @@ impl Runs<'_> {
     pub fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
         self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease FROM run_status WHERE {}",
+                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN} FROM run_status WHERE {}",
                 dead_run_rows()
             ),
             &[export_name.into(), source.into()],
             |r| RecordedRun {
                 run_id: r.text(0),
                 on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                mode: r.opt_text(2),
             },
         )
     }
@@ -586,7 +592,7 @@ impl Runs<'_> {
         );
         let closed = self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease, started_at FROM run_status \
+                "SELECT run_id, stops_on_lost_lease, started_at, {MODE_OF_THE_RUN} FROM run_status \
                  WHERE {} AND prefix = ?3 AND status IN ({ended})",
                 own_runs()
             ),
@@ -595,6 +601,7 @@ impl Runs<'_> {
                 let run = RecordedRun {
                     run_id: r.text(0),
                     on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                    mode: r.opt_text(3),
                 };
                 (run, r.text(2))
             },
@@ -1019,11 +1026,13 @@ mod tests {
             [
                 RecordedRun {
                     run_id: "new".into(),
-                    on_lease_loss: OnLeaseLoss::Stops
+                    on_lease_loss: OnLeaseLoss::Stops,
+                    mode: None,
                 },
                 RecordedRun {
                     run_id: "old".into(),
-                    on_lease_loss: OnLeaseLoss::NotRecorded
+                    on_lease_loss: OnLeaseLoss::NotRecorded,
+                    mode: None,
                 },
             ]
         );

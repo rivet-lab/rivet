@@ -1623,6 +1623,11 @@ fn failed_run_parts_go(kind: SourceType) {
                 .export_line("parallel: 2"),
         );
         shapes.push(keyed("chunked", "chunk_by_key").export_line("chunk_size: 20"));
+        shapes.push(
+            keyed("time_window", "time_column")
+                .export_line("time_column_type: unix")
+                .export_line("days_window: 40000"),
+        );
     }
     for shape in shapes {
         let graded = shape.export_line("quality: {row_count_max: 1}");

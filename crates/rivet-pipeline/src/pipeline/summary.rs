@@ -186,6 +186,12 @@ pub(crate) fn run_scoped_tag(run_id: &str, export_name: &str) -> String {
     tag.strip_prefix(&prefix).unwrap_or(&tag).to_string()
 }
 
+/// The UTC day `run_id` was given to a run of `export_name`.
+pub(crate) fn run_day(run_id: &str, export_name: &str) -> Option<chrono::NaiveDate> {
+    let tag = run_scoped_tag(run_id, export_name);
+    chrono::NaiveDate::parse_from_str(tag.split_once('T')?.0, "%Y%m%d").ok()
+}
+
 /// The run-unique head of a part-name stamp, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>`.
 fn run_stamp_head(run_id: &str, export_name: &str) -> String {
     let tag = run_scoped_tag(run_id, export_name);

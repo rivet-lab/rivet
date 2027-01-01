@@ -292,7 +292,11 @@ fn pinned_by(plan: &ResolvedRunPlan) -> Option<(&str, &str)> {
 /// The one query a non-chunked `plan` reads, refused for a source that has none.
 fn single_query(plan: &ResolvedRunPlan) -> Result<String> {
     plan.strategy
-        .resolve_query(&plan.base_query, plan.source.source_type)
+        .resolve_query(
+            &plan.base_query,
+            plan.source.source_type,
+            plan.window_day.get(),
+        )
         .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_RUN_INVARIANT,

@@ -13,6 +13,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "export_name",
     "bytes_read",
     "nulled_cells",
+    "window_day",
     "parts_landed",
     "source_table",
     "query_template",

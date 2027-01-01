@@ -26,7 +26,9 @@
 - **Behaviour change: the files of a failed run are removed by the next run.** A run that failed after it wrote
   files left them for good, because its own manifest (status `failed`) named them: a reader of `*.parquet` saw
   those rows twice, while `manifest.json` was right. **Now** the next run that reads the same rows again
-  (`full`, `incremental`, `chunked`) removes them first, as it already did for a killed run. The files of a
-  successful run and those `--resume` goes on with stay; a `time_window` or `cdc` run removes nothing.
-  The start of such a run no longer warns that it adds to those files.
+  (`full`, `incremental`, `chunked`) removes them first, as it already did for a killed run. A `time_window`
+  run does so for a failed or killed run of the same UTC day, because both read one window; on a later day the
+  window has moved on and the files stay. The files of a successful run and those `--resume` goes on with stay.
+  A `cdc` run removes nothing: read its files by key, operation and position, as `rivet load` does.
+  The start of a run that removes them no longer warns that it adds to those files.
   **What to do:** copy the files of a failed run away before the next run if you want to look at them.

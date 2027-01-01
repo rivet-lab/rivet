@@ -1053,10 +1053,15 @@ fn manifest_describes_completed_parts(bytes: &[u8]) -> bool {
 
 /// Whether `bytes` is the manifest of this export's failed run over no successful one: the run about to start removes its parts.
 fn the_run_removes_what_it_describes(plan: &ResolvedRunPlan, bytes: &[u8]) -> bool {
-    use crate::pipeline::dead_parts::{publishes, reads_a_dead_runs_rows_again};
-    serde_json::from_slice::<crate::manifest::RunManifest>(bytes)
-        .is_ok_and(|m| m.export_name == plan.export_name && !publishes(m.status))
-        && reads_a_dead_runs_rows_again(&plan.strategy)
+    use crate::pipeline::dead_parts::{publishes, reads_the_rows_of};
+    let Ok(m) = serde_json::from_slice::<crate::manifest::RunManifest>(bytes) else {
+        return false;
+    };
+    let window = crate::plan::ExtractionStrategy::TIME_WINDOW_LABEL;
+    let windowed = m.source.extraction.is_some_and(|e| e.strategy == window);
+    m.export_name == plan.export_name
+        && !publishes(m.status)
+        && reads_the_rows_of(plan, &m.run_id, windowed)
         && success_manifests(&plan.destination, &plan.export_name).is_empty()
 }
 
