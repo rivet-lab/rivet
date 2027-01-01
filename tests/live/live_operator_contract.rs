@@ -4527,6 +4527,51 @@ fn a_repair_the_manifest_does_not_name_is_still_owed(kind: SourceType) {
     );
 }
 
+/// Every `repair --execute` has its own row in `rivet metrics` that says how it ended: refused, killed (closed by the next repair), good.
+fn a_repair_is_recorded_as_it_ended(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair_row", 40);
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true");
+    rig.run_ok();
+    e.exec(&format!("DELETE FROM {table} WHERE {} = 5", e.col("id")));
+    let repair = ["repair", "--execute", "--export", rig.export_name()];
+    let recorded = || {
+        let out = rig.cli(&["metrics", "--json"]);
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&out.stdout).expect("a JSON array of metrics");
+        rows.iter()
+            .map(|r| {
+                let said = |key: &str| r[key].as_str().unwrap_or_default().to_string();
+                (said("mode"), said("status"), r["total_rows"].as_i64())
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |mode: &str, status: &str, rows| (mode.to_string(), status.to_string(), Some(rows));
+    let manifest = rig.out_dir().join("manifest.json");
+    let whole = std::fs::read(&manifest).expect("a manifest");
+    std::fs::write(&manifest, b"{not a manifest").expect("damage the manifest");
+    let refused = rig.cli(&repair);
+    std::fs::write(&manifest, whole).expect("restore the manifest");
+    assert_eq!(refused.status.code(), Some(5), "{}", text(&refused));
+    rig.killed_at(&repair, "repair_after_parts");
+    let good = rig.cli(&repair);
+    assert_eq!(good.status.code(), Some(0), "{}", text(&good));
+    assert_eq!(
+        recorded(),
+        [
+            row("repair", "success", 19),
+            row("repair", "interrupted", 19),
+            row("repair", "failed", 19),
+            row("chunked", "success", 40),
+        ]
+    );
+}
+
 /// Rows `1..=40` of `(id, v)` where a rule over `v` fails: 5 and 6 hold one value and 7 holds NULL.
 fn spoiled_table(e: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
     e.alive();
@@ -9549,6 +9594,35 @@ fn a_repair_the_manifest_does_not_name_is_still_owed_mssql() {
 fn a_repair_the_manifest_does_not_name_is_still_owed_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repair_is_recorded_as_it_ended(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repair_is_recorded_as_it_ended(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repair_is_recorded_as_it_ended(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repair_is_recorded_as_it_ended(SourceType::Oracle)
 }
 
 #[test]

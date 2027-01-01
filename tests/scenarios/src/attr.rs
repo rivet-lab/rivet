@@ -5799,6 +5799,18 @@ define_scenarios! {
             stem: "a_repair_the_manifest_does_not_name_is_still_owed",
         }),
     };
+    ContractRepairRecorded => {
+        matrix: OperatorContract,
+        id: "repair_recorded_as_it_ended",
+        what: "`rivet metrics` holds one row per `repair --execute`, in the mode `repair`, that says how it ended: refused, killed (closed as interrupted by the next repair) and good; MongoDB has no range chunks to repair",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_repair_is_recorded_as_it_ended",
+            stem: "a_repair_is_recorded_as_it_ended",
+        }),
+    };
     ContractQualityContinued => {
         matrix: OperatorContract,
         id: "quality_continued",

@@ -689,7 +689,7 @@ Narrative guide, heuristics, and Docker Compose examples: **[init.md](init.md)**
 
 ## `rivet metrics`
 
-Show export run history (duration, row count, file size, status). A run refused before it began, such as a refused `--resume`, is a failed row with an empty mode.
+Show export run history (duration, row count, file size, status). A run refused before it began, such as a refused `--resume`, is a failed row with an empty mode. A `rivet repair --execute` is a row with the mode `repair`, which holds the rows and files of that repair only; one that was killed stays `running` until the next repair or run of the export closes it as `interrupted`.
 
 ```bash
 rivet metrics --config <PATH> [OPTIONS]

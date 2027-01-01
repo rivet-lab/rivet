@@ -412,7 +412,7 @@ fn run_history(
 ) -> Option<crate::plan::HistorySnapshot> {
     match state
         .metrics()
-        .get_metrics(Some(crate::state::RunScope::new(&export.name, source)), 20)
+        .whole_run_history(crate::state::RunScope::new(&export.name, source), 20)
     {
         Ok(metrics) => Some(crate::plan::HistorySnapshot::summarize(&metrics)),
         Err(e) => {

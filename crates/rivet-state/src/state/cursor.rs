@@ -2,6 +2,7 @@ use crate::error::Result;
 use crate::state::checkpoint;
 use crate::types::CursorState;
 
+use crate::state::metrics::whole_runs;
 use crate::state::row::StateParam;
 use crate::state::run_shape::table_of_field;
 use crate::state::{RunShape, StateStore};
@@ -756,8 +757,11 @@ impl Cursors<'_> {
     /// Owner of a pre-v26 row: the key of the latest successful run that wrote this value.
     fn legacy_cursor_owner(&self, export_name: &str, value: &str) -> Result<Option<String>> {
         let latest = self.store.db.query_opt(
-            "SELECT mode, chunk_key, cursor_max, key_descriptor_json FROM export_metrics \
-             WHERE export_name = ?1 AND status = 'success' ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT mode, chunk_key, cursor_max, key_descriptor_json FROM export_metrics \
+                 WHERE export_name = ?1 AND status = 'success' AND {} ORDER BY id DESC LIMIT 1",
+                whole_runs()
+            ),
             &[export_name.into()],
             |r| (r.opt_text(0), r.opt_text(1), r.opt_text(2), r.opt_text(3)),
         )?;

@@ -3,7 +3,7 @@ use crate::error::Result;
 #[cfg(any(test, feature = "testkit"))]
 use crate::state::StateConn;
 use crate::state::StateStore;
-use crate::state::run_status_store::{RunScope, RunTable};
+use crate::state::run_status_store::{RunScope, RunTable, own_runs, scoped_metrics};
 
 /// One row from `export_metrics`.
 #[derive(Debug)]
@@ -81,6 +81,18 @@ pub struct MetricRow {
     pub server_context_json: Option<String>,
 }
 
+/// The `mode` of the row of a `rivet repair --execute`, which reads only the chunks that differ.
+pub const REPAIR_MODE: &str = "repair";
+
+/// The rows of whole runs: a repair says nothing of how long an export takes, how many rows it holds or whether it last failed.
+pub(super) fn whole_runs() -> &'static str {
+    seeded!(
+        "repair-counted-as-a-whole-run",
+        "(mode IS NULL OR mode IS NOT NULL)",
+        "(mode IS NULL OR mode <> 'repair')"
+    )
+}
+
 /// What the runs measured, in `export_metrics`.
 pub struct Metrics<'a> {
     pub(super) store: &'a StateStore,
@@ -94,6 +106,18 @@ impl Metrics<'_> {
             &[run_id.into()],
         )?;
         Ok(())
+    }
+
+    /// Stamp `interrupted` on every `running` row of `export_name` reading `source`, of a run the ledger does not know included.
+    pub fn interrupt_open_rows(&self, export_name: &str, source: &str) -> Result<usize> {
+        self.store.db.execute(
+            &format!(
+                "UPDATE export_metrics SET status = 'interrupted' \
+                 WHERE status = 'running' AND {}",
+                scoped_metrics(own_runs())
+            ),
+            &[export_name.into(), source.into()],
+        )
     }
 
     /// Refresh the run's in-flight aggregate FROM `file_log`.
@@ -283,14 +307,14 @@ impl Metrics<'_> {
         };
         let mut params = vec![export_name.into(), run_id.into()];
         params.extend(others);
-        let cols = METRIC_COLUMNS;
+        let (cols, whole) = (METRIC_COLUMNS, whole_runs());
         Ok(self
             .store
             .db
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
-                     WHERE export_name = ?1 AND status = 'success' \
+                     WHERE export_name = ?1 AND status = 'success' AND {whole} \
                        AND (run_id IS NULL OR run_id != ?2){own} \
                      ORDER BY id DESC LIMIT 1"
                 ),
@@ -309,14 +333,14 @@ impl Metrics<'_> {
             .drop_other_sources(RunTable::Metrics, scope, 2)?;
         let mut params = vec![scope.export.into()];
         params.extend(others);
-        let cols = METRIC_COLUMNS;
+        let (cols, whole) = (METRIC_COLUMNS, whole_runs());
         Ok(self
             .store
             .db
             .query(
                 &format!(
                     "SELECT {cols} FROM export_metrics \
-                     WHERE export_name = ?1 AND status = 'success'{own} \
+                     WHERE export_name = ?1 AND status = 'success' AND {whole}{own} \
                      ORDER BY id DESC LIMIT 1"
                 ),
                 &params,
@@ -346,11 +370,30 @@ impl Metrics<'_> {
         )
     }
 
-    /// The newest `limit` metric rows of the runs of `scope`, or of every run.
+    /// The newest `limit` metric rows of the whole runs of `scope`, from which the next run is predicted.
+    pub fn whole_run_history(
+        &self,
+        scope: RunScope<'_>,
+        limit: usize,
+    ) -> Result<Vec<ExportMetric>> {
+        self.rows_of(Some(scope), limit, whole_runs())
+    }
+
+    /// The newest `limit` metric rows of the runs and repairs of `scope`, or of every export.
     pub fn get_metrics(
         &self,
         scope: Option<RunScope<'_>>,
         limit: usize,
+    ) -> Result<Vec<ExportMetric>> {
+        self.rows_of(scope, limit, "1 = 1")
+    }
+
+    /// The newest `limit` metric rows of `scope` that meet `which`.
+    fn rows_of(
+        &self,
+        scope: Option<RunScope<'_>>,
+        limit: usize,
+        which: &str,
     ) -> Result<Vec<ExportMetric>> {
         let extract = metric_from_row;
         let cols = METRIC_COLUMNS;
@@ -365,14 +408,16 @@ impl Metrics<'_> {
                 params.extend(others);
                 self.store.db.query(
                     &format!(
-                        "SELECT {cols} FROM export_metrics WHERE export_name = ?1{own} ORDER BY id DESC LIMIT ?2"
+                        "SELECT {cols} FROM export_metrics WHERE export_name = ?1 AND {which}{own} ORDER BY id DESC LIMIT ?2"
                     ),
                     &params,
                     extract,
                 )
             }
             None => self.store.db.query(
-                &format!("SELECT {cols} FROM export_metrics ORDER BY id DESC LIMIT ?1"),
+                &format!(
+                    "SELECT {cols} FROM export_metrics WHERE {which} ORDER BY id DESC LIMIT ?1"
+                ),
                 &[limit.into()],
                 extract,
             ),
