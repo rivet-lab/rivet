@@ -1747,7 +1747,7 @@ impl CdcScenario {
     /// [`Self::insert`] with the MongoDB `_id` as text of four digits, which a warehouse can order.
     pub fn insert_text_id(&mut self, id: i64) {
         self.churn(
-            |m, table| m.append_one(table, format!("{id:04}"), &id.to_string()),
+            |m, table| m.append_one(table, format!("{id:06}"), &id.to_string()),
             |t| insert_into(t, "id, v", &format!("{id}, {id}")),
         );
     }
