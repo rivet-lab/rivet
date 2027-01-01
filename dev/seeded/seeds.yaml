@@ -5866,6 +5866,26 @@ seeds:
       oracle:
         cells:
         - apply_forms_partition_like_run_oracle
+  - name: split-unit-records-its-own-name
+    class: a unit of `apply --pool --split` records its columns under `<export>#N`, so `rivet load` types the table from an older run and leaves out a new column, or refuses
+    history: 2027-01-01 - found by the 0.36 bug hunt on ddeda4eb0 and on 0.35.0, four SQL engines
+    scope: source
+    switch: split-unit-records-its-own-name
+    engines:
+      postgres:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_postgres
+      mysql:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_mysql
+      mssql:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_mssql
+      mongo:
+        na: "no range split: the capability seam refuses `Capability::RangeSplit` on MongoDB, which has no chunked mode"
+      oracle:
+        cells:
+        - a_split_export_loads_the_columns_it_delivered_oracle
   - name: load-spec-not-recorded-from-the-run
     class: a run records no load spec from the columns it resolved, so `rivet load` plans from nothing
     history: 2026-10-14 - survived `cargo mutants -- --lib --bins --tests` (no live cell ran) on 74e71a31
