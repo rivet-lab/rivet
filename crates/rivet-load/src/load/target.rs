@@ -8,17 +8,6 @@ use crate::load::plan::{LoadMode, PartitionKey};
 use crate::secret::Secret;
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
-/// What a warehouse does with two columns whose names differ only by letter case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaseTwins {
-    /// It holds both, and every reader tells them apart.
-    Held,
-    /// It holds both, and the readers the words name do not tell them apart.
-    HeldNotRead(&'static str),
-    /// It takes both for one column.
-    OneColumn,
-}
-
 /// A warehouse target: its SQL dialect, its type and partition rules and what its load checks, as the shared driver asks them.
 pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// The warehouse's name in operator-facing notes.
@@ -67,9 +56,6 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
 
     /// The clusterable types, named, when a column of type `t` cannot be clustered on.
     fn unclusterable(&self, t: &TargetType) -> Option<&'static str>;
-
-    /// What becomes of two columns whose names differ only by letter case.
-    fn case_twins(&self) -> CaseTwins;
 
     /// Whether a change log keeps only one version per key within a partition, never across partitions.
     fn dedups_within_a_partition_only(&self) -> bool;

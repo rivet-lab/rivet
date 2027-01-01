@@ -6751,23 +6751,6 @@ seeds:
         cells:
           - check_refuses_two_columns_of_one_name_as_the_load_does
 
-  - name: load-admits-case-twins-as-two-columns
-    class: "two columns that differ only by letter case pass `check` for a warehouse that takes them for one, and the load fails there"
-    history: "2027-01-01 - found beside the two equal names: `v` and `V` passed `check` for BigQuery and Snowflake, which ignore the case of a column name by their documentation; read in the code, not run there"
-    scope: target
-    switch: load-admits-case-twins-as-two-columns
-    engines:
-      bigquery:
-        cells:
-          - "lib:two_columns_that_differ_by_case_are_refused_where_the_warehouse_sees_one"
-      snowflake:
-        cells:
-          - "lib:two_columns_that_differ_by_case_are_refused_where_the_warehouse_sees_one"
-      clickhouse:
-        na: "ClickHouse tells column names apart by letter case and holds both columns"
-      iceberg:
-        na: "the table holds both columns; `check` warns of the readers that mix them up"
-
   - name: check-leaves-warehouse-target-unprobed
     class: "`rivet check` exits 0 over a `load:` block whose BigQuery dataset, ClickHouse database, or Snowflake database or schema the warehouse does not show, where `rivet load` stops at its first statement, because check never contacts the warehouse"
     history: "2026-11-10 - the check_equals_run_cloud cloud leg, known red #3aec5ed8 (CHECK_RUN_SPLIT: check exits 0, load exits 1); RED on main 2026-11-22 on the live BigQuery tier and the recorded offline tier; 2026-11-27 - ClickHouse and Snowflake found open on the BigQuery-only probe and closed"

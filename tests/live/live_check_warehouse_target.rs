@@ -537,24 +537,6 @@ fn check_refuses_two_columns_of_one_name_as_the_load_does() {
     }
 }
 
-/// An Iceberg table holds two columns that differ only by letter case, and `check` names the readers that mix them up; the load goes on.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn check_warns_of_two_iceberg_columns_that_differ_by_case() {
-    let (rig, _table) = staged_rig("load: { target: iceberg, pk: [id] }");
-    let rig = rig
-        .export_named(&unique_name("casetwins"))
-        .query("SELECT 1 AS id, 'left' AS v, 'right' AS \"V\"");
-    let checked = rig.cli(&["check"]);
-    let said = stderr_of(&checked);
-    assert_eq!(checked.status.code(), Some(0), "{said}");
-    assert!(
-        said.contains("columns `v` and `V` differ only by letter case") && said.contains("DuckDB"),
-        "{said}"
-    );
-    rig.run_ok();
-}
-
 /// Two exports whose tables differ only by letter case are one table in Snowflake, and `check` refuses them. Fix cell of #2108.
 #[test]
 #[ignore = "live: requires docker compose stand"]
