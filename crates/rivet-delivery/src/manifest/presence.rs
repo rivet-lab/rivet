@@ -56,3 +56,20 @@ impl ManifestPart {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::manifest::presence::md5_digest_bytes;
+
+    /// Hex and base64 of one digest read the same; a text of the length of a hex digest that is not one reads as none.
+    #[test]
+    fn a_digest_is_read_from_hex_and_base64_only() {
+        let digest: [u8; 16] = *b"\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a\x0a";
+        for text in ["0a".repeat(16), "CgoKCgoKCgoKCgoKCgoKCg==".to_string()] {
+            assert_eq!(md5_digest_bytes(&text), Some(digest), "{text}");
+        }
+        for text in ["+a".repeat(16), "0a".repeat(15), String::new()] {
+            assert_eq!(md5_digest_bytes(&text), None, "{text}");
+        }
+    }
+}
