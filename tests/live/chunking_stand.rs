@@ -441,17 +441,19 @@ fn run_pool_split_rerun_with(
         "run 1 must leave the split INCOMPLETE (a unit crashed), got {partial} of {n}"
     );
     let left = run_rivet_env(&["validate", "-c", cfg.to_str().unwrap()], &[]);
-    let refusal = match std::fs::read_to_string(rig.out_dir().join("manifest.json")) {
-        Err(_) => (Some(3), "RIVET_VERIFY_DELIVERY_ABSENT"),
-        Ok(m) if m.contains("\"status\": \"failed\"") => {
-            (Some(1), "RIVET_VERIFY_RUN_NOT_SUCCESSFUL")
-        }
-        Ok(_) => (Some(3), "RIVET_VERIFY_DELIVERY_UNFINISHED"),
+    let refusals: &[&str] = match std::fs::read_to_string(rig.out_dir().join("manifest.json")) {
+        Err(_) => &["RIVET_VERIFY_DELIVERY_ABSENT"],
+        Ok(m) if m.contains("\"status\": \"failed\"") => &[
+            "RIVET_VERIFY_RUN_NOT_SUCCESSFUL",
+            "RIVET_VERIFY_DELIVERY_ABSENT",
+        ],
+        Ok(_) => &["RIVET_VERIFY_DELIVERY_UNFINISHED"],
     };
     let said = String::from_utf8_lossy(&left.stdout);
     assert!(
-        left.status.code() == refusal.0 && said.contains(refusal.1),
-        "`validate` over a split that did not finish owes {refusal:?}: {:?} {said}",
+        left.status.code() == Some(3) && refusals.iter().all(|code| said.contains(code)),
+        "`validate` over a split that did not finish, beside the removed files of the run before \
+         it, owes exit 3 and {refusals:?}: {:?} {said}",
         left.status
     );
 

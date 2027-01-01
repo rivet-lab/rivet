@@ -820,7 +820,7 @@ pub fn plant_lost_split_part(prefix: &std::path::Path, family: &str) -> std::pat
     let manifest = serde_json::json!({
         "manifest_version": 1, "run_id": "planted-lost-part",
         "export_name": format!("{family}-unit"), "export_family": family,
-        "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:00Z", "status": "success",
+        "started_at": "2099-01-01T00:00:00Z", "finished_at": "2099-01-01T00:00:00Z", "status": "success",
         "source": {"engine": "postgres", "schema": null, "table": null},
         "destination": {"kind": "local", "uri": prefix.display().to_string()},
         "format": "parquet", "compression": "none", "schema_fingerprint": nothing,
