@@ -576,6 +576,10 @@ mod tests {
                 "|||w>text character set utf8mb4",
             ),
             (
+                "MODIFY w TEXT CHARACTER SET big5",
+                "|||w>text character set big5",
+            ),
+            (
                 "MODIFY w CHAR(3) CHARSET utf8",
                 "|||w>char(3) character set utf8mb3",
             ),
