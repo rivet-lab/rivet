@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use crate::live_load_missing_table::{Feed, Served};
+use crate::live_sabotage::stopped_mid_run;
 use crate::live_state_reset_live_run::LeavesPagesBesideAReleasedClaim as _;
 use rivet::config::SourceType;
 
@@ -123,21 +124,32 @@ fn a_column_retyped_while_a_run_reads_stops_it(kind: SourceType) {
     serves_sevens(&mut s, e, "c2", 1, "the run after the stopped one");
 }
 
+/// A checkpointed export of `kind` in chunks of half its twenty rows, none of them read.
+fn in_two_chunks(kind: SourceType) -> Option<(Served, SqlEngine)> {
+    let chunks = [
+        "chunk_column: id",
+        "chunk_size: 10",
+        "chunk_checkpoint: true",
+    ];
+    let staged = |e: SqlEngine, rig| e.staged(rig, "chunked", &chunks);
+    let mut s = Served::batch_export::<()>(kind, staged)?;
+    let Feed::Batch(e, _) = s.feed else {
+        panic!("a batch export");
+    };
+    s.add_a_round();
+    Some((s, e))
+}
+
 /// A column retyped after a run died stops the `--resume` of that run; the next run delivers the rows under the new type.
 fn a_column_retyped_after_a_crash_stops_the_resumed_run(kind: SourceType) {
-    let Some((mut s, e)) = with_a_round_to_read(kind) else {
+    let Some((mut s, e)) = in_two_chunks(kind) else {
         return;
     };
     let change = a_time_column_to_retype(&s, e);
-    s.export_rig_mut().rebuilt(|r| {
-        r.leaving_its_pages_beside_a_released_claim()
-            .a_failed_run_may_leave(
-                &[Leftover::ResumePoint],
-                "the resumed run read its last page and released its claim before it was stopped",
-            )
-    });
+    s.export_rig_mut()
+        .rebuilt(|r| stopped_mid_run(r, &[Leftover::ResumePoint]));
     let rig = s.export_rig();
-    let died = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:0");
+    let died = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:0");
     assert_eq!(died.status.code(), Some(101), "the run must die: {died:?}");
     for sql in &change {
         e.exec(sql);
@@ -150,19 +162,9 @@ fn a_column_retyped_after_a_crash_stops_the_resumed_run(kind: SourceType) {
 
 /// A column retyped after a run ended stops `repair --execute` of that run and leaves that run as it was; the next run delivers the rows under the new type.
 fn a_column_retyped_after_a_run_stops_its_repair(kind: SourceType) {
-    let chunks = [
-        "chunk_column: id",
-        "chunk_size: 10",
-        "chunk_checkpoint: true",
-    ];
-    let staged = |e: SqlEngine, rig| e.staged(rig, "chunked", &chunks);
-    let Some(mut s) = Served::batch_export::<()>(kind, staged) else {
+    let Some((mut s, e)) = in_two_chunks(kind) else {
         return;
     };
-    let Feed::Batch(e, _) = s.feed else {
-        panic!("a batch export");
-    };
-    s.add_a_round();
     let change = a_time_column_to_retype(&s, e);
     let moved = |from: i64, to: i64| {
         e.exec(&format!(

@@ -497,7 +497,7 @@ scenarios:
     oracle: { test: a_column_retyped_while_a_run_reads_stops_it_oracle }
 
   - id: run_column_type_changed__after_a_crash
-    what: "a `keyset_incremental` run dies after its first page and a column of times becomes one of numbers: `run --resume` exits 4, and the next run and load deliver the source under the new type into ClickHouse"
+    what: "a chunked run with a checkpoint dies after its first chunk and a column of times becomes one of numbers: `run --resume` exits 4, and the next run and load deliver the source under the new type into ClickHouse"
     code: [RIVET_RUN_COLUMN_TYPE_CHANGED]
     needs: [mode_chunked]
     postgres: { test: a_column_retyped_after_a_crash_stops_the_resumed_run_postgres }

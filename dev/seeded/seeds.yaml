@@ -13329,6 +13329,7 @@ seeds:
         cells:
           - a_column_retyped_after_a_crash_stops_the_resumed_run_postgres
           - "lib:a_continued_run_counts_the_columns_read_before_it_stopped"
+          - "lib:a_run_of_an_older_rivet_is_judged_by_the_last_finished_run"
       mysql:
         cells:
           - a_column_retyped_after_a_crash_stops_the_resumed_run_mysql

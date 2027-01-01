@@ -52,6 +52,15 @@ impl RunShape {
         self.0.keys().cloned().collect()
     }
 
+    /// The shape as recorded for a run this rivet opens: marked as one that keeps the columns it reads.
+    pub(super) fn opened(&self) -> RunShape {
+        let mut fields = self.0.clone();
+        if !fields.is_empty() {
+            fields.insert(READ_COLUMNS.into(), String::new());
+        }
+        Self(fields)
+    }
+
     fn to_json(&self) -> String {
         let digests = self.0.iter();
         serde_json::Value::from_iter(digests.map(|(name, digest)| (name.as_str(), digest.as_str())))
@@ -115,7 +124,7 @@ impl Progress<'_> {
         Ok(())
     }
 
-    /// The columns [`Self::keep_read_columns`] kept for `run_id`; `None` for a run of an older version.
+    /// The columns [`Self::keep_read_columns`] kept for `run_id`, empty before the first; `None` for a run an older version opened.
     pub fn read_columns_of(&self, run_id: &str) -> Result<Option<String>> {
         let stored = self.stored_run_shape(run_id)?;
         Ok(stored.and_then(|RunShape(mut fields)| fields.remove(READ_COLUMNS)))
@@ -164,6 +173,19 @@ mod tests {
     }
 
     /// The columns a run read are kept beside its shape, are no change of it, and go with it.
+    #[test]
+    fn a_run_opened_here_is_told_from_one_of_an_older_rivet() {
+        let s = StateStore::open_in_memory().expect("in-memory state");
+        let (progress, now) = (s.progress(), shape(&[("compression", "zstd")]));
+        progress.record_run_shape("here", &now.opened()).unwrap();
+        progress.record_run_shape("older", &now).unwrap();
+        let kept = |run| progress.read_columns_of(run).unwrap();
+        assert_eq!((kept("here").as_deref(), kept("older")), (Some(""), None));
+        let changes = progress.run_shape_changes("e", "here", &now).unwrap();
+        assert!(changes.is_empty(), "{changes:?}");
+        assert!(RunShape::default().opened().is_empty());
+    }
+
     #[test]
     fn the_columns_a_run_read_are_kept_with_its_shape() {
         let s = StateStore::open_in_memory().expect("in-memory state");

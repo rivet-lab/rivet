@@ -1685,7 +1685,7 @@ define_scenarios! {
     RunColumnTypeChangedAfterACrash => {
         matrix: FailLoud,
         id: "run_column_type_changed__after_a_crash",
-        what: "a `keyset_incremental` run dies after its first page and a column of times becomes one of numbers: `run --resume` exits 4, and the next run and load deliver the source under the new type into ClickHouse",
+        what: "a chunked run with a checkpoint dies after its first chunk and a column of times becomes one of numbers: `run --resume` exits 4, and the next run and load deliver the source under the new type into ClickHouse",
         codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_after_a_crash_stops_the_resumed_run", stem: "a_column_retyped_after_a_crash_stops_the_resumed_run" }),

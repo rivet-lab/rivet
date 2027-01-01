@@ -124,6 +124,9 @@ impl UnitColumns {
 
     /// The columns the state kept as `json`.
     fn from_json(json: &str) -> Result<Self> {
+        if json.is_empty() {
+            return Ok(Self::default());
+        }
         let mut kept: Kept = serde_json::from_str(json).or_code(&codes::STATE_RECORD_UNREADABLE)?;
         let finer = kept.columns.iter().filter(|c| c.finer_than_microsecond);
         let finer = finer.map(|c| c.name.clone()).collect();
@@ -155,12 +158,41 @@ impl UnitColumns {
         let progress = state.progress();
         let mut all = match progress.read_columns_of(run_id)? {
             Some(json) => Self::from_json(&json)?,
-            None => self.clone(),
+            None => {
+                let mut all = Self::of_an_older_rivet(plan, state, run_id)?;
+                all.merge(self.clone());
+                all
+            }
         };
         if all.merge(new.clone()) {
             progress.keep_read_columns(run_id, &all.to_json()?)?;
         }
         Ok(())
+    }
+
+    /// The columns of the parts a rivet that kept none left in `run_id`: those the last finished run of the export recorded. Empty for a run without such parts.
+    fn of_an_older_rivet(plan: &ResolvedRunPlan, state: &StateStore, run_id: &str) -> Result<Self> {
+        let export = &plan.export_name;
+        if state.parts().list_files_for_run(run_id)?.is_empty()
+            || seeded!("resume-forgets-the-columns-it-takes-over", true, false)
+        {
+            return Ok(Self::default());
+        }
+        let specs = state.load_specs();
+        let last = specs.load_spec(export, None, &plan.source.state_key())?;
+        let columns = last.map_or_else(Vec::new, |spec| spec.columns);
+        if columns.is_empty() {
+            log::warn!(
+                "export '{export}': an older rivet started the run '{run_id}' and no run of the \
+                 export has finished, so the types of the columns it read are not known; if a \
+                 column of the source changed its type since that run stopped, start the export \
+                 over instead of continuing it"
+            );
+        }
+        Ok(Self {
+            read: columns.iter().map(LoadSpecColumn::to_mapping).collect(),
+            ..Self::default()
+        })
     }
 
     /// These columns with the ones read by an earlier process of the run `run_id`.
@@ -172,10 +204,10 @@ impl UnitColumns {
         let Some(state) = state.filter(|_| plan.strategy.is_resumable()) else {
             return Ok(self);
         };
-        let Some(json) = state.progress().read_columns_of(run_id)? else {
-            return Ok(self);
+        let mut all = match state.progress().read_columns_of(run_id)? {
+            Some(json) => Self::from_json(&json)?,
+            None => Self::of_an_older_rivet(plan, state, run_id)?,
         };
-        let mut all = Self::from_json(&json)?;
         all.merge(self);
         Ok(all)
     }
@@ -546,6 +578,54 @@ mod tests {
                 ("gone", RivetType::Int64.label(), true),
             ]
         );
+    }
+
+    /// A run an older rivet left with parts and no columns is judged by the columns of the last finished run.
+    #[test]
+    fn a_run_of_an_older_rivet_is_judged_by_the_last_finished_run() {
+        let (plan, state) = continued_plan();
+        state.progress().forget_run_shape("r1").unwrap();
+        let n = |of: RivetType| [column("n", of, true)];
+        let parts = state.parts();
+        let part = |run_id: &str| {
+            parts.record_file(crate::state::FilePart {
+                run_id,
+                export_name: &plan.export_name,
+                file_name: run_id,
+                rows: 3,
+                bytes: 5,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+        };
+        let policy = TypePolicy::warn_only();
+        let ended = |now: RivetType, keeps: bool| {
+            let told = page(&plan, &n(now.clone()), &[]);
+            if keeps {
+                let of_one = UnitColumns::default();
+                of_one.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
+            }
+            let mut summary = RunSummary::new(&plan);
+            summary.run_id = "r1".into();
+            summary.open_mappings = Some(n(now).to_vec());
+            record_unit_columns((&plan, Some(&state)), &policy, told, &mut summary)
+                .map_err(|e| code_of(&e))
+        };
+        part("r1").unwrap();
+        assert_eq!(ended(RivetType::Date, false), Ok(()), "nothing to ask");
+        let last = n(RivetType::Int32).map(|m| LoadSpecColumn::from_mapping(&m));
+        let key = plan.source.state_key();
+        let specs = state.load_specs();
+        specs
+            .record_load_spec(&plan.export_name, None, &key, &last, None, "r0")
+            .unwrap();
+        let stop = Err(Some(codes::RUN_COLUMN_TYPE_CHANGED));
+        assert_eq!(ended(RivetType::Int32, false), Ok(()), "not changed");
+        assert_eq!(ended(RivetType::Date, false), stop, "no page left to read");
+        assert_eq!(ended(RivetType::Date, true), stop, "the rest read here");
     }
 
     /// A repair of a finished run takes the columns that run recorded, one of them gone included, and no others.

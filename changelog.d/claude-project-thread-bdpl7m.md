@@ -14,6 +14,7 @@
   before it died; until now a column retyped in between was loaded with wrong values, integers as
   dates of 1970. `rivet repair --execute` stops with the same code when the source columns are no
   longer the ones the run recorded, and leaves that run as it was. **What to do:**
-  nothing for new runs. A run that died under an older version has no record of the columns it read:
-  if its table changed since, reset it and run the export again instead of continuing it. For files an older version staged and has not loaded yet, run the export once
+  nothing for new runs. A run that died under an older version kept no columns, so its
+  pages are judged by the columns of the last finished run; if the export never finished a run,
+  `rivet run` warns, and a table changed since then has to be exported from the start. For files an older version staged and has not loaded yet, run the export once
   more before `rivet load`; where values are already missing, export the table again in full.
