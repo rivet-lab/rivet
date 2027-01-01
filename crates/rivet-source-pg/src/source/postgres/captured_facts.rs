@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::source::catalog::{CapturedFacts, CapturedTable, ColumnMark};
 use crate::source::postgres::arrow_convert::pg_type_mapping;
 use crate::source::postgres::{catalog_numeric_to_decimal_params, prepare_fresh};
-use crate::source::postgres::{mark_columns, mark_of};
+use crate::source::postgres::{key_holds, mark_columns, mark_of};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, TypeMapping};
 use postgres::Client;
@@ -32,7 +32,9 @@ const FACTS_SQL: &str = concat!(
                                   AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                                        OR pg_catalog.has_column_privilege(c.oid, a.attnum, \
                                           'SELECT, INSERT, UPDATE, REFERENCES')) AS shown) d \
-       LEFT JOIN pg_catalog.pg_index k ON k.indrelid = c.oid AND k.indisprimary \
+       LEFT JOIN pg_catalog.pg_index k ON k.indrelid = c.oid AND k.indisprimary AND ",
+    key_holds!("k"),
+    " \
       ORDER BY t.at, a.attnum"
 );
 

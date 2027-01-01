@@ -232,6 +232,9 @@ fn synonym_target(
     }))
 }
 
+/// Whether the constraint `k` holds for every row: it is on, and the rows that were there before it were checked.
+const KEY_HOLDS: &str = "k.status = 'ENABLED' AND k.validated = 'VALIDATED'";
+
 fn columns_of(conn: &mut OracleSource, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
     let (owner, name) = (lit(schema), lit(table));
     let columns_sql = format!(
@@ -243,7 +246,7 @@ fn columns_of(conn: &mut OracleSource, schema: &str, table: &str) -> Result<Vec<
          LEFT JOIN (SELECT cc.column_name FROM all_constraints k \
                     JOIN all_cons_columns cc ON cc.owner = k.owner \
                       AND cc.constraint_name = k.constraint_name \
-                    WHERE k.constraint_type = 'P' AND k.owner = '{owner}' \
+                    WHERE k.constraint_type = 'P' AND {KEY_HOLDS} AND k.owner = '{owner}' \
                       AND k.table_name = '{name}') pk ON pk.column_name = c.column_name \
          LEFT JOIN (SELECT DISTINCT column_name FROM all_ind_columns \
                     WHERE table_owner = '{owner}' AND table_name = '{name}' \
@@ -260,7 +263,7 @@ fn columns_of(conn: &mut OracleSource, schema: &str, table: &str) -> Result<Vec<
         let uniques = conn.query_rows(&format!(
             "SELECT k.constraint_name, MIN(cc.column_name), COUNT(*) FROM all_constraints k \
              JOIN all_cons_columns cc ON cc.owner = k.owner AND cc.constraint_name = k.constraint_name \
-             WHERE k.constraint_type = 'U' AND k.owner = '{owner}' AND k.table_name = '{name}' \
+             WHERE k.constraint_type = 'U' AND {KEY_HOLDS} AND k.owner = '{owner}' AND k.table_name = '{name}' \
              GROUP BY k.constraint_name ORDER BY k.constraint_name"
         ))?;
         let single: Vec<String> = uniques

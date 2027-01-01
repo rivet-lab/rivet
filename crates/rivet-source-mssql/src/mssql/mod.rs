@@ -826,7 +826,8 @@ impl Catalog for MssqlSource {
              FROM sys.indexes i \
              JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-             WHERE i.is_primary_key = 1 AND i.object_id = {}",
+             WHERE i.is_primary_key = 1 AND {} AND i.object_id = {}",
+            seeded!("unheld-key-told-as-a-key", "1 = 1", "i.is_disabled = 0"),
             object_id(table)
         );
         Ok(crate::source::split_key_list(self.query_scalar(&sql)?))

@@ -19,6 +19,7 @@ use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore, TargetTable};
 use anyhow::{Context as _, OrCode as _};
+use rivet_core::facade::sql::UNHELD_KEY;
 
 pub struct LoadArgs {
     pub config: String,
@@ -741,13 +742,14 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
                 "its `load:` block sets `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
             }
             load::plan::KeyColumns::Auto | load::plan::KeyColumns::Columns(_) => {
-                "`rivet run` recorded none (a `query:` export, or a table without one), so \
-                 declare it in the export's `load:` block (e.g. `pk: [id]`)"
+                "`rivet run` recorded none (a `query:` export, or a table without a key that \
+                 holds over every row), so declare the columns that tell its rows apart in the \
+                 export's `load:` block (e.g. `pk: [id]`)"
             }
         };
         crate::rivet_bail!(
             crate::error::codes::LOAD_PRIMARY_KEY_MISSING,
-            "export `{}` {what} but has no primary key for the current-state dedup view — {why}",
+            "export `{}` {what} but has no primary key for the current-state dedup view — {why}. {UNHELD_KEY}",
             plan.export_name
         );
     }

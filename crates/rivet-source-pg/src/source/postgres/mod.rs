@@ -73,6 +73,24 @@ pub fn pg_in_recovery(source_url: &str, tls: Option<&TlsConfig>) -> bool {
     )
 }
 
+/// Whether the index `i` tells every row read from its table apart: it is built, and no child table that inherits its table holds rows beside it.
+macro_rules! key_holds {
+    ($index:literal) => {
+        concat!(
+            $index,
+            ".indisvalid AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h \
+               JOIN pg_catalog.pg_class p ON p.oid = h.inhparent \
+              WHERE h.inhparent = ",
+            $index,
+            ".indrelid AND p.relkind <> 'p')"
+        )
+    };
+}
+pub(crate) use key_holds;
+
+/// [`key_holds`] of the index `i`.
+pub(crate) const KEY_HOLDS: &str = key_holds!("i");
+
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     format!(
@@ -80,8 +98,9 @@ pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
          FROM pg_index i \
          CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
-         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
-        table.as_written().replace('\'', "''")
+         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary AND {}",
+        table.as_written().replace('\'', "''"),
+        seeded!("unheld-key-told-as-a-key", "TRUE", KEY_HOLDS)
     )
 }
 
@@ -674,7 +693,7 @@ fn introspect_pg_on(
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
              WHERE i.indrelid = {NAMED_RELATION} \
                AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
-               AND i.indpred IS NULL AND i.indisvalid"
+               AND i.indpred IS NULL AND {KEY_HOLDS}"
             ),
             &[&table],
         )

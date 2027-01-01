@@ -11,6 +11,7 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
+use crate::server_truth::{named_keys_hold, the_primary_key_tells_rows_apart};
 use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled};
 use rivet::source::cdc::ReadableColumns;
@@ -359,7 +360,10 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
         SourceMethod::Renew => renews_without_the_last_limits(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
-        SourceMethod::IntrospectForChunking => introspects(s, engine, table),
+        SourceMethod::IntrospectForChunking => {
+            introspects(s, engine, table);
+            named_keys_hold(s, engine);
+        }
         SourceMethod::RefuseUnstreamable => refuses_what_no_stream_captures(s, engine, table),
         SourceMethod::SampleGovernorPressure => samples_the_servers_counter(s, engine),
         SourceMethod::HarmCounters => counters_are_the_engines_own(s, way.counters),
@@ -375,7 +379,10 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
             });
             types_a_literal_as_the_read_delivers_it(s, table);
         }
-        SourceMethod::PrimaryKey => answers_the_key_in_key_order(s, engine, table),
+        SourceMethod::PrimaryKey => {
+            answers_the_key_in_key_order(s, engine, table);
+            the_primary_key_tells_rows_apart(s, engine);
+        }
         SourceMethod::ReadableColumns => reads_every_column(s, engine, table),
         SourceMethod::ColumnNullable => tells_nullable_columns(s, engine, table),
         SourceMethod::FinerThanMicrosecondColumns => {

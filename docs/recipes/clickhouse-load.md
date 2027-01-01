@@ -48,6 +48,12 @@ their runs as loaded. When that record cannot be written, the load warns and kee
 the next load delivers those runs again. If it was the first load, the next one stops with
 `RIVET_LOAD_TARGET_NOT_RIVETS` and names what to drop first.
 
+`pk: auto` is the primary key of the source table. A key the server does not hold over every row
+is not taken, because two rows that share it would become one: a key that is switched off
+(Oracle `DISABLE`, SQL Server `ALTER INDEX ... DISABLE`), one added with `NOVALIDATE`, and the key
+of a PostgreSQL parent table with `INHERITS` children. An incremental or CDC load then stops with
+`RIVET_LOAD_PRIMARY_KEY_MISSING`: list the columns that tell the rows apart, `pk: [region, id]`.
+
 ## Another server, or a server with a new address
 
 The state database records each load with the server it went to: the host and port of
