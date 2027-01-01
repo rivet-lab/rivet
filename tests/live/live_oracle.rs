@@ -1586,17 +1586,17 @@ fn a_text_with_no_utf8_form_is_refused_by_name_past_a_position_by_key_and_whole(
         ("NCLOB", half, false),
         ("LONG", latin, false),
     ] {
-        let t = OracleTable::create(
-            "ora_badtext",
-            &format!("id NUMBER(10) PRIMARY KEY, ok VARCHAR2(10), v {ty}"),
-        );
+        let t = int_key_table("ora_badtext", 2);
         let table = t.name().to_string();
-        ora_exec(&format!("INSERT INTO {table} VALUES (1, 'a', 'b')"));
+        ora_exec(&format!("ALTER TABLE {table} ADD (v {ty})"));
+        ora_exec(&format!("UPDATE {table} SET v = 'b'"));
         let past = Rig::oracle_batch(&table)
             .mode("incremental")
             .export_line("cursor_column: ID");
         past.run_ok();
-        ora_exec(&format!("INSERT INTO {table} VALUES (2, 'a', {value})"));
+        ora_exec(&format!(
+            "UPDATE {table} SET id = 3, v = {value} WHERE id = 2"
+        ));
         assert_refused(&past.run(), same);
         let keyed = Rig::oracle_batch(&table)
             .mode("chunked")
@@ -1609,7 +1609,7 @@ fn a_text_with_no_utf8_form_is_refused_by_name_past_a_position_by_key_and_whole(
             ),
             false => (
                 "leave the column out",
-                format!("SELECT id, ok FROM {table}"),
+                format!("SELECT id, payload FROM {table}"),
             ),
         };
         let mut rig = Rig::oracle_batch(&table);
@@ -1626,7 +1626,7 @@ fn a_text_with_no_utf8_form_is_refused_by_name_past_a_position_by_key_and_whole(
         );
         assert!(said.contains("column `V` holds a text"), "{ty}: {said}");
         assert!(said.contains("Correct the value at the source"), "{said}");
-        ora_exec(&format!("UPDATE {table} SET v = 'x' WHERE id = 2"));
+        ora_exec(&format!("UPDATE {table} SET v = 'x' WHERE id = 3"));
         past.run_ok();
     }
 }
