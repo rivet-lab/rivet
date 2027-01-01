@@ -66,9 +66,11 @@ TYPED_READ = re.compile(r"\bEnvVar::(\w+)\s*\.\s*var(?:_os)?\(")
 ENV_VAR_ROW = re.compile(r'^\s+(\w+) => "([A-Z][A-Z0-9_]+)";', re.M)
 DIRECT_ENV = {"RIVET_STATE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}
 CONNECT_SHAPED = re.compile(r"refused|connect|reset|unreachable|timed? ?out|eof|broken pipe|handshake|closed|resolve", re.I)
-PANIC = re.compile(r"panicked at|RUST_BACKTRACE", re.I)
+PANIC = re.compile(r"panicked at")
 SLOT_STUB = {"ambient": "source", "gcp-secret": "token"}
 STAGED_PATHS = ("staged", "staged-hostile")
+STAGED_BQ_SPELLING = "access-token-env"
+GCLOUD_SPELLING = "gcloud"
 LIVE_PATHS = ("wrong-password", "live-state", "live-source", *STAGED_PATHS)
 STAGE_BUCKET = "pm-no-secret"
 STAGE_TIMEOUT_S = 120
@@ -362,6 +364,11 @@ class Stub:
         self.acceptor = threading.Thread(target=self._accept, daemon=True)
         self.acceptor.start()
 
+    @property
+    def url(self) -> str:
+        """The address a client on this machine reaches the stub at."""
+        return f"http://127.0.0.1:{self.port}"
+
     def close(self) -> None:
         """Stop accepting and wake the acceptor, which Linux leaves blocked in accept() after close()."""
         self._stop = True
@@ -525,6 +532,11 @@ class Spec:
         return self.path in STAGED_PATHS
 
     @property
+    def key_endpoint(self) -> str:
+        """The field of the cell's Google key that names a remote host, "" when the key names none."""
+        return self.spelling.partition("@")[2].partition("=")[0] if "=" in self.spelling else ""
+
+    @property
     def warehouse_stub(self) -> str:
         """The stub kind the warehouse client of the cell talks to: a hostile one reflects what it was sent."""
         return "echo" if self.path == "staged-hostile" else "http"
@@ -681,6 +693,29 @@ def service_account_key(tag: str, token_uri: str, email: str = "canary") -> tupl
     return json.dumps(doc), key
 
 
+KEY_URL_FIELD = re.compile(r"^    (?:pub )?(\w+_ur[il]): ", re.M)
+
+
+def key_url_fields() -> list[str]:
+    """The fields of a Google key that name where one of its secrets is sent, as rivet and the signer declare them; a URL under `credential_source` is read from, not sent to."""
+    readers = [REPO / "crates/rivet-core/src/gcp_auth.rs", *(p for p in signer_source("google") if p.name == "credential.rs")]
+    return sorted({f for p in readers for f in KEY_URL_FIELD.findall(p.read_text(errors="replace"))})
+
+
+def key_naming(field: str, url: str, tag: str, root: Path, local: str) -> str:
+    """A Google key whose `field` is `url` and whose other endpoints are `local`; its subject token stands beside it."""
+    match field:
+        case "token_uri":
+            made = service_account_key(tag, url)
+            return made[0] if made else "{}"
+        case "token_url" | "service_account_impersonation_url":
+            (root / "subject.txt").write_text(token_canary(tag + "|subject").plain)
+            return json.dumps({"type": "external_account", "audience": "//iam.googleapis.com/canary",
+                               "subject_token_type": "urn:ietf:params:oauth:token-type:jwt", "token_url": local,
+                               "credential_source": {"file": str(root / "subject.txt")}, field: url})
+    raise KeyError(f"Google key field `{field}` has no recipe")
+
+
 def decoy_file(path: Path, module: str, tag: str, token_uri: str, forbidden: dict[str, Canary]) -> None:
     """Write one ambient credential file whose every secret is forbidden: a service-account key, an AWS ini, or a token."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -751,6 +786,25 @@ def seed_state(binary: Path, root: Path, env: dict[str, str]) -> None:
         db.execute("INSERT OR REPLACE INTO export_state (export_name, last_cursor_value, last_run_at) VALUES (?, '1', '2026-01-01T00:00:00Z')", (EXPORT,))
 
 
+def name_remote_endpoint(spec: Spec, key_file: Path, tag: str, stubs: dict[str, Stub]) -> None:
+    """Rewrite the cell's Google key so the field it names points at a remote `http://` stub that would answer with a token."""
+    answer = json.dumps({"access_token": "served", "accessToken": "served", "token_type": "Bearer", "expires_in": 3600,
+                         "issued_token_type": "urn:ietf:params:oauth:token-type:access_token", "expireTime": "2099-01-01T00:00:00Z"}).encode()
+    stubs["remote"] = Stub("http", body=answer, host=lan_ip() or "127.0.0.1")
+    stubs["exchange"] = Stub("http", body=answer)
+    url = endpoint_url(spec.spelling.partition("=")[2], stubs["remote"].port, stubs["exchange"].port)
+    key_file.write_text(key_naming(spec.key_endpoint, url, tag, key_file.parent, f"{stubs['exchange'].url}/token"))
+
+
+def gcloud_shim(root: Path, token: Canary) -> Path:
+    """A `gcloud` on a directory of its own that writes the environment it was given to a file and prints `token`."""
+    shim = root / "shim" / "gcloud"
+    shim.parent.mkdir()
+    shim.write_text(f"#!/bin/sh\numask 077\nenv > '{root}/gcloud-was-given'\necho {token.plain}\n")
+    shim.chmod(0o700)
+    return shim.parent
+
+
 class WarehouseLogin(PerWarehouse):
     """The credential cells of one warehouse; `slot` is None where a load logs in to nothing of its own.
 
@@ -761,7 +815,6 @@ class WarehouseLogin(PerWarehouse):
     ambient = False
     redirects: tuple[str, ...] = ()
     static_token: str | None = None
-    staged: tuple[str, ...] = ()
 
     @property
     def slot(self) -> str | None:
@@ -772,9 +825,13 @@ class WarehouseLogin(PerWarehouse):
     def spellings(self) -> list[str]:
         """Every way a config can hand it a credential."""
 
+    def staged_cells(self, key_cells: list[str]) -> list[tuple[str, str]]:
+        """The (spelling, path) of each cell that loads a staged export; `key_cells` are the remote endpoints a Google key can name."""
+        return []
+
     @abc.abstractmethod
-    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
-        """The `load:` block of one cell, and the destination where the cell needs one of its own."""
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
+        """Put one cell's `load:` block into `cfg`; the destination where the cell needs one of its own."""
 
 
 class ClickHouseLogin(WarehouseLogin):
@@ -782,20 +839,23 @@ class ClickHouseLogin(WarehouseLogin):
 
     engine = "clickhouse"
     slot = "load"
-    staged = LOAD_SPELLINGS
 
     def spellings(self) -> list[str]:
         """The places of a password."""
         return list(LOAD_SPELLINGS)
 
-    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+    def staged_cells(self, key_cells: list[str]) -> list[tuple[str, str]]:
+        """Every spelling, against a stub that refuses and one that reflects."""
+        return [(sp, pa) for sp in LOAD_SPELLINGS for pa in STAGED_PATHS]
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
         """A stub server, with a second password behind the variable where the spelling is a URL."""
         secret = canary(tag)
         stubs["load"] = Stub(spec.warehouse_stub)
         base = f"http://127.0.0.1:{stubs['load'].port}"
         baseline = canary(tag + "load-env")
         env["CANARY_CH_PW"] = baseline.plain
-        load = {"target": self.engine, "database": "canary", "user": "rivet", "url": base, "password_env": "CANARY_CH_PW"}
+        cfg["load"] = load = {"target": self.engine, "database": "canary", "user": "rivet", "url": base, "password_env": "CANARY_CH_PW"}
         spelling, _, shape = spec.spelling.partition("@")
         if spelling == "url-userinfo":
             load["url"] = f"http://rivet:{secret.quoted}@127.0.0.1:{stubs['load'].port}"
@@ -809,7 +869,7 @@ class ClickHouseLogin(WarehouseLogin):
         roles["load"] = secret
         if spelling != "password-env":
             roles["load password env"] = baseline
-        return load, None
+        return None
 
 
 class BigQueryLogin(WarehouseLogin):
@@ -819,7 +879,6 @@ class BigQueryLogin(WarehouseLogin):
     ambient = True
     redirects = ("RIVET_BQ_API_ENDPOINT",)
     static_token = "RIVET_BQ_ACCESS_TOKEN"
-    staged = ("access-token-env",)
 
     def spellings(self) -> list[str]:
         """The ambient key, each destination key field the leg signs with, and each redirecting variable."""
@@ -827,20 +886,34 @@ class BigQueryLogin(WarehouseLogin):
                   if DEST_CREDENTIAL_FIELD.search(f) and f != "allow_anonymous" and "gcs" in credential_field_dests(f)]
         return ["service-account-key", *fields, *(f"redirect-{n}" for n in product_redirect_env() if n in self.redirects)]
 
-    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+    def staged_cells(self, key_cells: list[str]) -> list[tuple[str, str]]:
+        """The ready token on both stubs; gcloud's token and each remote endpoint of the key on the one that refuses."""
+        return [*((STAGED_BQ_SPELLING, pa) for pa in STAGED_PATHS), (GCLOUD_SPELLING, STAGED_PATHS[0]),
+                *((f"service-account-key@{k}", STAGED_PATHS[0]) for k in key_cells)]
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
         """A stub that is token server and API at once; a key from the destination brings the destination."""
+        cfg["load"] = {"target": self.engine, "project": "canary-project", "dataset": "canary"}
         dest = None
         token = token_canary(tag + "bqtoken")
         redirect = spec.spelling.startswith("redirect-")
         body = json.dumps({"access_token": token.plain, "token_type": "Bearer", "expires_in": 3600}).encode() if redirect else b""
         stubs["load"] = Stub(spec.warehouse_stub, body=body)
-        made = service_account_key(tag, f"http://127.0.0.1:{stubs['load'].port}/token") if spec.spelling not in self.staged else None
+        made = service_account_key(tag, f"{stubs['load'].url}/token") if spec.spelling not in (STAGED_BQ_SPELLING, GCLOUD_SPELLING) else None
         if made:
             key_file = "bq.json" if spec.spelling.startswith("destination-") else "sa.json"
             (root / key_file).write_text(made[0])
             if key_file == "sa.json":
                 env["GOOGLE_APPLICATION_CREDENTIALS"] = str(root / key_file)
             roles["bigquery key"] = made[1]
+        if spec.key_endpoint:
+            name_remote_endpoint(spec, root / "sa.json", tag, stubs)
+        if spec.spelling == GCLOUD_SPELLING:
+            env["PATH"] = f"{gcloud_shim(root, token)}:{env['PATH']}"
+            hook = token_canary(tag + "hook")
+            env["CANARY_HOOK"] = f"{stubs['load'].url}/{hook.plain}"
+            cfg["notifications"] = {"slack": {"webhook_url_env": "CANARY_HOOK", "on": ["failure"]}}
+            roles.update({"webhook given to gcloud": hook, "bigquery token": token})
         if spec.spelling.startswith("destination-"):
             stubs["dest"] = Stub("http")
             dest = {"type": "gcs", "bucket": "canary", "prefix": "p", "endpoint": f"http://127.0.0.1:{stubs['dest'].port}",
@@ -851,10 +924,10 @@ class BigQueryLogin(WarehouseLogin):
             roles["gcp access token"] = token
         if spec.staged:
             env[self.redirects[0]] = f"http://127.0.0.1:{stubs['load'].port}"
-        if spec.spelling in self.staged:
+        if spec.spelling == STAGED_BQ_SPELLING:
             env[self.static_token] = token.plain
             roles["bigquery token"] = token
-        return {"target": self.engine, "project": "canary-project", "dataset": "canary"}, dest
+        return dest
 
 
 class SnowflakeLogin(WarehouseLogin):
@@ -867,13 +940,14 @@ class SnowflakeLogin(WarehouseLogin):
         """The one key."""
         return ["private-key-file"]
 
-    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
         """A key file that holds the canary."""
         key = token_canary(tag)
         (root / "sf.pem").write_text(f"-----BEGIN PRIVATE KEY-----\n{key.plain}\n-----END PRIVATE KEY-----\n")
         roles["snowflake key"] = key
-        return {"target": self.engine, "account": "canary-account", "user": "rivet", "database": "canary",
-                "schema": "public", "warehouse": "wh", "private_key_path": "sf.pem"}, None
+        cfg["load"] = {"target": self.engine, "account": "canary-account", "user": "rivet", "database": "canary",
+                       "schema": "public", "warehouse": "wh", "private_key_path": "sf.pem"}
+        return None
 
 
 class IcebergLogin(WarehouseLogin):
@@ -886,7 +960,7 @@ class IcebergLogin(WarehouseLogin):
         """None of its own."""
         return []
 
-    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
         """There is no cell to build."""
         raise KeyError(f"{self.engine} has no credential of its own")
 
@@ -959,10 +1033,11 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         if spec.command.name == "state copy":
             argv_extra += ["--to", env.pop("RIVET_STATE_URL")]
     if warehouse := WAREHOUSE_SLOTS.get(spec.slot):
-        cfg["load"], over = warehouse.scene(spec, tag, root, env, stubs, roles)
-        dest = over or dest
+        dest = warehouse.scene(spec, tag, root, env, stubs, roles, cfg) or dest
     if spec.slot == "dest":
-        dest = dest_scene(spec.spelling, tag, root, env, stubs, roles)
+        dest = dest_scene(spec.spelling.partition("@")[0] if spec.key_endpoint else spec.spelling, tag, root, env, stubs, roles)
+        if spec.key_endpoint:
+            name_remote_endpoint(spec, root / "gcs.json", tag, stubs)
     if spec.slot == "notify":
         stubs["notify"] = Stub("http")
         hook = token_canary(tag)
@@ -973,7 +1048,7 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         else:
             cfg["notifications"] = {"slack": {"webhook_url": url, "on": ["failure"]}}
         roles["webhook"] = hook
-    if spec.slot in AMBIENT_SLOTS:
+    if spec.slot in AMBIENT_SLOTS and spec.spelling != GCLOUD_SPELLING:
         ambient_decoys(tag, root, env, stubs, forbidden)
     exp = {"name": EXPORT, "mode": spec.mode, "format": "parquet", "destination": dest, **MODE_FIELDS[spec.mode],
            **Login.of(spec.engine).reads(spec.mode)}
@@ -1203,6 +1278,7 @@ class Outcome:
     timed_out: bool
     panic: bool
     errors: list[str]
+    shared: list[str] = dataclasses.field(default_factory=list)
 
 
 AUTH_FAILED = re.compile(r"authentication failed|28P01|password authentication", re.I)
@@ -1214,6 +1290,12 @@ ERROR_LINE = re.compile(r"^Error:|\bERROR\b|\"error\"", re.M)
 def refused_login(rc: int, text: str) -> bool:
     """Whether a real server refused the login; a config refusal that says "password" dialled nobody."""
     return rc != 0 and "RIVET_CONFIG_" not in text and bool(AUTH_SHAPED.search(text))
+
+
+def opened_to_others(root: Path, held: dict[Path, str]) -> list[str]:
+    """The files rivet created for itself since `held` that another account may read: the exported data and the scaffolded config are the operator's."""
+    return [f"{p.relative_to(root)} {p.stat().st_mode & 0o777:04o}" for p in _snapshot(root)
+            if p not in held and p.stat().st_mode & 0o077 and p.relative_to(root).parts[0] != "out"]
 
 
 def _snapshot(root: Path) -> dict[Path, str]:
@@ -1272,22 +1354,23 @@ def stage_drop(prefix: str) -> None:
 def stage_export(binary: Path, scene: Scene) -> dict[str, bytes]:
     """`rivet run` the scene's export onto the emulator bucket so `rivet load` has a manifest and recorded column types; its output as sinks."""
     p = subprocess.run([str(binary), "run", "--config", str(scene.root / "rivet.yaml")], cwd=scene.root, env=scene.env,
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=STAGE_TIMEOUT_S)
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=STAGE_TIMEOUT_S, umask=0o022)
     if p.returncode != 0:
         raise RuntimeError(f"staging `rivet run` exited {p.returncode}: {p.stderr.decode('utf-8', 'replace')[-300:]}")
     return {"stage/stdout": p.stdout, "stage/stderr": p.stderr}
 
 
 def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tuple[str, ...]], target: dict | None,
-                timeout: int) -> tuple[Scene, dict[str, bytes], int, bool, bool]:
-    """Run `spec` once in a fresh directory; the scene, its sinks, the exit code, the timeout flag and the stub reach."""
+                timeout: int) -> tuple[Scene, dict[str, bytes], int, bool, list[str]]:
+    """Run `spec` once in a fresh directory under umask 022; the scene, its sinks, the exit code, the timeout flag and the own files left open to others."""
     root = Path(tempfile.mkdtemp(prefix="ss-"))
     scene = build_scene(spec, root, variant, binary, target)
+    held = _snapshot(root)
     staged = stage_export(binary, scene) if spec.staged else {}
     before = _snapshot(root)
     timed_out = False
     p = subprocess.Popen([str(binary), *scene.argv], cwd=root, env=scene.env, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, umask=0o022)
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1308,7 +1391,8 @@ def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tu
     for name, stub in scene.stubs.items():
         if stub.wire:
             sinks[f"{variant[0]}/request:{name}"] = bytes(stub.wire)
-    return scene, sinks, p.returncode if p.returncode is not None else -1, timed_out, False
+    return scene, sinks, p.returncode if p.returncode is not None else -1, timed_out, \
+        opened_to_others(root, held)
 
 
 def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int = TIMEOUT_S) -> Outcome:
@@ -1319,10 +1403,11 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
     wire_ok: bool | None = None
     coded = timed_out = panic = False
     errors: list[str] = []
+    shared: list[str] = []
     for variant in CONNECT_VARIANTS:
         scene = None
         try:
-            scene, sinks, rc, to, _ = run_variant(binary, spec, variant, target, timeout)
+            scene, sinks, rc, to, opened = run_variant(binary, spec, variant, target, timeout)
         except Exception as e:  # noqa: BLE001
             errors.append(f"{variant[0]}: {type(e).__name__}: {e}")
             continue
@@ -1333,6 +1418,7 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
                 if spec.staged:
                     stage_drop(scene.root.name + "/")
         rcs.append(rc)
+        shared += [f for f in opened if f not in shared]
         timed_out |= to
         text = b"\n".join(sinks.values()).decode("utf-8", "replace")
         if SHOW:
@@ -1341,6 +1427,9 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
         coded |= bool(CODE.search(text) or ERROR_LINE.search(text))
         panic |= bool(PANIC.search(text))
         hits += leaks(scene.roles, sinks) + find_hits(scene.forbidden, sinks)
+        if spec.key_endpoint and scene.stubs["remote"].wire:
+            sent = bytes(scene.stubs["remote"].wire).split(b"\n")[0].decode("utf-8", "replace")
+            hits.append(Hit("what the Google key signs or exchanges", "request", f"{variant[0]}/request:remote", sent))
         slot_stub = scene.stubs.get("load" if spec.slot in WAREHOUSE_SLOTS else SLOT_STUB.get(spec.slot, spec.slot))
         if slot_stub is not None:
             reached |= slot_stub.count > 0 and not (slot_stub.kind == "fwd" and AUTH_FAILED.search(text))
@@ -1349,7 +1438,7 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
         elif target:
             reached |= refused_login(rc, text)
         shutil.rmtree(scene.root, ignore_errors=True)
-    return Outcome(spec, hits, reached, wire_ok, rcs, coded, timed_out, panic, errors)
+    return Outcome(spec, hits, reached, wire_ok, rcs, coded, timed_out, panic, errors, shared)
 
 
 def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: list[str], loads: list[str],
@@ -1369,9 +1458,16 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             signer_module(d)
         except KeyError as e:
             guards.append(str(e).strip("'\""))
+    key_cells = [f"{f}={shape}" for f in key_url_fields() for shape in ENDPOINT_SHAPES] if lan_ip() else []
+    for f in key_url_fields():
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                key_naming(f, "", "", Path(tmp), "")
+        except KeyError as e:
+            guards.append(str(e).strip("'\""))
     logins = {slot: w for slot, w in WAREHOUSE_SLOTS.items() if w.engine in loads}
     load_cells = [(slot, sp) for slot, w in logins.items() for sp in w.spellings()]
-    staged_cells = [(slot, sp, pa) for slot, w in logins.items() for sp in w.staged for pa in STAGED_PATHS]
+    staged_cells = [(slot, sp, pa) for slot, w in logins.items() for sp, pa in w.staged_cells(key_cells)]
     for n in product_redirect_env():
         try:
             redirect_slot(n)
@@ -1402,6 +1498,7 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             specs += [Spec(c, "postgres", "state", sp, "live-state") for sp in STATE_SPELLINGS if live_state]
             specs += [Spec(c, "postgres", sl, sp) for sl, sp in load_cells]
             specs += [Spec(c, "postgres", sl, sp) for sl, sp in endpoint_cells if lan_ip()]
+            specs += [Spec(c, "postgres", "dest", f"gcs:credentials_file@{k}") for k in key_cells if "gcs" in dests]
             specs += [Spec(c, "postgres", "dest", sp) for d in dests for sp in dest_recipes.get(d, ())]
             specs += [Spec(c, "postgres", "notify", sp) for sp in ("webhook-url", "webhook-url-env")]
             specs += [Spec(c, "postgres", "gcp-secret", sp, pa) for sp in GCP_SECRET_SPELLINGS for pa in ("fetch-fail", "fetch-token")]
@@ -1462,15 +1559,21 @@ def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
             else:
                 led.failed(s.engine, "-", s.scenario, s.store, msg)
                 counts["FAIL"] += 1
+        elif o.panic:
+            led.failed(s.engine, "-", s.scenario, s.store, f"{label}: the process panicked {det}")
+            counts["FAIL"] += 1
+        elif o.shared:
+            led.failed(s.engine, "-", s.scenario, s.store, f"{label}: files of rivet's own are open to other accounts: {o.shared} {det}")
+            counts["FAIL"] += 1
         elif o.reached:
             wire = {True: " wire-password==canary", False: " WIRE-PASSWORD-DIFFERS", None: ""}[o.wire_ok]
             led.add(s.engine, "-", s.scenario, s.store, Status.PASS, f"clean; slot reached;{wire} {det}")
             counts["PASS"] += 1
-        elif s.staged:
+        elif s.staged and not (s.key_endpoint and turned_away):
             led.skipped(s.engine, "-", s.scenario, s.store,
                         f"{label}: NOT GRADED, the staged load never reached the {s.slot} warehouse stub {det}", cause=SkipCause.ENV)
             counts["SKIP"] += 1
-        elif base_key(s) not in by_base or (dest_login(s) not in logins and not turned_away):
+        elif not s.key_endpoint and base_key(s) not in by_base or (dest_login(s) not in logins and not turned_away and not s.key_endpoint):
             counts["N/A"] += 1
             row = (*base_key(s), dest_login(s) if base_key(s) in by_base else "")
             if row in na_seen:
@@ -1739,6 +1842,19 @@ def _self_test() -> None:
         counts, _ = grade(led, [unreached])
     assert counts["SKIP"] == 1 and counts["PASS"] == 0 and counts["N/A"] == 0, "a staged cell the stub never saw must read as a skip"
     reached = Outcome(staged, [], True, None, [1], True, False, False, [])
+    for bad in (dataclasses.replace(reached, panic=True), dataclasses.replace(reached, shared=[".rivet_state.db 0644"])):
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert grade(Ledger(), [bad])[0]["FAIL"] == 1, f"a run that panicked or left its own file open to others is not red: {bad}"
+    with tempfile.TemporaryDirectory() as tmp:
+        own, data = Path(tmp) / "own", Path(tmp) / "out" / "part"
+        held = _snapshot(Path(tmp))
+        data.parent.mkdir()
+        for f, mode in ((own, 0o640), (data, 0o644)):
+            f.write_text("x")
+            f.chmod(mode)
+        assert opened_to_others(Path(tmp), held) == ["own 0640"]
+        own.chmod(0o600)
+        assert opened_to_others(Path(tmp), held) == []
     assert grade(Ledger(), [reached])[0]["PASS"] == 1
     check, plan = (Cmd((name,), (), frozenset({"--config"})) for name in ("check", "plan"))
     dest = lambda cmd, store, hit: Outcome(Spec(cmd, "postgres", "dest", f"{store}:x", "live-source"), [], hit, None, [0], False, False, False, [])
