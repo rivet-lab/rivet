@@ -740,11 +740,15 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
     }
 }
 
+/// The first release that reads a `pgoutput` slot; an older one refuses it.
+const READS_PGOUTPUT_FROM: [u64; 3] = [0, 35, 0];
+
 /// The way back: on a `test_decoding` slot, a checkpoint this binary wrote (marked `confirmed_first`) is
 /// read by the released previous version (`RIVET_PREV_RELEASE_BIN`), which continues the stream from it
 /// into the same destination: the rig oracle grades that destination against the source. Then
 /// `rivet state move-slot` moves the slot to `pgoutput`: held back while a change older than the
-/// publication is unread, and the stream continues with every change delivered once.
+/// publication is unread, and the stream continues with every change delivered once, by the previous
+/// release too when it reads `pgoutput`.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc + RIVET_PREV_RELEASE_BIN"]
 fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
@@ -825,8 +829,19 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     });
     assert!(moved, "the slot never moved");
     rig.run_ok();
+    last += 1;
+    write(&mut c, last);
     let ran = old.run_args(&[]);
-    assert_refused(&ran, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+    if old.release_version() < READS_PGOUTPUT_FROM {
+        assert_refused(&ran, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
+        rig.run_ok();
+    } else {
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
     let mut ids = ids_of(&read_all_parts(&out.path().join("new")));
     ids.sort_unstable();
     assert_eq!(ids, (1..=last).collect::<Vec<i64>>());
