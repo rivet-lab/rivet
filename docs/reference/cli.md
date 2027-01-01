@@ -75,6 +75,12 @@ rivet run -c my_export.yaml -e orders_daily
 # Resume interrupted chunked export
 rivet run -c my_export.yaml -e big_table --resume
 
+# Export again into a prefix that holds a complete export, beside its parts
+rivet run -c my_export.yaml -e big_table --resume --force
+
+# Wait at most 60 seconds for another run of the same export
+rivet --lock-wait 60 run -c my_export.yaml
+
 # Parameterized query
 rivet run -c my_export.yaml -p region=us-east -p year=2026
 

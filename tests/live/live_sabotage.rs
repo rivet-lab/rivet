@@ -1582,28 +1582,7 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
     let timed_out = Refused::by_code("RIVET_STATE_LOCK_TIMEOUT", 2);
     let (export, mut rig, _guard) = live_rig();
     rig.run_ok();
-    let key = rig.lease_key();
-    let cfg = rig.config_path().display().to_string();
-    let state_url = rig.state_url(&[]);
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let (held, is_held) = std::sync::mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        let state = match state_url {
-            Some(url) => {
-                rivet::state::StateStore::open_at_ref(&rivet::state::StateRef::Postgres(url.into()))
-            }
-            None => rivet::state::StateStore::open(&cfg),
-        }
-        .expect("the rig's state");
-        let _lease = state
-            .leases()
-            .try_load_lease(&key)
-            .expect("take the lease")
-            .expect("the cell holds the export's run lease");
-        held.send(()).unwrap();
-        let _ = released.recv();
-    });
-    is_held.recv().expect("the holder took the lease");
+    let held = rig.hold_the_lease(rig.lease_key(), rig.state_url(&[]));
     let reset = [
         "--lock-wait",
         "2",
@@ -1636,7 +1615,7 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
                 move |_| {
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_secs(2));
-                        let _ = release.send(());
+                        drop(held);
                     });
                 },
             )
@@ -1648,7 +1627,6 @@ fn lock_wait_times_out(live_rig: impl Fn() -> (String, Rig, Box<dyn std::any::An
         said.contains("waiting up to 2 s"),
         "the wait is said: {said}"
     );
-    holder.join().expect("the holder let go");
     recovers(&rig, &[]);
 }
 
