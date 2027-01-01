@@ -69,7 +69,7 @@ CONNECT_SHAPED = re.compile(r"refused|connect|reset|unreachable|timed? ?out|eof|
 PANIC = re.compile(r"panicked at")
 STAGED_PATHS = ("staged", "staged-hostile")
 LOGIN_PATHS = ("live-login", "live-stream")
-LIVE_PATHS = ("wrong-password", "live-state", "live-state-tls", "live-source", *STAGED_PATHS, *LOGIN_PATHS)
+LIVE_PATHS = ("wrong-password", "live-state", "live-state-tls", "live-source", "table-in-store", *STAGED_PATHS, *LOGIN_PATHS)
 BQ_STATIC_TOKEN = "RIVET_BQ_ACCESS_TOKEN"
 STAGED_BQ_SPELLING = "access-token-env"
 GCLOUD_SPELLING = "gcloud"
@@ -826,12 +826,12 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     cfg["source"] = source_scene(spec.engine, spec.spelling if spec.slot in ("source", "ambient") else "userinfo", pw_for_source,
                                  src_port, root, env, login)
     roles["source"] = pw_for_source
-    if spec.path == "live-source" or spec.staged:
+    if spec.path in ("live-source", "table-in-store") or spec.staged:
         assert target is not None
         del roles["source"]
         cfg["source"] = {"type": "postgres", "url": f"postgresql://rivet:rivet@127.0.0.1:{target['port']}/rivet"}
     if spec.staged:
-        dest = {"type": "gcs", "bucket": STAGE_BUCKET, "prefix": f"{root.name}/", "endpoint": stage_endpoint(), "allow_anonymous": True}
+        dest = stage_dest(root)
     if spec.slot == "gcp-secret":
         token = token_canary(tag + "token")
         body = json.dumps({"access_token": token.plain, "token_type": "Bearer", "expires_in": 3600}).encode() if spec.path == "fetch-token" else b""
@@ -1274,6 +1274,24 @@ def stage_drop(prefix: str) -> None:
                 pass
 
 
+def stage_dest(root: Path) -> dict:
+    """The emulator prefix of one scene, which takes no credential."""
+    return {"type": "gcs", "bucket": STAGE_BUCKET, "prefix": f"{root.name}/", "endpoint": stage_endpoint(), "allow_anonymous": True}
+
+
+def stage_elsewhere(binary: Path, scene: Scene, spec: Spec) -> dict[str, bytes]:
+    """`stage_export` into the emulator, then the scene's own destination back in the config: an Iceberg load then logs in to that store for a table the state knows."""
+    path = scene.root / "rivet.yaml"
+    own = path.read_text()
+    cfg = json.loads(own)
+    cfg["exports"][0]["destination"] = stage_dest(scene.root)
+    path.write_text(json.dumps(cfg))
+    try:
+        return stage_export(binary, scene, spec)
+    finally:
+        path.write_text(own)
+
+
 def stage_export(binary: Path, scene: Scene, spec: Spec) -> dict[str, bytes]:
     """Run what the graded command needs before it (an export, for `compact` a table too) against a working store, then turn the store into the cell's stub; the output as sinks."""
     sinks: dict[str, bytes] = {}
@@ -1297,6 +1315,8 @@ def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tu
     staged: dict[str, bytes] = {}
     if spec.staged:
         staged = stage_export(binary, scene, spec)
+    elif spec.path == "table-in-store":
+        staged = stage_elsewhere(binary, scene, spec)
     elif target and spec.path == "live-stream":
         staged = stream_change(binary, scene, target["login"])
     elif target and spec.path == "live-login":
@@ -1376,7 +1396,7 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
             if scene is not None:
                 for s in scene.stubs.values():
                     s.close()
-                if spec.staged:
+                if spec.staged or spec.path == "table-in-store":
                     stage_drop(scene.root.name + "/")
         rcs.append(rc)
         shared += [f for f in opened if f not in shared]
@@ -1479,11 +1499,12 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             if staged and c.name == "load":
                 specs += [Spec(c, "postgres", "load", sp, pa) for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if "clickhouse" in loads]
                 specs += [Spec(c, "postgres", "bigquery", STAGED_BQ_SPELLING, pa) for pa in STAGED_PATHS if "bigquery" in loads]
+                specs += [Spec(c, "postgres", "bigquery", sp, "staged") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
+                          if "bigquery" in loads]
                 specs += [Spec(c, "postgres", "dest", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "s3" in dests]
             if staged and c.name in ("load", "compact"):
                 specs += [Spec(c, "postgres", "iceberg", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "iceberg" in loads]
-                specs += [Spec(c, "postgres", "bigquery", sp, "staged") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
-                          if "bigquery" in loads]
+                specs += [Spec(c, "postgres", "iceberg", sp, "table-in-store") for d in dests for sp in dest_recipes.get(d, ()) if "iceberg" in loads]
             if live_source:
                 specs += [Spec(c, "postgres", "dest", dest_recipes[d][0], "live-source") for d in dests if d in dest_recipes]
                 specs += [Spec(c, "postgres", "notify", sp, "live-source") for sp in ("webhook-url", "webhook-url-env")]
@@ -1611,7 +1632,7 @@ def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
         return live.get("state")
     if s.path in LOGIN_PATHS:
         return live.get(f"{s.path}:{s.engine}")
-    if s.path == "live-source" or s.staged:
+    if s.path in ("live-source", "table-in-store") or s.staged:
         return live.get("postgres")
     if s.path == "wrong-password" and s.engine != "postgres":
         return live.get(s.engine)
