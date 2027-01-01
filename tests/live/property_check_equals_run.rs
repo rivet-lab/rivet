@@ -1891,7 +1891,7 @@ fn natives(ty: &str) -> [Native; 4] {
             None,
             Some(("INTERVAL DAY TO SECOND", "INTERVAL '1' DAY")),
         ],
-        "List" => [Some(("INTEGER[]", "ARRAY[1,2]")), None, None, None],
+        "List" | "PlainList" => [Some(("INTEGER[]", "ARRAY[1,2]")), None, None, None],
         "Unsupported" => [
             Some(("POINT", "point(1,2)")),
             None,

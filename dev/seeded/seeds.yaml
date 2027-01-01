@@ -14371,9 +14371,9 @@ seeds:
     switch: load-mixes-json-and-text
     engines:
       bigquery:
-        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+        cells: ["lib:a_column_of_the_other_form_stops_a_load_that_adds_rows"]
       snowflake:
-        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+        cells: ["lib:a_column_of_the_other_form_stops_a_load_that_adds_rows"]
       clickhouse:
         na: "a document lands as `String`; there is no second type for it"
       iceberg:

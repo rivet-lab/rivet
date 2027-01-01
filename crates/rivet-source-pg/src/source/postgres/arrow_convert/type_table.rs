@@ -547,7 +547,7 @@ fn table() -> Vec<Case> {
         case(
             "numeric[]",
             of(&Type::NUMERIC_ARRAY),
-            "list<unsupported(numeric)> | Utf8 | text:server_text | logical_string | reads string,list<int32>",
+            "list<unsupported(numeric)> | Utf8 | text:server_text | logical_string | reads string",
         ),
         case(
             "json[]",
@@ -572,22 +572,22 @@ fn table() -> Vec<Case> {
         case(
             "inet[]",
             of(&Type::INET_ARRAY),
-            "list<unsupported(inet)> | Utf8 | text:server_text | logical_string | reads string,list<int32>",
+            "list<unsupported(inet)> | Utf8 | text:server_text | logical_string | reads string",
         ),
         case(
             "money[]",
             of(&Type::MONEY_ARRAY),
-            "list<unsupported(money)> | Utf8 | text:server_text | logical_string | reads string,list<int32>",
+            "list<unsupported(money)> | Utf8 | text:server_text | logical_string | reads string",
         ),
         case(
             "int4_range[]",
             of(&Type::INT4_RANGE_ARRAY),
-            "list<unsupported(int4range)> | Utf8 | text:server_text | logical_string | reads string,list<int32>",
+            "list<unsupported(int4range)> | Utf8 | text:server_text | logical_string | reads string",
         ),
         case(
             "point[]",
             of(&Type::POINT_ARRAY),
-            "list<unsupported(point)> | Utf8 | text:server_text | logical_string | reads string,list<int32>",
+            "list<unsupported(point)> | Utf8 | text:server_text | logical_string | reads string",
         ),
         case(
             "rivet_status[]",

@@ -46,7 +46,7 @@ fn insert(table: &str, id: u32, empty: bool) -> String {
         false => format!("'{literal}', '{literal}'"),
     };
     let all: Vec<String> = ARRAYS.iter().map(twin).collect();
-    format!("INSERT INTO {table} VALUES ({id}, {})", all.join(", "))
+    add_rows_sql(table, &format!("VALUES ({id}, {})", all.join(", ")))
 }
 
 /// The `columns:` line that declares the first array of each pair `list`.
@@ -73,18 +73,17 @@ fn twins(same: impl Fn(&str, &str) -> String, len: &str) -> String {
     all.join(" AND ")
 }
 
-/// The declared lists in every part under `dir` name their element `element`, the others `item`, and both hold equal values in `rows` rows, read by DuckDB.
-fn files_hold_equal_twins(dir: &std::path::Path, rows: i64) {
+/// Each row the manifests under `dir` declare, read by DuckDB: its id where every declared array holds a NULL element and equals its twin, -1 where one does not.
+fn rows_of_equal_twins(dir: &std::path::Path) -> Vec<(i64, i64)> {
     let same = |d: &str, n: &str| format!("{d} IS NOT DISTINCT FROM {n} AND {d}[2] IS NULL");
-    let equal = twins(same, "len");
-    let all = duckdb_dir_scalar(dir, "count(DISTINCT id)", None);
-    assert_eq!(all, rows, "rows delivered");
-    assert_eq!(
-        duckdb_dir_scalar(dir, "count(DISTINCT id)", Some(&equal)),
-        rows
-    );
-    let unequal = format!("({equal}) IS NOT TRUE");
-    assert_eq!(duckdb_dir_scalar(dir, "count(*)", Some(&unequal)), 0);
+    let value = format!("=CASE WHEN {} THEN id ELSE -1 END", twins(same, "len"));
+    Warehouse::declared_pairs(dir, "id", &value, false)
+}
+
+/// The declared lists in every part under `dir` name their element `element`, the others `item`, and both hold equal values in the rows `ids`.
+fn files_hold_equal_twins(dir: &std::path::Path, ids: &[i64]) {
+    let want: Vec<(i64, i64)> = ids.iter().map(|&id| (id, id)).collect();
+    assert_eq!(rows_of_equal_twins(dir), want);
     let parts = files_with_extension(dir, "parquet");
     for part in &parts {
         let file = std::fs::File::open(part).expect("a part");
@@ -105,7 +104,7 @@ fn files_hold_equal_twins(dir: &std::path::Path, rows: i64) {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_array_declared_list_is_written_with_equal_values_under_the_standard_element_name() {
-    let (_pg, _cdc, _duckdb) = needs::<(Postgres, PostgresCdc, DuckDb)>();
+    let (_pg, _cdc) = needs::<(Postgres, PostgresCdc)>();
     let (table, _guard) = SqlEngine::Pg.create("listdecl", &columns());
     let mut source = pg_connect();
     for id in 1..=2 {
@@ -115,7 +114,7 @@ fn an_array_declared_list_is_written_with_equal_values_under_the_standard_elemen
     }
     let batch = declared(Rig::pg_batch(&table));
     batch.run_ok();
-    files_hold_equal_twins(&batch.out_dir(), 2);
+    files_hold_equal_twins(&batch.out_dir(), &[1, 2]);
 
     let mut scn = CdcScenario::pg_with("listdecl_cdc", &columns(), |r, _| {
         declared(r.cdc("initial: snapshot"))
@@ -127,8 +126,8 @@ fn an_array_declared_list_is_written_with_equal_values_under_the_standard_elemen
     }
     scn.settle();
     scn.rig.run_ok();
-    files_hold_equal_twins(&scn.rig.out_dir().join("snapshot"), 1);
-    files_hold_equal_twins(&scn.rig.out_dir(), 2);
+    files_hold_equal_twins(&scn.rig.out_dir().join("snapshot"), &[1]);
+    files_hold_equal_twins(&scn.rig.out_dir(), &[2, 3]);
 }
 
 /// A stream loaded with its arrays undeclared goes on loading after they are declared: ClickHouse takes both forms in one column.
@@ -161,7 +160,7 @@ fn an_array_declared_list_after_a_load_joins_its_table_with_equal_values() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_array_declared_list_after_a_load_joins_its_iceberg_table() {
-    let (_pg, _duckdb) = needs::<(Postgres, DuckDb)>();
+    let _pg = needs::<Postgres>();
     let (table, _guard) = SqlEngine::Pg.create("listice", &columns());
     let mut source = pg_connect();
     let mut rig = readback_only(
@@ -186,11 +185,7 @@ fn an_array_declared_list_after_a_load_joins_its_iceberg_table() {
         (types["d1"].as_str(), types["n1"].as_str(), apart),
         ("INTEGER[]", "INTEGER[]", 0)
     );
-    let same = |d: &str, n: &str| format!("{d} IS NOT DISTINCT FROM {n}");
-    assert_eq!(
-        duckdb_dir_scalar(&dir, "count(*)", Some(&twins(same, "len"))),
-        2
-    );
+    assert_eq!(rows_of_equal_twins(&dir), [(1, 1), (3, 3)]);
 }
 
 /// `list` over a column that is no array is refused by `check` and by the run, batch and stream, with nothing written.

@@ -151,7 +151,7 @@ impl Warehouse {
         }
     }
 
-    /// `(key, value)` integer pairs over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).
+    /// `(key, value)` integer pairs over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`). `value` is a column, or `=` and a SQL expression.
     pub fn declared_pairs(
         dir: &std::path::Path,
         key: &str,
