@@ -1861,10 +1861,11 @@ fn as_many_parts_as_asked_for_are_uploaded_at_once() {
             most: Default::default(),
             refused,
         };
-        let uploads = Uploads {
-            at_once,
-            ..Default::default()
-        };
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.upload_parallelism = at_once;
+        (plan.validate, plan.format) = (true, crate::config::FormatType::Csv);
+        let uploads = Uploads::of(&plan);
+        assert_eq!(uploads.validate, Some(plan.format));
         let mut sink = sink_with_three_parts();
         let named = |i, n| part_indexed_name("t.csv", i, n);
         let (parts, wrote) = write_sink_parts(&dest, &mut sink, uploads, named);

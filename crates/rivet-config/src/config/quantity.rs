@@ -320,6 +320,21 @@ mod tests {
     }
 
     #[test]
+    fn uploads_at_once_are_held_to_the_widest_pool() {
+        let max = crate::workers::MAX_POOL;
+        for fine in [None, Some(1), Some(max)] {
+            Knob::uploads("orders", fine).unwrap();
+        }
+        for (bad, said) in [(0, "must be >= 1"), (max + 1, "the most files one read")] {
+            let e = Knob::uploads("orders", Some(bad)).unwrap_err().to_string();
+            assert!(
+                e.contains("'orders'") && e.contains("upload_parallelism") && e.contains(said),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
     fn a_source_knob_names_the_source_block() {
         let e = Knob::PAGE_SIZE.validate_source(0).unwrap_err();
         assert_eq!(
