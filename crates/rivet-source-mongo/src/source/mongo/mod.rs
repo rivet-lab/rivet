@@ -1257,6 +1257,17 @@ fn id_of(raw: &RawDocumentBuf) -> Result<Option<Bson>> {
     id.map(document_text::bson_of).transpose()
 }
 
+/// The collection `name`, read as of one moment when `snapshot`.
+fn opened(
+    db: &mongodb::Database,
+    name: &str,
+    snapshot: bool,
+) -> mongodb::Collection<RawDocumentBuf> {
+    let concern = snapshot.then(ReadConcern::snapshot);
+    let options = CollectionOptions::builder().read_concern(concern).build();
+    db.collection_with_options(name, options)
+}
+
 /// `find` as a page of `page` documents by `_id`, which the server ends, or the reader where the page `goes_on` to the last document of an `_id`.
 fn one_page(
     find: mongodb::action::Find<'_, RawDocumentBuf>,
@@ -1377,16 +1388,7 @@ impl Source for MongoSource {
         let schema = blob_schema(&mappings)?;
         sink.on_schema(schema.clone())?;
 
-        let coll = if self.snapshot {
-            db.collection_with_options::<RawDocumentBuf>(
-                coll_name,
-                CollectionOptions::builder()
-                    .read_concern(ReadConcern::snapshot())
-                    .build(),
-            )
-        } else {
-            db.collection::<RawDocumentBuf>(coll_name)
-        };
+        let coll = opened(&db, coll_name, self.snapshot);
         let text = self.text;
         let no_cursor_timeout =
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
