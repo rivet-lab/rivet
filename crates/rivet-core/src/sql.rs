@@ -221,12 +221,18 @@ pub fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> St
 
 /// One row iff `col` of the base query holds a NULL, read unordered so the server stops at the first one.
 pub fn null_key_probe_sql(engine: SqlEngine, col: &str, base_query: &str) -> String {
+    null_row_probe_sql(engine, &[col], base_query)
+}
+
+/// One row iff a row of the base query holds NULL in every one of `cols`.
+pub fn null_row_probe_sql(engine: SqlEngine, cols: &[&str], base_query: &str) -> String {
     let from = match strip_simple_projection_from(base_query) {
         Some(table_ident) => table_ident.to_string(),
         None => format!("({base_query}) {}", derived(engine, "_rivet_nullprobe")),
     };
-    let q = quote_ident(engine, col);
-    engine.select_first(1, false, &format!("1 FROM {from} WHERE {q} IS NULL"))
+    let null = |col: &&str| format!("{} IS NULL", quote_ident(engine, col));
+    let null = cols.iter().map(null).collect::<Vec<_>>().join(" AND ");
+    engine.select_first(1, false, &format!("1 FROM {from} WHERE {null}"))
 }
 
 /// The catalog name Oracle resolves one identifier part to: unquoted folds upper-case, double-quoted stays verbatim.
@@ -490,6 +496,11 @@ fn outer_name(query: &str, only: bool) -> Option<(Vec<NamePart>, &str)> {
 
 /// The one relation the outermost `FROM` of `query` reads, part by part (`schema`, `table`); `None` when there is no such `FROM`, or it reads a subquery, a function call, a join or a comma list.
 pub fn single_relation(query: &str, only: bool) -> Option<Vec<NamePart>> {
+    lone_relation(query, only).map(|(parts, _)| parts)
+}
+
+/// [`single_relation`] and the text after its alias.
+fn lone_relation(query: &str, only: bool) -> Option<(Vec<NamePart>, &str)> {
     let (parts, mut rest) = outer_name(query, only)?;
     if !ends_relation(rest) && !joins_another(rest) {
         if keyword_at(rest.as_bytes(), b"as") {
@@ -497,7 +508,64 @@ pub fn single_relation(query: &str, only: bool) -> Option<Vec<NamePart>> {
         }
         rest = skip_blank(name_part(rest)?.1);
     }
-    (!joins_another(rest)).then_some(parts)
+    (!joins_another(rest)).then_some((parts, rest))
+}
+
+/// Whether the clauses `rest` of a query are made of names, values, operators and the words listed here: a bare word that stands right after a value and is not listed may start a clause nobody thought of.
+fn only_listed_clauses(rest: &str) -> bool {
+    const BEFORE_A_VALUE: [&str; 45] = [
+        "where", "and", "or", "not", "is", "in", "like", "ilike", "between", "escape", "similar",
+        "to", "regexp", "rlike", "collate", "at", "time", "interval", "case", "when", "then",
+        "else", "exists", "any", "all", "some", "order", "by", "limit", "offset", "fetch", "next",
+        "for", "of", "skip", "option", "percent", "with", "distinct", "from", "nulls", "mod",
+        "div", "xor", "no",
+    ];
+    const AS_A_VALUE: [&str; 19] = [
+        "null", "true", "false", "end", "asc", "desc", "first", "last", "row", "rows", "only",
+        "ties", "update", "share", "key", "nowait", "locked", "zone", "unknown",
+    ];
+    let listed = |words: &[&str], word: &str| words.iter().any(|w| w.eq_ignore_ascii_case(word));
+    let (mut rest, mut depth, mut after_value) = (skip_blank(rest), 0usize, false);
+    while let Some(first) = rest.chars().next() {
+        let word = name_part(rest).filter(|(part, _)| !part.quoted);
+        let tail = word
+            .as_ref()
+            .map_or_else(|| skip_token(rest), |(_, tail)| tail);
+        match (&word, first) {
+            (_, '(') => depth += 1,
+            (_, ')') if depth == 0 => return false,
+            (_, ')') => depth -= 1,
+            _ => {}
+        }
+        if let Some((part, _)) = word.filter(|_| depth == 0) {
+            let leads = listed(&BEFORE_A_VALUE, &part.name);
+            if after_value && !leads && !listed(&AS_A_VALUE, &part.name) {
+                return false;
+            }
+            after_value = !leads;
+        } else if depth == 0 {
+            after_value = first.is_alphanumeric() || matches!(first, ')' | '\'' | '"' | '`' | '[');
+        }
+        rest = skip_blank(tail);
+    }
+    true
+}
+
+/// Whether each row of `query` is a row of the one relation it reads, so a column holds there what it holds in the relation: one `SELECT` with no join, grouping or set operation, and no other clause than those named here.
+pub fn rows_of_one_relation(query: &str) -> bool {
+    const KEEPS: [&str; 7] = [
+        "where", "order", "limit", "offset", "fetch", "for", "option",
+    ];
+    const ADDS: [&str; 6] = ["group", "having", "union", "intersect", "except", "minus"];
+    let starts = |text: &str, kw: &&str| keyword_at(text.as_bytes(), kw.as_bytes());
+    let plain = |rest: &str| {
+        rest.trim_matches(|c: char| c.is_whitespace() || c == ';')
+            .is_empty()
+            || (KEEPS.iter().any(|kw| starts(rest, kw)) && only_listed_clauses(rest))
+    };
+    starts(skip_blank(query), &"select")
+        && lone_relation(query, false).is_some_and(|(_, rest)| plain(rest))
+        && ADDS.iter().all(|kw| outer_keyword(query, kw).is_none())
 }
 
 /// The relation the outermost `FROM` of `query` names first, for a catalog probe of that table: `None` when a join or a comma list follows the name itself. What follows an alias is not read, so the driving table of `FROM t x CROSS APPLY f(x.id)` is still named.
@@ -1008,9 +1076,10 @@ mod tests {
     use crate::sql::{
         FoundRelation, NamePart, TableName, aggregate_sql, answers_of, bare_column_source,
         bounded_count_sql, comment_len, count_expr, find_from_keyword, first_relation,
-        null_key_probe_sql, oracle_catalog_preds, outer_from_relation, outer_keyword,
-        relations_read, row_set, select_over, single_relation, skip_blank, split_select_list,
-        strip_prefix_ascii_ci, strip_select_star_from, strip_simple_projection_from,
+        null_key_probe_sql, null_row_probe_sql, oracle_catalog_preds, outer_from_relation,
+        outer_keyword, relations_read, row_set, rows_of_one_relation, select_over, single_relation,
+        skip_blank, split_select_list, strip_prefix_ascii_ci, strip_select_star_from,
+        strip_simple_projection_from,
     };
 
     #[test]
@@ -1273,6 +1342,10 @@ mod tests {
             "SELECT 1 FROM (SELECT id FROM orders WHERE x > 1) AS _rivet_nullprobe \
              WHERE \"id\" IS NULL LIMIT 1"
         );
+        assert_eq!(
+            null_row_probe_sql(SqlEngine::Postgres, &["c", "d"], "SELECT * FROM t"),
+            "SELECT 1 FROM t WHERE \"c\" IS NULL AND \"d\" IS NULL LIMIT 1"
+        );
         // Never a COUNT — that full scan was the whole problem.
         assert!(!null_key_probe_sql(SqlEngine::Mysql, "k", "SELECT * FROM t").contains("COUNT"));
     }
@@ -1426,6 +1499,46 @@ mod tests {
     }
 
     /// The one relation a simple query reads, whatever stands around it; a comment is whitespace wherever it stands.
+    /// Only one plain `SELECT` over one relation keeps its rows; a join, a grouping, a set operation or any clause not named as keeping them does not.
+    #[test]
+    fn rows_of_one_relation_declines_what_can_add_a_null() {
+        for kept in [
+            "SELECT * FROM t",
+            " /* c */ select a, b AS c from s.t x ; ",
+            "SELECT DISTINCT a FROM t WHERE b IN (SELECT b FROM u GROUP BY b)",
+            "SELECT a FROM t AS x WHERE a > 1 ORDER BY a LIMIT 5",
+            "SELECT a FROM t ORDER BY a OFFSET 0 ROWS",
+            "SELECT a FROM t WHERE model = 1 AND (b = 'x' OR f(c) IS NULL) AND d::date > DATE '2026-01-01'",
+            "SELECT a FROM t WHERE CASE WHEN a > 1 THEN true ELSE false END ORDER BY a DESC NULLS LAST",
+            "SELECT a FROM t WHERE \"a\" = [b] FETCH FIRST 5 ROWS ONLY",
+            "SELECT a FROM t WHERE a > -- of the week\n 1 FOR UPDATE SKIP LOCKED;",
+        ] {
+            assert!(rows_of_one_relation(kept), "{kept}");
+        }
+        for made in [
+            "SELECT b.a FROM t x LEFT JOIN t b ON b.a = x.a",
+            "SELECT b.a FROM t x(a) RIGHT JOIN (VALUES (1)) v(c) ON true",
+            "SELECT y.a FROM t x OUTER APPLY f(x.a) y",
+            "SELECT a FROM t GROUP BY ROLLUP (a)",
+            "SELECT a FROM t WHERE a > 1 GROUP BY a WITH ROLLUP",
+            "SELECT a FROM t UNION ALL SELECT NULL",
+            "SELECT a FROM t WHERE a > 1 UNION ALL SELECT NULL",
+            "WITH c AS (SELECT b.a FROM t x LEFT JOIN t b ON true) SELECT a FROM c",
+            "SELECT a FROM (SELECT NULL AS a) x",
+            "SELECT 1",
+            "SELECT a FROM t WHERE a > 0 MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE (a > 0) MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE b = 'x' MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE b IS NULL MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE \"b\" > c QUALIFY d",
+            "SELECT a FROM t WHERE (b > c) QUALIFY (d)",
+            "SELECT a FROM t ORDER BY a DESC SETTINGS b",
+            "SELECT a FROM t WHERE a > 1) UNION (SELECT NULL",
+        ] {
+            assert!(!rows_of_one_relation(made), "{made}");
+        }
+    }
+
     #[test]
     fn single_relation_reads_one_table_and_declines_the_rest() {
         let rel = |q: &str| {
