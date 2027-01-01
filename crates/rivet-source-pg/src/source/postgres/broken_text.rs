@@ -79,7 +79,7 @@ pub(super) fn named(
     }
 }
 
-/// Why the server cannot count each of `what` over the rows `_rivet_row` of `rows`; nothing when it can.
+/// Why the server cannot count each of `what` over the rows `_rivet_row` of `rows`, the same rows each time it is asked; nothing when it can.
 fn refusal_of(
     client: &mut Client,
     limits: StatementLimits,
@@ -89,24 +89,22 @@ fn refusal_of(
     let counts: Vec<String> = what.iter().map(|w| format!("count({w})")).collect();
     let count = format!("SELECT {} FROM ({rows}) AS _rivet_row", counts.join(", "));
     read_pinned_within(client, limits, |c| {
+        c.batch_execute("SET LOCAL synchronize_seqscans = off")?;
         let count = prepare_fresh(c, &count)?;
         c.query_one(&count, &[])
     })
     .err()
 }
 
-/// The first column of the first `asked` rows of `sql` whose text the server cannot convert to UTF-8; none when it cannot read the rows at all.
+/// The first column of `sql` whose text the server cannot convert to UTF-8, looked for in its first `asked` rows, then in all of them, since a scan can start anywhere.
 fn broken_column(
     client: &mut Client,
     sql: &str,
     limits: StatementLimits,
     asked: usize,
 ) -> Option<String> {
-    let rows = format!("SELECT * FROM ({sql}\n) AS _rivet_read LIMIT {asked}");
-    if refusal_of(client, limits, &rows, &["_rivet_row"]).is_some() {
-        return None;
-    }
-    let described = read_pinned_within(client, limits, |c| prepare_fresh(c, &rows)).ok()?;
+    let all = format!("SELECT * FROM ({sql}\n) AS _rivet_read");
+    let described = read_pinned_within(client, limits, |c| prepare_fresh(c, &all)).ok()?;
     let texts: Vec<(&str, String)> = described
         .columns()
         .iter()
@@ -118,9 +116,22 @@ fn broken_column(
             (c.name(), sent)
         })
         .collect();
-    first_at_fault(&texts, |some| {
+    [format!("{all} LIMIT {asked}"), all]
+        .iter()
+        .find_map(|rows| broken_in(client, limits, rows, &texts))
+}
+
+/// The first of `texts`, each a column and what the server sends of it, that it cannot send over `rows`; none when it cannot read the rows at all.
+fn broken_in(
+    client: &mut Client,
+    limits: StatementLimits,
+    rows: &str,
+    texts: &[(&str, String)],
+) -> Option<String> {
+    let (name, _) = first_at_fault(texts, |some| {
         let sent: Vec<&str> = some.iter().map(|(_, sent)| sent.as_str()).collect();
-        refusal_of(client, limits, &rows, &sent).is_some_and(|e| has_no_utf8_form(&e))
-    })
-    .map(|(name, _)| (*name).to_string())
+        refusal_of(client, limits, rows, &sent).is_some_and(|e| has_no_utf8_form(&e))
+    })?;
+    let reads = refusal_of(client, limits, rows, &["_rivet_row"]).is_none();
+    reads.then(|| (*name).to_string())
 }
