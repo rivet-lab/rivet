@@ -588,7 +588,7 @@ pub(crate) fn type_table() -> OracleTable {
          n_big NUMBER(18), bf BINARY_FLOAT, bd BINARY_DOUBLE, d DATE, ts TIMESTAMP(6), \
          ts9 TIMESTAMP(9), tstz TIMESTAMP(6) WITH TIME ZONE, \
          tsltz TIMESTAMP(6) WITH LOCAL TIME ZONE, vc VARCHAR2(100 CHAR), nvc NVARCHAR2(50), \
-         ch CHAR(5 CHAR), rw RAW(16), iy INTERVAL YEAR(9) TO MONTH, \
+         ch CHAR(5 CHAR), rw RAW(16), ym INTERVAL YEAR(9) TO MONTH, \
          ids INTERVAL DAY(9) TO SECOND(9), rid ROWID",
     )
 }
