@@ -72,15 +72,21 @@ fn instant_types(engine: SqlEngine) -> &'static [&'static str] {
     }
 }
 
-/// The `INSERT` of `keys` (ids from `first_id`) into `table`.
-fn insert(engine: SqlEngine, table: &str, keys: &[&str], first_id: usize) {
+/// The `INSERT` of the key literals `keys` (ids from `first_id`) into `table`.
+fn insert_keys(engine: SqlEngine, table: &str, keys: &[String], first_id: usize) {
     let rows = keys
         .iter()
         .enumerate()
-        .map(|(i, k)| format!("({}, {})", engine.text_literal(Some(*k)), first_id + i))
+        .map(|(i, k)| format!("({k}, {})", first_id + i))
         .collect::<Vec<_>>()
         .join(", ");
     engine.exec(&format!("INSERT INTO {table} (k, id) VALUES {rows}"));
+}
+
+/// [`insert_keys`] of the texts `keys`.
+fn insert(engine: SqlEngine, table: &str, keys: &[&str], first_id: usize) {
+    let literals: Vec<String> = keys.iter().map(|k| engine.text_literal(Some(*k))).collect();
+    insert_keys(engine, table, &literals, first_id);
 }
 
 /// The keys of `table` in the order the server sorts them, the order a page is cut by.
@@ -154,7 +160,7 @@ fn instant_cell(engine: SqlEngine, column_type: &str, mode: Mode) {
     let (table, rig, _guard) = seeking(engine, &keyed, mode);
     for (id, tick) in TICKS.iter().enumerate() {
         let at = engine.timestamp_literal(&format!("2026-01-01 00:00:01.{tick}"));
-        engine.exec(&format!("INSERT INTO {table} (k, id) VALUES ({at}, {id})"));
+        insert_keys(engine, &table, &[at], id);
         if matches!(mode, Mode::Incremental | Mode::KeysetIncremental) {
             rig.run_ok();
             rig.run_ok();
