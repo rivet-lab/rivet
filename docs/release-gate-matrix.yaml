@@ -349,7 +349,7 @@ preflights:
     backends: [postgres]
     status: test        # verify_cdc_versions (dev/release_oracle/cdc_versions.py)
   - id: catalog_columns
-    what: "what each newest release can say of a table, a key and a NOT NULL, asked at the start of its `cdc_versions` cells: the columns of its catalog relations and the values its coded columns use, beside a table that holds one constraint of each ordinary kind. A name that dev/release-oracle/catalog-known.yaml lacks is a FAIL that names it. rivet reads keys and NOT NULL from these columns, and PostgreSQL 18 changed what the old ones mean: a NOT NULL became a constraint row that may be NOT VALID. Limits: a major release is asked only once its tag is in `cdc_versions`, and a coded value shows only where a table uses it. MongoDB has no such catalog."
+    what: "what each newest release can say of a table, a key and a NOT NULL, asked at the start of its `cdc_versions` cells: the columns of its catalog relations and the values its coded columns use, beside a table with a primary key and a NOT NULL. A name that dev/release-oracle/catalog-known.yaml lacks is a FAIL that names it. rivet reads keys and NOT NULL from these columns, and PostgreSQL 18 changed what the old ones mean: a NOT NULL became a constraint row that may be NOT VALID. Limits: a major release is asked only once its tag is in `cdc_versions`, and a coded value shows only where a table uses it. MongoDB has no such catalog."
     backends: [postgres]
     status: test        # verify_catalog_columns (dev/release_oracle/catalog_columns.py)
   - id: partner_shape

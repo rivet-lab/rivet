@@ -22,9 +22,8 @@ __all__ = ["verify_catalog_columns"]
 SCENARIO = "catalog_columns"
 KNOWN = ROOT / "dev/release-oracle/catalog-known.yaml"
 TOLD = re.compile(r"@@([^@]+)@@")
-#: One table that holds each ordinary constraint, so the release shows how it writes them down.
-PROBE = ("CREATE TABLE catalog_probe (id INT NOT NULL PRIMARY KEY, u INT NOT NULL UNIQUE, up INT, n INT CHECK (n > 0), "
-         "FOREIGN KEY (up) REFERENCES catalog_probe (id))")
+#: The type matrix's own seed table, made under this name: a primary key and a NOT NULL for the release to write down.
+PROBE = "catalog_probe"
 Ask = Callable[[str, str, str], Proc]
 
 
@@ -40,14 +39,15 @@ def told(ask: Ask, engine: str, url: str, statement: str) -> set[str]:
 def read(engine: str, row: Mapping, ask: Ask = nsn.sql) -> set[str]:
     """`relation.column` for every catalog column of the release and `relation.column=value` for every coded value it uses."""
     url = grid.DML_STAND.get(engine, grid.CDC_STAND[engine])
-    ask(engine, url, "DROP TABLE catalog_probe;")
-    made = ask(engine, url, f"{PROBE};")
-    if not made.ok:
-        raise RuntimeError(f"the probe table was refused: {made.out.strip()[-300:]}")
+    drop, create, *_ = nsn.seed_sql(engine, nsn.columns(engine)[:1], PROBE)[0]
+    for statement in (drop, create):
+        made = ask(engine, url, f"{statement};")
+        if not made.ok:
+            raise RuntimeError(f"the probe table was refused: {made.out.strip()[-300:]}")
     try:
         return set().union(*(told(ask, engine, url, f"{statement.strip()};") for statement in row["ask"]))
     finally:
-        ask(engine, url, "DROP TABLE catalog_probe;")
+        ask(engine, url, f"{drop};")
 
 
 def known(row: Mapping) -> set[str]:
@@ -81,8 +81,8 @@ def self_test() -> None:
     row = {"ask": ["columns", "values"], "columns": {"t": "a b"}, "values": {"t.a": ["x", " "]}}
 
     def server(columns: str, values: str, probe: int = 0) -> Ask:
-        """A server that prints `columns` and `values` and whose CREATE exits `probe`."""
-        return lambda _e, _u, s: Proc([], probe if s.startswith("CREATE") else 0, {"columns;": columns, "values;": values}.get(s, ""), "")
+        """A server that prints `columns` and `values` and whose first statement about the probe table exits `probe`."""
+        return lambda _e, _u, s: Proc([], probe if PROBE in s else 0, {"columns;": columns, "values;": values}.get(s, ""), "")
 
     assert read("postgres", row, server("@@t.a@@\n@@t.b@@", "@@t.a=x@@")) <= known(row)
     assert read("postgres", row, server("@@t.a@@ @@t.c@@", "@@t.a=n@@")) - known(row) == {"t.c", "t.a=n"}
