@@ -3558,7 +3558,7 @@ mod load_ledger_tests {
 
     /// `cleanup_source` over `runs` (each `(id, part)`) with `writing` excluded, the way a load's cleanup runs it.
     fn clean_prefix(dir: &tempfile::TempDir, runs: &[(&str, &str)], writing: &[&str]) -> bool {
-        let mut plan = cdc_plan(dir, "orders_cleanup_neighbours");
+        let mut plan = cdc_plan(dir, &format!("orders_cleanup_{runs:?}_{writing:?}"));
         plan.load.cleanup_source = true;
         let store = crate::destination::gcs::GcsStore::open_fs(dir.path().to_str().unwrap())
             .expect("an fs store");
