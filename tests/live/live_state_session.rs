@@ -42,8 +42,10 @@ fn a_run_whose_state_sessions_are_ended_records_its_end(kind: SourceType) {
         let db = ScratchStateDb::new("state_session");
         let url = db.url();
         let mut live = rig.spawn_mid_run(&held_at_each_part(&url), |r| r.has_a_part());
+        let held = rig.held_still(live.id(), &url);
         db.cut_off();
         db.let_in();
+        drop(held);
         let status = std::process::Child::wait(&mut live).expect("reap the run");
         let said = live.reaped_beside_a_delivery(status);
         assert!(
@@ -134,12 +136,14 @@ fn the_workers_of_a_parallel_run_claim_past_a_held_run_row() {
     let db = ScratchStateDb::new("claim_held");
     let url = db.url();
     let mut live = rig.spawn_mid_run(&held_at_each_part(&url), |r| r.has_a_part());
+    let still = rig.held_still(live.id(), &url);
     let mut other = db.client();
     let mut open = other.transaction().expect("begin");
     let held = open
         .query("SELECT run_id FROM chunk_run FOR UPDATE", &[])
         .expect("hold the row of the run");
     assert_eq!(held.len(), 1, "one chunked run");
+    drop(still);
     let left = || -> i64 {
         db.client()
             .query_one(

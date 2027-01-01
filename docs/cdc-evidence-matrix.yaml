@@ -589,6 +589,14 @@ defects:
     oracle: { na: "capture instances exist only in SQL Server" }
     mongo: { na: "capture instances exist only in SQL Server" }
 
+  - id: pg-cdc-settled-column-read-by-the-printed-name
+    what: "the PostgreSQL CDC reader of a test_decoding slot reads a value by the type name the log printed although its column has held one type since before every unread change, so a domain renamed or moved after the write stops the stream with exit 5"
+    postgres: { caught_by: ["lib:a_settled_column_says_what_its_cells_were_written_as", "lib:live_a_value_under_a_type_the_catalog_no_longer_bears_is_refused_not_read_as_text"] }
+    mysql: { na: "MySQL binlog rows carry no type labels, so no label outlives its type" }
+    mssql: { na: "SQL Server CDC rows carry no type labels, so no label outlives its type" }
+    oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }
+    mongo: { na: "a MongoDB change stream carries no column types to resolve" }
+
   - id: dropped-source-table-uncoded
     what: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
     postgres: { caught_by: ["a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_postgres"] }
@@ -1323,7 +1331,7 @@ defects:
 
   - id: cdc-label-shift-stop-prints-the-generic-text
     what: "the PostgreSQL CDC stop for a boolean or bytea cell that is not that type's text prints the generic undecodable remedy (map the value in the source), which the slot keeps refusing, where it prints the re-baseline order that delivers the source"
-    postgres: { caught_by: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"] }
+    postgres: { caught_by: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"] }
     mysql: { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
     mssql: { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
     oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }
@@ -1339,7 +1347,7 @@ defects:
 
   - id: pg-cdc-taken-domain-name-decoded-by-name
     what: "the PostgreSQL CDC reader decodes a value by the domain that bears its type name now though the column holds another type, so a name another domain took after the write delivers the text 007 as 7 and bytes as the bytes of their hex spelling, exit 0"
-    postgres: { caught_by: ["lib:a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"] }
+    postgres: { caught_by: ["lib:a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"] }
     mysql: { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
     mssql: { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
     oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }
@@ -1411,7 +1419,7 @@ defects:
 
   - id: pg-cdc-refusal-remedy-omits-the-slot-drop
     what: "the refusal for a value under a type label no catalog type bears prints a remedy that leaves the slot in place, so the re-baseline it names reads the same log from the same position and refuses again"
-    postgres: { caught_by: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"] }
+    postgres: { caught_by: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"] }
     mysql: { na: "MySQL binlog rows carry no type labels, so no label outlives its type" }
     mssql: { na: "SQL Server CDC rows carry no type labels, so no label outlives its type" }
     oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }

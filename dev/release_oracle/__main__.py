@@ -50,7 +50,6 @@ from ..pytools import registry
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
-from .engines import SOURCES
 from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
     bigquery,
@@ -391,6 +390,24 @@ def island_part_problems(plans: Mapping[str, Sequence[str]], whole: Sequence[str
     return [f"island stage {n!r} runs in no Nightly Gate part" for n in whole if n not in seen] + [
         f"island stage {n!r} runs in {len(p)} Nightly Gate parts: {p}" for n, p in seen.items() if len(p) > 1] + [
         f"Nightly Gate parts run {n!r}, which the island does not have" for n in seen if n not in whole]
+
+
+def _recompiled_plan_self_test(probe) -> None:
+    """A SQL Server plan compiled again that reaches the same total counts whole: its compilation is part of the reading's key."""
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from . import cdc as _cdc
+    from .perf import _mssql_reads, measured_harm
+
+    def reading(compiled: str) -> dict[str, int] | None:
+        """The reading of one cached plan compiled at `compiled`, its key holding what the query asks of it."""
+        answer = lambda _url, q: SimpleNamespace(ok=True, stdout=f"~0xAB/0{f'/{compiled}' if 'qs.creation_time' in q else ''}~26138\n")  # noqa: E731
+        with mock.patch.object(_cdc, "_sqlcmd", answer):
+            return _mssql_reads("mssql://h", "t")
+
+    got = measured_harm(probe, reading("10:00:00.000"), reading("10:00:07.000"), {})
+    assert got == {"mssql_logical_reads": 26138}, f"a plan compiled again that reaches the same total lost its reads: {got}"
 
 
 def _nightly_island_parts_self_test() -> None:
@@ -791,15 +808,14 @@ def _skip_cause_self_test() -> None:
     fifth.passed("-", "-", "s", "-", "a graded cell")
     fifth.skipped("all", "-", "fix_cells", "a_fifth_fix_cell_that_self_skips_mysql", "NOT GRADED: self-skipped there (lower_case_table_names=0)",
                   cause=SkipCause.ENV)
-    assert fifth.verdict(core.FULL_GATE) == "NOT GRADED", "a new fix cell that self-skips for the folding text is not excused by the four named ones"
+    assert fifth.verdict(core.FULL_GATE) == "NOT GRADED", "a fix cell that self-skips is never excused unless an entry names it"
     assert skip_allow.excused("fix_cells", "all", "a_fifth_fix_cell_that_self_skips_mysql", date(2026, 11, 3)) is None
-    assert all(skip_allow.excused("fix_cells", "all", c, date(2026, 11, 3)) for c in skip_allow.FOLD_CELLS) and len(skip_allow.FOLD_CELLS) == 4
-    fold_ends = {a.store: date.fromisoformat(a.expires) for a in skip_allow.EXCUSES if a.scenario == "fix_cells" and a.store in skip_allow.FOLD_CELLS}
-    assert set(fold_ends) == set(skip_allow.FOLD_CELLS), "every fold cell has its own excuse"
-    assert all(skip_allow.excused("fix_cells", "all", c, fold_ends[c] + timedelta(days=1)) is None for c in skip_allow.FOLD_CELLS), "an excuse ends on its day"
-    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("no_silent_null_load_cloud", "postgress", "-") is None, \
+    assert all(skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires)) is a
+               and skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires) + timedelta(days=1)) is None
+               for a in skip_allow.EXCUSES), "an excuse ends on its day"
+    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("cloud_legs", "postgress", "-") is None, \
         "no excuse names another cell or a misspelled engine"
-    assert skip_allow.excused("no_silent_null_load_cloud", "postgres", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    assert skip_allow.excused("cloud_legs", "-", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
     for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):
@@ -1795,6 +1811,7 @@ def _self_test() -> int:
     assert measured_harm(mssql_p, {}, {"new": 7}, {}) == {"mssql_logical_reads": 7}
     assert measured_harm(mssql_p, {"again": 900, "kept": 100}, {"again": 120, "kept": 130}, {}) == {
         "mssql_logical_reads": 150}, "a statement compiled again between the readings counts by its new total"
+    _recompiled_plan_self_test(mssql_p)
     assert measured_harm(mssql_p, None, {"new": 7}, {"mssql_logical_reads": 7}) is None
     mssql = lambda *reads: [Sample(True, 0.2, 0.02, 50 * 1024 * 1024, {"mssql_logical_reads": r, "pg_tup_returned": r}) for r in reads]
     prev_reps, cur_reps = _best(mssql(617, 1083, 1080)), _best(mssql(1150, 1153, 1160))
@@ -2580,7 +2597,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("tls required", lambda led: scenarios.verify_tls_required(led)),
         serial("tls downgrade", lambda led: tls_downgrade.verify_tls_downgrade_refused(led), *sorted({case[1] for case in tls_downgrade.CASES})),
         serial("no_secret_in_output", lambda led: property_no_secret_in_output.verify_credential_never_reaches_a_sink(led),
-               *property_no_secret_in_output.SCHEME, "fake-gcs"),
+               *property_no_secret_in_output.SCHEME, "fake-gcs", "minio"),
         serial("auth", lambda led: scenarios.verify_auth(led)),
         serial("cdc standby", lambda led: scenarios.verify_cdc_standby(led)),
         serial("coverage matrices", lambda led: scenarios.verify_coverage_matrices(led)),

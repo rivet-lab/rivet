@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from enum import Enum
 
 from .core import SkipCause
-from .engines import SQL_SOURCES
 from .known_red import RENEWED
 from .red_axes import SourceEngine
 
@@ -66,13 +65,6 @@ def _reviewed(text: str) -> str:
     return f"reviewed {_REVIEWED} on main {_MAIN}: {text}; {RENEWED}"
 
 
-FOLD_CELLS = (
-    "a_drop_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql",
-    "a_statement_logged_write_in_another_case_stops_the_stream_on_a_folding_server_mysql",
-    "a_truncate_spelled_in_another_case_stops_the_stream_on_a_folding_server_mysql",
-    "a_truncate_spelled_with_a_character_the_server_folds_stops_the_stream_mysql",
-)
-
 BY_DESIGN_SKIPS = (
     ("gcp-secret-resolved", "the Secret Manager endpoint is a const https URL (crates/rivet-config/src/config/gcp_secret.rs) with no mock seam; the fetch-fail and token paths are graded",
      "the endpoint becomes overridable for a stub"),
@@ -95,18 +87,10 @@ STAND_SKIPS = (
 )
 
 EXCUSES: tuple[Excuse, ...] = (
-    *(Excuse("fix_cells", Scope.ALL, cell,
-             _reviewed("the stand's lower_case_table_names is 0, so the cell self-skips on v0.32.2 and is not proven to fail there; "
-                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window"), _EXPIRES)
-      for cell in FOLD_CELLS),
     *(Excuse(f"no_secret_in_output/{name}", Scope.NONE, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
       for name, why, closes in BY_DESIGN_SKIPS),
     *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
       for scenario, engine, why, closes in STAND_SKIPS),
-    *(Excuse("no_silent_null_load_cloud", e, "-",
-             _reviewed("the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse; "
-                       "closes when the gate host is given both"), _EXPIRES)
-      for e in map(SourceEngine, SQL_SOURCES)),
 )
 
 
