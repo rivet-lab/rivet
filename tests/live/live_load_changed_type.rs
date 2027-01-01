@@ -164,7 +164,9 @@ fn a_changed_column_type_stops_an_incremental_load(kind: SourceType) {
     };
     let (table, (bytes, ab)) = (s.table.clone(), e.bytes());
     let add = |column: &str, of: &str| e.exec(&format!("ALTER TABLE {table} ADD {column} {of}"));
-    BYTES.iter().for_each(|column| add(column, bytes));
+    for column in BYTES {
+        add(column, bytes);
+    }
     add("n", e.int32());
     let (texts, without) = (Cell::new(0), Cell::new((0, 0)));
     let fill = |columns: &[&str]| {
