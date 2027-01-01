@@ -656,15 +656,14 @@ def self_test() -> None:
     import contextlib
     from unittest import mock
 
-    owners = {"pg_a": {"postgres"}, "my_a": {"mysql"}, "my_b": {"mysql", "bigquery"}, "ms_a": {"mssql"}, "mix": {"postgres", "mysql"},
-              "mo_a": {"mongo"}, "or_a": {"oracle"}, "cloud": {"snowflake"}, "plain": set()}
-    known = ["postgres", "mysql", "mssql", "mongo", "oracle"]
+    known = list(live_owners.SOURCE_ENGINES)
+    owners = {**{f"{e}_a": {e} for e in known}, "my_b": {"mysql", "bigquery"}, "mix": {"postgres", "mysql"}, "cloud": {"snowflake"}, "plain": set()}
     mods = sorted(owners)
     one = select_modules(["mysql"], mods, owners, known)
-    assert one.run == ("cloud", "mix", "my_a", "my_b", "plain") and one.engineless == ("cloud", "plain"), one
-    assert one.left_out == {"postgres": ("pg_a",), "mssql": ("ms_a",), "mongo": ("mo_a",), "oracle": ("or_a",)}, one.left_out
+    assert one.run == ("cloud", "mix", "my_b", "mysql_a", "plain") and one.engineless == ("cloud", "plain"), one
+    assert one.left_out == {e: (f"{e}_a",) for e in known if e != "mysql"}, one.left_out
     both = select_modules(["mysql", "mssql"], mods, owners, known)
-    assert "ms_a" in both.run and "pg_a" not in both.run and set(both.left_out) == {"postgres", "mongo", "oracle"}, both
+    assert "mssql_a" in both.run and "postgres_a" not in both.run and set(both.left_out) == set(known) - {"mysql", "mssql"}, both
     every = select_modules([], mods, owners, known)
     assert every.run == tuple(mods) and every.left_out == {} and not every.narrowed, every
     for bad, why in ((lambda: select_modules(["mysq"], mods, owners, known), "unknown engine"),
@@ -697,18 +696,18 @@ def self_test() -> None:
             verify_live_modules(led, engines, part, shard)
         return (seen[0] if seen else []), "\n".join(led._buf), led.cells
 
-    for listed, red in (({f"{m}::{n}" for m, n, _ in table}, False), ({f"{m}::{n}" for m, n, _ in table[1:]}, True), ({*(f"{m}::{n}" for m, n, _ in table), "pg_a::stray"}, True)):
+    for listed, red in (({f"{m}::{n}" for m, n, _ in table}, False), ({f"{m}::{n}" for m, n, _ in table[1:]}, True), ({*(f"{m}::{n}" for m, n, _ in table), "postgres_a::stray"}, True)):
         led = Ledger(colour=False)
         with mock.patch(f"{__name__}.listed_live_tests", lambda: listed):
             grade_listing(led, table)
         assert led.red is red and len(led.cells) == 1, f"the nextest listing pin graded {len(listed)} listed tests {'green' if led.red is False else 'red'} wrongly"
     ran, said, cells = stage(["mysql"])
     assert ran == list(one.run), ran
-    for e in ("postgres", "mssql", "mongo", "oracle"):
+    for e in one.left_out:
         assert e in said, f"the narrowed run does not print that {e} is excluded: {said}"
     assert "cloud, plain" in said and "RUN under any selection" in said and "not a gate verdict" in said, said
-    assert sorted(c.engine for c in cells if c.cause == SkipCause.REDUCED) == ["mongo", "mssql", "oracle", "postgres"], cells
-    assert select_modules(["mysql"], ["my_a"], owners, known).line().endswith("none"), "an empty engine-less set is said, not left blank"
+    assert sorted(c.engine for c in cells if c.cause == SkipCause.REDUCED) == sorted(one.left_out), cells
+    assert select_modules(["mysql"], ["mysql_a"], owners, known).line().endswith("none"), "an empty engine-less set is said, not left blank"
     ran, said, cells = stage(None)
     assert ran == mods and "NARROWED" not in said and not cells, (ran, said)
     dev_ran, _, _ = stage(None, DEVBOX)

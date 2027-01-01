@@ -50,7 +50,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 640 -> 628 (2026-12-31): ADR-0043 H9, the dev tools read each engine's service, URL, container and table statement from dev/stand/registry.yaml.
 // 628 -> 624 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 624 -> 606 (2027-01-01): ADR-0043 H9, the release gate reads URLs and ports from dev/stand/registry.yaml.
-const PORT_LITERAL_PIN: usize = 606; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 606 -> 596 (2027-01-01): ADR-0043 H9, the gate's lane self-test reads the URLs from the registry.
+const PORT_LITERAL_PIN: usize = 596; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
@@ -74,7 +75,8 @@ const CONTAINER_LITERAL_PIN: usize = 196; // ratchet-pin: stand-container-litera
 // 419 -> 417 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
 // 417 -> 409 (2026-12-31): ADR-0043 H9, the dev tools read each engine's service, URL, container and table statement from dev/stand/registry.yaml.
 // 409 -> 398 (2027-01-01): ADR-0043 H9, as above.
-const DSN_LITERAL_PIN: usize = 398; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 398 -> 388 (2027-01-01): ADR-0043 H9, as above.
+const DSN_LITERAL_PIN: usize = 388; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
