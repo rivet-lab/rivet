@@ -737,18 +737,13 @@ fn a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field() {
         };
         let mongo = MongoTest::connect(PORT, &db);
         mongo.seed_int_id("bench", 5);
+        for id in 1..=4_i64 {
+            let mut each = doc.clone();
+            each.insert("_id", id);
+            mongo.store_broken("pages", each);
+        }
         mongo.store_broken("bench", doc);
-        let paged = batch(&db, "bench")
-            .mongo("page_size: 2")
-            .a_failed_run_may_leave(
-                &[
-                    Leftover::OrphanPart,
-                    Leftover::FileLog,
-                    Leftover::ObservedSchema,
-                    Leftover::ChunkCheckpoint,
-                ],
-                "the pages before the refused document were written",
-            );
+        let paged = batch(&db, "pages").mongo("page_size: 2");
         assert_refused(&paged.run(), same);
         assert_refused(&paged.export_line("parallel: 2").run(), same);
         let mut rig = batch(&db, "bench");
