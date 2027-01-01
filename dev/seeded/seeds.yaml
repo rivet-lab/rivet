@@ -527,6 +527,23 @@ seeds:
           - "lib:a_coded_refusal_in_one_worker_decides_the_runs_exit_and_code"
           - "lib:the_most_stop_worthy_coded_unit_failure_decides"
 
+  - name: failed-unit-not-read-again
+    class: "a chunk, page or key range whose connection breaks is not read again although `max_retries` is set: a dropped connection late in a long export fails the whole run"
+    history: "2026-12-30 - rows W08 and W09 of #1096: the parallel chunked runner and both keyset runners had no retry of their own, and a run on one worker stopped with exit 3 once a part was delivered"
+    scope: source
+    switch: failed-unit-not-read-again
+    engines:
+      postgres:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_postgres, a_keyset_run_whose_source_session_is_killed_delivers_postgres, a_range_parallel_run_whose_source_sessions_are_killed_delivers_postgres, a_keyset_parallel_run_whose_connections_are_cut_delivers_postgres]
+      mysql:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_mysql, a_keyset_run_whose_source_session_is_killed_delivers_mysql, a_range_parallel_run_whose_source_sessions_are_killed_delivers_mysql, a_keyset_parallel_run_whose_connections_are_cut_delivers_mysql]
+      mssql:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_mssql, a_keyset_run_whose_source_session_is_killed_delivers_mssql, a_range_parallel_run_whose_source_sessions_are_killed_delivers_mssql, a_keyset_parallel_run_whose_connections_are_cut_delivers_mssql]
+      oracle:
+        cells: [a_range_run_whose_source_session_is_killed_delivers_oracle, a_keyset_run_whose_source_session_is_killed_delivers_oracle, a_range_parallel_run_whose_source_sessions_are_killed_delivers_oracle, a_keyset_parallel_run_whose_connections_are_cut_delivers_oracle]
+      mongo:
+        cells: [a_keyset_parallel_run_whose_connections_are_cut_delivers_mongo]
+
   - name: keyset-connection-per-range
     class: "a parallel `chunk_by_key` run opens a new source connection for every key range (16 ranges per worker) instead of one per worker, so `parallel: 4` costs the server 66 connections"
     history: "2026-12-25 #1531: 66 connections at `parallel: 4` on PostgreSQL, MySQL, SQL Server and Oracle, on 0.34.0 and on main; the chunked runner already kept its connections"
