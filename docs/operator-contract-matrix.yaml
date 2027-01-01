@@ -1005,6 +1005,61 @@ scenarios:
     oracle: { test: a_stream_load_into_a_replicated_database_oracle }
     mongo: { test: a_stream_load_into_a_replicated_database_mongo }
 
+  - id: column_type_changed_into_clickhouse
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into ClickHouse and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_clickhouse_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_clickhouse_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_clickhouse_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_clickhouse_oracle }
+
+  - id: column_type_changed_into_bigquery
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into BigQuery and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_bigquery_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_bigquery_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_bigquery_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_bigquery_oracle }
+
+  - id: stream_column_type_changed_into_bigquery
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into BigQuery as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_bigquery]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_mssql }
+    oracle: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_oracle }
+
+  - id: column_type_changed_into_snowflake
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into Snowflake and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_snowflake_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_snowflake_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_snowflake_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_snowflake_oracle }
+
+  - id: stream_column_type_changed_into_snowflake
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into Snowflake as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_snowflake]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_mssql }
+
+  - id: column_type_changed_into_iceberg
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into an Iceberg table and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_iceberg_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_iceberg_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_iceberg_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_iceberg_oracle }
+
+  - id: stream_column_type_changed_into_iceberg
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_iceberg]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_mssql }
+    oracle: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_oracle }
+
   - id: reserved_source_column_bigquery
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier"
     needs: [mode_incremental]
