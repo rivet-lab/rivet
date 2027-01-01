@@ -8028,7 +8028,7 @@ fn resume_delivers_a_gone_part_of_an_earlier_day(rig: Rig, grow: impl FnOnce()) 
     }
 }
 
-/// A run that began the day before and died before its first page is finished today under `{date}`: its parts are today's, so `--resume` misses none and reads nothing again.
+/// A run that began the day before and died before its first page is finished today under `{date}`: its parts are today's, so `--resume` misses none and reads nothing again, also where the record still names the first day's folder.
 fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
     let root = tempfile::tempdir().expect("a destination root");
     let day = |ago: u64| {
@@ -8046,6 +8046,21 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
     rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
     rig.run_ok();
     let held = total_parquet_rows(&day(0));
+    let state = rig.config_path().with_file_name(".rivet_state.db");
+    let recorded = rusqlite::Connection::open(state)
+        .and_then(|state| {
+            state.execute(
+                "UPDATE run_status SET prefix = replace(prefix, ?1, ?2), \
+                 started_at = replace(started_at, ?1, ?2) \
+                 WHERE run_id IN (SELECT run_id FROM file_log)",
+                [0, 1].map(|ago| {
+                    let day = day(ago);
+                    day.file_name().unwrap().to_string_lossy().into_owned()
+                }),
+            )
+        })
+        .expect("record the first day's folder, as 0.35.0 left it");
+    assert_eq!(recorded, 1, "fixture: one delivered run is on record");
     let out = rig.run_args(&["--resume"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(
