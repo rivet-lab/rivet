@@ -20,6 +20,7 @@ use crate::load::target::Targets;
 use crate::source::ServerRows;
 use crate::source::server_stats::Told;
 use crate::state::{LoadRecord, LoadStatus, StateStore};
+use crate::workers::run_each;
 
 /// A question about the receiving side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,17 +156,9 @@ const LOADS: &[&str] = &[
     "running_runs",
 ];
 
-/// How many ledger rows of a table are searched for its last successful load.
-const ATTEMPTS: usize = 1000;
-
 /// Whether `load` ended without an error.
 fn ended_well(load: &LoadRecord) -> bool {
     load.status == LoadStatus::Success.as_str()
-}
-
-/// Whether `load` ended without an error and took at least one export.
-fn filled(load: &LoadRecord) -> bool {
-    ended_well(load) && !load.source_run_ids.is_empty()
 }
 
 /// What was loaded into the table of `plan`, and which finished exports still wait for a load.
@@ -174,9 +167,9 @@ fn load_row(plan: &LoadPlan, state: &StateStore) -> Result<Vec<String>> {
         .targets
         .build_loader(plan, "status", &JobJournal::default());
     let target = target_of(loader.as_ref(), &plan.table);
-    let attempts = state.loads().recent_loads_of(&target, ATTEMPTS)?;
-    let success = attempts.iter().find(|load| filled(load));
-    let last = attempts.first();
+    let success = state.loads().last_filled_load(&target)?;
+    let last = state.loads().recent_loads_of(&target, 1)?;
+    let (success, last) = (success.as_ref(), last.first());
 
     let store = crate::load::open_store(&plan.destination)?;
     let staged = staged_runs(&store, plan, Some(state)).context("reading the exported files")?;
@@ -243,23 +236,34 @@ fn warehouse(path: &str, targets: &Arc<dyn Targets>) -> Result<Told> {
         let loader = plan
             .targets
             .build_loader(plan, "status", &JobJournal::default());
+        let own = state
+            .loads()
+            .has_landed_load(&target_of(loader.as_ref(), &plan.table))?;
         let log = format!("{}__changes", plan.table);
         for table in [&plan.table, &log] {
             let kind = loader.object_kind(table)?;
-            if kind == ObjectKind::Absent && *table == plan.table {
-                let target = target_of(loader.as_ref(), table);
-                let attempts = state.loads().recent_loads_of(&target, ATTEMPTS)?;
-                if attempts.iter().any(filled) {
-                    answer.notes.push(format!(
-                        "table {table}: rivet has loaded it, and the warehouse shows this login no such table: it was dropped or renamed, or the login may not see it"
-                    ));
-                }
+            if kind == ObjectKind::Absent && *table == plan.table && own {
+                answer.notes.push(format!(
+                    "table {table}: rivet has loaded it, and the warehouse shows this login no such table: it was dropped or renamed, or the login may not see it"
+                ));
             }
             if kind == ObjectKind::Absent && *table == log {
                 continue;
             }
             let count = match kind {
-                ObjectKind::Table | ObjectKind::View => loader.row_count(table)?.to_string(),
+                ObjectKind::Table | ObjectKind::View if own => match loader.row_count(table) {
+                    Ok(rows) => rows.to_string(),
+                    Err(e) => {
+                        answer.notes.push(uncounted(table, &e));
+                        "-".into()
+                    }
+                },
+                ObjectKind::Table | ObjectKind::View => {
+                    answer.notes.push(format!(
+                        "table {table}: no load of rivet into it is known, so what stands there is not rivet's and was not counted"
+                    ));
+                    "-".into()
+                }
                 ObjectKind::Absent | ObjectKind::Other => "-".into(),
             };
             answer.rows.push(vec![
@@ -277,6 +281,12 @@ fn warehouse(path: &str, targets: &Arc<dyn Targets>) -> Result<Told> {
         ))),
         (told, _) => Ok(told),
     }
+}
+
+/// That the rows of `table` could not be counted: the code of `e` alone, since the text of a warehouse may hold values of the table.
+fn uncounted(table: &str, e: &anyhow::Error) -> String {
+    let code = crate::error::registered_code(e).map_or("no code", |code| code.id);
+    format!("table {table}: its rows could not be counted ({code})")
 }
 
 /// `kind` in the words of an operator.
@@ -317,9 +327,11 @@ fn stores(config: &Config) -> Result<Told> {
             .or_insert_with(|| (place, Vec::new()));
         held.1.push(export.name);
     }
-    for (uri, (place, exports)) in &places {
-        let listed =
-            crate::destination::create_destination(place).and_then(|store| store.list_prefix(""));
+    let places: Vec<_> = places.into_iter().collect();
+    let listings = run_each(&places, |(_, (place, _))| {
+        crate::destination::create_destination(place).and_then(|store| store.list_prefix(""))
+    });
+    for ((uri, (_, exports)), listed) in places.iter().zip(listings) {
         match listed {
             Ok(files) => answer.rows.push(store_row(uri, exports, &files)),
             Err(e) => answer.unread(uri, &e),
@@ -397,7 +409,7 @@ fn at(time: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{fixed_place, is_data, store_row, to_the_second};
+    use super::{fixed_place, is_data, store_row, to_the_second, uncounted};
     use crate::config::DestinationConfig;
     use crate::destination::ObjectMeta;
     use std::time::{Duration, SystemTime};
@@ -463,6 +475,18 @@ mod tests {
         assert_eq!(
             store_row("s3://b/", &["x".into()], &[])[2..],
             ["0", "0", "0", "-", "-"]
+        );
+    }
+
+    /// A count that failed is told by its code, without the text that may hold a value of the table.
+    #[test]
+    fn a_failed_count_shows_no_text_of_the_warehouse() {
+        let refusal = crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE;
+        let coded = crate::error::coded(refusal, "card 4111").context("counting");
+        let told = uncounted("orders", &coded);
+        assert!(
+            told.contains(refusal.id) && !told.contains("4111"),
+            "{told}"
         );
     }
 

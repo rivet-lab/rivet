@@ -102,6 +102,7 @@ fn main() -> anyhow::Result<()> {
     rivet::mcp::run_stdio(&Served {
         databases,
         config: args.config,
+        ..Served::default()
     })
 }
 

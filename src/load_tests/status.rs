@@ -209,25 +209,31 @@ fn the_warehouse_is_told_with_what_it_holds_and_what_it_lost() {
         (rows, note)
     };
     let absent = vec!["orders db.orders absent -".to_string()];
-    assert_eq!(ask(&[]), (absent.clone(), String::new()));
     let both = [
         ("orders", ObjectKind::View, 5),
         ("orders__changes", ObjectKind::Table, 9),
     ];
+    site.load(&["r1"], "failed", 1);
+    assert_eq!(ask(&[]), (absent.clone(), String::new()));
+    let (foreign, note) = ask(&both[..1]);
+    assert_eq!(
+        foreign,
+        ["orders db.orders view -"],
+        "not rivet's, so not read"
+    );
+    assert!(note.contains("was not counted"), "{note}");
+
+    site.load(&["r1"], "success", 2);
     let told = [
         "orders db.orders view 5",
         "orders db.orders__changes table 9",
     ];
-    assert_eq!(ask(&both).0, told);
+    assert_eq!(ask(&both), (told.map(String::from).to_vec(), String::new()));
     let other = ask(&[("orders", ObjectKind::Other, 5)]);
     assert_eq!(other.0, ["orders db.orders another object -"]);
-    site.load(&["r1"], "failed", 1);
-    assert_eq!(ask(&[]), (absent.clone(), String::new()));
-    site.load(&["r1"], "success", 2);
     let (rows, note) = ask(&[]);
     assert_eq!(rows, absent);
     assert!(note.contains("dropped or renamed"), "{note}");
-    assert_eq!(ask(&[("orders", ObjectKind::Table, 1)]).1, "");
 }
 
 /// A store is counted under the part of its path no run fills in; standard output keeps nothing.

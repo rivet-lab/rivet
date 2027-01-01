@@ -19,6 +19,7 @@ use crate::source::server_stats::{ServerQuestion, Told, ask};
 use anyhow::OrCode as _;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -72,6 +73,24 @@ impl Database {
 pub struct Served {
     pub databases: Vec<Database>,
     pub config: Option<String>,
+    /// Held by each [`ReceiverQuestion`] for as long as it runs, also after the client was told that it was given up.
+    pub receiving: Running,
+}
+
+/// One mark per [`ReceiverQuestion`], which a question that runs holds too.
+#[derive(Clone, Default)]
+pub struct Running([Arc<()>; ReceiverQuestion::ALL.len()]);
+
+impl Running {
+    /// The mark of `question`.
+    fn of(&self, question: ReceiverQuestion) -> &Arc<()> {
+        let Self([loads, warehouse, stores]) = self;
+        match question {
+            ReceiverQuestion::Loads => loads,
+            ReceiverQuestion::Warehouse => warehouse,
+            ReceiverQuestion::Stores => stores,
+        }
+    }
 }
 
 /// Run the MCP server loop on stdin/stdout until EOF, asking what `served` names.
@@ -280,11 +299,11 @@ fn receiver_tool(question: ReceiverQuestion) -> Tool {
     let (name, description) = match question {
         ReceiverQuestion::Loads => (
             "load_status",
-            "Did the data reach the warehouse: for every table `rivet load` fills, when the last load that succeeded ended and how many rows that load alone wrote (change records for a captured table, not the size of the table), how the last attempt ended (success, failed, refused, or writing when it runs or died), and the finished exports that still wait for a load (waiting_runs, waiting_rows, waiting_since). running_runs counts exports that may still be writing files. Read from rivet's state and the manifests beside the files. The ledger keeps the outcome of a load, not its error text.",
+            "Did the data reach the warehouse: for every table `rivet load` fills, when the last load that succeeded ended and how many rows that load alone wrote (change records for a captured table, not the size of the table), how the last attempt ended (success, failed, refused, or writing when it runs or died), and the finished exports that still wait for a load (waiting_runs, waiting_rows, waiting_since). running_runs counts exports that may still be writing files. An export that failed is not told here. Read from rivet's state and the manifests beside the files. The ledger keeps the outcome of a load, not its error text.",
         ),
         ReceiverQuestion::Warehouse => (
             "warehouse_status",
-            "Does the warehouse let rivet in, and what does it hold: whether the dataset, database or schema of the `load:` block is there, and for every table of the config what stands under its name (table, view, or absent: no such table, or none this login may see; another object: what stands there is not of a kind rivet makes, so look at it in the warehouse before the next load) with a count of its rows, and its change log `<table>__changes` where it has one. The rows are counted now, and of a captured table they include rows deleted in the source, which stay with `__is_deleted` true: compare with the source only after leaving them out. On Snowflake the count wakes the virtual warehouse, which costs credits.",
+            "Does the warehouse let rivet in, and what does it hold: whether the dataset, database or schema of the `load:` block is there, and for every table of the config what stands under its name (table, view, or absent: no such table, or none this login may see; another object: what stands there is not of a kind rivet makes, so look at it in the warehouse before the next load) with a count of its rows where rivet has loaded it, and its change log `<table>__changes` where it has one. The rows are counted now, and of a captured table they include rows deleted in the source, which stay with `__is_deleted` true: compare with the source only after leaving them out. On Snowflake this question wakes the virtual warehouse, which costs credits.",
         ),
         ReceiverQuestion::Stores => (
             "store_status",
@@ -540,9 +559,18 @@ fn receiver(tool: &str, question: ReceiverQuestion, served: &Served) -> anyhow::
             "{tool} reads the `load:` block and the destinations of a rivet config: start rivet-mcp with --config"
         ))
     })?;
+    let running = Arc::clone(served.receiving.of(question));
+    if Arc::strong_count(&running) > 2 {
+        return Err(crate::error::coded(
+            codes::SOURCE_STATEMENT_TIMEOUT,
+            "the same question was given up before and still runs, so no second one was started; ask again later",
+        ));
+    }
     let title = format!("{tool} of {config}");
     within(ANSWER_WAIT, move || {
-        let told = ask_receiver(question, &config, &crate::targets::targets())?;
+        let told = ask_receiver(question, &config, &crate::targets::targets());
+        drop(running);
+        let told = told?;
         Ok(format!("{title}\n\n{}", shown(&told)))
     })
 }
@@ -750,12 +778,13 @@ mod call_tests {
     use crate::config::SourceType;
     use crate::load::status::ReceiverQuestion;
     use crate::mcp::{
-        Asks, Database, FORMER_TOOLS, Served, Tool, arguments, call_tool, dispatch, picked,
-        receiver_tool, tool_of, tools, tools_list,
+        Asks, Database, FORMER_TOOLS, Running, Served, Tool, arguments, call_tool, dispatch,
+        picked, receiver_tool, tool_of, tools, tools_list,
     };
     use crate::secret::Secret;
     use crate::source::server_stats::ServerQuestion;
     use serde_json::{Value, json};
+    use std::sync::Arc;
 
     /// One unreachable database per engine.
     fn databases() -> Vec<Database> {
@@ -777,6 +806,7 @@ mod call_tests {
         Served {
             databases: databases(),
             config: None,
+            receiving: Running::default(),
         }
     }
 
@@ -785,6 +815,7 @@ mod call_tests {
         Served {
             databases: databases(),
             config: Some("/nowhere/rivet.yaml".into()),
+            receiving: Running::default(),
         }
     }
 
@@ -863,6 +894,7 @@ mod call_tests {
         let one = tools_list(&Served {
             databases: all[..1].to_vec(),
             config: None,
+            receiving: Running::default(),
         });
         assert_eq!(one[0]["inputSchema"]["required"], json!([]));
         let err = picked("t", None, &[]).err().unwrap();
@@ -901,6 +933,24 @@ mod call_tests {
         assert_eq!(answer.unwrap(), "rows");
     }
 
+    /// While a question to the receiving side still runs, the same one is refused and another is asked; after it the same is asked again.
+    #[test]
+    fn a_question_given_up_is_not_asked_twice_at_once() {
+        let call = json!({"params": {"name": "load_status"}});
+        let served = served();
+        let running = Arc::clone(served.receiving.of(ReceiverQuestion::Loads));
+        let busy = dispatch("tools/call", &call, &served).unwrap().to_string();
+        assert!(busy.contains("ask again later"), "{busy}");
+        let other = json!({"params": {"name": "store_status"}});
+        let other = dispatch("tools/call", &other, &served).unwrap().to_string();
+        assert!(!other.contains("ask again later"), "{other}");
+        drop(running);
+        for _ in 0..2 {
+            let asked = dispatch("tools/call", &call, &served).unwrap().to_string();
+            assert!(asked.contains("/nowhere/rivet.yaml"), "{asked}");
+        }
+    }
+
     /// A failure of every engine reaches the client as a failure, with no password in it.
     #[test]
     fn a_failed_tool_sets_is_error_and_masks_the_password() {
@@ -909,6 +959,7 @@ mod call_tests {
             let served = Served {
                 databases: vec![database],
                 config: None,
+                receiving: Running::default(),
             };
             let answer = dispatch("tools/call", &call, &served).unwrap();
             assert_eq!(answer["isError"], true, "{answer}");

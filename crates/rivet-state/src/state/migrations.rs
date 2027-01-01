@@ -1424,9 +1424,9 @@ pub(super) fn needs_a_migration(recorded: i64) -> Option<String> {
     })
 }
 
-/// The schema version a SQLite state at `path` records, read without writing it; 0 where rivet has not made its tables.
+/// The schema version a SQLite state at `path` records; 0 where rivet has not made its tables. Nothing is written: the file is open to write only so that SQLite takes away the `-wal` and `-shm` beside it.
 pub(super) fn version_at(path: &std::path::Path) -> Result<i64> {
-    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .and_then(|conn| {
             let made = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'schema_version')";
             match conn.query_row(made, [], |row| row.get(0))? {
@@ -2603,6 +2603,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(version_at(&path).unwrap(), 30);
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        drop(conn);
+        assert_eq!(version_at(&path).unwrap(), 30);
+        let held = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(held, 1, "no `-wal` or `-shm` stays beside the state");
         for other in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
             let why = needs_a_migration(other).unwrap();
             assert!(why.contains(&format!("schema v{other} ")), "{why}");

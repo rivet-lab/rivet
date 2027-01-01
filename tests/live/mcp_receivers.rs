@@ -152,6 +152,13 @@ fn a_change_stream_is_told_with_its_log_and_what_a_login_may_not_see() {
     assert_eq!(loads[0]["mode"], "cdc", "{text}");
     assert_eq!(loads[0]["waiting_runs"], "0", "{text}");
 
+    clickhouse_run_sql_json(&format!(
+        "CREATE OR REPLACE VIEW {db}.{table} AS SELECT throwIf(number = 3, 'hunter2') AS x FROM numbers(9) WHERE x = 0"
+    ));
+    let [_, (_, held), _] = asked(&rig, &envs);
+    assert!(held.contains("could not be counted (RIVET_"), "{held}");
+    assert!(!held.contains("hunter2"), "{held}");
+
     let user = ChUser::created("mcp_low");
     let full = warehouse.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), "id");
     let own = format!("user: {CLICKHOUSE_USER}");

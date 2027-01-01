@@ -85,12 +85,15 @@ What an engine cannot tell:
 The three tools use the logins of the config: the credentials of `load:` for the warehouse, those of `destination:` for the store, and rivet's state database. They only read, and they need what `rivet load` needs to read: to see and count its tables, to list and read the files.
 
 - `load_status` reads rivet's state and the manifests beside the files. `waiting_rows` are in finished exports no load has taken. The state keeps how a load ended, not the text of its error; that is in the output of `rivet load`.
+- An export that failed is not in the answer: `waiting_rows` counts what finished exports left. The exit code and the output of `rivet run` tell of a failed one.
 - `loaded_rows` is what the last successful load wrote, not the size of the table. For change capture it counts change records, and so does `waiting_rows`.
 - An attempt that says `writing` is running now, or died; `success, nothing new` found no export to take.
 - `warehouse_status` counts rows in the warehouse. A table filled by change capture keeps the rows deleted in the source, with `__is_deleted` true, so its count is higher than the source's by those.
 - `absent` means that the warehouse shows this login no such table. Where rivet has loaded the table before, a note says so.
 - `another object` means that what stands under the name is not of a kind rivet makes. Look at it in the warehouse before the next load, which may refuse to replace it.
-- On Snowflake the count wakes the virtual warehouse, which costs credits. On BigQuery the count of a view reads it, which is billed as a query.
+- Rows are counted only where rivet has loaded the table: what somebody else put under the name is named and not read. A count that fails is told by its error code, since the text of a warehouse may hold values.
+- On Snowflake `warehouse_status` wakes the virtual warehouse, which costs credits. On BigQuery the count of a view reads it, which is billed as a query.
+- A question given up after 50 seconds may still run in the warehouse. Until it ends, the same tool does not start it again; the other tools answer.
 - `store_status` lists every file under a place, which is the destination up to its first `{date}` or `{partition}`. A place with very many files may not be listed before the time of the call is over.
 - A state database of another release is not opened, because opening it would upgrade it. `rivet run` or `rivet load` does that.
 
