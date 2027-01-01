@@ -320,7 +320,7 @@ fn is_delivered(t: &Type) -> bool {
     let is_scalar_delivered = |t: &Type| {
         let engine_only = !matches!(
             pg_type_to_rivet(t),
-            RivetType::Unsupported { .. } | RivetType::List { .. }
+            RivetType::Unsupported { .. } | RivetType::List { .. } | RivetType::PlainList { .. }
         );
         pg_common_kind(t).is_some() || engine_only
     };
@@ -408,7 +408,7 @@ fn unmapped(r: &RivetType) -> bool {
             false,
             seeded!("pg-bare-numeric-refused", *r != bare_numeric(), true)
         ),
-        RivetType::List { inner } => unmapped(inner),
+        RivetType::List { inner } | RivetType::PlainList { inner } => unmapped(inner),
         RivetType::Bool
         | RivetType::Int16
         | RivetType::Int32
@@ -454,6 +454,7 @@ fn pg_text_declared(t: &Type, name: &str, column_overrides: &ColumnOverrides) ->
             | RivetType::Time { .. }
             | RivetType::Timestamp { .. }
             | RivetType::List { .. }
+            | RivetType::PlainList { .. }
             | RivetType::Bool
             | RivetType::Int16
             | RivetType::Int32
@@ -1194,8 +1195,13 @@ fn read_utf8_list(
 }
 
 /// Build a `List<Utf8>` from an array of text, json, interval or enum elements.
-fn build_pg_utf8_list(pg_type: &Type, col_idx: usize, rows: &[Row]) -> Result<Arc<dyn Array>> {
-    let mut lb = ListBuilder::new(StringBuilder::new());
+fn build_pg_utf8_list(
+    pg_type: &Type,
+    item: &arrow::datatypes::FieldRef,
+    col_idx: usize,
+    rows: &[Row],
+) -> Result<Arc<dyn Array>> {
+    let mut lb = ListBuilder::new(StringBuilder::new()).with_field(item.clone());
     for row in rows {
         match read_utf8_list(pg_type, row, col_idx) {
             Ok(Some(v)) => {
@@ -1330,7 +1336,7 @@ fn build_pg_list_array(
             list_rows::<$T, _>(
                 rows,
                 col_idx,
-                ListBuilder::new(<$Builder>::new()),
+                ListBuilder::new(<$Builder>::new()).with_field(field_ref.clone()),
                 |b, v| {
                     b.append_option(v);
                     Ok(())
@@ -1367,7 +1373,7 @@ fn build_pg_list_array(
         DataType::Int64 => list_of!(i64, Int64Builder),
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
-        DataType::Utf8 => build_pg_utf8_list(pg_type, col_idx, rows),
+        DataType::Utf8 => build_pg_utf8_list(pg_type, field_ref, col_idx, rows),
         DataType::Decimal128(p, s) => build_pg_decimal_list(*p, *s, col_idx, rows),
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(

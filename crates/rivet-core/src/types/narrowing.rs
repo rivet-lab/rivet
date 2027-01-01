@@ -81,6 +81,7 @@ fn kept_fraction_digits(t: &RivetType) -> Option<u8> {
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => return None,
     };
     Some(match unit {

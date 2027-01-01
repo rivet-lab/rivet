@@ -617,26 +617,26 @@ fn a_stale_committed_warehouse_leg_is_refused() {
 /// The reviewed outcome of every (engine, native type) some target does not hold as `exact`: one outcome when every target agrees, else `target=outcome` per target.
 const REVIEWED_OUTCOMES: &[&str] = &[
     // ratchet-pin: type-outcomes (review 2027-03-01) strings
-    "mongo array: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo binData (subtype 0): bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo binData (subtypes 2, 3, 4, 5, 9, 128): bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo bool: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo date: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo decimal: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo double: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo int: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo javascript: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo javascriptWithScope: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo long: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo maxKey: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo minKey: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo mixed types in one field: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo object: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo objectId: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo regex: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo string (a document at the 16 MB limit): bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo string: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "mongo timestamp: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
+    "mongo array: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo binData (subtype 0): bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo binData (subtypes 2, 3, 4, 5, 9, 128): bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo bool: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo date: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo decimal: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo double: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo int: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo javascript: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo javascriptWithScope: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo long: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo maxKey: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo minKey: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo mixed types in one field: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo object: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo objectId: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo regex: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo string (a document at the 16 MB limit): bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo string: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "mongo timestamp: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
     "mssql BINARY(16): bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=caveat",
     "mssql BINARY(8): bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=caveat",
     "mssql DATE: bigquery=exact clickhouse=caveat duckdb=exact iceberg=exact snowflake=exact",
@@ -678,7 +678,7 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "mysql DECIMAL(65,30): bigquery=exact clickhouse=exact duckdb=declared iceberg=refused snowflake=refused",
     "mysql GEOMETRY: text:hex_wkb",
     "mysql GEOMETRYCOLLECTION: text:hex_wkb",
-    "mysql JSON: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
+    "mysql JSON: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
     "mysql LINESTRING: text:hex_wkb",
     "mysql LONGBLOB: bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=caveat",
     "mysql MEDIUMBLOB: bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=caveat",
@@ -709,7 +709,7 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "oracle INTERVAL DAY(9) TO SECOND(9): text:iso8601_duration",
     "oracle INTERVAL YEAR(2) TO MONTH: text:iso8601_duration",
     "oracle INTERVAL YEAR(9) TO MONTH: text:iso8601_duration",
-    "oracle JSON: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
+    "oracle JSON: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
     "oracle LONG RAW: bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=caveat",
     "oracle NUMBER(38,38): bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=refused",
     "oracle NUMBER: text:decimal_plain",
@@ -759,8 +759,8 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "postgres INTEGER[]: bigquery=caveat clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "postgres INTERVAL: text:iso8601_duration",
     "postgres INTERVAL[]: bigquery=caveat clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
-    "postgres JSON: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
-    "postgres JSONB: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
+    "postgres JSON: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
+    "postgres JSONB: bigquery=declared clickhouse=declared duckdb=exact iceberg=exact snowflake=exact",
     "postgres JSONB[]: bigquery=caveat clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
     "postgres JSON[]: bigquery=caveat clickhouse=declared duckdb=exact iceberg=exact snowflake=declared",
     "postgres LINE: text:server_text",
@@ -1310,7 +1310,7 @@ fn a_json_list_row_derives_its_warehouse_legs_from_its_json_items() {
         assert_eq!(r["delivery"].as_str(), Some("List(Utf8)"), "{native}");
     }
     for (target, want) in [
-        (ExportTarget::BigQuery, "ARRAY<STRUCT<item JSON>>"),
+        (ExportTarget::BigQuery, "ARRAY<STRUCT<item STRING>>"),
         (ExportTarget::ClickHouse, "Array(Nullable(String))"),
         (ExportTarget::Snowflake, "ARRAY"),
     ] {
@@ -1325,10 +1325,10 @@ fn a_json_list_row_without_its_items_key_is_graded_as_a_list_of_text() {
     let key = (
         "postgres".to_string(),
         "JSON[]".to_string(),
-        "bigquery".to_string(),
+        "clickhouse".to_string(),
     );
-    assert_eq!(derived_legs(&doc)[&key].1, "ARRAY<STRUCT<item STRING>>");
-    assert_eq!(derived_legs(&ledger())[&key].1, "ARRAY<STRUCT<item JSON>>");
+    assert_eq!(derived_legs(&doc)[&key].0.label(), "caveat");
+    assert_eq!(derived_legs(&ledger())[&key].0.label(), "declared");
 }
 
 #[test]

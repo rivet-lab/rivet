@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::config::SourceType;
 use crate::config::load::PartitionSpec;
 use crate::load::plan::{LoadMode, PartitionKey};
-use crate::load::target::Warehouse;
+use crate::load::target::{TypeClash, Warehouse};
 use crate::types::target::{IceType, TargetType, TemporalKind, ValueRange};
 
 /// The Iceberg target.
@@ -92,8 +92,8 @@ impl Warehouse for Iceberg {
         &[]
     }
 
-    fn refuses_null_lists(&self) -> bool {
-        false
+    fn checked_list(&self, _: &TargetType) -> Option<crate::load::target::ListShape> {
+        None
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {
@@ -106,6 +106,10 @@ impl Warehouse for Iceberg {
 
     fn table_identity(&self, table: &str) -> String {
         table.to_string()
+    }
+
+    fn type_clash(&self, _writes: &TargetType, _held: &TargetType) -> Option<TypeClash> {
+        None
     }
 }
 

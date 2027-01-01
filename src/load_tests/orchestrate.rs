@@ -632,13 +632,15 @@ mod load_ledger_tests {
         }
     }
 
-    /// A staged part holding a NULL list is refused by code before the warehouse write, in every mode; an empty list, a list holding a NULL element, a column the plan does not declare a list and a change log's delete row reach it.
+    /// A staged part holding a NULL list is refused by code before the warehouse write, in every mode; an empty list, a list holding a NULL element in the nested form, a column the plan does not declare a list and a change log's delete row reach it. In the plain form a NULL element is refused too, a delete row's included, and each form refuses a part written in the other.
     #[test]
     fn a_null_list_part_is_refused_before_the_warehouse_write() {
         use crate::types::target::{BqType, TargetColumnSpec, TargetStatus};
         use arrow::array::{Int32Builder, ListBuilder, StringArray};
-        let part = |tags: &[Option<Vec<Option<i32>>>], ops: Option<&[&str]>| {
-            let mut b = ListBuilder::new(Int32Builder::new());
+        let named = |element: &str, tags: &[Option<Vec<Option<i32>>>], ops: Option<&[&str]>| {
+            let field =
+                arrow::datatypes::Field::new(element, arrow::datatypes::DataType::Int32, true);
+            let mut b = ListBuilder::new(Int32Builder::new()).with_field(field);
             for t in tags {
                 match t {
                     Some(items) => {
@@ -662,10 +664,14 @@ mod load_ledger_tests {
             w.close().unwrap();
             buf
         };
-        let list_spec = TargetColumnSpec {
+        let part =
+            |tags: &[Option<Vec<Option<i32>>>], ops: Option<&[&str]>| named("item", tags, ops);
+        let plain =
+            |tags: &[Option<Vec<Option<i32>>>], ops: Option<&[&str]>| named("element", tags, ops);
+        let list_spec = |ty: BqType| TargetColumnSpec {
             column_name: "tags".into(),
-            target_type: BqType::Array(Box::new(BqType::Int64)).into(),
-            autoload_type: BqType::Array(Box::new(BqType::Int64)).into(),
+            target_type: ty.clone().into(),
+            autoload_type: ty.into(),
             status: TargetStatus::Ok,
             note: None,
             cast_sql: None,
@@ -673,43 +679,97 @@ mod load_ledger_tests {
             read_from: None,
         };
         let one = || Some(vec![Some(1)]);
-        let cases: [(&str, bool, Vec<u8>, bool); 6] = [
-            ("null", true, part(&[one(), None], None), true),
-            ("empty", true, part(&[one(), Some(vec![])], None), false),
+        let hole = || Some(vec![Some(1), None]);
+        let value = "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE";
+        let conflict = "RIVET_LOAD_TARGET_OBJECT_CONFLICT";
+        let null_list = Some((value, "column `tags` holds a NULL list"));
+        let null_element = Some((
+            value,
+            "Take `tags: list` out of `columns:` (the default form keeps the NULL) or declare `tags: text`, drop `",
+        ));
+        let other_form = Some((
+            conflict,
+            "the list `tags` was exported before its `list` declaration",
+        ));
+        let nested_form = || Some(BqType::Array(Box::new(BqType::Int64)));
+        let plain_form = || Some(BqType::PlainArray(Box::new(BqType::Int64)));
+        let deleted: Option<&[&str]> = Some(&["insert", "delete"]);
+        let cases = [
+            ("null", nested_form(), part(&[one(), None], None), null_list),
             (
-                "null element",
-                true,
-                part(&[Some(vec![Some(1), None])], None),
-                false,
+                "empty",
+                nested_form(),
+                part(&[one(), Some(vec![])], None),
+                None,
             ),
-            ("undeclared", false, part(&[None], None), false),
+            ("null element", nested_form(), part(&[hole()], None), None),
+            ("undeclared", None, part(&[None], None), None),
             (
                 "delete row",
-                true,
-                part(&[one(), None], Some(&["insert", "delete"])),
-                false,
+                nested_form(),
+                part(&[one(), None], deleted),
+                None,
             ),
             (
                 "update row",
-                true,
+                nested_form(),
                 part(&[one(), None], Some(&["insert", "update"])),
-                true,
+                null_list,
+            ),
+            (
+                "plain",
+                plain_form(),
+                plain(&[one(), Some(vec![])], None),
+                None,
+            ),
+            (
+                "plain null",
+                plain_form(),
+                plain(&[one(), None], None),
+                null_list,
+            ),
+            (
+                "plain null element",
+                plain_form(),
+                plain(&[one(), hole()], None),
+                null_element,
+            ),
+            (
+                "plain delete row",
+                plain_form(),
+                plain(&[one(), hole()], deleted),
+                null_element,
+            ),
+            (
+                "nested part, plain column",
+                plain_form(),
+                part(&[one()], None),
+                other_form,
+            ),
+            (
+                "plain part, nested column",
+                nested_form(),
+                plain(&[one()], None),
+                other_form,
             ),
         ];
-        for mode in [load::plan::LoadMode::Cdc, load::plan::LoadMode::Full] {
+        for mode in [
+            load::plan::LoadMode::Cdc,
+            load::plan::LoadMode::Incremental,
+            load::plan::LoadMode::Full,
+        ] {
             for (name, declared, bytes, refused) in &cases {
                 let delete_row_in_a_full_load =
-                    *name == "delete row" && mode == load::plan::LoadMode::Full;
-                let refused = *refused || delete_row_in_a_full_load;
+                    *name == "delete row" && mode != load::plan::LoadMode::Cdc;
+                let refused = match delete_row_in_a_full_load {
+                    true => null_list,
+                    false => *refused,
+                };
                 let dir = tempfile::tempdir().expect("a temp prefix");
                 let state = StateStore::open_in_memory().unwrap();
                 let mut plan = cdc_plan(&dir, "orders_lists");
                 plan.mode = mode;
-                plan.specs = if *declared {
-                    vec![list_spec.clone()]
-                } else {
-                    vec![]
-                };
+                plan.specs = declared.clone().map(list_spec).into_iter().collect();
                 let m = live_only_decisions::success_manifest("r-l", "part-0.parquet");
                 live_only_decisions::write_at(
                     &dir,
@@ -729,20 +789,19 @@ mod load_ledger_tests {
                     },
                     |_, (), _| {},
                 );
-                assert_eq!(reached.get(), !refused, "{name} {mode:?}: {out:?}");
+                assert_eq!(reached.get(), refused.is_none(), "{name} {mode:?}: {out:?}");
                 match (refused, out) {
-                    (true, Err(e)) => {
-                        assert_eq!(
-                            crate::error::error_code(&e),
-                            Some("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE"),
-                            "{e:#}"
-                        );
+                    (Some((code, words)), Err(e)) => {
+                        assert_eq!(crate::error::error_code(&e), Some(code), "{e:#}");
+                        let said = format!("{e:#}");
                         assert!(
-                            format!("{e:#}").contains("column `tags` holds a NULL list"),
-                            "{e:#}"
+                            said.contains(words) && said.contains("Nothing was written"),
+                            "{name} {mode:?}: {said}"
                         );
+                        let again = "and deliver the whole table again: ";
+                        assert_eq!(said.contains(again), !words.contains("NULL list"), "{said}");
                     }
-                    (false, Ok(_)) => {}
+                    (None, Ok(_)) => {}
                     (_, other) => panic!("{name} {mode:?}: {other:?}"),
                 }
             }
@@ -1776,6 +1835,216 @@ mod load_ledger_tests {
                         let coded = seen.exit == Some((5, Some("RIVET_LOAD_TARGET_MISSING")));
                         if !(coded && seen.typed && seen.writes.is_empty()) {
                             wrong.push(format!("{layout:?} {mode:?} {staged} {home} {seen:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A JSON column or an array the warehouse holds in the other form stops every load that would add rows beside it, in the log, the base or the leftover of a merge, with both ways on and nothing written; a whole-table load replaces the column.
+    #[test]
+    fn a_column_of_the_other_form_stops_a_load_that_adds_rows() {
+        use crate::types::target::BqType;
+        use load::plan::{CdcLayout, LoadMode};
+        let array = BqType::Array(Box::new(BqType::String));
+        let keep = "declare `doc: json` under `columns:` of export `orders` and load again";
+        let back = "take `doc: json` out of `columns:` of export `orders` and load again";
+        let drop = "drop `db.held__changes` and `db.held` where they exist";
+        let (native, text) = (BqType::Json, BqType::String);
+        let arrays = BqType::Array(Box::new(BqType::Json));
+        let plain = BqType::PlainArray(Box::new(BqType::String));
+        let nest = "take `doc: list` out of `columns:` of export `orders` and deliver the whole table again as below";
+        let flat = "declare `doc: list` under `columns:` of export `orders` and deliver the whole table again as below";
+        let mut wrong = Vec::new();
+        for (ty, held, told) in [
+            (BqType::String, native.clone(), Some(keep)),
+            (array.clone(), arrays, Some(drop)),
+            (BqType::Json, text.clone(), Some(back)),
+            (BqType::String, text.clone(), None),
+            (BqType::Json, native.clone(), None),
+            (plain.clone(), array.clone(), Some(nest)),
+            (array.clone(), plain.clone(), Some(flat)),
+            (plain.clone(), plain, None),
+            (array.clone(), array, None),
+            (BqType::Int64, native, None),
+        ] {
+            for (mode, layout) in [
+                (LoadMode::Incremental, CdcLayout::LogAndView),
+                (LoadMode::Cdc, CdcLayout::LogAndView),
+                (LoadMode::Cdc, CdcLayout::BaseAndBuffer),
+                (LoadMode::Full, CdcLayout::LogAndView),
+            ] {
+                for at in ["held", "held__changes", "held__changes__merging", "other"] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let state = StateStore::open_in_memory().unwrap();
+                    let mut plan = plan_of(&dir, "held", mode, layout);
+                    plan.specs[0].column_name = "doc".into();
+                    plan.specs[0].target_type = ty.clone().into();
+                    stage_incremental_run(&dir, "r-1", "2026-08-22T00:00:00Z", None);
+                    let mut fake = crate::load_tests::fake_loader(1);
+                    fake.held.types = vec![load::HeldType {
+                        table: at.into(),
+                        column: "DOC".into(),
+                        held: held.clone().into(),
+                    }];
+                    let seen = cycle(&dir, &state, &plan, "L1", fake);
+                    let stops = mode != LoadMode::Full && at != "other";
+                    let want = told.filter(|_| stops);
+                    let coded = seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+                    let said = seen.refusal.clone().unwrap_or_default();
+                    let fits = match want {
+                        Some(way) => {
+                            let all =
+                                [way, drop, "column `doc` of `db.held", "Nothing was written"];
+                            coded
+                                && all.iter().all(|part| said.contains(part))
+                                && seen.stopped_saying("deliver the whole table again")
+                        }
+                        None => !said.contains("one column cannot hold both"),
+                    };
+                    if !fits {
+                        wrong.push(format!("{ty} {held:?} {mode:?} {layout:?} {at}: {seen:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A part of one list `column` whose element is named `element`, holding one value.
+    fn list_part(column: &str, element: &str) -> Vec<u8> {
+        use arrow::array::{Int32Builder, ListBuilder};
+        let field = arrow::datatypes::Field::new(element, arrow::datatypes::DataType::Int32, true);
+        let mut b = ListBuilder::new(Int32Builder::new()).with_field(field);
+        b.values().append_value(1);
+        b.append(true);
+        let column = (column, crate::test_arrow::array_ref(b.finish()));
+        let batch = arrow::record_batch::RecordBatch::try_from_iter([column]).unwrap();
+        let mut buf = Vec::new();
+        let mut w = parquet::arrow::ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        buf
+    }
+
+    /// Stage run `run` of `plan`, the `at`th in time: the whole table or a continuation, holding `part`.
+    fn stage_list_run(
+        dir: &tempfile::TempDir,
+        plan: &load::plan::LoadPlan,
+        (run, at): (&str, u32),
+        whole: bool,
+        part: &[u8],
+    ) {
+        use load::plan::LoadMode;
+        let time = format!("2026-08-22T00:{at:02}:00Z");
+        match plan.mode {
+            LoadMode::Incremental => {
+                stage_incremental_run(dir, run, &time, (!whole).then_some("3"));
+            }
+            LoadMode::Full => stage_ended(dir, run, "full", at, None),
+            LoadMode::Cdc => {
+                let baseline = whole && plan.layout.log_is_disposable();
+                let mode = if baseline { "full" } else { "cdc" };
+                stage_ended(dir, run, mode, at, None);
+            }
+        }
+        live_only_decisions::write_at(dir, &format!("p/part-{run}.parquet"), part);
+    }
+
+    /// No load of any mode, layout or history writes a part holding an array in the other form than its column: BigQuery would answer with an empty array and no error. A try again is stopped too; only a run that a later whole-table run supersedes is left aside, unread. A history is its runs, each as (whole table, in the form of the column), and how many were loaded before.
+    #[test]
+    fn an_array_of_the_other_form_never_reaches_the_warehouse() {
+        use crate::types::target::BqType;
+        use load::plan::{CdcLayout, LoadMode};
+        let one = || Box::new(BqType::Int64);
+        let (nested, plain) = (BqType::Array(one()), BqType::PlainArray(one()));
+        let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
+        let histories = [
+            (vec![(true, true)], 0),
+            (vec![(true, false)], 0),
+            (vec![(true, true), (false, false)], 0),
+            (vec![(true, true), (false, false)], 1),
+            (vec![(true, false), (false, true)], 0),
+            (vec![(true, false), (true, true)], 0),
+            (vec![(true, true), (false, true)], 1),
+        ];
+        let mut wrong = Vec::new();
+        for (mode, layout) in [
+            (LoadMode::Full, log),
+            (LoadMode::Incremental, log),
+            (LoadMode::Incremental, base),
+            (LoadMode::Cdc, log),
+            (LoadMode::Cdc, base),
+        ] {
+            for (ty, own, other) in [(&nested, "item", "element"), (&plain, "element", "item")] {
+                for (history, loaded) in &histories {
+                    for spelled in ["tags", "Tags"] {
+                        let what =
+                            format!("{mode:?} {layout:?} {ty} {history:?} {loaded} {spelled}");
+                        let dir = tempfile::tempdir().unwrap();
+                        let state = StateStore::open_in_memory().unwrap();
+                        let mut plan = plan_of(&dir, "forms", mode, layout);
+                        plan.specs.push(plan.specs[0].clone());
+                        plan.specs[0].column_name = "tags".into();
+                        plan.specs[0].target_type = ty.clone().into();
+                        let load = |id: &str, there: bool| {
+                            let (view, table) = (load::ObjectKind::View, load::ObjectKind::Table);
+                            let mut fake = crate::load_tests::fake_loader(1);
+                            if there {
+                                let whole = mode == LoadMode::Full || layout.log_is_disposable();
+                                let held = if whole { table } else { view };
+                                fake = fake
+                                    .with_kind("forms", held)
+                                    .with_kind("forms__changes", table);
+                            }
+                            match (mode, layout.log_is_disposable()) {
+                                (LoadMode::Incremental, _) => {
+                                    incremental_cycle(&dir, &state, &plan, id, fake)
+                                }
+                                (LoadMode::Cdc, true) => {
+                                    cdc_base_cycle(&dir, &state, &plan, id, fake)
+                                }
+                                (LoadMode::Cdc | LoadMode::Full, _) => {
+                                    cycle(&dir, &state, &plan, id, fake)
+                                }
+                            }
+                        };
+                        for (i, (whole, fits)) in history.iter().enumerate() {
+                            let at = u32::try_from(i).unwrap();
+                            let part = list_part(spelled, if *fits { own } else { other });
+                            stage_list_run(&dir, &plan, (&format!("r-{i}"), at), *whole, &part);
+                            finished_row(&state, &format!("r-{i}"));
+                            if i < *loaded {
+                                let first = load("L0", false);
+                                assert!(!first.writes.is_empty(), "{what}: {first:?}");
+                            }
+                        }
+                        let replaced = |i: usize| match mode {
+                            LoadMode::Full => i + 1 < history.len(),
+                            LoadMode::Incremental => history.iter().skip(i + 1).any(|(w, _)| *w),
+                            LoadMode::Cdc => {
+                                let later = history.iter().skip(i + 1).any(|(w, _)| *w);
+                                later && layout.log_is_disposable()
+                            }
+                        };
+                        let stops = history
+                            .iter()
+                            .enumerate()
+                            .any(|(i, (_, fits))| !fits && !replaced(i));
+                        for id in ["L1", "L2"] {
+                            let seen = load(id, *loaded > 0 || (id == "L2" && !stops));
+                            let coded =
+                                seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+                            let ok = match stops {
+                                true => coded && seen.writes.is_empty(),
+                                false => seen.refusal.is_none(),
+                            };
+                            let wrote = id == "L2" || stops || !seen.writes.is_empty();
+                            if !ok || !wrote {
+                                wrong.push(format!("{what} {id}: {seen:?}"));
+                            }
                         }
                     }
                 }

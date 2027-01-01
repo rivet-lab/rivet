@@ -94,6 +94,7 @@ fn holds_fractions(t: &crate::types::RivetType) -> bool {
         | T::Enum
         | T::Interval
         | T::List { .. }
+        | T::PlainList { .. }
         | T::Unsupported { .. } => false,
     }
 }

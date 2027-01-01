@@ -165,6 +165,11 @@ scenarios:
     varies: none
     cell: { test: multidim_array_literal_is_refused_not_flattened_to_bogus_nulls, oracle: fail_loud }
 
+  - id: plainlist
+    what: "PostgreSQL: an array declared `list` holds the values of the undeclared array in batch, in the snapshot and in the stream, under the element name `element`"
+    varies: none
+    cell: { test: an_array_declared_list_is_written_with_equal_values_under_the_standard_element_name, oracle: independent }
+
   - id: pg_bit_strings
     what: "PostgreSQL: bit and bit varying and their arrays are the server's text in batch and in the stream"
     varies: none

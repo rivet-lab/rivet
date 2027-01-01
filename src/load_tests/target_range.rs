@@ -174,6 +174,7 @@ mod tests {
             (BqType::Timestamp, true),
             (BqType::DateTime, true),
             (BqType::Array(Box::new(BqType::Date)), true),
+            (BqType::PlainArray(Box::new(BqType::Date)), true),
             (BqType::Time, false),
             (BqType::String, false),
             (BqType::Array(Box::new(BqType::Int64)), false),
@@ -217,7 +218,19 @@ mod tests {
         let meta = crate::load::partition_budget::read_footer(&store, "p.parquet")
             .unwrap()
             .0;
-        let err = refuse_null_lists(&store, "p.parquet", "gs://b/p.parquet", &meta, cdc).err()?;
+        let columns = [crate::load::part_lists::ListColumn {
+            name: "tags".into(),
+            holds_null: true,
+        }];
+        let err = refuse_null_lists(
+            &store,
+            "p.parquet",
+            "gs://b/p.parquet",
+            &meta,
+            &columns,
+            cdc,
+        )
+        .err()?;
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE")

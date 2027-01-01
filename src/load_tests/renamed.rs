@@ -92,6 +92,55 @@ fn a_name_given_up_and_taken_again_is_two_columns() {
     assert_eq!(read[1].1, owned(&["x", "w"]));
 }
 
+/// A part written before a rename is checked under the name it holds the list by, for its form and for a NULL element.
+#[test]
+fn a_list_is_checked_under_the_name_its_part_holds() {
+    use crate::types::target::BqType;
+    use arrow::array::{Int32Builder, ListBuilder};
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::destination::gcs::GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
+    let write = |path: &str, column: &str, element: &str, items: &[Option<i32>]| {
+        let field = arrow::datatypes::Field::new(element, arrow::datatypes::DataType::Int32, true);
+        let mut lists = ListBuilder::new(Int32Builder::new()).with_field(field);
+        lists.append_value(items.iter().copied());
+        let lists = crate::test_arrow::array_ref(lists.finish());
+        let batch = arrow::record_batch::RecordBatch::try_from_iter([(column, lists)]).unwrap();
+        let mut bytes = Vec::new();
+        let mut w = parquet::arrow::ArrowWriter::try_new(&mut bytes, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        std::fs::create_dir_all(dir.path().join("p")).unwrap();
+        std::fs::write(dir.path().join("p").join(path), bytes).unwrap();
+    };
+    let mut now = plan(&["x"]);
+    now.specs[0].target_type = BqType::PlainArray(Box::new(BqType::Int64)).into();
+    let runs = [
+        run("a", 1, &["a1"], &[]),
+        run("b", 2, &["b1"], &[("w", "x", None)]),
+    ];
+    let renames = Renames::of(&now, &runs).unwrap();
+    let uris = owned(&["gs://b/p/a1", "gs://b/p/b1"]);
+    let check = |element: &str, items: &[Option<i32>]| {
+        write("a1", "w", element, items);
+        write("b1", "x", "element", &[Some(1)]);
+        rivet_load::facade::load::target_range::refuse_unholdable_parts(
+            &store, &now, &renames, &uris,
+        )
+        .map_err(|e| format!("{e:#}"))
+    };
+    check("element", &[Some(1)]).unwrap();
+    let hole = check("element", &[Some(1), None]).unwrap_err();
+    assert!(
+        hole.contains("a1: column `w` holds a NULL element"),
+        "{hole}"
+    );
+    let nested = check("item", &[Some(1)]).unwrap_err();
+    assert!(
+        nested.contains("a1: the list `w` was exported before"),
+        "{nested}"
+    );
+}
+
 /// A name back where it was is read as it is, and no run without a rename groups anything.
 #[test]
 fn a_rename_taken_back_and_no_rename_read_every_part_as_it_is() {

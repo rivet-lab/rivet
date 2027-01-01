@@ -3,9 +3,10 @@
 use crate::destination::gcs::GcsStore;
 use crate::error::codes;
 use crate::load::part_pos::{Chunk, Chunks};
+use crate::load::plan::same_column;
 use crate::source::cdc::ChangeOp;
 use anyhow::{Context, OrCode as _, Result};
-use arrow::array::{Array, RecordBatch, StringArray};
+use arrow::array::{Array, AsArray, RecordBatch, StringArray};
 use arrow::datatypes::DataType;
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
@@ -19,8 +20,34 @@ use std::sync::Arc;
 
 const BATCH_ROWS: usize = 8192;
 
-/// The first of `columns` holding a NULL in a row of `batch` that is not a delete.
-fn first_null<'c>(batch: &RecordBatch, columns: &'c [String]) -> Result<Option<&'c str>> {
+/// A list column of a staged part, and whether the warehouse column it loads into can hold a NULL element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListColumn {
+    pub name: String,
+    pub holds_null: bool,
+}
+
+/// The NULL a list column cannot keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnheldNull {
+    /// The list itself.
+    List,
+    /// An element of the list.
+    Element,
+}
+
+/// Whether a list of `column` holds a NULL element, in any row.
+fn holds_null_element(column: &dyn Array) -> bool {
+    column
+        .as_list_opt::<i32>()
+        .is_some_and(|lists| lists.iter().flatten().any(|items| items.null_count() > 0))
+}
+
+/// The first of `columns` holding a NULL its warehouse column cannot keep: a NULL list in a row of `batch` that is not a delete, or a NULL element in any row.
+fn first_unheld<'c>(
+    batch: &RecordBatch,
+    columns: &'c [ListColumn],
+) -> Result<Option<(&'c str, UnheldNull)>> {
     let ops = match batch.column_by_name("__op") {
         Some(op) => Some(
             arrow::compute::cast(op, &DataType::Utf8)
@@ -35,10 +62,16 @@ fn first_null<'c>(batch: &RecordBatch, columns: &'c [String]) -> Result<Option<&
     let deletes = |row: usize| {
         ops.is_some_and(|o| o.is_valid(row) && o.value(row) == ChangeOp::Delete.as_str())
     };
-    Ok(columns.iter().map(String::as_str).find(|name| {
-        batch
-            .column_by_name(name)
-            .is_some_and(|c| (0..c.len()).any(|r| c.is_null(r) && !deletes(r)))
+    Ok(columns.iter().find_map(|listed| {
+        let held = batch.column_by_name(&listed.name)?;
+        let unheld = if (0..held.len()).any(|r| held.is_null(r) && !deletes(r)) {
+            UnheldNull::List
+        } else if !listed.holds_null && holds_null_element(held) {
+            UnheldNull::Element
+        } else {
+            return None;
+        };
+        Some((listed.name.as_str(), unheld))
     }))
 }
 
@@ -72,7 +105,25 @@ pub fn list_columns(meta: &ParquetMetaData) -> Vec<String> {
         .collect()
 }
 
-/// The first of `columns` that the part at `key` (footer `meta`) holds a NULL in; for a change log, outside the rows of a delete.
+/// The name the element of the list `column` has in the part, its case apart, as a warehouse matches it; `None` when the part holds no such list.
+pub(crate) fn element_name<'m>(meta: &'m ParquetMetaData, column: &str) -> Option<&'m str> {
+    let root = meta.file_metadata().schema_descr().root_schema();
+    let list = root.get_fields().iter().find(|f| {
+        is_list(f)
+            && seeded!(
+                "list-part-matched-by-exact-case",
+                f.name() == column,
+                same_column(f.name(), column)
+            )
+    })?;
+    let repeated = list.get_fields().first()?;
+    let element = repeated
+        .is_group()
+        .then(|| repeated.get_fields().first())??;
+    Some(element.name())
+}
+
+/// The first of `columns` that the part at `key` (footer `meta`) holds a NULL list in; for a change log, outside the rows of a delete.
 pub fn first_null_list<'c>(
     store: &GcsStore,
     key: &str,
@@ -80,9 +131,28 @@ pub fn first_null_list<'c>(
     columns: &'c [String],
     change_log: bool,
 ) -> Result<Option<&'c str>> {
+    let listed: Vec<ListColumn> = columns
+        .iter()
+        .map(|name| ListColumn {
+            name: name.clone(),
+            holds_null: true,
+        })
+        .collect();
+    let found = first_unheld_null(store, key, meta, &listed, change_log)?;
+    Ok(found.and_then(|(name, _)| columns.iter().map(String::as_str).find(|c| *c == name)))
+}
+
+/// The first of `columns` that the part at `key` (footer `meta`) holds a NULL in its warehouse column cannot keep, and which NULL; for a change log, a NULL list only outside the rows of a delete.
+pub(crate) fn first_unheld_null<'c>(
+    store: &GcsStore,
+    key: &str,
+    meta: &ParquetMetaData,
+    columns: &'c [ListColumn],
+    change_log: bool,
+) -> Result<Option<(&'c str, UnheldNull)>> {
     let schema = meta.file_metadata().schema_descr();
     let root_of = |leaf: usize| schema.get_column_root(leaf).name();
-    let listed = |leaf: usize| columns.iter().any(|c| c == root_of(leaf));
+    let listed = |leaf: usize| columns.iter().any(|c| c.name == root_of(leaf));
     let reader_meta =
         ArrowReaderMetadata::try_new(Arc::new(meta.clone()), ArrowReaderOptions::new())
             .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
@@ -118,10 +188,9 @@ pub fn first_null_list<'c>(
                 .build()
                 .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
         for batch in reader {
-            if let Some(name) =
-                first_null(&batch.or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?, columns)?
-            {
-                return Ok(Some(name));
+            let batch = batch.or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)?;
+            if let Some(found) = first_unheld(&batch, columns)? {
+                return Ok(Some(found));
             }
         }
     }
@@ -131,7 +200,10 @@ pub fn first_null_list<'c>(
 #[cfg(test)]
 mod tests {
     use crate::destination::gcs::GcsStore;
-    use crate::load::part_lists::{first_null_list, is_list, list_columns};
+    use crate::load::part_lists::{
+        ListColumn, UnheldNull, element_name, first_null_list, first_unheld_null, is_list,
+        list_columns,
+    };
     use crate::load::part_pos::{Chunk, Chunks};
     use crate::load::partition_budget;
     use arrow::array::{Array, ArrayRef, Int32Array, ListArray, RecordBatch, StringArray};
@@ -210,6 +282,44 @@ mod tests {
         assert_eq!(found(batch(held, None), 2), None);
         let null = lists(&[Some(vec![Some(1)]), Some(vec![]), None]);
         assert_eq!(found(batch(null, None), 2).as_deref(), Some("tags"));
+    }
+
+    /// A NULL element is found in a column that cannot hold one, in any row group and in a delete row too; where a list is NULL as well, the list is named.
+    #[test]
+    fn a_null_element_is_found_only_in_a_column_that_cannot_hold_one() {
+        let found = |tags: &[Option<Vec<Option<i32>>>], ops: Option<Vec<Option<&str>>>, holds| {
+            let (_dir, store, meta) = part(batch(lists(tags), ops), 2);
+            let columns = [ListColumn {
+                name: "tags".into(),
+                holds_null: holds,
+            }];
+            first_unheld_null(&store, "p.parquet", &meta, &columns, true)
+                .unwrap()
+                .map(|(name, null)| (name.to_string(), null))
+        };
+        let (one, hole) = (Some(vec![Some(1)]), Some(vec![Some(2), None]));
+        let element = Some(("tags".to_string(), UnheldNull::Element));
+        let late = [one.clone(), Some(vec![]), one.clone(), hole.clone()];
+        assert_eq!(found(&late, None, false), element);
+        assert_eq!(found(&late, None, true), None);
+        assert_eq!(found(&[one.clone(), Some(vec![])], None, false), None);
+        let deleted = Some(vec![Some("insert"), Some("delete")]);
+        assert_eq!(
+            found(&[one.clone(), hole.clone()], deleted.clone(), false),
+            element
+        );
+        assert_eq!(found(&[one, None], deleted, false), None);
+        let list = Some(("tags".to_string(), UnheldNull::List));
+        assert_eq!(found(&[hole, None], None, false), list);
+    }
+
+    /// The element of a list goes by the name in the file; a column that is no list has none.
+    #[test]
+    fn the_element_of_a_list_goes_by_its_name_in_the_file() {
+        let (_dir, _store, meta) = part(batch(lists(&[Some(vec![Some(1)])]), None), 8);
+        assert_eq!(element_name(&meta, "tags"), Some("item"));
+        assert_eq!(element_name(&meta, "id"), None);
+        assert_eq!(element_name(&meta, "gone"), None);
     }
 
     #[test]

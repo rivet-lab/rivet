@@ -329,6 +329,7 @@ fn clusterable_names_the_types_bigquery_clusters_on() {
         BqType::Bytes,
         BqType::Json,
         BqType::Array(Box::new(BqType::Int64)),
+        BqType::PlainArray(Box::new(BqType::Int64)),
     ] {
         assert!(!clusterable(&t.clone().into()), "{t}");
     }
@@ -1266,6 +1267,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
                     rivet_type: &ty,
                     arrow_type: None,
                     fidelity: crate::types::TypeFidelity::Exact,
+                    declared_json: false,
                 },
             )
         })
@@ -2318,4 +2320,136 @@ fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
     let sent = statements(&stand);
     assert_eq!(sent, ["ALTER TABLE `p.d.t` RENAME COLUMN `w` TO `x`;"]);
     assert!(control.same_column("Name", "name") && !control.same_column("a", "b"));
+}
+
+/// A nested array takes a file's `item` elements and their NULLs, a plain one `element` and no NULL; no other column is a list, and neither array is read from text.
+#[test]
+fn what_each_form_of_an_array_takes_from_a_part() {
+    use crate::load::target::{ListShape, Warehouse as _};
+    let warehouse = crate::bigquery::BigQuery;
+    let (nested, plain) = (
+        BqType::Array(Box::new(BqType::Int64)),
+        BqType::PlainArray(Box::new(BqType::Int64)),
+    );
+    for (ty, element, holds_null) in [(nested, "item", true), (plain, "element", false)] {
+        let ty = ty.into();
+        let want = ListShape {
+            element,
+            holds_null,
+        };
+        assert_eq!(warehouse.checked_list(&ty), Some(want), "{ty}");
+        assert_eq!(warehouse.parse_text("a", &ty), None, "{ty}");
+    }
+    for ty in [
+        BqType::Json.into(),
+        BqType::String.into(),
+        crate::types::target::SfType::Array.into(),
+    ] {
+        assert_eq!(warehouse.checked_list(&ty), None, "{ty}");
+    }
+}
+
+/// The columns of the tables that exist, an array by its element, come typed from metadata without a query.
+#[test]
+fn the_type_of_each_held_column_is_read_from_the_metadata() {
+    const VIEW: &str = r#"{"type":"VIEW","schema":{"fields":[{"name":"doc","type":"JSON"}]}}"#;
+    let plain = [
+        ("BOOLEAN", "BOOL"),
+        ("INTEGER", "INT64"),
+        ("FLOAT", "FLOAT64"),
+        ("NUMERIC", "NUMERIC"),
+        ("BIGNUMERIC", "BIGNUMERIC"),
+        ("DATE", "DATE"),
+        ("TIME", "TIME"),
+        ("DATETIME", "DATETIME"),
+        ("TIMESTAMP", "TIMESTAMP"),
+        ("STRING", "STRING"),
+        ("BYTES", "BYTES"),
+        ("JSON", "JSON"),
+    ];
+    let array = |item: &str| {
+        serde_json::json!({"name": format!("{item}s"), "type": "RECORD", "mode": "REPEATED",
+                           "fields": [{"name": "item", "type": item}]})
+    };
+    let mut fields: Vec<_> = plain
+        .iter()
+        .map(|(said, _)| serde_json::json!({"name": said, "type": said}))
+        .collect();
+    fields.extend(["JSON", "STRING"].map(array));
+    fields.extend(["INTEGER", "STRING"].map(
+        |item| serde_json::json!({"name": format!("plain {item}"), "type": item, "mode": "REPEATED"}),
+    ));
+    fields.push(serde_json::json!({"name": "must", "type": "STRING", "mode": "REQUIRED"}));
+    fields.push(serde_json::json!({"name": "place", "type": "GEOGRAPHY"}));
+    let table = serde_json::json!({"type": "TABLE", "schema": {"fields": fields}}).to_string();
+    let tables = [("t__changes", &*table.leak()), ("t", VIEW)]
+        .to_vec()
+        .leak();
+    let stand = world(tables, |_| Job::Scalar(0));
+    let names = ["t__changes", "gone", "t"].map(String::from);
+    let held = on(&stand).held_types(&names).unwrap();
+    assert!(held.iter().all(|h| h.table == "t__changes"), "{held:?}");
+    let held: Vec<_> = held
+        .into_iter()
+        .map(|h| (h.column, h.held.to_string()))
+        .collect();
+    let mut want: Vec<_> = plain
+        .map(|(said, ty)| (said.to_string(), ty.to_string()))
+        .into();
+    for item in ["JSON", "STRING"] {
+        want.push((format!("{item}s"), format!("ARRAY<STRUCT<item {item}>>")));
+    }
+    for (said, is) in [
+        ("plain INTEGER", "ARRAY<INT64>"),
+        ("plain STRING", "ARRAY<STRING>"),
+        ("must", "STRING"),
+    ] {
+        want.push((said.to_string(), is.to_string()));
+    }
+    assert_eq!(held, want);
+    assert!(statements(&stand).is_empty());
+}
+
+/// Text and JSON clash in both directions, inside a list too, and so do the two forms of a list; nothing else does.
+#[test]
+fn text_and_json_cannot_share_a_bigquery_column() {
+    use crate::load::target::TypeClash::{
+        JsonIntoText, NestedIntoPlain, PlainIntoNested, TextIntoJson, TextsIntoJsonList,
+    };
+    use crate::load::target::Warehouse as _;
+    use crate::types::target::{SfType, TargetType};
+    let list = |t: BqType| BqType::Array(Box::new(t));
+    let plain = |t: BqType| BqType::PlainArray(Box::new(t));
+    let (texts, docs) = (list(BqType::String), list(BqType::Json));
+    let (flat_texts, flat_docs) = (plain(BqType::String), plain(BqType::Json));
+    for (writes, held, want) in [
+        (BqType::String, BqType::Json, Some(TextIntoJson)),
+        (BqType::Json, BqType::String, Some(JsonIntoText)),
+        (texts.clone(), docs.clone(), Some(TextsIntoJsonList)),
+        (docs.clone(), texts.clone(), Some(JsonIntoText)),
+        (
+            flat_texts.clone(),
+            flat_docs.clone(),
+            Some(TextsIntoJsonList),
+        ),
+        (flat_docs, flat_texts.clone(), Some(JsonIntoText)),
+        (flat_texts.clone(), texts.clone(), Some(PlainIntoNested)),
+        (texts.clone(), flat_texts.clone(), Some(NestedIntoPlain)),
+        (flat_texts.clone(), flat_texts, None),
+        (BqType::String, BqType::String, None),
+        (BqType::Json, BqType::Json, None),
+        (texts.clone(), texts.clone(), None),
+        (docs.clone(), docs.clone(), None),
+        (texts, BqType::Json, None),
+        (BqType::String, docs, None),
+        (BqType::Int64, BqType::Json, None),
+        (BqType::String, BqType::Int64, None),
+    ] {
+        let said = format!("{writes:?} into {held:?}");
+        let (writes, held) = (TargetType::from(writes), TargetType::from(held));
+        let got = crate::bigquery::BigQuery.type_clash(&writes, &held);
+        assert_eq!(got, want, "{said}");
+    }
+    let (text, foreign) = (BqType::String.into(), SfType::Variant.into());
+    assert_eq!(crate::bigquery::BigQuery.type_clash(&text, &foreign), None);
 }

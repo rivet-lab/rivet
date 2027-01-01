@@ -96,7 +96,7 @@ fn is_server_text(src: &RivetType) -> bool {
 
 /// Whether `src` is a PostgreSQL `numeric[]`, whose text both CDC legs write as the server prints it.
 fn is_numeric_list(src: &RivetType) -> bool {
-    let RivetType::List { inner } = src else {
+    let (RivetType::List { inner } | RivetType::PlainList { inner }) = src else {
         return false;
     };
     if let RivetType::Unsupported { native_type, .. } = &**inner {

@@ -152,7 +152,9 @@ exports:
 
 Supported override types: `bool`, `int2/int4/int8`, `float4/float8`,
 `decimal(p,s)`, `date`, `time`, `time_ns`, `timestamp`, `timestamp_ns`, `timestamp_tz`,
-`timestamp_tz_ns`, `text`, `binary`, `json`, `uuid`. The `_ns` timestamp
+`timestamp_tz_ns`, `text`, `binary`, `json`, `uuid`, `list`. `list` is for an array
+column and keeps its element type; it changes only how the array lands in BigQuery
+([arrays in BigQuery](#arrays-in-bigquery)). The `_ns` timestamp
 variants preserve sub-microsecond precision (range 1677–2262; see gap 4) — the
 plain `timestamp` is microsecond with full date range. `time` is a microsecond
 time of day: over a SQL Server `time(7)` it drops the 100 ns digit on batch and
@@ -388,7 +390,7 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `time[]` | `list<time>` | `List<Time64(µs)>` | — | 1-D arrays; an element of `24:00:00` is refused, declare the column `text` under `columns:` for the server's own text | type capability ledger |
 | `uuid[]` | `list<uuid>` | `List<FixedSizeBinary(16)>` with the `arrow.uuid` item | — | read as native UUID lists downstream | type capability ledger |
 | `bytea[]` | `list<binary>` | `List<Binary>` | — | 1-D arrays | type capability ledger |
-| `json[]` / `jsonb[]` | `list<json>` | `List<Utf8>` | — | 1-D arrays; each element is its JSON text; BigQuery builds `ARRAY<STRUCT<item JSON>>` (as it builds `JSON` for `json`), ClickHouse `Array(Nullable(String))` | type capability ledger |
+| `json[]` / `jsonb[]` | `list<json>` | `List<Utf8>` | — | 1-D arrays; each element is its JSON text; BigQuery builds `ARRAY<STRUCT<item STRING>>` (as it builds `STRING` for `json`), ClickHouse `Array(Nullable(String))` | type capability ledger |
 | `interval[]` | `list<interval>` | `List<Utf8>` | — | 1-D arrays; each element is its ISO 8601 duration text | type capability ledger |
 | `oid[]` | `list<int64>` | `List<Int64>` | — | 1-D arrays; read at the unsigned 32-bit width | type capability ledger |
 | enum array | `list<enum>` | `List<Utf8>` | — | 1-D arrays; each element is its label | type capability ledger |
@@ -513,8 +515,9 @@ Each BSON type is a value inside `document`, not a column of its own: the ledger
 `delivery: arrow.json`, and the release gate reads the value of each back from the blob in batch,
 in CDC and after `rivet load`; the 16 MB document is graded in CDC and after `rivet load` only.
 
-Per-field typing is deferred to the warehouse (`PARSE_JSON` → `VARIANT` on
-Snowflake, native `JSON` on BigQuery / DuckDB, `Nullable(String)` on ClickHouse). This is lossless and
+Per-field typing is deferred to the warehouse: `rivet load` lands the document as text
+(`STRING` on BigQuery, `VARCHAR` on Snowflake, `Nullable(String)` on ClickHouse, `string` on
+Iceberg), and DuckDB reads the Parquet column as `JSON`. This is lossless and
 schema-drift-proof: a new field in a document never breaks a load. Schema
 inference / auto-discovery into typed columns is deliberately out of OSS scope.
 CDC (change streams) emits the same two-column shape prefixed with the
@@ -627,6 +630,60 @@ semantic type (`uuid` / `json` / `bytea`) as `STRING`; declare `NUMERIC` / `JSON
 in the load schema, or recover post-load with `PARSE_JSON` / `FROM_HEX` as for
 Parquet.
 
+## JSON columns in the warehouse
+
+`rivet load` writes a source JSON column (`json`, `jsonb`, MySQL `JSON`, Oracle `JSON`, the MongoDB
+`document`) as **text**, so every digit the source holds reaches the table:
+
+| Target | Default | With `columns: {doc: json}` |
+|--------|---------|-----------------------------|
+| BigQuery | `STRING` | `JSON` |
+| Snowflake | `VARCHAR(134217728)` | `VARIANT` |
+| ClickHouse | `Nullable(String)` | `Nullable(String)` |
+| Iceberg | `string` | `string` |
+
+**The warehouse's own type is at your own risk.** Declaring the column `json` under `columns:`
+builds it as `JSON` or `VARIANT`. Those types do not keep a number as it is written: BigQuery
+`JSON` holds a 64-bit integer or a double, Snowflake `VARIANT` holds about 38 digits or a
+double. A longer number is rounded or the load is refused by the warehouse, and the table does not say
+which values changed. `rivet check --type-report` warns about it on such a column.
+
+### Tables loaded by 0.35 and older
+
+Those versions built `JSON` and `VARIANT`. A load that adds rows (`mode: incremental`, `mode: cdc`)
+to such a table stops with `RIVET_LOAD_TARGET_OBJECT_CONFLICT` (exit 5) before it writes anything. There are
+two ways on:
+
+- keep the table as it is, rounded numbers included: declare `columns: {doc: json}` and load again;
+- have the text: drop `<table>__changes` and `<table>`, then deliver the whole table again. The message
+  prints the command for your mode. Digits the old column lost come back only this way.
+
+The same stop meets the opposite change, `json` declared over a table that holds text. A
+whole-table load (`mode: full`) replaces the table and is not stopped: after the upgrade its column is
+text, so a query that reads `doc.field` in BigQuery becomes `JSON_VALUE(doc, '$.field')`, and one that
+reads `doc:field` in Snowflake becomes `PARSE_JSON(doc):field`.
+
+### Reading a long number out of a JSON column
+
+The text is exact; the function that reads it may not be. The ClickHouse, DuckDB and BigQuery rows were
+measured on columns rivet wrote, with an integer of 21 digits and a decimal of 23 fraction digits. The
+Snowflake row is **from its documentation and has not been measured**.
+
+| Store | Integer past 64 bits | Long decimal | Rounds or fails |
+|-------|----------------------|--------------|-----------------|
+| ClickHouse 26.8 and newer | `JSON_VALUE(doc, '$.id')`, `JSONExtractString(doc, 'id')`, `JSONExtract(doc, 'id', 'Int256')` | `simpleJSONExtractRaw(doc, 'd')` | `JSONExtractInt` gives 0, `JSONExtractFloat` rounds; `JSON_VALUE` rounds a decimal |
+| ClickHouse 24.8 to 26.6 | `simpleJSONExtractRaw(doc, 'id')` | `simpleJSONExtractRaw(doc, 'd')` | every `JSONExtract*`, `JSON_VALUE` and `isValidJSON` give an empty value or 0 for the **whole document**, its other fields too, with no error |
+| DuckDB | `doc->>'$.id'` | `regexp_extract(doc::VARCHAR, '"d"\s*:\s*(-?[0-9.eE+-]+)', 1)` | `->>` rounds a decimal to 17 digits |
+| BigQuery | `JSON_VALUE(doc, '$.id')` | `JSON_VALUE(doc, '$.d')`, `CAST(… AS BIGNUMERIC)` around it for a number | `PARSE_JSON(doc)` is refused on a number it cannot hold; `wide_number_mode => 'round'` rounds it; `SAFE.PARSE_JSON` gives NULL for the **whole document**, with no error |
+| Snowflake | `PARSE_JSON(doc):id`, up to 38 digits | `PARSE_JSON(doc):d`, up to 38 digits | a longer number, or one in scientific form, becomes a double with no error |
+
+Where a field always holds a long number, the sure way is a query on the source that casts it to text or
+to a decimal and exports it as a column of its own.
+
+`simpleJSONExtractRaw` searches the text: it finds the first key of that name at any depth and keeps a
+space after the colon, so use it on a flat document or on a name that occurs once. Put
+`toDecimal256(simpleJSONExtractRaw(doc, 'd'), 23)` around it for a number. ClickHouse 26.7 was not measured.
+
 ## Downstream targets (autoload vs native)
 
 Parquet/CSV preserve values and Arrow physical types. Warehouse engines infer types from
@@ -663,7 +720,7 @@ two independent engines and pins the autoload type. The full matrix:
 | `bool`                        | `BOOLEAN`          | `Nullable(Bool)`                   |
 | `list<inner>`                 | `inner[]`          | `Array(Nullable(inner))`           |
 
-A BigQuery `REPEATED` field and a ClickHouse `Array` cannot hold a NULL list, so a NULL list would load as `[]`, the same value as an empty list. `rivet load` refuses a part holding one with `RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE` before it writes anything (for ClickHouse, before creating a table); in a batch export read the column as `COALESCE(col, '{}')` to load `[]` on purpose, or as text to keep the NULL; a `mode: cdc` export has no `query:`, so give every source row a list and re-baseline the stream. An empty list and a list holding a NULL element load as before, and a table written before the refusal keeps the `[]` it holds.
+A BigQuery `REPEATED` field and a ClickHouse `Array` cannot hold a NULL list, so a NULL list would load as `[]`, the same value as an empty list. `rivet load` refuses a part holding one with `RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE` before it writes anything (for ClickHouse, before creating a table); in a batch export read the column as `COALESCE(col, '{}')` to load `[]` on purpose, or as text to keep the NULL; a `mode: cdc` export has no `query:`, so give every source row a list and re-baseline the stream. An empty list and a list holding a NULL element load as before (a BigQuery column declared [`list`](#arrays-in-bigquery) refuses a NULL element), and a table written before the refusal keeps the `[]` it holds.
 
 Round-trip values that the suite pins per row: `sum(decimal * 10^scale)`
 matches the in-process Arrow check; `json_valid` / `isValidJSON` returns true
@@ -683,17 +740,38 @@ so native types are recovered with a **post-load transform, not a load schema**.
 
 | RivetType | BigQuery autoload | Native | Recovery (post-load) |
 |-----------|-------------------|--------|----------------------|
-| `json`    | `BYTES`           | `JSON` | `PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(col))` |
+| `json`    | `BYTES`           | `STRING`, as `rivet load` builds it (`JSON` where `columns:` declares it `json`) | `SAFE_CONVERT_BYTES_TO_STRING(col)`, inside `PARSE_JSON(…)` for `JSON` |
 | `uuid`    | `BYTES` (16 raw)  | `BYTES` (BigQuery has no UUID type; `rivet load` keeps the bytes) | none — render text in a view: `TO_HEX(col)` |
 | `timestamp` (naive) | `TIMESTAMP` (instant) | `DATETIME` | `DATETIME(col)` |
-| `list<inner>` | `RECORD{item}` | `REPEATED inner` | load staging with `--parquet_enable_list_inference`, then `ARRAY(SELECT el.item FROM UNNEST(col) AS el)` |
+| `list<inner>` | `RECORD{item}` | `REPEATED inner` | load staging with `--parquet_enable_list_inference`, then `ARRAY(SELECT el.item FROM UNNEST(col) AS el)`; or declare the column [`list`](#arrays-in-bigquery) |
 | `u_int64` | `INT64` (overflows > 2^63−1) | `NUMERIC` | none post-load — fix at source: `columns: { c: decimal(20,0) }` |
 | `timestamp_tz`, `decimal`, `string`, `binary`, `bool`, ints | native | same | — |
 
-Rivet writes the Parquet list element as `item` (arrow-rs default, not the
-spec's `element`), so even `--parquet_enable_list_inference` yields
-`REPEATED RECORD{item}` rather than a clean `REPEATED <scalar>` — the `UNNEST`
-flatten above is required.
+#### Arrays in BigQuery
+
+An array lands in one of two forms, chosen per column. ClickHouse, DuckDB and Iceberg
+take both forms into one column alike; Snowflake was not measured with `list`.
+
+| `columns:` | BigQuery type | NULL element | Query |
+|---|---|---|---|
+| nothing (default) | `ARRAY<STRUCT<item T>>` | kept | `SELECT el.item FROM t, UNNEST(tags) AS el` |
+| `columns: { tags: list }` | `ARRAY<T>` | the load stops | `SELECT el FROM t, UNNEST(tags) AS el` |
+
+The form is in the file: rivet names the Parquet list element `item`, and `element`, the name of
+the Parquet specification, under `list`. BigQuery drops the wrapper only for `element`
+(`enable_list_inference`, which `rivet load` sets).
+
+- A BigQuery `ARRAY<T>` cannot hold a NULL element. `rivet load` refuses a part with one before it
+  writes anything (`RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE`, exit 5), a deleted row of a change
+  stream included.
+- One column cannot take both forms, and BigQuery itself does not always say so: it loads a file of
+  the plain form into an `ARRAY<STRUCT<item T>>` column as an empty array, with no error. So
+  `rivet load` compares every staged file and the table with the declaration first. After `list`
+  is added to an export that was loaded before, or taken out of it, the next `incremental` or
+  `cdc` load stops with `RIVET_LOAD_TARGET_OBJECT_CONFLICT` (exit 5) and writes nothing: drop
+  `<table>__changes` and `<table>`, then deliver the whole table again as the message says. A
+  `mode: full` load replaces the table and needs nothing.
+- `list` over a column that is not an array is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`.
 
 `rivet check --type-report --target bigquery` prints the per-column autoload
 type, the native type, and a ready-to-run recovery `CREATE TABLE … AS SELECT`
@@ -710,7 +788,7 @@ every source reference (`"col"`).
 
 | RivetType | Snowflake autoload | Native | Recovery (post-load) |
 |-----------|--------------------|--------|----------------------|
-| `json`    | `TEXT`             | `VARIANT` | `PARSE_JSON("col")` |
+| `json`    | `TEXT`             | `TEXT`, as `rivet load` builds it (`VARIANT` where `columns:` declares it `json`) | none; `PARSE_JSON("col")` for `VARIANT` |
 | `uuid`    | `BINARY` (16 raw)  | `TEXT` | `REGEXP_REPLACE(LOWER(HEX_ENCODE("col")), …)` → canonical UUID |
 | `timestamp` (naive) | `NUMBER` (µs) | `TIMESTAMP_NTZ` | `TO_TIMESTAMP_NTZ("col", 6)` |
 | `time`    | `NUMBER` (µs of day) | `TIME` | `TIME_FROM_PARTS(0,0,FLOOR("col"/1000000),MOD("col",1000000)*1000)` |

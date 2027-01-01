@@ -117,6 +117,7 @@ fn nanosecond_kind_matches(rivet_type: &RivetType, declare: &str) -> bool {
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => false,
     }
 }
@@ -188,6 +189,7 @@ fn recorded_microseconds(
                 | RivetType::Enum
                 | RivetType::Interval
                 | RivetType::List { .. }
+                | RivetType::PlainList { .. }
                 | RivetType::Unsupported { .. } => return None,
             };
             (!declared.contains_key(&c.name)).then(|| Recorded {

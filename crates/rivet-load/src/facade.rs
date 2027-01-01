@@ -3,13 +3,14 @@
 pub mod load {
     pub use crate::load::{
         Append, Ask, COMPACTED_PREFIX, CdcLoadReport, ChangelogDrift, ChangelogTarget,
-        CompactReport, GcsStore, JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind,
-        Ownership, Refused, Seen, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table,
-        adoptable, before_write, check_loaded_rows, check_staged_rows, column_list,
-        create_current_view, ensure_safe_load_uris, ensure_target_own, is_safe_load_ident,
-        no_attempt_made, open_store, probe_load_target, probe_with, refuse_stale_buffer, refused,
-        rows_added, run_load, run_load_buffer, run_load_cdc, run_load_incremental, scheme_of,
-        split_object_uri, truncate, validate_specs, warehouse_http_code, warehouse_http_error,
+        CompactReport, GcsStore, HeldType, JobWaitTimeout, LoadMode, LoadReport, Missing,
+        ObjectKind, Ownership, Refused, Seen, ShapeControl, StoreWriter, TargetLoader,
+        adopt_full_load_table, adoptable, before_write, check_loaded_rows, check_staged_rows,
+        column_list, create_current_view, ensure_safe_load_uris, ensure_target_own,
+        is_safe_load_ident, no_attempt_made, open_store, probe_load_target, probe_with,
+        refuse_stale_buffer, refused, rows_added, run_load, run_load_buffer, run_load_cdc,
+        run_load_incremental, scheme_of, split_object_uri, truncate, validate_specs,
+        warehouse_http_code, warehouse_http_error,
     };
     pub mod cdc {
         pub use crate::load::cdc::{
@@ -69,7 +70,9 @@ pub mod load {
         pub use crate::load::move_target::move_target;
     }
     pub mod part_lists {
-        pub use crate::load::part_lists::{first_null_list, list_columns, null_list_remedy};
+        pub use crate::load::part_lists::{
+            ListColumn, first_null_list, list_columns, null_list_remedy,
+        };
     }
     pub mod part_pos {
         pub use crate::load::part_pos::{column_batches, head_positions};
@@ -120,12 +123,14 @@ pub mod load {
         };
     }
     pub mod target {
-        pub use crate::load::target::{Targets, Warehouse, no_shape_control_note};
+        pub use crate::load::target::{
+            ListShape, Targets, TypeClash, Warehouse, no_shape_control_note,
+        };
     }
     pub mod target_range {
         pub use crate::load::target_range::{
             FOOTER_READERS, Ranges, holds_temporal, map_footers, refuse_null_lists,
-            refuse_outside_ranges,
+            refuse_outside_ranges, refuse_unholdable_parts,
         };
     }
 }

@@ -27,6 +27,7 @@ fn the_target_has_no_sql_and_no_limits() {
     assert_eq!(Iceberg.except_keyword(), "EXCEPT");
     assert!(Iceberg.position_order(SourceType::Mysql).is_empty());
     assert_eq!(Iceberg.parse_text("a", &long), None);
+    assert_eq!(Iceberg.type_clash(&long, &long), None);
     assert_eq!(Iceberg.cluster_limit(), None);
     assert_eq!(Iceberg.unclusterable(&long), None);
     assert!(Iceberg.orchestrated_ranges().is_empty());
@@ -35,7 +36,7 @@ fn the_target_has_no_sql_and_no_limits() {
         Iceberg.sorts_null_first_descending(),
         Iceberg.dedups_within_a_partition_only(),
         Iceberg.caps_partitions_per_table(),
-        Iceberg.refuses_null_lists(),
+        Iceberg.checked_list(&long).is_some(),
         Iceberg.asks_with_the_destination_credential(),
     ];
     assert_eq!(no, [false; 5]);

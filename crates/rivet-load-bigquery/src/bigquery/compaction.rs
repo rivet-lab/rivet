@@ -63,7 +63,8 @@ pub(crate) fn key_array_type(target_type: &TargetType) -> Option<&'static str> {
         | BqType::Time
         | BqType::Bytes
         | BqType::Json
-        | BqType::Array(_) => None,
+        | BqType::Array(_)
+        | BqType::PlainArray(_) => None,
     }
 }
 
@@ -225,7 +226,8 @@ pub(crate) fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) ->
             | BqType::String
             | BqType::Bytes
             | BqType::Json
-            | BqType::Array(_),
+            | BqType::Array(_)
+            | BqType::PlainArray(_),
         )
         | TargetType::Snowflake(_)
         | TargetType::ClickHouse(_)

@@ -43,6 +43,7 @@ mod compact_tests {
             (BqType::Bytes, None),
             (BqType::Json, None),
             (BqType::Array(Box::new(BqType::Int64)), None),
+            (BqType::PlainArray(Box::new(BqType::Int64)), None),
         ] {
             assert_eq!(key_array_type(&t.clone().into()), want, "{t}");
         }

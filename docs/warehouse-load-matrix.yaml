@@ -217,7 +217,7 @@ scenarios:
     cell: { test: decimal_negative_scale_is_handled_not_dropped_per_target }
 
   - id: recovery_casts_snowflake
-    what: "Snowflake: JSON, uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one"
+    what: "Snowflake: uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one"
     varies: none
     cell: { test: snowflake_autoload_degradations_and_native_casts }
 
@@ -256,10 +256,16 @@ scenarios:
     varies: none
     cell: { test: clickhouse_nanosecond_timestamp_is_datetime64_9 }
 
-  - id: json_bigquery
-    what: "BigQuery: a JSON document is declared JSON, a plain load reads BYTES and PARSE_JSON recovers it"
+  - id: json_as_text
+    what: "BigQuery and Snowflake: a JSON document lands as text, and as JSON or VARIANT only where `columns:` declares the column `json`"
     varies: none
-    cell: { test: bq_json_native_is_json_autoload_is_bytes }
+    cell: { test: json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared }
+
+  - id: held_json_clash
+    what: "a table whose column is JSON while the load writes text, or the other way round → RIVET_LOAD_TARGET_OBJECT_CONFLICT (exit 5) before any write, with both ways on; a whole-table load replaces the column"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    varies: none
+    cell: { test: a_column_of_the_other_form_stops_a_load_that_adds_rows }
 
   - id: uuid_bigquery
     what: "BigQuery: a uuid lands as BYTES, with the TO_HEX hint"

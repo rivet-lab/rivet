@@ -5,6 +5,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
+use crate::load::target::TypeClash;
 use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
@@ -31,8 +32,8 @@ use row_policies::{any_policy, build_hold_sql};
 use shape::{
     TableProps, TableShape, changelog_options_sql, changelog_partition, check_cluster_columns,
     classify_drift, clustering_patch, creation_options, keeps_own_clustering, options_drift,
-    parse_columns, parse_table_props, parse_table_shape, rebuild_policy_refusal, shape_conflict,
-    staging_options, table_clustering, table_props_options, unwanted_expiry,
+    parse_columns, parse_held_types, parse_table_props, parse_table_shape, rebuild_policy_refusal,
+    shape_conflict, staging_options, table_clustering, table_props_options, unwanted_expiry,
 };
 
 /// Maximum clustering columns BigQuery allows.
@@ -324,6 +325,15 @@ impl TargetLoader for BigQueryLoader {
             api.run_query_scalar(&total, &labels)?,
             api.run_query_scalar(&matched, &labels)?,
         ))
+    }
+
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let mut held = Vec::new();
+        for name in names {
+            let meta = self.api()?.table_metadata(&self.dataset, name)?;
+            held.extend(meta.iter().flat_map(|m| parse_held_types(name, m)));
+        }
+        Ok(held)
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {
@@ -1091,7 +1101,7 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
         match ty {
-            TargetType::BigQuery(BqType::Json | BqType::Array(_)) => None,
+            TargetType::BigQuery(BqType::Json | BqType::Array(_) | BqType::PlainArray(_)) => None,
             TargetType::BigQuery(t) => Some(format!("SAFE_CAST({text} AS {t})")),
             TargetType::Snowflake(_)
             | TargetType::ClickHouse(_)
@@ -1157,8 +1167,37 @@ impl crate::load::target::Warehouse for BigQuery {
         &crate::types::target::BIGQUERY_TEMPORAL_RANGES
     }
 
-    fn refuses_null_lists(&self) -> bool {
-        true
+    fn checked_list(&self, t: &TargetType) -> Option<crate::load::target::ListShape> {
+        use crate::load::target::ListShape;
+        match t {
+            TargetType::BigQuery(BqType::Array(_)) => Some(ListShape {
+                element: rivet_core::facade::types::LIST_ELEMENT,
+                holds_null: true,
+            }),
+            TargetType::BigQuery(BqType::PlainArray(_)) => Some(ListShape {
+                element: rivet_core::facade::types::PLAIN_LIST_ELEMENT,
+                holds_null: false,
+            }),
+            TargetType::BigQuery(
+                BqType::Bool
+                | BqType::Int64
+                | BqType::Float64
+                | BqType::Numeric
+                | BqType::BigNumeric
+                | BqType::Date
+                | BqType::Time
+                | BqType::DateTime
+                | BqType::Timestamp
+                | BqType::String
+                | BqType::Bytes
+                | BqType::Json,
+            )
+            | TargetType::Snowflake(_)
+            | TargetType::ClickHouse(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
+            | TargetType::Unmapped => None,
+        }
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {
@@ -1167,6 +1206,27 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn table_identity(&self, table: &str) -> String {
         table.to_string()
+    }
+
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash> {
+        let (TargetType::BigQuery(writes), TargetType::BigQuery(held)) = (writes, held) else {
+            return None;
+        };
+        match (writes, held) {
+            (BqType::String, BqType::Json) => Some(TypeClash::TextIntoJson),
+            (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+            (BqType::PlainArray(_), BqType::Array(_)) => Some(TypeClash::PlainIntoNested),
+            (BqType::Array(_), BqType::PlainArray(_)) => Some(TypeClash::NestedIntoPlain),
+            (BqType::Array(writes), BqType::Array(held))
+            | (BqType::PlainArray(writes), BqType::PlainArray(held)) => {
+                match (&**writes, &**held) {
+                    (BqType::String, BqType::Json) => Some(TypeClash::TextsIntoJsonList),
+                    (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
