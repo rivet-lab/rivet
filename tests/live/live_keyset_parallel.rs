@@ -1586,10 +1586,10 @@ fn assert_scalar_within_obeys_its_budget(
         format!("{err:#}").contains("tuning.statement_timeout_s"),
         "names the setting: {err:#}"
     );
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "cancelled at its budget, not at the end of the read: {:?}",
-        started.elapsed()
+    assert_wall_clock(
+        started.elapsed(),
+        std::time::Duration::from_secs(3),
+        "a read cancelled at its 1 s budget, not at its end",
     );
     assert_eq!(
         source.query_scalar_within(forty_two, 1).unwrap(),

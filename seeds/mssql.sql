@@ -86,7 +86,7 @@ SET IDENTITY_INSERT events OFF;
 GO
 SET IDENTITY_INSERT page_views ON;
 INSERT INTO page_views (id,session_id,user_id,url,referrer,user_agent,ip_address,country_code,region,city,device_type,browser,os,screen_width,screen_height,viewport_width,viewport_height,page_load_ms,dom_ready_ms,time_on_page_ms,scroll_depth_pct,click_count,is_bounce,utm_source,utm_medium,utm_campaign,utm_term,utm_content,custom_props,created_at)
-SELECT n, LOWER(CONVERT(CHAR(36),NEWID())), CASE WHEN n%3=0 THEN NULL ELSE CAST(1+(n%2000) AS INT) END,
+SELECT n, LOWER(CONVERT(CHAR(36),CONVERT(UNIQUEIDENTIFIER,HASHBYTES('MD5',CONCAT('session',n))))), CASE WHEN n%3=0 THEN NULL ELSE CAST(1+(n%2000) AS INT) END,
        CONCAT('/page/',n%26), CASE WHEN n%4=0 THEN 'https://google.com' ELSE NULL END, N'Mozilla/5.0 seed',
        CONCAT('192.168.',n%255,'.',(n*3)%254+1),
        CASE n%5 WHEN 0 THEN 'US' WHEN 1 THEN 'GB' WHEN 2 THEN 'DE' WHEN 3 THEN 'FR' ELSE 'CA' END,
@@ -148,8 +148,8 @@ CREATE TABLE ext.bigint_pk_dual_ts (
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at DATETIME2 NULL
 );
-INSERT INTO ext.bigint_pk_dual_ts (id, payload, updated_at)
-SELECT n, CONCAT(N'row', n), DATEADD(MINUTE, -n, SYSUTCDATETIME())
+INSERT INTO ext.bigint_pk_dual_ts (id, payload, created_at, updated_at)
+SELECT n, CONCAT(N'row', n), '2026-01-01', DATEADD(MINUTE, -n, CONVERT(DATETIME2, '2026-01-01'))
 FROM seed_n;
 GO
 
@@ -159,8 +159,8 @@ CREATE TABLE ext.int_pk_dual_ts (
     created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at DATETIME2 NULL
 );
-INSERT INTO ext.int_pk_dual_ts (id, payload, updated_at)
-SELECT n, CONCAT(N'row', n), DATEADD(MINUTE, -n, SYSUTCDATETIME())
+INSERT INTO ext.int_pk_dual_ts (id, payload, created_at, updated_at)
+SELECT n, CONCAT(N'row', n), '2026-01-01', DATEADD(MINUTE, -n, CONVERT(DATETIME2, '2026-01-01'))
 FROM seed_n;
 GO
 
@@ -203,7 +203,7 @@ SELECT (n % 400) + 1, (n / 400) + 1, CONCAT(N'f', n), N'EUR', IIF(n % 2 = 0, 1, 
        CAST((n % 900000 + 1) AS DECIMAL(11,4)) / 100, CAST((n % 500000 + 1) AS DECIMAL(11,4)) / 100,
        CAST((n % 300000 + 1) AS DECIMAL(11,4)) / 100, CAST((n % 1200000 + 1) AS DECIMAL(11,4)) / 100,
        N'USD', CHOOSE(CAST(1 + n % 3 AS INT), N'EUR', N'USD', N'PLN'), CHOOSE(CAST(1 + n % 2 AS INT), N'a', N'b'),
-       DATEADD(MINUTE, -n, SYSUTCDATETIME()), DATEADD(SECOND, -n, SYSUTCDATETIME())
+       DATEADD(MINUTE, -n, CONVERT(DATETIME2, '2026-01-01')), DATEADD(SECOND, -n, CONVERT(DATETIME2, '2026-01-01'))
 FROM seed_n;
 GO
 
@@ -440,7 +440,7 @@ VALUES
     (2, -1, 0, -30000, 0, -0.5, 0.0, -0.01,
      N'second', NULL, NULL, NULL, '1999-12-31', '2000-01-01T00:00:00'),
     (3, 0, 255, 0, 1, 0.0, 0.0, 0.00,
-     NULL, 'three', NEWID(), 0xDEADBEEF, NULL, NULL);
+     NULL, 'three', '7D444840-9DC0-11D1-B245-5FFDCE74FAD2', 0xDEADBEEF, NULL, NULL);
 GO
 
 CREATE TABLE dbo.planning_probe (

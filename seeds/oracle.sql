@@ -211,8 +211,8 @@ CREATE TABLE ext_bigint_pk_dual_ts (
     created_at TIMESTAMP(0) WITH LOCAL TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
     updated_at TIMESTAMP(0) WITH LOCAL TIME ZONE NULL
 );
-INSERT INTO ext_bigint_pk_dual_ts (id, payload, updated_at)
-SELECT n, 'row' || n, SYSTIMESTAMP - NUMTODSINTERVAL(n, 'MINUTE')
+INSERT INTO ext_bigint_pk_dual_ts (id, payload, created_at, updated_at)
+SELECT n, 'row' || n, TIMESTAMP '2026-01-01 00:00:00 UTC', TIMESTAMP '2026-01-01 00:00:00 UTC' - NUMTODSINTERVAL(n, 'MINUTE')
 FROM (SELECT LEVEL n FROM dual CONNECT BY LEVEL <= 150000);
 
 DROP TABLE IF EXISTS ext_int_pk_dual_ts PURGE;
@@ -222,8 +222,8 @@ CREATE TABLE ext_int_pk_dual_ts (
     created_at TIMESTAMP(0) WITH LOCAL TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
     updated_at TIMESTAMP(0) WITH LOCAL TIME ZONE NULL
 );
-INSERT INTO ext_int_pk_dual_ts (id, payload, updated_at)
-SELECT n, 'row' || n, SYSTIMESTAMP - NUMTODSINTERVAL(n, 'MINUTE')
+INSERT INTO ext_int_pk_dual_ts (id, payload, created_at, updated_at)
+SELECT n, 'row' || n, TIMESTAMP '2026-01-01 00:00:00 UTC', TIMESTAMP '2026-01-01 00:00:00 UTC' - NUMTODSINTERVAL(n, 'MINUTE')
 FROM (SELECT LEVEL n FROM dual CONNECT BY LEVEL <= 150000);
 
 DROP TABLE IF EXISTS ext_bigint_unsigned_pk PURGE;
@@ -275,7 +275,7 @@ SELECT MOD(n, 400) + 1, TRUNC(n / 400) + 1, 'f' || n, 'EUR', CASE WHEN MOD(n, 2)
        DECODE(MOD(n, 3), 0, 'pending', 1, 'done', 'void'),
        (MOD(n, 900000) + 1) / 100.0, (MOD(n, 500000) + 1) / 100.0, (MOD(n, 300000) + 1) / 100.0, (MOD(n, 1200000) + 1) / 100.0,
        'USD', DECODE(MOD(n, 3), 0, 'EUR', 1, 'USD', 'PLN'), DECODE(MOD(n, 2), 0, 'a', 'b'),
-       SYSTIMESTAMP - NUMTODSINTERVAL(n, 'MINUTE'), SYSTIMESTAMP - NUMTODSINTERVAL(n, 'SECOND')
+       TIMESTAMP '2026-01-01 00:00:00 UTC' - NUMTODSINTERVAL(n, 'MINUTE'), TIMESTAMP '2026-01-01 00:00:00 UTC' - NUMTODSINTERVAL(n, 'SECOND')
 FROM (SELECT LEVEL n FROM dual CONNECT BY LEVEL <= 150000);
 
 DROP TABLE IF EXISTS ext_order_keyed PURGE;
