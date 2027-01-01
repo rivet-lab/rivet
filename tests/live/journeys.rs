@@ -1139,13 +1139,125 @@ impl Walker {
 
     /// Runs a command that must die at `point`; `false` when it ends well without reaching it.
     fn dies(&self, step: &Step, point: &'static str) {
-        let Step::Cli { cmd, .. } = step else {
-            self.stop("no command to kill")
-        };
-        let out = self.ungraded(cmd, Some(("RIVET_TEST_PANIC_AT", point)));
+        let out = self.ungraded(self.cmd_of(step), Some(("RIVET_TEST_PANIC_AT", point)));
         let said = String::from_utf8_lossy(&out.stderr);
         let died = !out.status.success() && point.split(':').all(|word| said.contains(word));
         self.require(died, || format!("did not die at `{point}`:\n{said}"));
+    }
+
+    /// Stops a command by SIGTERM once a part of it is staged; it must not end with exit 0.
+    fn stops(&self, step: &Step) {
+        let envs = [
+            ("RIVET_TEST_BLOCK_AT", "before_commit_rename"),
+            ("RIVET_TEST_BLOCK_MS", "60000"),
+        ];
+        let mut run = self.command(self.cmd_of(step), &envs);
+        run.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut run = run.spawn().expect("spawn rivet");
+        let outs: Vec<PathBuf> = self.exports().iter().map(|e| self.out(e)).collect();
+        let staged = || {
+            let mut files = outs
+                .iter()
+                .filter(|out| out.exists())
+                .flat_map(|out| files_under(out));
+            files.any(|f| f.to_string_lossy().ends_with(".tmp"))
+        };
+        let since = std::time::Instant::now();
+        while !staged() {
+            let ended = run.try_wait().expect("try_wait");
+            let waits = ended.is_none() && since.elapsed().as_secs() < 60;
+            self.require(waits, || format!("no part was staged, the run: {ended:?}"));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        crate::common::signal::signal_pid(run.id(), rustix::process::Signal::TERM)
+            .expect("the run is alive");
+        let ended = run.wait().expect("reap the stopped run");
+        let stopped = ended.signal() == Some(15)
+            || ended
+                .code()
+                .is_some_and(|c| (1..=5).contains(&c) || c == 143);
+        self.require(stopped, || format!("a stopped run ended with {ended}"));
+    }
+
+    /// Gives a command what it needs out of reach: it fails loudly, or ends well where it does not need it; then everything is back.
+    fn goes_without(&self, step: &Step, what: Resource) {
+        let cmd = self.cmd_of(step);
+        let (source, state) = (nowhere(&self.feed.url), nowhere(POSTGRES_URL));
+        let sqlite = self.beside(".rivet_state.db");
+        let served = !sqlite.is_file() || self.state_url.as_ref().is_some_and(|u| !u.is_empty());
+        let back = match what {
+            Resource::Source => None,
+            Resource::State => (!served).then(|| Blocked::at(&sqlite)),
+            Resource::Destination => Some(Blocked::at(&self.out(&self.exports()[0]))),
+        };
+        let more = match (what, served) {
+            (Resource::Source, _) => Some((URL_VAR, source.as_str())),
+            (Resource::State, _) if served => Some(("RIVET_STATE_URL", state.as_str())),
+            _ => None,
+        };
+        let out = self.ungraded(cmd, more);
+        drop(back);
+        let needs = what == Resource::Source || matches!(cmd.parsed.leaf, Leaf::Run | Leaf::Apply);
+        self.fails_loudly(cmd, &out, needs);
+    }
+
+    /// Gives a command a damaged file of the finished export: `validate` fails on it, another one fails loudly or ends well; then the file is as it was, unless the command wrote it anew.
+    fn meets_damage(&self, step: &Step, what: Spot) {
+        let cmd = self.cmd_of(step);
+        let out = self.out(&self.exports()[0]);
+        let (file, how) = match what {
+            Spot::Manifest => (out.join("manifest.json"), Damage::Truncated),
+            Spot::Part => (declared_parquet_parts(&out).remove(0), Damage::Removed),
+        };
+        let whole = std::fs::read(&file).expect("the file before its damage");
+        Rig::damage(&file, how);
+        let damaged = std::fs::read(&file).ok();
+        let ended = self.ungraded(cmd, None);
+        if std::fs::read(&file).ok() == damaged {
+            std::fs::write(&file, whole).expect("restore the file");
+        }
+        self.fails_loudly(cmd, &ended, cmd.parsed.leaf == Leaf::Validate);
+    }
+
+    /// Moves the directory a generated config is in, with all that is in it; the config may not name that directory.
+    fn moves(&mut self) {
+        let to = tempfile::tempdir().expect("another directory");
+        let Host::Generated(from) = &self.host else {
+            self.stop("the rig's own config stays where it is")
+        };
+        let (text, was) = (self.config_text(), from.path().display().to_string());
+        self.require(!text.contains(&was), || {
+            format!("the generated config names its directory {was}:\n{text}")
+        });
+        for entry in std::fs::read_dir(from.path()).expect("list the directory") {
+            let entry = entry.expect("an entry");
+            std::fs::rename(entry.path(), to.path().join(entry.file_name())).expect("move it");
+        }
+        self.config = to.path().join("rivet.yaml");
+        self.plan = self.beside("plan.json");
+        self.host = Host::Generated(to);
+    }
+
+    /// Requires of a command that something was wrong with: exit 1 to 5 with an `Error:` line, or exit 0 unless it `must` fail.
+    fn fails_loudly(&self, cmd: &Cmd, out: &Output, must: bool) {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let well = match out.status.code() {
+            Some(0) => !must,
+            Some(1..=5) => said.lines().any(|l| l.starts_with("Error: ")),
+            _ => false,
+        };
+        self.require(well, || {
+            format!("`rivet {}` ended with {}:\n{said}", cmd.text, out.status)
+        });
+    }
+
+    /// The command of a step that runs one.
+    fn cmd_of<'a>(&self, step: &'a Step) -> &'a Cmd {
+        match step {
+            Step::Cli { cmd, .. } => cmd,
+            Step::Source(_) | Step::Edit(_) => self.stop("no command to break"),
+        }
     }
 
     /// Notes how far a command that ended with exit 0 took the last change of the source.
@@ -1174,6 +1286,12 @@ impl Walker {
 
     /// Runs a command whose end the walk grades itself.
     fn ungraded(&self, cmd: &Cmd, more: Option<(&str, &str)>) -> Output {
+        let mut rivet = self.command(cmd, more.as_slice());
+        rivet.output().expect("spawn rivet")
+    }
+
+    /// The process that runs a command of the walk with `more` in its environment.
+    fn command(&self, cmd: &Cmd, more: &[(&str, &str)]) -> std::process::Command {
         let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
         let mut envs = self.envs();
         envs.extend(more);
@@ -1181,7 +1299,7 @@ impl Walker {
         if let Host::Generated(dir) = &self.host {
             rivet.current_dir(dir.path());
         }
-        rivet.output().expect("spawn rivet")
+        rivet
     }
 
     /// Runs a load or a compact the last change of the source has not reached: it ends with exit 0 and leaves the table's rows as they were, or as the source has them when a dead run had delivered them.
@@ -1430,6 +1548,57 @@ const CHUNKED: &[&str] = &[
     "chunk_checkpoint: true",
 ];
 
+/// `url` with its server replaced by a port nothing listens on.
+fn nowhere(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a URL");
+    let (login, server) = rest.rsplit_once('@').unwrap_or(("", rest));
+    let tail = server.find(['/', '?']).map_or("", |at| &server[at..]);
+    let at = if login.is_empty() { "" } else { "@" };
+    format!("{scheme}://{login}{at}127.0.0.1:1{tail}")
+}
+
+/// A path whose place something else has taken, until this is dropped.
+struct Blocked {
+    at: PathBuf,
+    aside: PathBuf,
+}
+
+impl Blocked {
+    /// Puts aside what is at `at`, if anything, and a file in the place of a directory or a directory in that of a file.
+    fn at(at: &Path) -> Self {
+        let at = &at.components().collect::<PathBuf>();
+        let mut aside = at.as_os_str().to_owned();
+        aside.push(".aside");
+        let aside = PathBuf::from(aside);
+        let file = at.is_file();
+        if at.exists() {
+            std::fs::rename(at, &aside).expect("put it aside");
+        }
+        if file {
+            std::fs::create_dir(at).expect("a directory in its place");
+        } else {
+            std::fs::create_dir_all(at.parent().expect("a parent")).expect("its parent");
+            std::fs::write(at, "").expect("a file in its place");
+        }
+        let at = at.clone();
+        Self { at, aside }
+    }
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        let cleared = if self.at.is_dir() {
+            std::fs::remove_dir(&self.at)
+        } else {
+            std::fs::remove_file(&self.at)
+        };
+        cleared.expect("free the place");
+        if self.aside.exists() {
+            std::fs::rename(&self.aside, &self.at).expect("put it back");
+        }
+    }
+}
+
 /// Gives `dir` the permissions `mode`.
 fn set_mode(dir: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1452,6 +1621,66 @@ enum Breakage {
     Crashed(&'static str),
     /// It dies there and the operator goes on with the next command.
     Abandoned(&'static str),
+    /// A scheduler stops it by SIGTERM with a part staged, then gives it again.
+    Stopped,
+    /// What it needs is out of reach, then back.
+    Taken(Resource),
+    /// A file of the finished export before it is damaged, then as it was.
+    Damaged(Spot),
+    /// The directory of the config, its state and its files was moved.
+    Moved,
+}
+
+/// What a command of a walk needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Resource {
+    /// The server of the source.
+    Source,
+    /// The state database.
+    State,
+    /// The local directory of the destination.
+    Destination,
+}
+
+/// What of a finished export is damaged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spot {
+    /// Its manifest is cut in half.
+    Manifest,
+    /// One of its parts is gone.
+    Part,
+}
+
+/// Every breakage of what stands around the command `cmd` of a walk from `start`; `again` says that a run of the walk delivered before it, `writes` that it commits a part.
+fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
+    let generated = matches!(start, Start::Init | Start::InitStream);
+    let local = !matches!(start, Start::Warehouse | Start::InitStream);
+    let leaf = cmd.parsed.leaf;
+    let mut out = Vec::new();
+    if writes && local {
+        out.extend([Breakage::Stopped, Breakage::Taken(Resource::Destination)]);
+    }
+    let reads_source = matches!(
+        leaf,
+        Leaf::Init | Leaf::Check | Leaf::Doctor | Leaf::Run | Leaf::Apply | Leaf::Reconcile
+    );
+    if reads_source {
+        out.push(Breakage::Taken(Resource::Source));
+    }
+    if matches!(leaf, Leaf::Run | Leaf::Apply | Leaf::Load | Leaf::StateShow) {
+        out.push(Breakage::Taken(Resource::State));
+    }
+    let reads_files = matches!(
+        leaf,
+        Leaf::Run | Leaf::Validate | Leaf::Reconcile | Leaf::Repair
+    );
+    if again && local && reads_files {
+        out.extend([Spot::Manifest, Spot::Part].map(Breakage::Damaged));
+    }
+    if generated && leaf != Leaf::Init {
+        out.push(Breakage::Moved);
+    }
+    out
 }
 
 /// The points at which `cmd` of a walk from `start` on `kind` dies; `again` says that a run of the walk delivered before it.
@@ -1514,7 +1743,7 @@ fn commands<'a>(steps: &[&'a Step]) -> impl DoubleEndedIterator<Item = &'a Cmd> 
     })
 }
 
-/// Every breakage of the steps from `after` on, with the step it befalls.
+/// Every breakage of the steps from `after` on, with the step it befalls; a destination out of reach after `state reset-chunks` is left out, because the next run then forgets the part of the killed one.
 fn breakages(
     start: Start,
     kind: SourceType,
@@ -1537,9 +1766,19 @@ fn breakages(
             out.push((i, Breakage::Swapped));
         }
         let ran = |j: usize| command(j).is_some_and(|c| c.parsed.leaf == Leaf::Run);
-        let points = crash_points(start, kind, cmd, (0..i).any(ran)).into_iter();
+        let again = (0..i).any(ran);
+        let points = crash_points(start, kind, cmd, again);
+        let writes = ["after_file_write", "after_chunk_file:2"];
+        let writes = writes.iter().any(|p| points.contains(p));
+        let forgot =
+            (0..i).any(|j| command(j).is_some_and(|c| c.parsed.leaf == Leaf::StateResetChunks));
+        let met = |b: &Breakage| !(forgot && *b == Breakage::Taken(Resource::Destination));
+        let around = around(start, cmd, again, writes).into_iter().filter(met);
+        out.extend(around.map(|b| (i, b)));
         out.extend(
-            points.flat_map(|p| [Breakage::Crashed(p), Breakage::Abandoned(p)].map(|b| (i, b))),
+            points
+                .into_iter()
+                .flat_map(|p| [Breakage::Crashed(p), Breakage::Abandoned(p)].map(|b| (i, b))),
         );
     }
     out
@@ -1689,6 +1928,10 @@ fn walk_broken(
             walker.dies(steps[at], point);
             left.remove(0);
         }
+        Breakage::Stopped => walker.stops(steps[at]),
+        Breakage::Taken(what) => walker.goes_without(steps[at], what),
+        Breakage::Damaged(what) => walker.meets_damage(steps[at], what),
+        Breakage::Moved => walker.moves(),
     }
     walker.broken = true;
     let mut changed: Vec<usize> = (0..at).collect();
