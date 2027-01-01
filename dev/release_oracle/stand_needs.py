@@ -31,6 +31,7 @@ __all__ = ["Answer", "ask", "entries_at", "gate_nextest", "needs_of"]
 LIST_VAR, LIST_VALUE, CHECK_PREFIX = "RIVET_STAND_NEEDS", "list", "check:"
 LIST_MARK, UP_MARK = "RIVET-STAND-NEEDS", "RIVET-STAND-UP"
 NEEDS_LINE = re.compile(rf"^\s*{LIST_MARK} (\S+) (\S+)\s*$", re.M)
+QUEUES_LINE = re.compile(r"^\s*RIVET-STAND-QUEUES (\S+) (\S+)\s*$", re.M)
 UP_LINE = re.compile(rf"^\s*{UP_MARK} ([\w.-]+)\s*$", re.M)
 DOWN_ANSWER = re.compile(rf"^\s*{stand_health.DOWN_MARK} ([\w.-]+): (.*)$", re.M)
 #: Every local host:port of a URL, a multi-host Mongo one included.
@@ -60,9 +61,10 @@ def gate_nextest(args: Sequence[str], env: dict[str, str]) -> tuple[int, str]:
 
 @dataclass
 class Listing:
-    """What the listing said: each declaring cell's services and env, the cells that declared nothing, and why it cannot be trusted."""
+    """What the listing said: each declaring cell's services, those it queues for and env, the cells that declared nothing, and why it cannot be trusted."""
 
     needs: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    queues: dict[str, tuple[str, ...]] = field(default_factory=dict)
     env: dict[str, dict[str, str]] = field(default_factory=dict)
     silent: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
@@ -89,6 +91,7 @@ def list_cells(nextest: Nextest, env: dict[str, str], again: dict[str, str] | No
             out.problems.append(f"the listing exited {code} with no failed cell: {text.strip()[-600:]}")
         for cell, services in NEEDS_LINE.findall(text):
             out.needs[cell], out.env[cell] = tuple(services.split(",")), asked
+        out.queues.update({cell: tuple(services.split(",")) for cell, services in QUEUES_LINE.findall(text)})
         out.silent = sorted({*out.silent, *(n for n, s in outcomes.items() if s in ("PASS", "LEAK"))} - set(out.needs))
 
     one(env, only)

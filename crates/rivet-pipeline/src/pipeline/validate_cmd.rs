@@ -825,7 +825,8 @@ fn render_json(
         serde_json::to_string_pretty(&payload).or_code(&codes::INTERNAL_RUN_INVARIANT)?;
     match out_path {
         Some(p) => {
-            std::fs::write(Path::new(&p), &serialized).or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
+            crate::private_file::write(Path::new(&p), &serialized)
+                .or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
             log::info!("rivet validate: wrote JSON report to {}", p);
         }
         None => {

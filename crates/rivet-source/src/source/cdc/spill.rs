@@ -193,11 +193,7 @@ impl SpillFile {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("rivet-spill-{label}-{seq}-{}.bin", process_token()));
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(&path).map_err(|e| create_refusal(dir, e))?;
+        let file = crate::private_file::create_new(&path).map_err(|e| create_refusal(dir, e))?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;

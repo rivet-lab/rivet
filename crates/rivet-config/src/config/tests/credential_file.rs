@@ -100,11 +100,11 @@ fn a_google_key_is_recognised_by_its_fields_and_carries_its_type() {
     };
     let user = r#""client_id":"i","client_secret":"s","refresh_token":"r""#;
     let impersonated = format!(
-        r#"{{"service_account_impersonation_url":"u","source_credentials":{{{user}}},"delegates":[]}}"#
+        r#"{{"service_account_impersonation_url":"https://u","source_credentials":{{{user}}},"delegates":[]}}"#
     );
     let external = |source: &str| {
         format!(
-            r#"{{"audience":"a","subject_token_type":"t","token_url":"u","credential_source":{source}}}"#
+            r#"{{"audience":"a","subject_token_type":"t","token_url":"https://u","credential_source":{source}}}"#
         )
     };
     let service = r#"{"client_email":"a@b.c","private_key":"k"}"#;

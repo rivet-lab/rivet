@@ -72,9 +72,10 @@ pub mod config {
     }
     pub mod url {
         pub use crate::config::url::{
-            host_is_loopback, require_https_bigquery_endpoint, require_https_clickhouse_url,
-            require_https_webhook, url_tls,
+            require_https_bigquery_endpoint, require_https_clickhouse_url, require_https_webhook,
+            url_tls,
         };
+        pub use crate::egress::host_is_loopback;
     }
 }
 pub mod enrich {

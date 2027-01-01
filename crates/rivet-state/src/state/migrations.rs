@@ -1105,6 +1105,8 @@ fn copy_state_before_migration(conn: &Connection, old: i64) -> Result<Option<std
     let copy = backup_path(db, old);
     let write = || -> std::result::Result<(), String> {
         let open = |p: &std::path::Path| Connection::open(p).map_err(|e| e.to_string());
+        crate::private_file::create_like(&copy, std::path::Path::new(db))
+            .map_err(|e| e.to_string())?;
         open(std::path::Path::new(db))?
             .execute_batch(&format!(
                 "VACUUM INTO '{}';",
