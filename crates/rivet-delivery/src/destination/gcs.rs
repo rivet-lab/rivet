@@ -644,7 +644,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("part"), vec![b'x'; 9 * MB]).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let (_, seen) = store.read_tail("part", 8).unwrap();
+        let (tail, seen) = store.read_tail("part", 8).unwrap();
+        assert_eq!(tail, [b'x'; 8]);
         let (mut body, size) = store.stream("part", &seen).unwrap().unwrap();
         assert_eq!(size, 9 * 1024 * 1024);
         let mut whole = vec![0_u8; 9 * MB];
@@ -703,6 +704,7 @@ mod tests {
             let stand = Stand::bucket(holds, move |nth| (tags[nth.min(1)], b"bytes".to_vec()));
             let store = store_of(&stand);
             let (_, seen) = store.read_tail("p", 4).unwrap();
+            assert_eq!(seen.is_tagged(), !tags[0].is_empty());
             let opened = store.stream("p", &seen).unwrap();
             assert_eq!(opened.is_some(), opens, "{holds} {tags:?}");
         }
@@ -734,8 +736,11 @@ mod tests {
             let (tail, seen) = store.read_tail("p", 4).unwrap();
             assert_eq!((tail.len(), seen.size()), (0, 0));
         }
-        let gone = disk.read_tail("gone", 4).unwrap_err();
-        crate::error::assert_coded(&gone, "RIVET_DEST_REQUEST_FAILED", 1);
+        let none = crate::test_stub::http::Stand::start(|_, _| (404, String::new()));
+        for store in [&store_of(&none), &disk] {
+            let gone = store.read_tail("gone", 4).unwrap_err();
+            crate::error::assert_coded(&gone, "RIVET_DEST_REQUEST_FAILED", 1);
+        }
     }
 
     #[test]
