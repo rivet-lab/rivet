@@ -649,6 +649,9 @@ Notes:
     server fails the read (14 to 17) or only warns and skips them (18). A captured table that
     left rivet's own publication (dropped and created again, or removed by hand) stops the run
     with the same code: drop the slot and re-baseline.
+    `rivet check` and `rivet doctor` answer the same while the publication is newer than what the
+    slot still holds: they read the slot's first 1,000 changes, for at most 2 seconds, and move
+    nothing. Past that they leave the answer to the run, and say so when the 2 seconds ran out.
   - **Names.** A name of 0 or over 63 bytes (or one holding a NUL) is refused with
     `RIVET_CONFIG_CDC_SHAPE_INVALID`; the key on a MySQL, SQL Server, MongoDB or Oracle
     source is refused with the same code; two exports that resolve to one publication

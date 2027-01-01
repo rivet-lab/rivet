@@ -2053,3 +2053,11 @@ defects:
     mssql: { caught_by: ["roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume"] }
     oracle: { na: "the Oracle reader marks the last row of a transaction itself, after the spill file; committed-every-event grades that place over a spilled transaction" }
     mongo: { na: "every MongoDB change is its own commit, so no transaction is held and none is spilled" }
+
+  - id: check-blind-to-a-late-publication
+    what: "what the stream is read through was made after the position it starts from, with changes written in between: the commands before the run say good and the run refuses at its first read"
+    postgres: { caught_by: ["a_publication_made_after_its_slot_is_one_verdict_for_every_command"] }
+    mysql: { na: "nothing is made for one stream; a row logged while `binlog_row_image` or `binlog_row_metadata` was MINIMAL is met by the read, and no catalog keeps when a setting was off" }
+    mssql: { na: "a capture instance made again after the checkpoint is refused by RIVET_SOURCE_CDC_LOG_GAP before the run already" }
+    oracle: { na: "nothing is made for one stream; a row logged without supplemental logging is met by the read (RIVET_SOURCE_CDC_UNDECODABLE), and no catalog keeps when it was off" }
+    mongo: { na: "the change stream is opened by the run, nothing is made for it" }

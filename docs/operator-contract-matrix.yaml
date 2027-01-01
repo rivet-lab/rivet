@@ -913,6 +913,12 @@ scenarios:
     varies: none
     cell: { test: a_first_stream_postgres_cannot_start_is_refused_by_every_command }
 
+  - id: late_publication_is_one_verdict
+    what: "2027-01-01 finding: a PostgreSQL `pgoutput` slot whose publication was made after it, with a change of any table written in between: `check` and `doctor` said good and `run` refused by RIVET_SOURCE_CDC_LOG_GAP (exit 5); all now give that refusal, and the re-baseline over a new slot delivers the source. Walked on the others: SQL Server refuses a capture instance made again after the checkpoint in every command; MySQL and Oracle meet the rows logged while a setting was off only when the run reads them"
+    code: [RIVET_SOURCE_CDC_LOG_GAP]
+    varies: none
+    cell: { test: a_publication_made_after_its_slot_is_one_verdict_for_every_command }
+
   - id: grown_stream_is_one_verdict
     what: "2026-12-25 finding: a PostgreSQL change stream that grows by a table its account may not add to the publication: `check` and `doctor` said good and `run` refused; all three now give one refusal and pass once the account owns the table. No other engine reads its stream through an object that lists tables and that rivet alters"
     code: [RIVET_SOURCE_CDC_PREREQUISITE]

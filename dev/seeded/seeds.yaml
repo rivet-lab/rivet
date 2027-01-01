@@ -14907,3 +14907,20 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: check-blind-to-a-late-publication
+    class: "what the stream is read through was made after the position it starts from, with changes written in between: the commands before the run say good and the run refuses at its first read"
+    history: "2027-01-01 - found by hand on PostgreSQL 16, on 0.35.0 too: a `pgoutput` slot, a row of any table, then the publication"
+    scope: source
+    switch: check-blind-to-a-late-publication
+    engines:
+      postgres:
+        cells: [a_publication_made_after_its_slot_is_one_verdict_for_every_command]
+      mysql:
+        na: "nothing is made for one stream; a row logged while `binlog_row_image` or `binlog_row_metadata` was MINIMAL is met by the read, and no catalog keeps when a setting was off"
+      mssql:
+        na: "a capture instance made again after the checkpoint is refused by RIVET_SOURCE_CDC_LOG_GAP before the run already"
+      oracle:
+        na: "nothing is made for one stream; a row logged without supplemental logging is met by the read (RIVET_SOURCE_CDC_UNDECODABLE), and no catalog keeps when it was off"
+      mongo:
+        na: "the change stream is opened by the run, nothing is made for it"

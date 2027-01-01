@@ -120,7 +120,7 @@ impl SkippedPublication {
     }
 
     /// Whether rows were left out since the last call.
-    fn take(&self) -> bool {
+    pub(super) fn take(&self) -> bool {
         self.0.swap(false, Ordering::SeqCst)
     }
 }
@@ -157,7 +157,7 @@ fn server_too_old(slot: &str, version: i32) -> String {
 }
 
 /// The refusal for rows the publication did not cover when they were written: reading on would lose them.
-fn publication_gap(slot: &str, publication: &str) -> anyhow::Error {
+pub(super) fn publication_gap(slot: &str, publication: &str) -> anyhow::Error {
     crate::source::cdc::checkpoint_identity::log_gap(format!(
         "pg cdc: publication '{publication}' did not exist when some of the slot's unread changes \
          were written, so the server cannot send them; nothing was acknowledged. The publication \

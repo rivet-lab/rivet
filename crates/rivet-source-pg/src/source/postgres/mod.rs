@@ -9,6 +9,7 @@ mod doctor;
 mod engine_types;
 mod init;
 mod interface;
+mod late_publication;
 mod preflight;
 use crate::answer::Answer;
 use crate::config::dial::postgres::{POSTGRES, Pg as _};

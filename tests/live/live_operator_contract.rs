@@ -2887,6 +2887,71 @@ fn pg_dropped_slot_is_refused_by_code(after_a_changes_run: bool) {
     );
 }
 
+/// A `pgoutput` slot whose publication is made after it reads on while nothing was written between the two; any change written there, of another table too, ends `check`, `doctor` and `run` in one refusal, and the re-baseline over a new slot delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_publication_made_after_its_slot_is_one_verdict_for_every_command() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let made = "CREATE PUBLICATION late FOR TABLE t";
+    let set_aside = "ALTER PUBLICATION late RENAME TO late_before";
+    let row = |table: &str, id: i32| insert_into(table, "id", &id.to_string());
+    let (other, first) = (row("o", 1), row("t", 1));
+    let [captured, in_the_gap] = [7, 8].map(|id| row("t", id));
+    for (case, between) in [
+        ("nothing between", vec![]),
+        ("another table written", vec![&*other]),
+        ("the captured table written", vec![&*captured]),
+        (
+            "made again after a write",
+            vec![made, &*captured, set_aside, &*in_the_gap],
+        ),
+    ] {
+        let db = CdcDb::new("oc_latepub");
+        let (_t, _o) = ["t", "o"]
+            .map(|t| pg_table_on(db.url(), t, "id int PRIMARY KEY"))
+            .into();
+        let slot = unique_name("oc_latepub").to_lowercase();
+        let _slot = Slot::new(slot.clone());
+        let mut c = db.connect();
+        c.execute(
+            "SELECT pg_create_logical_replication_slot($1, 'pgoutput')",
+            &[&slot],
+        )
+        .unwrap();
+        for sql in between.iter().chain(&[made, first.as_str()]) {
+            c.batch_execute(sql).unwrap();
+        }
+        let mut rig = Rig::pg_cdc("t", &slot)
+            .source_url(db.url())
+            .cdc("publication: late");
+        if between.is_empty() {
+            for command in ["check", "doctor"] {
+                let out = rig.cli(&[command]);
+                assert!(out.status.success(), "{command}:\n{}", text(&out));
+            }
+            rig.run_ok();
+            assert_eq!(parquet_rows(&rig.out_dir()), 1, "{case}");
+            continue;
+        }
+        let want = Refused::by_code(LOG_GAP, 5);
+        every_command_refuses(&rig, false, want);
+        let over_a_new_slot = Remedy::new(REBASELINE_REMEDY, Then::DeliversTheSource, |r| {
+            postgres::Client::connect(r.cdc_source_url(), postgres::NoTls)
+                .and_then(|mut c| c.execute("SELECT pg_drop_replication_slot($1)", &[&slot]))
+                .expect("drop the cell's own slot");
+            apply_rebaseline_remedy(r, false)
+        });
+        let url = db.url().to_string();
+        let made_again = Remedy::wrong("makes the publication again", Then::Refuses(want), |_| {
+            postgres::Client::connect(&url, postgres::NoTls)
+                .and_then(|mut c| c.batch_execute(&format!("{set_aside}_again; {made}")))
+                .expect("make the publication again");
+        });
+        let ways = vec![made_again, over_a_new_slot];
+        rig.refuses_twice_and_walks_out(&["run"], &[], want, ways);
+    }
+}
+
 /// The slot the rig's config names.
 fn slot_of(rig: &Rig) -> String {
     let yaml = std::fs::read_to_string(rig.config_path()).expect("the rendered config");
