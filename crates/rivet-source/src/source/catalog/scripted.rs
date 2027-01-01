@@ -498,6 +498,9 @@ impl Source for ScriptedSource {
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+        if let Some(limits) = self.seen_limits {
+            return self.query_scalar_within(sql, limits.question_timeout_s);
+        }
         self.seen_timeouts.push(None);
         self.seen_sql.push(sql.to_string());
         (self.scalar)(sql)

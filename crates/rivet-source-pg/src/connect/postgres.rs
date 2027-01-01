@@ -224,6 +224,7 @@ mod tests {
             let limits = crate::tuning::StatementLimits {
                 statement_timeout_s: s,
                 lock_timeout_s: s / 5,
+                ..Default::default()
             };
             crate::connect::postgres::read_pinned_within(c, limits, |c| {
                 c.batch_execute("SELECT 1").map(|()| 7)
@@ -251,6 +252,7 @@ mod tests {
         let limits = crate::tuning::StatementLimits {
             statement_timeout_s: 10,
             lock_timeout_s: 0,
+            ..Default::default()
         };
         for (question, refused) in [("SELECT 1", false), ("fail", true)] {
             let (url, queries) = recording_server();

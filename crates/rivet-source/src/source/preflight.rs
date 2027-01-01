@@ -10,6 +10,7 @@ use crate::source::Source;
 use crate::source::engine_interface::SourceLink;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
+use crate::tuning::StatementLimits;
 
 /// The source a preflight probe connects to, its URL resolved.
 #[derive(Clone, Copy)]
@@ -22,8 +23,8 @@ pub struct ProbedSource<'a> {
 
 /// One engine's open preflight probe.
 pub trait ExportProbe {
-    /// What the engine's catalog and plan answer about `export`, or its refusal of what the export reads.
-    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts>;
+    /// What the engine's catalog and plan answer about `export` within `limits`, or its refusal of what the export reads.
+    fn facts(&mut self, export: &ExportConfig, limits: StatementLimits) -> Result<ProbeFacts>;
 
     /// The connection the probe asked over, for the next question; `None` when it opened none.
     fn into_source(self: Box<Self>) -> Option<Box<dyn Source>>;

@@ -453,7 +453,15 @@ pub(super) fn locked_against_readers(
     }
 }
 
-/// A view whose ten documents take the server half a second each is read whole without a written limit, and stops at one of a second.
+/// Creates the view `slow` of the collection `t` of `db`, each document of which takes the server 100 ms.
+pub(crate) fn slow_view(m: &MongoTest, db: &str) {
+    let busy = "function() { var t = Date.now(); while (Date.now() - t < 100) {} return true; }";
+    let slow = mongodb::bson::doc! { "$function": { "body": busy, "args": [], "lang": "js" } };
+    let view = mongodb::bson::doc! { "create": "slow", "viewOn": "t", "pipeline": [{ "$match": { "$expr": slow } }] };
+    m.run_command_on(db, view).expect("the slow view");
+}
+
+/// A view whose documents take the server five seconds together is read whole without a written limit, and stops at one of a second.
 fn a_collection_read_keeps_its_time_limit() {
     let db = unique_name("sc_limit");
     let _guard = MongoDbGuard {
@@ -461,11 +469,8 @@ fn a_collection_read_keeps_its_time_limit() {
         db: db.clone(),
     };
     let m = MongoTest::connect(MONGO_PORT, &db);
-    m.seed_int_id("t", 10);
-    let busy = "function() { var t = Date.now(); while (Date.now() - t < 500) {} return true; }";
-    let slow = mongodb::bson::doc! { "$function": { "body": busy, "args": [], "lang": "js" } };
-    let view = mongodb::bson::doc! { "create": "slow", "viewOn": "t", "pipeline": [{ "$match": { "$expr": slow } }] };
-    m.run_command_on(&db, view).expect("the slow view");
+    m.seed_int_id("t", 50);
+    slow_view(&m, &db);
     let rig = Rig::mongo_batch("slow").source_url(&MongoTest::url(MONGO_PORT, &db));
     rig.run_ok();
     let out = rig
@@ -484,9 +489,9 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     let (table, _guard) = e.create("limits", &columns);
     e.insert_rows(&table, "id, payload", 1..=20_000, |i| format!("({i}, {i})"));
     let bound = std::time::Duration::from_secs(15);
-    let stops = |rig: Rig, exit: i32, code: Option<&str>, what: &str| {
+    let stops_as = |command: &str, rig: Rig, exit: i32, code: Option<&str>, what: &str| {
         let out = rig
-            .run_with_envs_bounded(&[], bound)
+            .cli_bounded(&[command], &[], bound)
             .unwrap_or_else(|| panic!("{what}: the run outlived its 1 s limit by far"));
         assert_eq!(
             out.status.code(),
@@ -500,6 +505,9 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
             "{what}: the stop must name {code:?}\n{said}"
         );
     };
+    let stops = |rig: Rig, exit: i32, code: Option<&str>, what: &str| {
+        stops_as("run", rig, exit, code, what);
+    };
     let silent = format!(
         "SELECT COUNT(*) AS id FROM {table} a CROSS JOIN {table} b WHERE a.payload + b.payload > a.id"
     );
@@ -510,6 +518,16 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
         Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
         "a query that sends no row",
     );
+    for command in ["run", "check"] {
+        let cut = [limit[0], "chunk_column: id", "chunk_size: 1000"];
+        stops_as(
+            command,
+            e.staged(e.rig(&table).query(&silent), "chunked", &cut),
+            1,
+            Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
+            &format!("{command}: the bounds of a chunk key no index answers"),
+        );
+    }
     let Some(_held) = locked_against_readers(e, &table) else {
         return;
     };

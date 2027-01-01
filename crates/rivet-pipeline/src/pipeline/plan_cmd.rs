@@ -566,7 +566,7 @@ fn compute_plan_data(
 ) -> Result<ComputedPlanData> {
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => {
-            let mut src = engines.create_source(&plan.source)?;
+            let mut src = plan.connect(engines)?;
             let chunk_ranges = chunk_windows(&mut *src, plan, cp)?;
             let chunk_count = chunk_ranges.len();
             let chunked_estimate = chunk_ranges

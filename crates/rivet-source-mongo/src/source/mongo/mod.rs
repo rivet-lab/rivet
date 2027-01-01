@@ -409,6 +409,8 @@ pub(crate) struct MongoSource {
     started_as: std::collections::HashMap<String, Vec<u8>>,
     /// The collections whose last listing this source confirmed and no read has used since.
     confirmed: std::collections::HashSet<String>,
+    /// The limit of a count asked outside an export (0 = no limit).
+    question_timeout_s: u64,
 }
 
 impl MongoSource {
@@ -433,6 +435,7 @@ impl MongoSource {
             snapshot,
             no_cursor_timeout,
             vetted: std::collections::HashMap::new(),
+            question_timeout_s: 0,
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
         })
@@ -1073,8 +1076,9 @@ fn paged_as(
 }
 
 impl Source for MongoSource {
-    /// Nothing to limit: a collection is read without a description query.
-    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+    /// Only the time of a count is limited: a collection is read without a description query.
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.question_timeout_s = limits.question_timeout_s;
         Ok(())
     }
 
@@ -1087,6 +1091,7 @@ impl Source for MongoSource {
     }
 
     fn renew(&mut self, _ask: bool) -> bool {
+        self.question_timeout_s = 0;
         self.started_as.clear();
         self.confirmed.clear();
         self.vetted.clear();
@@ -1244,7 +1249,7 @@ impl Source for MongoSource {
 
     /// The only scalar rivet asks a `mode: full` source is the reconcile row count.
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.counted_within(sql, 0)
+        self.counted_within(sql, self.question_timeout_s)
     }
 
     fn server_context(&mut self) -> Option<String> {

@@ -244,6 +244,15 @@ fn connected(src: &mut Result<Box<dyn Source>>) -> Option<&mut dyn Source> {
     }
 }
 
+/// [`connected`], with the limits of the last batch export off.
+fn without_limits(src: &mut Result<Box<dyn Source>>) -> Result<Option<&mut dyn Source>> {
+    let mut shared = connected(src);
+    if let Some(src) = &mut shared {
+        src.limit_statements(Default::default())?;
+    }
+    Ok(shared)
+}
+
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 pub fn plan_and_admit(
     Probe {
@@ -451,7 +460,7 @@ pub fn plan_run_over(
         if !whole_run || seeded!("check-skips-cdc-baseline-leg", true, false) {
             continue;
         }
-        let shared = src.as_deref_mut().ok();
+        let shared = without_limits(&mut src)?;
         let stream = Stream {
             engines,
             config,

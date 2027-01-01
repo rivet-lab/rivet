@@ -356,7 +356,10 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
                 names_the_error_of_a_probe_of_a_user_type(s, engine);
             }
         }
-        SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
+        SourceMethod::LimitStatements => {
+            crate::live_keyset_parallel::assert_a_question_keeps_the_limit_on(engine, s);
+            stops_at_the_lock_limit(s, engine);
+        }
         SourceMethod::Renew => renews_without_the_last_limits(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
         SourceMethod::IntrospectForChunking => introspects(s, engine, table),
@@ -405,6 +408,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
 /// A lock limit of one second.
 const LOCK_LIMIT: StatementLimits = StatementLimits {
     statement_timeout_s: 0,
+    question_timeout_s: 0,
     lock_timeout_s: 1,
 };
 
@@ -1096,6 +1100,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         SourceMethod::LimitStatements => {
             s.limit_statements(LOCK_LIMIT).unwrap();
             assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
+            crate::live_stop_class::slow_view(&m, &db);
+            crate::live_keyset_parallel::assert_a_question_keeps_the_standing_limit(
+                s,
+                "SELECT COUNT(*) FROM slow",
+                (count, "40"),
+            );
         }
         SourceMethod::Renew => {
             m.create_empty_collection("none");

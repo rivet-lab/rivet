@@ -7448,7 +7448,7 @@ define_scenarios! {
     ContractTimeLimitsHoldForEveryStatement => {
         matrix: OperatorContract,
         id: "time_limits_hold_for_every_statement",
-        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. The same query chunked by a column stops as its `MIN` and `MAX` are asked, in `run` and in `check`; no engine timed that question. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {

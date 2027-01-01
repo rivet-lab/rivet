@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::mongo::{MongoSession, MongoSource};
 use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
+use crate::tuning::StatementLimits;
 
 /// MongoDB's preflight probe: every export is asked about over one session.
 struct MongoProbe<'a> {
@@ -56,7 +57,7 @@ fn opened<T>(session: Result<T>, needs: bool) -> Result<Option<T>> {
 }
 
 impl ExportProbe for MongoProbe<'_> {
-    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
+    fn facts(&mut self, export: &ExportConfig, _limits: StatementLimits) -> Result<ProbeFacts> {
         let page_size = self.source.mongo.and_then(|m| m.page_size);
         let session = match batch_collection(export) {
             Some(collection) => {

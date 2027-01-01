@@ -14,7 +14,7 @@ pub(super) fn sampler_scalar(
 ) -> Result<Option<String>> {
     seeded!(
         "keyset-sampler-unbounded",
-        src.query_scalar(sql),
+        src.query_scalar_within(sql, 0),
         src.query_scalar_within(sql, plan.tuning.statement_timeout_s)
     )
 }

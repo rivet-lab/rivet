@@ -71,7 +71,7 @@ fn fresh_range_source(
     plan: &ResolvedRunPlan,
     incarnation: Option<&str>,
 ) -> Result<Box<dyn Source>> {
-    let mut fresh = engines.create_source(&plan.source)?;
+    let mut fresh = plan.connect(engines)?;
     if let Some(incarnation) = seeded!("mongo-parallel-worker-pins-its-own-uuid", None, incarnation)
     {
         fresh.pin_incarnation(sampled_relation(plan)?, incarnation);

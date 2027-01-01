@@ -68,6 +68,8 @@ pub struct MssqlSource {
     lock_timeout_applied: bool,
     /// The limit on the statements that describe an export's query (0 = none), from [`Source::limit_statements`].
     statement_timeout_s: u64,
+    /// The limit of a question about the rows (0 = no limit).
+    question_timeout_s: u64,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
     /// Whether the locking-read warning was already emitted on this connection.
@@ -333,6 +335,7 @@ impl MssqlSource {
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
             statement_timeout_s: 0,
+            question_timeout_s: 0,
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
@@ -1007,6 +1010,7 @@ impl Source for MssqlSource {
 
     fn renew(&mut self, ask: bool) -> bool {
         self.statement_timeout_s = 0;
+        self.question_timeout_s = 0;
         self.catalog_hints.clear();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
@@ -1098,7 +1102,7 @@ impl Source for MssqlSource {
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+        self.query_scalar_within(sql, self.question_timeout_s)
     }
 
     fn query_scalar_within(
@@ -1113,6 +1117,7 @@ impl Source for MssqlSource {
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
         self.statement_timeout_s = limits.statement_timeout_s;
+        self.question_timeout_s = limits.question_timeout_s;
         self.apply_lock_timeout(limits.lock_timeout_s)
     }
 

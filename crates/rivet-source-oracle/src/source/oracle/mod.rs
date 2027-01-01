@@ -536,6 +536,8 @@ impl Projection {
 pub struct OracleSource {
     conn: Connection,
     described: crate::source::catalog::LastDescribed<(Projection, Vec<Metadata>)>,
+    /// The limit of a question asked outside an export (0 = no limit).
+    question_timeout_s: u64,
 }
 
 /// The described columns finer than a microsecond by name.
@@ -577,6 +579,7 @@ impl OracleSource {
         Ok(Self {
             described: Default::default(),
             conn: connect(url, tls)?,
+            question_timeout_s: 0,
         })
     }
 
@@ -1358,8 +1361,9 @@ impl OracleSource {
 }
 
 impl Source for OracleSource {
-    /// Nothing to limit: Oracle describes a query without running it, and a read waits for no table lock.
-    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+    /// Only the time of a question is limited: a read waits for no table lock.
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.question_timeout_s = limits.question_timeout_s;
         Ok(())
     }
 
@@ -1370,6 +1374,7 @@ impl Source for OracleSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
+        self.question_timeout_s = 0;
         !ask || self.conn.ping().is_ok()
     }
 
@@ -1402,7 +1407,7 @@ impl Source for OracleSource {
     }
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.scalar_read(sql)
+        self.query_scalar_within(sql, self.question_timeout_s)
     }
 
     fn query_scalar_within(

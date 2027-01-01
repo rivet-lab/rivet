@@ -87,12 +87,7 @@ pub(crate) fn run_with_reconnect(
             _ => engines.create_source(&plan.source),
         };
         let mut src = match opened {
-            Ok(mut s) => {
-                if let Some((collection, incarnation)) = pinned_by(plan) {
-                    s.pin_incarnation(collection, incarnation);
-                }
-                s
-            }
+            Ok(s) => bound_to(plan, s)?,
             Err(e) => {
                 if should_fail_fast_on_connect(attempt, &e) {
                     return Err(cannot_reach(e, config_path));
@@ -270,7 +265,12 @@ fn fresh_source(
     engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
 ) -> Result<Box<dyn Source>> {
-    let mut src = engines.create_source(&plan.source)?;
+    bound_to(plan, engines.create_source(&plan.source)?)
+}
+
+/// `src` under the limits of `plan`, reading its collection under the UUID the plan is bound to.
+fn bound_to(plan: &ResolvedRunPlan, mut src: Box<dyn Source>) -> Result<Box<dyn Source>> {
+    src.limit_statements(plan.tuning.probe_limits())?;
     if let Some((collection, incarnation)) = pinned_by(plan) {
         src.pin_incarnation(collection, incarnation);
     }
