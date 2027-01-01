@@ -4379,7 +4379,7 @@ fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out(kind: Sourc
     cursor_moved_forward(engine);
 }
 
-/// The sabotage row `refusal_state_cursor_destination_mismatch` on the source `kind`.
+/// The sabotage row `refusal_state_cursor_destination_mismatch` on the source `kind`, and a placeholder of the path replaced by a folder. Fix cell of #2207.
 fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
     kind: SourceType,
 ) {
@@ -4387,7 +4387,7 @@ fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_
     a_placeholder_replaced_by_a_folder_is_another_destination(kind);
 }
 
-/// An export of the source `kind` that delivered under `{date}` or `{export}` and then names a fixed folder there is refused until `state reset` delivers the source into that folder. Fix cell of #NNNN.
+/// An export of the source `kind` that delivered under `{date}` or `{export}` and then names a fixed folder there is refused until `state reset` delivers the source into that folder.
 fn a_placeholder_replaced_by_a_folder_is_another_destination(kind: SourceType) {
     for placeholder in ["{date}", "{export}"] {
         let source = continuing(kind, "sab_folder");

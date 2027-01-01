@@ -4843,7 +4843,7 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
     );
 }
 
-/// A stream whose destination names `{date}` goes on after its baseline, and what the state keeps of it is under the destination as written, so the next day finds it. Fix cell of #NNNN.
+/// A stream whose destination names `{date}` goes on after its baseline, and what the state keeps of it is under the destination as written, so the next day finds it. Fix cell of #2207.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
@@ -6585,7 +6585,7 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
     );
 }
 
-/// A stream with a relative destination, upgraded from the pinned release before 0.32 and started in the same other directory, is refused until its files are moved beside the config; then every change is in one place. Fix cell of #NNNN.
+/// A stream with a relative destination, upgraded from the pinned release before 0.32 and started in the same other directory, is refused until its files are moved beside the config; then every change is in one place. Fix cell of #2207.
 #[test]
 #[ignore = "live: requires docker compose stand and RIVET_MIGRATION_CARRIER_BIN"]
 fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_files_follow() {
