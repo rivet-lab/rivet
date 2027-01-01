@@ -2590,7 +2590,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("tls required", lambda led: scenarios.verify_tls_required(led)),
         serial("tls downgrade", lambda led: tls_downgrade.verify_tls_downgrade_refused(led), *sorted({case[1] for case in tls_downgrade.CASES})),
         serial("no_secret_in_output", lambda led: property_no_secret_in_output.verify_credential_never_reaches_a_sink(led),
-               *property_no_secret_in_output.SCHEME, "fake-gcs"),
+               *property_no_secret_in_output.SCHEME, "fake-gcs", "minio"),
         serial("auth", lambda led: scenarios.verify_auth(led)),
         serial("cdc standby", lambda led: scenarios.verify_cdc_standby(led)),
         serial("coverage matrices", lambda led: scenarios.verify_coverage_matrices(led)),
