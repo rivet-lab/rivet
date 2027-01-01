@@ -300,8 +300,8 @@ rivet run  -c rivet.yaml   # Parquet → gs://my-bucket/exports/<table>/
 rivet load -c rivet.yaml   # COPY → ANALYTICS.PUBLIC.<table>
 ```
 
-All five flags are required together (the loader needs every value), and
-`--gcs-bucket` is required: Snowflake reads the export through a GCS external stage,
+The seven flags other than `--snowflake-role` are required together (the loader needs
+every value), and so is `--gcs-bucket`: Snowflake reads the export through a GCS external stage,
 so `--s3-bucket` is refused. One config loads into one warehouse, so the Snowflake
 flags are refused beside `--bigquery-*` or `--clickhouse-*`. On Snowflake an
 incremental or CDC export gets the default layout, which writes no `layout:` line (a physical

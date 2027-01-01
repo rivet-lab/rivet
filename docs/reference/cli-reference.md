@@ -571,7 +571,7 @@ Targeted repair of chunks flagged by reconcile: emit a repair plan, or re-export
 ###### **Options:**
 
 * `-c`, `--config <CONFIG>` — Path to YAML config file
-* `-e`, `--export <EXPORT>` — Export name to repair (must be `mode: chunked`)
+* `-e`, `--export <EXPORT>` — Export name to repair (range-chunked: `mode: chunked` without `chunk_by_key`)
 * `--report <REPORT>` — Path to a reconcile JSON report produced by `rivet reconcile --format json`. Omit to run reconcile in-process against the latest chunk run
 * `--execute` — Actually re-export the affected chunks. Without this flag, the plan is printed and nothing is executed
 * `--format <FORMAT>` — Output format for plan / report
@@ -643,7 +643,7 @@ Partition/window reconciliation: re-count per-partition on source and report mis
 ###### **Options:**
 
 * `-c`, `--config <CONFIG>` — Path to YAML config file
-* `-e`, `--export <EXPORT>` — Export name to reconcile (must be `mode: chunked`)
+* `-e`, `--export <EXPORT>` — Export name to reconcile (range-chunked: `mode: chunked` without `chunk_by_key`)
 * `--format <FORMAT>` — Output format: "pretty" (human summary) or "json" (machine-readable report)
 
   Default value: `pretty`

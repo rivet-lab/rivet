@@ -227,7 +227,7 @@ exports:
     cdc: { until_current: true, checkpoint: /var/lib/rivet/orders.ckpt }
     destination: { type: gcs, bucket: my-bucket, prefix: cdc/orders/ }
 load:
-  target: bigquery      # or: snowflake (+ connection/warehouse/database/schema/storage_integration)
+  target: bigquery      # Snowflake takes other keys: recipes/snowflake-load.md
   project: my-proj
   dataset: analytics
   # pk: [id]            # the view's PARTITION BY; default: the source primary key

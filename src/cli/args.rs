@@ -293,7 +293,7 @@ pub enum Commands {
         /// Path to YAML config file
         #[arg(short, long)]
         config: String,
-        /// Export name to reconcile (must be `mode: chunked`)
+        /// Export name to reconcile (range-chunked: `mode: chunked` without `chunk_by_key`)
         #[arg(short, long)]
         export: String,
         /// Output format: "pretty" (human summary) or "json" (machine-readable report)
@@ -929,7 +929,7 @@ pub struct RepairArgs {
     /// Path to YAML config file
     #[arg(short, long)]
     pub config: String,
-    /// Export name to repair (must be `mode: chunked`)
+    /// Export name to repair (range-chunked: `mode: chunked` without `chunk_by_key`)
     #[arg(short, long)]
     pub export: String,
     /// Path to a reconcile JSON report produced by `rivet reconcile --format json`.

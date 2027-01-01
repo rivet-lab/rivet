@@ -427,8 +427,9 @@ rivet reconcile --config <PATH> --export <NAME> [OPTIONS]
 
 ### Scope (v1)
 
-- **Chunked exports** — supported. Requires a previous run with `chunk_checkpoint: true` so per-chunk ranges and row counts are persisted in `.rivet_state.db`.
+- **Range-chunked exports** — supported. Requires a previous run with `chunk_checkpoint: true` so per-chunk ranges and row counts are persisted in `.rivet_state.db`.
 - **Time-window** — returns an error ("use chunked with `chunk_by_days`" for partition reconcile).
+- **Keyset (`chunk_by_key`)** — refused with `RIVET_CLI_OPTION_UNSUPPORTED`: its pages have no fixed ranges to count again.
 - **Snapshot / Incremental** — no natural partitions; use `rivet run --reconcile` for a whole-export count check.
 
 ### What it does
@@ -485,7 +486,7 @@ rivet repair --config <PATH> --export <NAME> [OPTIONS]
 | Flag | Short | Type | Description |
 |------|-------|------|-------------|
 | `--config` | `-c` | string | Path to YAML config file **(required)** |
-| `--export` | `-e` | string | Export name to repair (must be `mode: chunked`) **(required)** |
+| `--export` | `-e` | string | Export name to repair (range-chunked: `mode: chunked` without `chunk_by_key`) **(required)** |
 | `--report` | | path | Path to a reconcile JSON report (from `rivet reconcile --format json`). Omit to run reconcile in-process against the latest chunk run |
 | `--execute` | | bool | Actually re-export the flagged chunk ranges. Without this flag, the plan is printed and nothing is executed (RR2); a plan with chunks to repair, with or without `--execute`, is refused when the export's latest chunk run is unfinished (`RIVET_STATE_CHUNK_RUN_UNFINISHED`, exit 5: `rivet run … --resume` continues it, `rivet state reset-chunks` abandons it) and then, when the prefix has no `manifest.json`, with `RIVET_DEST_MANIFEST_MISSING` (exit 1), so the dry run reads the destination (the head of `manifest.json`) and needs destination access; an empty plan prints "nothing to repair" in both modes without either check |
 | `--format` | | `pretty` \| `json` | Output format for the plan / post-execute report (default `pretty`) |

@@ -171,5 +171,5 @@ If a smoke run regresses on a clean checkout, file an issue tagged
 
 Trust-contract violations (manifest fingerprint drift, missing parts under
 `_SUCCESS`, credentials in artifacts) follow the
-[security disclosure path](https://github.com/rivet-lab/rivet/blob/main/SECURITY.md#vulnerability-reporting), not
+[security disclosure path](https://github.com/rivet-lab/rivet/blob/main/SECURITY.md#reporting-a-vulnerability), not
 the public issue tracker.

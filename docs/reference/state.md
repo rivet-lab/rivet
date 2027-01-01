@@ -192,8 +192,8 @@ accepted.
    ```
 
 5. Each table `comm` prints was created by a load of the newer release, and the restored ledger
-   has no record of loading it: the previous release refuses it on every load ("no record of rivet
-   loading it", exit 1). Drop it (and its `__changes` log and view, when it has them). Its rows
+   has no record of loading it: the previous release refuses it on every load
+   (`RIVET_LOAD_TARGET_NOT_RIVETS`). Drop it (and its `__changes` log and view, when it has them). Its rows
    come back: the runs it was loaded from are still under the export's prefix and the restored
    ledger counts none of them as loaded, so the previous release's next load lands them again.
    Under `load.cleanup_source: true` those parts were deleted after the load: rename the table
