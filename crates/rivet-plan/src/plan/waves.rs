@@ -77,7 +77,8 @@ pub fn pack(items: &[PackItem], rss_budget_mb: i64) -> Vec<PackedWave> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::plan::CostClass;
+    use crate::plan::waves::{PackItem, PackedWave, pack};
 
     fn item(name: &str, tier: u32, class: CostClass, secs: f64) -> PackItem {
         PackItem {

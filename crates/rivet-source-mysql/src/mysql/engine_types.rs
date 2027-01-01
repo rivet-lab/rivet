@@ -133,9 +133,9 @@ fn mysql_reads(bit: bool, src: Kind, tgt: Kind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::MysqlEngine;
     use crate::types::override_table::{override_is_read, resolve_column};
-    use crate::types::{ColumnOverrides, TimeUnit};
+    use crate::types::{ColumnOverrides, EngineTypes, RivetType, TimeUnit};
 
     /// The text of the refusal `resolve_column` raises for a pair the table does not read.
     fn refusal_message(

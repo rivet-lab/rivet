@@ -2381,7 +2381,10 @@ mod unrepresentable_temporal_text {
 
 #[cfg(test)]
 mod array_element_tests {
-    use super::*;
+    use crate::source::postgres::arrow_convert::{
+        PgInt, PgJsonText, is_oid_array, non_empty_text, pg_array_element,
+    };
+    use postgres::types::{FromSql as PgFromSql, Type};
 
     #[test]
     fn an_array_type_names_its_element_and_a_scalar_names_none() {
@@ -2559,6 +2562,53 @@ mod numeric_cell_tests {
             let read = arrow_convert::build_pg_text_array(&pg_type, 0, &rows, "c", None).unwrap();
             let read = read.as_any().downcast_ref::<StringArray>().unwrap();
             assert_eq!(read.iter().collect::<Vec<_>>(), [Some(text), None]);
+        }
+    }
+
+    /// One one-dimensional `numeric[]` cell as the wire writes it.
+    fn array_cell(elements: &[Option<Vec<u8>>]) -> Option<Vec<u8>> {
+        let count = i32::try_from(elements.len()).unwrap();
+        let head = [1, 1, 1700, count, 1];
+        let mut sent: Vec<u8> = head.iter().flat_map(|n: &i32| n.to_be_bytes()).collect();
+        for element in elements {
+            let held = element.as_deref().unwrap_or_default();
+            let len = element
+                .as_ref()
+                .map_or(-1, |e| i32::try_from(e.len()).unwrap());
+            sent.extend(len.to_be_bytes());
+            sent.extend(held);
+        }
+        Some(sent)
+    }
+
+    /// The elements of a `numeric` array are read exactly at the column's scale, and one that no such decimal holds is refused naming the column.
+    #[test]
+    fn a_numeric_array_reads_as_its_exact_decimals_or_is_refused() {
+        use arrow::array::AsArray as _;
+        use arrow::datatypes::Decimal128Type;
+        let read = |cell| {
+            arrow_convert::build_pg_decimal_list(10, 2, 0, &rows_typed(1231, vec![cell, None]))
+        };
+        let held = [cell(0, 2, &[1, 2500]), None, cell(0x4000, 2, &[3])];
+        let lists = read(array_cell(&held)).unwrap();
+        let lists = lists.as_list::<i32>();
+        assert!(lists.is_valid(0) && lists.is_null(1));
+        let first = lists.value(0);
+        let first = first.as_primitive::<Decimal128Type>();
+        assert_eq!(
+            first.iter().collect::<Vec<_>>(),
+            [Some(125), None, Some(-300)]
+        );
+        for (sent, said) in [
+            (
+                cell(0, 3, &[1, 50]),
+                "column `c` holds 1.005, which decimal(",
+            ),
+            (cell(0xC000, 0, &[]), "column `c` holds NaN or an infinity"),
+        ] {
+            let err = read(array_cell(&[sent])).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+            assert!(err.to_string().contains(said), "{err}");
         }
     }
 

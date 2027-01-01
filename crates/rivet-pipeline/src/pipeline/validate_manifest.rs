@@ -183,6 +183,12 @@ pub enum Failure {
     PartitionNotDelivered { prefix: String, export: String },
     /// The state records a successful run of `export` at this prefix and the destination holds no manifest and no `_SUCCESS` there.
     RecordedDeliveryAbsent { prefix: String, export: String },
+    /// The newest run of `export` the state records at this prefix did not finish, and the destination holds no `_SUCCESS` there.
+    DeliveryUnfinished {
+        prefix: String,
+        export: String,
+        run_id: String,
+    },
     /// `_SUCCESS` is present and the manifest it was written after is not.
     ManifestMissingUnderMarker { prefix: String },
     /// The manifest's own run status is not `success` (`failed`, `interrupted`, `running`).
@@ -261,6 +267,7 @@ impl Failure {
             Failure::ManifestRequiredButAbsent { .. } => findings::MANIFEST_REQUIRED,
             Failure::PartitionNotDelivered { .. } => findings::PARTITION_NOT_DELIVERED,
             Failure::RecordedDeliveryAbsent { .. } => findings::DELIVERY_ABSENT,
+            Failure::DeliveryUnfinished { .. } => findings::DELIVERY_UNFINISHED,
             Failure::ManifestMissingUnderMarker { .. } => findings::MANIFEST_MISSING,
             Failure::RunNotSuccessful { .. } => findings::RUN_NOT_SUCCESSFUL,
             Failure::ValueCheckNotAvailable { .. } => findings::VALUE_CHECK_NOT_AVAILABLE,
@@ -337,6 +344,15 @@ fn delivery_absent(prefix: &str, export: &str) -> String {
     )
 }
 
+/// A run that began at the prefix and did not end.
+fn delivery_unfinished(prefix: &str, export: &str, run_id: &str) -> String {
+    format!(
+        "the run '{run_id}' of `{export}` began at {prefix} and did not finish, so the files \
+         there are not a complete export. If that run is still going, wait for it; otherwise \
+         finish the export with `rivet run --export {export}`, then validate"
+    )
+}
+
 /// A marker whose manifest is gone.
 fn manifest_removed(prefix: &str) -> String {
     format!(
@@ -388,8 +404,7 @@ impl std::fmt::Display for Failure {
                 actual,
             } => write!(
                 f,
-                "part {} content mismatch at {}: manifest checksum {}, dest {}",
-                part_id, path, expected, actual
+                "part {part_id} content mismatch at {path}: manifest checksum {expected}, dest {actual}"
             ),
             Failure::SuccessMarkerMalformed { body_preview } => {
                 write!(f, "_SUCCESS body malformed: {body_preview:?}")
@@ -399,8 +414,7 @@ impl std::fmt::Display for Failure {
                 manifest_fingerprint,
             } => write!(
                 f,
-                "_SUCCESS body {} != manifest fingerprint {} (stale marker)",
-                marker_fingerprint, manifest_fingerprint
+                "_SUCCESS body {marker_fingerprint} != manifest fingerprint {manifest_fingerprint} (stale marker)"
             ),
             Failure::ManifestSelfInconsistent { detail } => {
                 write!(f, "manifest self-consistency: {detail}")
@@ -415,7 +429,7 @@ impl std::fmt::Display for Failure {
                 write!(f, "destination listing error: {detail}")
             }
             Failure::UntrackedObject { key, size_bytes } => {
-                write!(f, "untracked object: {} ({} bytes)", key, size_bytes)
+                write!(f, "untracked object: {key} ({size_bytes} bytes)")
             }
             Failure::ContentVerificationUnmet { size_only, total } => {
                 f.write_str(&content_unmet(*size_only, *total))
@@ -429,6 +443,11 @@ impl std::fmt::Display for Failure {
             Failure::RecordedDeliveryAbsent { prefix, export } => {
                 f.write_str(&delivery_absent(prefix, export))
             }
+            Failure::DeliveryUnfinished {
+                prefix,
+                export,
+                run_id,
+            } => f.write_str(&delivery_unfinished(prefix, export, run_id)),
             Failure::ManifestMissingUnderMarker { prefix } => {
                 f.write_str(&manifest_removed(prefix))
             }
@@ -526,6 +545,26 @@ impl ManifestVerification {
                 export: export.to_string(),
             });
         }
+    }
+
+    /// Fail the verdict: a recorded run of the export did not finish at this prefix.
+    pub fn refuse_unfinished(&mut self, prefix: &str, export: &str, run_id: &str) {
+        if seeded!("validate-passes-an-unfinished-first-run", false, true) {
+            self.legacy_run = false;
+            self.failures.push(Failure::DeliveryUnfinished {
+                prefix: prefix.to_string(),
+                export: export.to_string(),
+                run_id: run_id.to_string(),
+            });
+            self.recompute_passed();
+        }
+    }
+
+    /// Turn the same bare absent-manifest verdict into a prefix that could not be listed.
+    pub fn report_unlisted(&mut self, detail: String) {
+        let mut failure = Failure::ListPrefixError { detail };
+        failure.redact_store_text();
+        self.require_manifest_with(failure);
     }
 
     /// Whether this is the bare absent-manifest verdict: no manifest, no `_SUCCESS`, no other failure.
@@ -940,12 +979,19 @@ fn preview(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{DestinationConfig, DestinationType};
+    use crate::destination::Destination;
     use crate::destination::local::LocalDestination;
+    use crate::error::Result;
+    use crate::manifest::census::ManifestCensus;
     use crate::manifest::{
-        MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
-        PartStatus, RunManifest,
+        MANIFEST_FILENAME, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
+        ManifestStatus, PartStatus, RunManifest, SUCCESS_FILENAME, success_marker_body,
+    };
+    use crate::pipeline::validate_manifest::{
+        Failure, ManifestVerification, SUCCESS_MARKER_MAX_BYTES, ValidateDepth,
+        merge_split_unit_parts, preview, read_capped, read_run_copies,
+        refuse_unmeetable_content_verify, verify_at_destination,
     };
     use std::path::Path;
 
@@ -2581,6 +2627,14 @@ mod tests {
                 "RIVET_VERIFY_DELIVERY_ABSENT",
             ),
             (
+                Failure::DeliveryUnfinished {
+                    prefix: "p".into(),
+                    export: "e".into(),
+                    run_id: "r".into(),
+                },
+                "RIVET_VERIFY_DELIVERY_UNFINISHED",
+            ),
+            (
                 Failure::ValueChecksumMismatch {
                     detail: "flip".into(),
                 },
@@ -2682,6 +2736,7 @@ mod tests {
                 Failure::ManifestRequiredButAbsent { .. } => "ManifestRequiredButAbsent",
                 Failure::PartitionNotDelivered { .. } => "PartitionNotDelivered",
                 Failure::RecordedDeliveryAbsent { .. } => "RecordedDeliveryAbsent",
+                Failure::DeliveryUnfinished { .. } => "DeliveryUnfinished",
                 Failure::ManifestMissingUnderMarker { .. } => "ManifestMissingUnderMarker",
                 Failure::RunNotSuccessful { .. } => "RunNotSuccessful",
                 Failure::ValueCheckNotAvailable { .. } => "ValueCheckNotAvailable",

@@ -34,7 +34,7 @@ pub fn generate_config_schema_pretty() -> crate::error::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::schema::{generate_config_schema, generate_config_schema_pretty};
 
     #[test]
     fn schema_carries_binary_version_in_title() {

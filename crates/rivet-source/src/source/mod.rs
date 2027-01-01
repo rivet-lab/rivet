@@ -904,9 +904,9 @@ mod driver_runtime_tests {
 
 #[cfg(test)]
 mod decimal_overflow_tests {
-    use arrow::array::{Array, ArrayRef, Decimal128Array, ListArray, RecordBatch};
+    use arrow::array::{Array, ArrayRef, Decimal128Array, Decimal256Array, ListArray, RecordBatch};
     use arrow::buffer::OffsetBuffer;
-    use arrow::datatypes::Field;
+    use arrow::datatypes::{Field, i256};
     use std::sync::Arc;
 
     /// A value past its declared precision is refused in a decimal column and in a list of decimals alike.
@@ -919,7 +919,10 @@ mod decimal_overflow_tests {
             let item = Arc::new(Field::new("item", plain.data_type().clone(), true));
             let offsets = OffsetBuffer::from_lengths([1, 2]);
             let list = ListArray::new(item, offsets, Arc::new(plain.clone()), None);
-            let columns: [ArrayRef; 2] = [Arc::new(plain), Arc::new(list)];
+            let wide = Decimal256Array::from(vec![Some(i256::from_i128(held)), None])
+                .with_precision_and_scale(5, 2)
+                .unwrap();
+            let columns: [ArrayRef; 3] = [Arc::new(plain), Arc::new(list), Arc::new(wide)];
             for column in columns {
                 let batch = RecordBatch::try_from_iter([("n", column)]).unwrap();
                 let verdict = crate::source::refuse_decimal_overflow(&batch);
@@ -1112,7 +1115,9 @@ mod introspection_tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::{
+        oracle_feature_missing, unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns,
+    };
 
     /// The shared source seams: a missing build feature, the unsafe-mapping refusal every engine raises, the per-value ceiling, and a column list that changed under the read.
     #[test]
@@ -1293,12 +1298,15 @@ mod missing_relation_tests {
 
 #[cfg(test)]
 mod override_probe_tests {
-    use super::*;
     use crate::config::SourceType;
-    use crate::error::{CodedError, codes};
+    use crate::error::{CodedError, Result, codes};
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-    use crate::types::RivetType;
+    use crate::source::{
+        ProbeDone, query, refuse_override_wire_mismatch, refuse_unbuildable_override,
+    };
+    use crate::types::{ColumnOverrides, RivetType};
     use arrow::datatypes::Schema;
+    use arrow::record_batch::RecordBatch;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -1689,10 +1697,12 @@ mod json_declared_tests {
 
 #[cfg(test)]
 mod read_export_tests {
-    use super::*;
-    use crate::error::{CodedError, codes};
+    use crate::error::{CodedError, Result, codes};
     use crate::source::catalog::scripted::ScriptedSource;
-    use arrow::datatypes::Schema;
+    use crate::source::{BatchSink, Described, ExportRequest, code_read_failure, read_export};
+    use crate::types::ColumnOverrides;
+    use arrow::datatypes::{Schema, SchemaRef};
+    use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
 
     /// A sink whose `0` step fails: `schema`, `batch` or none.

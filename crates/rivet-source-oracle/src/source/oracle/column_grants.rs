@@ -165,7 +165,9 @@ pub(crate) fn resolve_grants(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::column_grants::{
+        BOUNDARY, answered, catalog_sql, projection_sql, refuse_unreadable_key,
+    };
 
     /// Only the server's own denial means the account may not read a column.
     #[test]

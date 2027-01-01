@@ -22,6 +22,8 @@ pub struct ColumnMark {
     pub definition: String,
     /// Changes whenever the rows of the table are written anew; whenever the table is altered where its columns have no number.
     pub rows: String,
+    /// What tells an altered column from its neighbours; `None` where `definition` alone does.
+    pub signs: Option<crate::types::ColumnSigns>,
 }
 
 /// What one logged statement made of the columns of a table; every name but those of `added` and `retyped` is the one before the statement.
@@ -166,9 +168,12 @@ pub(crate) mod scripted;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::error::codes;
+    use crate::source::catalog::LastDescribed;
     use crate::source::catalog::scripted::ScriptedCatalog;
+    use crate::source::catalog::{Catalog, primary_key_of, primary_key_or_empty};
+    use crate::sql::TableName;
+    use crate::types::ColumnOverrides;
 
     fn refusal() -> anyhow::Error {
         anyhow::Error::new(crate::error::CodedError::new(

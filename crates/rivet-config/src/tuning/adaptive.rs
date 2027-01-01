@@ -518,7 +518,12 @@ fn sample_interval_ms(raw: Option<String>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::tuning::adaptive::{
+        ADAPTIVE_MIN_BATCH, BlindSignal, DecisionCause, GOVERNOR_SAMPLE_INTERVAL_MS, Governor,
+        GovernorState, PressureSource, next_adaptive_batch_size, next_parallel, sample_interval_ms,
+        sample_interval_ms_from_env,
+    };
+    use std::time::{Duration, Instant};
 
     #[test]
     fn adaptive_shrinks_by_25_percent_under_pressure() {

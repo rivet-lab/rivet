@@ -65,6 +65,7 @@ impl SnowflakeLoader {
                 let path = format!("$1:{}", s.column_name);
                 if seeded!("snowflake-baseline-flag-left-null", false, true)
                     && s.column_name == crate::load::cdc::DELETE_FLAG_COLUMN
+                    && s.fill.is_some()
                 {
                     format!("COALESCE({path}::BOOLEAN, FALSE)")
                 } else if needs_parse_json(s) {
@@ -1160,8 +1161,13 @@ pub fn missing_snowflake_place(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::target::TargetStatus;
+    use crate::host_env::EnvVar;
+    use crate::load::TargetLoader;
+    use crate::snowflake::{
+        Place, SnowflakeLoader, build_alter_add_columns_sql, copy_files_clause, extract_count,
+        extract_named, is_meta_column, missing_snowflake_place, staging_table,
+    };
+    use crate::types::target::{SfType, TargetColumnSpec, TargetStatus};
 
     fn spec(name: &str, ty: SfType) -> TargetColumnSpec {
         TargetColumnSpec {
@@ -1252,12 +1258,23 @@ mod tests {
     fn the_delete_flag_is_false_for_a_row_the_file_does_not_flag() {
         let specs = [
             spec("id", SfType::NumberPs(38, 0)),
-            spec("__is_deleted", SfType::Boolean),
+            crate::load::cdc::flag_spec(&crate::snowflake::Snowflake),
         ];
         assert_eq!(
             SnowflakeLoader::build_copy_select(&specs),
             "$1:id, COALESCE($1:__is_deleted::BOOLEAN, FALSE)"
         );
+    }
+
+    /// Fix cell: a source's own `__is_deleted` keeps its type and its NULLs.
+    #[test]
+    fn a_source_column_named_like_the_delete_flag_is_read_as_it_is() {
+        for ty in [SfType::NumberPs(1, 0), SfType::Boolean] {
+            assert_eq!(
+                SnowflakeLoader::build_copy_select(&[spec("__is_deleted", ty)]),
+                "$1:__is_deleted"
+            );
+        }
     }
 
     #[test]

@@ -1306,9 +1306,21 @@ mod tests {
         );
     }
 
-    use super::*;
     use crate::bq_rest::stand::StandApi as _;
+    use crate::bq_rest::{
+        Auth, BigQueryApi, DEFAULT_ENDPOINT, GCLOUD_TOKEN_ARGV, InsertOutcome, JOB_POLL_DEADLINE,
+        JobOutcome, JobRef, RowPolicies, RowPolicy, TokenChoice, api_error_detail,
+        choose_token_source, copy_append_job_body, insert_outcome, is_table, job_failed,
+        job_outcome, location_query, new_job_id, parse_dataset_location, parse_first_row,
+        parse_job_reference, parse_scalar_u64, query_job_body, stand, transient_reply,
+    };
+    use crate::error::retry::{MAX_TRANSIENT_RETRIES, is_transient_status, should_back_off};
+    use crate::gcp_auth;
+    use crate::secret::Secret;
     use anyhow::Result;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
 
     /// The compaction probe reads one row of mixed cells.
     #[test]

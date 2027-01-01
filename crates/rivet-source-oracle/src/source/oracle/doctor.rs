@@ -92,7 +92,9 @@ fn prerequisite_check(name: &str, verdict: std::result::Result<String, String>) 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
+    use crate::source::oracle::doctor::{oracle_checks, prerequisite_check};
+    use crate::source::preflight::restore_or_recover;
 
     /// The checkpoint verdicts land before the server is asked, and stay when it cannot be reached.
     #[test]

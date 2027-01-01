@@ -282,9 +282,10 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use arrow::array::{Date32Array, Float64Array, Int64Array, StringArray};
-    use arrow::datatypes::{Field, Schema};
+    use crate::pipeline::chunked::part_keys::{PartVerdict, cast_primitive, part_verdict};
+    use crate::plan::FormatType;
+    use arrow::array::{Array, Date32Array, Float64Array, Int64Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Int64Type, Schema};
     use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
 

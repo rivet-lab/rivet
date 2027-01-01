@@ -109,6 +109,20 @@ pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> 
     }
 }
 
+/// The failed connect of `from` to `url` when `sent` is an HTTP client's connect error and the host does not resolve; `None` for any other error.
+pub fn unknown_host(
+    from: Surface,
+    url: &str,
+    sent: &(dyn std::error::Error + 'static),
+) -> Option<anyhow::Error> {
+    let dial = sent
+        .downcast_ref::<reqwest::Error>()
+        .filter(|e| e.is_connect())?;
+    let cause = cause_by_wire(&NO_DRIVER, url, dial);
+    (cause == ConnectCause::HostUnknown)
+        .then(|| connect_failed(from, url, cause, Said::by(&NO_DRIVER, dial)))
+}
+
 /// The `(host, port)` of a connection URL; the port is empty when the URL has none.
 pub fn url_host_port(url: &str) -> (String, String) {
     let hosts = host_port_span(url);
@@ -123,9 +137,9 @@ pub fn url_host_port(url: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::codes;
     use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, classify_error};
+    use crate::error::{ConnectCause, ConnectFailed, NO_DRIVER, Said, Surface, codes};
+    use crate::unreachable::{cause_by_wire, connect_failed, describe_http_error, url_host_port};
     use std::io::{Read as _, Write as _};
 
     /// A failed dial is told by the kind of its socket error and never by its words.

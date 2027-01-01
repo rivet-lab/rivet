@@ -36,6 +36,37 @@ fn no_open_transaction(url: &str) -> bool {
         .is_ok_and(|row| row.get::<_, i64>(0) == 0)
 }
 
+/// Hold the run `pid` at a moment it is inside no write to its state: the SQLite file `db`, or the Postgres backend under test.
+fn held_between_state_writes(pid: u32, db: &Path) -> Held {
+    let url = crate::common::state::state_url_under_test();
+    let t0 = std::time::Instant::now();
+    loop {
+        let held = Held::stop(pid);
+        let free = match &url {
+            Some(url) => no_open_transaction(url),
+            None => sqlite_takes_a_write(db),
+        };
+        if free {
+            return held;
+        }
+        drop(held);
+        assert!(
+            t0.elapsed() < CEILING,
+            "fixture: the run's state {} was never free to write while it was held",
+            url.map_or_else(|| db.display().to_string(), |_| "in Postgres".into())
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// How many parquet parts the directory `out` holds.
+fn parts_under(out: &Path) -> usize {
+    crate::common::runner::files_under(out)
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .count()
+}
+
 /// A run met while it was alive: how it ended, and what the cell did beside it.
 pub struct Met<T> {
     /// What the live run printed, and its exit.
@@ -340,9 +371,7 @@ impl Rig {
 
     /// Whether this rig's local destination holds a parquet part yet.
     pub fn has_a_part(&self) -> bool {
-        crate::common::runner::files_under(&self.out_dir())
-            .iter()
-            .any(|p| p.extension().is_some_and(|e| e == "parquet"))
+        parts_under(&self.out_dir()) > 0
     }
 
     /// Start `rivet run` and hand it back alive once `ready`; panics when it exits first.
@@ -400,34 +429,43 @@ impl Rig {
         act: impl FnOnce(&Rig) -> T,
     ) -> Met<T> {
         let held = |r: &Rig, pid| {
-            let _held = r.held_between_state_writes(pid);
+            let db = r.config_path().with_file_name(".rivet_state.db");
+            let _held = held_between_state_writes(pid, &db);
             act(r)
         };
         self.beside(&[], ready, held, |_| false, |_, _| {})
     }
 
-    /// Hold the run `pid` at a moment it is inside no write to its state: SQLite beside this config, or the Postgres backend under test.
-    fn held_between_state_writes(&self, pid: u32) -> Held {
+    /// [`Rig::beside_a_live_run`] with the run held still from its part number `parts` until `act` has answered: the run works beside a quick command, and outlives a slow one.
+    pub fn beside_a_run_that_waits<T>(
+        &self,
+        envs: &[(&str, &str)],
+        parts: usize,
+        act: impl FnOnce(&Rig) -> T,
+    ) -> Met<T> {
+        let out = self.out_dir();
         let db = self.config_path().with_file_name(".rivet_state.db");
-        let url = crate::common::state::state_url_under_test();
-        let t0 = std::time::Instant::now();
-        loop {
-            let held = Held::stop(pid);
-            let free = match &url {
-                Some(url) => no_open_transaction(url),
-                None => sqlite_takes_a_write(&db),
-            };
-            if free {
-                return held;
-            }
-            drop(held);
-            assert!(
-                t0.elapsed() < CEILING,
-                "fixture: the run's state {} was never free to write while it was held",
-                url.map_or_else(|| db.display().to_string(), |_| "in Postgres".into())
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let tick = std::time::Duration::from_millis(25);
+        let met = |r: &Rig, pid| {
+            let (acting, answered) = std::sync::mpsc::channel::<()>();
+            std::thread::scope(|threads| {
+                threads.spawn(move || {
+                    while parts_under(&out) < parts {
+                        if answered.recv_timeout(tick)
+                            != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        {
+                            return;
+                        }
+                    }
+                    let _held = held_between_state_writes(pid, &db);
+                    let _ = answered.recv();
+                });
+                let acted = act(r);
+                drop(acting);
+                acted
+            })
+        };
+        self.beside(envs, Rig::has_a_part, met, |_| false, |_, _| {})
     }
 
     /// [`Rig::beside_a_live_run`] for an action that may take the run's lease first: a run that did not exit 0 while `took_over(&acted)` is logged ungraded, as in [`Rig::runs_at_once`] (a snapshot cannot tell what the action removed from what the refused run left).
@@ -620,7 +658,11 @@ impl Rig {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        CEILING, Local, Met, Rig, TinyVolume, declared_twice, not_filled, not_named_by_its_run,
+        not_taken_away, wait_mid_run,
+    };
+    use std::path::PathBuf;
 
     #[test]
     fn nothing_is_done_beside_a_run_that_exited_or_never_got_there() {

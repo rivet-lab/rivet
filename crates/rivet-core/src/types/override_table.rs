@@ -434,9 +434,15 @@ fn shared_refusal(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::engine::SourceType;
-    use crate::types::engine_types::UnreadTypes;
+    use crate::types::engine_types::{EngineTypes, UnreadTypes};
+    use crate::types::kind::CommonKind;
+    use crate::types::override_table::{
+        JSON_TEXT_NATIVE, Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, columns_declared_text,
+        first_declared_text, is_never_json_mapping, is_never_json_type, override_is_read,
+        refusal_message, refuse_unread_stream_text, shared_refusal, text_remedy,
+    };
+    use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 
     /// Only the columns whose target is text are named.
     #[test]

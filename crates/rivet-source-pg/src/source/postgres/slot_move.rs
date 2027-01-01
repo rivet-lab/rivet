@@ -284,7 +284,8 @@ fn drop_one(client: &mut Client, slot: &str, left: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::postgres::cdc::slot::SlotPlugin;
+    use crate::source::postgres::slot_move::{Next, holding_slot, next};
 
     /// Every state a killed move can leave has its own next step.
     #[test]

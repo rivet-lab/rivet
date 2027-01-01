@@ -122,7 +122,7 @@ pub(super) fn label_of(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::kind::{OraKind, label_of};
 
     #[test]
     fn every_driver_name_rivet_decides_on_has_its_kind() {

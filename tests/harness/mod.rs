@@ -2187,7 +2187,8 @@ impl Drop for TempWork {
 
 #[cfg(test)]
 mod generated_configs {
-    use super::*;
+    use crate::harness::{Engine, Fixture, HarnessEnv, Mode, SfEnv, Verification, Warehouse};
+    use std::path::PathBuf;
 
     fn offline_env() -> HarnessEnv {
         HarnessEnv {
@@ -2236,7 +2237,10 @@ mod generated_configs {
 
 #[cfg(test)]
 mod null_profile {
-    use super::*;
+    use crate::harness::{
+        NULL_PROFILE_COLUMNS_PER_QUERY, OracleOutcome, null_count_select, null_counts,
+        null_profile_verdict, parse_int_row, single_line,
+    };
 
     fn names(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("c{i}")).collect()

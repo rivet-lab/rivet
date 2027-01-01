@@ -371,10 +371,10 @@ pub(super) fn parse_pg_timestamp(val: &str) -> Option<RivetValue> {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::value::{CellFix, RivetValue};
+    use crate::source::cdc::value::RivetValue;
     use crate::source::postgres::cdc::cell::{
-        NumericArray, array_elem_is_listed, array_is_server_text, is_decimal_list, map_pg_value,
-        parse_pg_array_literal, parse_pg_timestamp,
+        array_elem_is_listed, array_is_server_text, map_pg_value, parse_pg_array_literal,
+        parse_pg_timestamp,
     };
 
     /// A date or timestamp before year 1 or past year 9999 reads as the instant the batch export delivers.
@@ -481,12 +481,30 @@ mod tests {
     fn a_printed_numeric_array_is_read_as_a_list_for_a_list_column_only() {
         use arrow::datatypes::{DataType, Field};
         let list = |item| DataType::List(Field::new("item", item, true).into());
+        let line = "table public.t: INSERT: n[numeric[]]:'{1.50}'";
+        let event = crate::source::postgres::cdc::decode::parse_test_decoding(
+            "0/10",
+            line,
+            &Default::default(),
+        );
+        let event = event.unwrap().unwrap();
+        let digits = std::collections::HashMap::from([("n".to_string(), (10, 2))]);
+        let column = crate::source::postgres::arrow_convert::pg_type_mapping(
+            "n",
+            &postgres::types::Type::NUMERIC_ARRAY,
+            &Default::default(),
+            Some(&digits),
+        );
+        let column = column.unwrap();
+        let fix = |built: DataType| {
+            (crate::source::postgres::cdc::cell::CELL_RULES.fix)(&event, &column, &built)
+        };
         for other in [DataType::Utf8, list(DataType::Int32)] {
-            assert!(!is_decimal_list(&other), "{other:?}");
+            assert!(fix(other.clone()).is_none(), "{other:?}");
         }
-        assert!(is_decimal_list(&list(DataType::Decimal128(10, 2))));
+        let fix = fix(list(DataType::Decimal128(10, 2))).unwrap();
         let text = |t: &str| RivetValue::Bytes(t.as_bytes().to_vec());
-        let read = |v: &RivetValue| NumericArray.apply_cell(0, v, None, "t").unwrap();
+        let read = |v: &RivetValue| fix.apply_cell(0, v, None, "t").unwrap();
         let elements = RivetValue::Array(vec![text("1.50"), RivetValue::Null, text("NaN")]);
         assert_eq!(read(&text("{1.50,NULL,NaN}")), elements);
         assert_eq!(read(&text("[0:2]={1.50,NULL,NaN}")), elements);
@@ -498,7 +516,7 @@ mod tests {
             RivetValue::Null,
         ] {
             assert_eq!(read(&kept), kept);
-            assert!(!NumericArray.nulled_a_date(&kept, &RivetValue::Null));
+            assert!(!fix.nulled_a_date(&kept, &RivetValue::Null));
         }
     }
 

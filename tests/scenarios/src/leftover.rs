@@ -69,6 +69,7 @@ impl Role {
             TableRole::FileLog => Role::Rows(Leftover::FileLog),
             TableRole::ObservedSchema => Role::Rows(Leftover::ObservedSchema),
             TableRole::ChunkCheckpoint => Role::Rows(Leftover::ChunkCheckpoint),
+            TableRole::CdcCheckpoint => Role::Rows(Leftover::CdcCheckpoint),
             TableRole::ResumePoint => Role::Rows(Leftover::ResumePoint),
         }
     }

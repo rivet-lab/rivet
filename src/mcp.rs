@@ -380,7 +380,10 @@ fn ascii_table(headers: &[impl AsRef<str>], rows: &[Vec<String>]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mcp::{
+        ascii_table, pg_active_sessions, pg_checkpoint_pressure, pg_locks, pg_table_stats,
+        pg_top_queries_by_io, require_mysql, require_pg, text,
+    };
 
     #[test]
     fn a_configured_url_is_passed_through_and_a_missing_one_names_the_flag() {

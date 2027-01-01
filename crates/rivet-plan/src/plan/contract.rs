@@ -458,8 +458,11 @@ fn time_window_query(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::{IncrementalCursorMode, SourceType};
+    use crate::config::{IncrementalCursorMode, SourceType, TimeColumnType};
+    use crate::plan::contract::{
+        ChunkedPlan, ExtractionStrategy, KeysetPlan, NulledCells, build_time_window_query,
+    };
+    use crate::source::cursor_plan::IncrementalCursorPlan;
 
     #[test]
     fn nulled_cells_record_a_positive_count_and_ignore_a_zero_one() {

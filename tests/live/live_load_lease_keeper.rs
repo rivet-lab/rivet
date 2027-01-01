@@ -98,7 +98,7 @@ impl ScratchState {
         }
     }
 
-    /// The holder of `table`'s lease, when a row for it exists.
+    /// The holder of `table`'s lease on any server, when a row for it exists.
     fn lease_holder(inside: &mut postgres::Client, table: &str) -> Option<String> {
         inside
             .query_opt(

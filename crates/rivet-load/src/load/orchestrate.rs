@@ -3,8 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::load;
-#[cfg(test)]
-use crate::load::ledger::ledger_status;
+use crate::load::key_change::refuse_changed_key;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
@@ -1295,7 +1294,7 @@ fn parts_fit_target(
     load::target_range::refuse_unholdable_parts(store, plan, uris)
 }
 
-/// Prepare a load's inputs, refusing runs whose target table has gone missing.
+/// Prepare a load's inputs, refusing runs whose target table has gone missing or is keyed otherwise.
 fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<LoadInputs>> {
     prepare_load(
         &job.store,
@@ -1310,6 +1309,10 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
         if let Some(note) = note {
             log::warn!(target: "rivet::load::missing_tables", "{note}");
+        }
+        if let Some(i) = &inputs {
+            let warehouse = (&*job.loader, target);
+            refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
         }
         Ok(inputs)
     })
@@ -2604,7 +2607,12 @@ pub fn generate_run_id() -> String {
 
 #[cfg(test)]
 mod load_message_tests {
-    use super::*;
+    use crate::load;
+    use crate::load::ledger::ledger_status;
+    use crate::load::orchestrate::{
+        IncrementalReport, TableLease, journal_at, lease_busy_message, lease_still_held,
+        no_success_note, skip_line, skipped_because, take_table_lease,
+    };
 
     /// A prefix without one Success run says what the table holds and never calls it up to date.
     #[test]

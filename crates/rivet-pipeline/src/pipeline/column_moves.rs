@@ -1,6 +1,7 @@
 //! What became of a table's columns between two looks at them, by the numbers the source's catalog gives them.
 
-use crate::state::SchemaColumn;
+use crate::state::{CatalogMark, SchemaColumn};
+use crate::types::ColumnSigns;
 
 /// The columns of a table that are not the ones recorded before, each by its name now.
 #[derive(Debug, Default, PartialEq)]
@@ -40,7 +41,9 @@ impl Moves {
                 }
                 (None, Some(_) | None) => moves.added.push(name),
             }
-            if origin.is_some_and(|before| is_rewritten(before, column)) {
+            if origin.is_some_and(|before| is_rewritten(before, column))
+                && !is_a_bystander(column, was, now)
+            {
                 moves.rewritten.push(column.name.clone());
             }
         }
@@ -73,10 +76,81 @@ fn is_rewritten(before: &SchemaColumn, now: &SchemaColumn) -> bool {
         if before.definition != now.definition && before.rows != now.rows)
 }
 
+/// What two looks at a column written down anew say of the column itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Touched {
+    /// It has another type, or a default made anew, which an alter of its type does.
+    Altered,
+    /// Its default is the very one it had, so another column was altered.
+    Beside,
+    /// The value the catalog kept for its older rows is gone, as after any rewrite of the rows.
+    Emptied,
+    /// Nothing tells.
+    Unclear,
+}
+
+/// What became of the column with the signs `before`, now `now`.
+fn touched(before: &ColumnSigns, now: &ColumnSigns) -> Touched {
+    match (&before.default, &now.default) {
+        _ if before.typed != now.typed => Touched::Altered,
+        (Some(was), Some(is)) if was == is => Touched::Beside,
+        (Some(_), Some(_)) => Touched::Altered,
+        _ if before.fills && !now.fills => Touched::Emptied,
+        _ => Touched::Unclear,
+    }
+}
+
+/// The mark of `column` and what became of it, when its definition was written anew since `was` and the marks tell more than that.
+fn restamped<'a>(
+    column: &'a SchemaColumn,
+    was: &[SchemaColumn],
+) -> Option<(&'a CatalogMark, Touched)> {
+    let before = was.iter().find(|w| same_column(w, column))?.mark.as_ref()?;
+    let now = column.mark.as_ref()?;
+    let (signs, signs_now) = (before.signs.as_ref()?, now.signs.as_ref()?);
+    (before.definition != now.definition).then(|| (now, touched(signs, signs_now)))
+}
+
+/// Whether the server wrote `column` down again only because another one was altered: PostgreSQL does so to the columns numbered above the altered one, and to every one whose value for older rows it kept in the catalog.
+fn is_a_bystander(column: &SchemaColumn, was: &[SchemaColumn], now: &[SchemaColumn]) -> bool {
+    let Some((mark, touched)) = restamped(column, was) else {
+        return false;
+    };
+    let mut with_it = now
+        .iter()
+        .filter_map(|other| restamped(other, was))
+        .filter(|(other, _)| other.definition == mark.definition);
+    match touched {
+        Touched::Altered => false,
+        Touched::Beside => true,
+        Touched::Emptied | Touched::Unclear => with_it.any(|(other, what)| {
+            let before_it = other.number < mark.number;
+            match what {
+                Touched::Altered => before_it || touched == Touched::Emptied,
+                Touched::Unclear => before_it,
+                Touched::Beside | Touched::Emptied => false,
+            }
+        }),
+    }
+}
+
+/// Give each column of `known` the server wrote down again beside an altered one its mark in `now`, and nothing else of it: the next look has no altered column left to explain it by.
+pub(super) fn mark_bystanders(known: &mut [SchemaColumn], now: &[SchemaColumn]) {
+    let beside: Vec<_> = now
+        .iter()
+        .filter(|column| is_a_bystander(column, known, now))
+        .collect();
+    for held in known {
+        if let Some(column) = beside.iter().find(|c| same_column(held, c)) {
+            held.mark.clone_from(&column.mark);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::state::CatalogMark;
+    use crate::pipeline::column_moves::{Moves, mark_bystanders};
+    use crate::state::{CatalogMark, SchemaColumn};
 
     /// Columns as (name, number, definition, rows); number 0 is a column without a mark.
     fn columns(of: &[(&str, i64, &str, &str)]) -> Vec<SchemaColumn> {
@@ -89,6 +163,7 @@ mod tests {
                     number,
                     definition: definition.into(),
                     rows: rows.into(),
+                    signs: None,
                 }),
             })
             .collect()
@@ -178,5 +253,140 @@ mod tests {
                 "{definition} {rows} {name}"
             );
         }
+    }
+
+    /// A column as (name, number, stamp, type, default, fills), in the rows file `rows`.
+    type Signed<'a> = (&'a str, i64, &'a str, &'a str, &'a str, bool);
+
+    fn signed(of: &[Signed<'_>], rows: &str) -> Vec<SchemaColumn> {
+        let column = |&(name, number, definition, typed, default, fills): &Signed<'_>| {
+            let signs = crate::types::ColumnSigns {
+                typed: typed.into(),
+                default: (!default.is_empty()).then(|| default.into()),
+                fills,
+            };
+            SchemaColumn {
+                name: name.into(),
+                data_type: "Int32".into(),
+                fill: None,
+                mark: Some(CatalogMark {
+                    number,
+                    definition: definition.into(),
+                    rows: rows.into(),
+                    signs: Some(signs),
+                }),
+            }
+        };
+        of.iter().map(column).collect()
+    }
+
+    /// What PostgreSQL 14 to 18 answer before and after each statement: only the columns it altered are rewritten, not the ones it wrote down again beside them.
+    #[test]
+    fn a_column_written_down_beside_an_altered_one_is_not_rewritten() {
+        const I: &str = "23.-1.0";
+        const L: &str = "20.-1.0";
+        let was = [
+            ("a", 1, "1", I, "", false),
+            ("w", 2, "1", I, "", false),
+            ("n", 3, "2", I, "", false),
+            ("d", 4, "3", I, "f1", true),
+            ("e", 5, "4", I, "", true),
+        ];
+        let after = |changed: &[Signed<'static>]| {
+            let mut now = was;
+            for c in &mut now {
+                if let Some(new) = changed.iter().find(|n| n.1 == c.1) {
+                    *c = *new;
+                }
+            }
+            Moves::between(&signed(&was, "r1"), &signed(&now, "r2")).rewritten
+        };
+        let (d, e) = (("d", 4, "9", I, "f1", false), ("e", 5, "9", I, "", false));
+        let n = ("n", 3, "9", I, "", false);
+        let w_long = ("w", 2, "9", L, "", false);
+        let w_same = ("w", 2, "9", I, "", false);
+        for (said, changed, want) in [
+            ("16.16: w to bigint", vec![w_long, n, d, e], vec!["w"]),
+            ("16.14: w to bigint", vec![w_long, d, e], vec!["w"]),
+            ("16.16: w USING", vec![w_same, n, d, e], vec!["w"]),
+            ("16.14: n USING", vec![n, d, e], vec!["n"]),
+            ("d USING", vec![("d", 4, "9", I, "f2", false), e], vec!["d"]),
+            (
+                "w and n retyped",
+                vec![w_long, ("n", 3, "9", L, "", false), d, e],
+                vec!["w", "n"],
+            ),
+            (
+                "n altered before w",
+                vec![w_long, ("n", 3, "8", I, "", false)],
+                vec!["w", "n"],
+            ),
+            (
+                "a USING, e to bigint",
+                vec![("a", 1, "9", I, "", false), ("e", 5, "9", L, "", false)],
+                vec!["a", "e"],
+            ),
+            (
+                "e, retyped, left alone",
+                vec![w_same, ("e", 5, "9", L, "", false)],
+                vec!["w", "e"],
+            ),
+            (
+                "d kept, n USING beside it",
+                vec![("n", 3, "9", I, "", false), d],
+                vec!["n"],
+            ),
+            (
+                "e USING, the rows left of it kept",
+                vec![("e", 5, "9", I, "", false)],
+                vec!["e"],
+            ),
+            ("16.16: e, then a column above it", vec![n, e], vec!["n"]),
+            ("VACUUM FULL, no default left", vec![d, e], vec!["e"]),
+            ("VACUUM FULL, default kept", vec![d], vec![]),
+        ] {
+            assert_eq!(after(&changed), names(&want), "{said}");
+        }
+        let filled = [("d", 4, "3", I, "f1", true), ("e", 5, "4", I, "", true)];
+        let late = |definition, typed| ("late", 6, definition, typed, "", false);
+        for (said, beside, late_now, want) in [
+            ("a kept default explains nothing", 0, late("9", I), "late"),
+            ("nor does a kept value", 1, late("9", I), "late,e"),
+            ("a type change after it explains e", 1, late("9", L), "late"),
+        ] {
+            let was = [filled[beside], late("5", I)];
+            let now = [[d, e][beside], late_now];
+            let mut got = Moves::between(&signed(&was, "r1"), &signed(&now, "r2")).rewritten;
+            got.sort_by(|a, b| b.cmp(a));
+            assert_eq!(got.join(","), want, "{said}");
+        }
+    }
+
+    /// Once the altered column is taken as it is, its neighbours are not refused in its place, and a rename or a change of their own stays to be told.
+    #[test]
+    fn a_neighbour_of_an_accepted_column_is_marked_and_keeps_its_name() {
+        const I: &str = "23.-1.0";
+        const L: &str = "20.-1.0";
+        let was = [
+            ("w", 2, "1", I, "", false),
+            ("n", 3, "2", I, "", false),
+            ("z", 4, "2", I, "", false),
+        ];
+        let now = [
+            ("w", 2, "9", I, "", false),
+            ("m", 3, "9", I, "", false),
+            ("z", 4, "9", L, "", false),
+        ];
+        let (mut known, now) = (signed(&was, "r1"), signed(&now, "r2"));
+        mark_bystanders(&mut known, &now);
+        assert_eq!(known[0].mark, signed(&was, "r1")[0].mark);
+        assert_eq!(
+            (&known[1].name, &known[1].mark),
+            (&"n".into(), &now[1].mark)
+        );
+        known[0] = now[0].clone();
+        let moves = Moves::between(&known, &now);
+        assert_eq!(moves.rewritten, names(&["z"]));
+        assert_eq!(moves.renamed, [("n".to_string(), "m".to_string())]);
     }
 }

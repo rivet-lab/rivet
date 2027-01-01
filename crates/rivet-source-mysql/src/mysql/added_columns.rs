@@ -197,7 +197,7 @@ fn as_logged(kind: ColumnType, meta: &[u8], raw: &[u8]) -> Option<RivetValue> {
     use mysql_common::io::ParseBuf;
     let mut buf = ParseBuf(raw);
     let read: BinlogValue<'_> = buf.parse((kind, meta, false, false)).ok()?;
-    crate::mysql::cdc::cells::binlog_value_to_rivet(&read)
+    crate::mysql::cdc::cells::binlog_value_to_rivet(read)
 }
 
 /// How many of the two TIME storage forms read `data` as a value: its first byte is the column's fractional digits, the rest the cell; for the fuzz target.
@@ -280,7 +280,7 @@ impl Declared {
             "datetime" => as_logged(MYSQL_TYPE_DATETIME2, &[self.fraction], raw),
             "timestamp" => as_logged(MYSQL_TYPE_TIMESTAMP2, &[self.fraction], raw),
             "time" => as_logged(MYSQL_TYPE_TIME2, &[self.fraction], raw),
-            "date" => Some(crate::mysql::cell_fix::cell_of(&date_of(sign_flipped(
+            "date" => Some(crate::mysql::cell_fix::cell_of(date_of(sign_flipped(
                 raw,
             )?)?)),
             "year" => {
@@ -312,7 +312,8 @@ fn default_was_dropped(conn: &mut mysql::Conn, table: TableName<'_>, column: &st
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::added_columns::{Declared, file_name, read_any_time};
+    use crate::source::cdc::value::RivetValue;
 
     #[test]
     fn a_time_cell_is_read_in_the_storage_forms_it_is_long_enough_for() {

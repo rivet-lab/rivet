@@ -1229,10 +1229,24 @@ pub(crate) fn files_row(
 
 #[cfg(test)]
 mod tests {
+    use crate::pipeline::cli::files_text;
+    use crate::pipeline::finish_run;
     use crate::state::FilePart;
 
-    use super::*;
+    use crate::config::Config;
+    use crate::error::Result;
     use crate::journal::{RunEvent, RunJournal};
+    use crate::pipeline::cli::{
+        ACCEPTED, Owner, RESET_LEASES, accept_state, acceptance, belongs_to, boundary_value,
+        bytes_cell, export_is_declared, files_header, files_row, is_zero_row_request,
+        never_run_hint, open_for_export, owner_of, require_config, require_known_export,
+        reset_chunk_checkpoint, reset_chunk_checkpoints_stuck, reset_family, reset_report,
+        reset_state, retain_declared, scoped_metrics, scoped_union, select_progression,
+        show_chunk_checkpoint, show_files, show_journal, show_metrics, show_progression,
+        show_state,
+    };
+    use crate::pipeline::{chunked, partition_expand, planning};
+    use crate::state::StateStore;
 
     #[test]
     fn the_bytes_column_shows_a_dash_for_a_run_that_wrote_nothing() {
