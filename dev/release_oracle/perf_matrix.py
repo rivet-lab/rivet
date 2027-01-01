@@ -4,22 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import perf_table
 from .live_owners import SOURCE_ENGINES
 
 SCENARIO = "perf_regression"
-_ON = "2026-12-04 on main 078ddf02"
-
-
-@dataclass(frozen=True)
-class Gap:
-    """A cell the gate does not measure yet: why, and what closes it."""
-
-    reason: str
-    closes: str
-
-    def text(self) -> str:
-        """The dated reason an excuse and a skip row carry."""
-        return f"not measured, recorded {_ON}: {self.reason}; closes when {self.closes}"
 
 
 @dataclass(frozen=True)
@@ -29,34 +17,39 @@ class NotApplicable:
     reason: str
 
 
-Cell = None | Gap | NotApplicable
+Cell = None | NotApplicable
 
 MISSING = "no cell in PERF_MATRIX"
 
 GROUPS: dict[str, tuple[str, ...]] = {
-    "batch": ("batch",),
-    "batch-conns": ("batch-conns",),
-    "cdc": ("cdc", "cdc-spill", "cdc-resume", "cdc-snapshot"),
+    "batch": ("full", "keyset", "incremental", "resume"),
+    "batch-conns": ("batch-conns-full", "batch-conns-keyset"),
+    "cdc": ("cdc", "cdc-spill", "cdc-resume", "cdc-snapshot", "cdc-20-tables"),
     "cdc-conns": ("cdc-conns",),
     "cdc-conns-tables": ("cdc-conns-tables",),
+    "load": ("load-clickhouse", "load-clickhouse-delta", "load-clickhouse-cdc"),
     "harm": ("harm",),
     "reference": ("reference", "cdc-reference"),
 }
 KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
 
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
+_ONE_TABLE = NotApplicable("a change stream of the engine reads one table: twenty tables are twenty streams, which `cdc` and `cdc-conns-tables` measure")
+_ONE_SCAN = NotApplicable("the engine has no SQL: `init` refuses every batch mode but `full`")
 
-#: The cells the gate does not measure; every other (stage, source engine) pair runs.
-UNMEASURED: dict[tuple[str, str], Gap | NotApplicable] = {
+#: The cells the product has no path for; every other (stage, source engine) pair runs.
+NO_PATH: dict[tuple[str, str], NotApplicable] = {
+    **{(stage, "mongo"): _ONE_SCAN for stage in ("keyset", "incremental", "resume", "batch-conns-keyset", "load-clickhouse-delta")},
+    **{("cdc-20-tables", e): _ONE_TABLE for e in SOURCE_ENGINES if not perf_table.streams_many(e)},
     ("cdc-spill", "oracle"): _NO_BUFFER,
     ("cdc-spill", "mongo"): _NO_BUFFER,
 }
 PERF_MATRIX: dict[str, dict[str, Cell]] = {
-    stage: {e: UNMEASURED.get((stage, e)) for e in SOURCE_ENGINES} for group in GROUPS.values() for stage in group
+    stage: {e: NO_PATH.get((stage, e)) for e in SOURCE_ENGINES} for group in GROUPS.values() for stage in group
 }
 
-_FULL_ONLY = "rivet reads a MongoDB collection in `mode: full` only"
-MODES_NA: dict[tuple[str, str], str] = {("mongo", "chunked"): _FULL_ONLY, ("mongo", "incremental"): _FULL_ONLY}
+#: The batch modes an engine refuses.
+MODES_NA: dict[tuple[str, str], str] = {("mongo", mode): _ONE_SCAN.reason for mode in ("chunked", "incremental")}
 
 CDC_URL_VARS = {"oracle": "RIVET_UPG_ORACLE_CDC_URL"}
 
@@ -68,7 +61,7 @@ def key(stage: str) -> tuple[str, str]:
 
 def url_var(stage: str, engine: str) -> str:
     """The environment variable that names the database `stage` measures `engine` on."""
-    if stage.startswith("cdc"):
+    if "cdc" in stage:
         return CDC_URL_VARS.get(engine, f"RIVET_CDC_{engine.upper()}_URL")
     return f"RIVET_ORACLE_{engine.upper()}_URL"
 
@@ -83,9 +76,3 @@ def problems(matrix: dict[str, dict[str, Cell]] = PERF_MATRIX, engines: tuple[st
         out += [(e, stage, MISSING) for e in engines if e not in row]
         out += [(e, stage, "not a source engine of the gate") for e in row if e not in engines]
     return out
-
-
-def excuses(matrix: dict[str, dict[str, Cell]] | None = None) -> list[tuple[str, str, str, str]]:
-    """(scenario, engine, store, text) of every gap: what `skip_allow` excuses."""
-    return [(key(stage)[0], e, key(stage)[1], cell.text())
-            for stage, row in (PERF_MATRIX if matrix is None else matrix).items() for e, cell in row.items() if isinstance(cell, Gap)]

@@ -144,9 +144,11 @@ pub fn compact_skip_reason(
 
 /// Why `rivet compact` passes the table of `plan` by; one made of the exported files is rewritten in every mode.
 fn passed_by(plan: &load::plan::LoadPlan) -> Option<(&'static str, &'static str)> {
-    match plan.load.target.keeps_the_exported_files() {
-        true => None,
-        false => compact_skip_reason(&plan.mode, &plan.layout, plan.load.target.base_support()),
+    match plan.load.target.base_support() {
+        BaseSupport::TheFiles => None,
+        support @ (BaseSupport::Never | BaseSupport::Default | BaseSupport::Derived) => {
+            compact_skip_reason(&plan.mode, &plan.layout, support)
+        }
     }
 }
 

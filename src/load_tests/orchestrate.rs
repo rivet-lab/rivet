@@ -1715,6 +1715,31 @@ mod load_ledger_tests {
         }
     }
 
+    /// A first load is told that a start is not recorded only for a run that paged by key and delivered rows.
+    #[test]
+    fn only_a_keyset_run_with_rows_is_noted_as_not_recording_its_start() {
+        let noted = |strategy: &str, rows: i64| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let plan = plan_of(&dir, "fresh", load::plan::LoadMode::Incremental, layout);
+            let mut m = live_only_decisions::success_manifest("r-1", "p.parquet");
+            (m.mode, m.row_count) = ("incremental".into(), rows);
+            let read = serde_json::json!({"strategy": strategy, "cursor_low": "6"});
+            m.source.extraction = Some(serde_json::from_value(read).unwrap());
+            let (fake, runs) = (crate::load_tests::fake_loader(0), [("k".to_string(), m)]);
+            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, &runs).unwrap()
+        };
+        let note = noted("keyset", 2).expect("a keyset run with rows");
+        assert!(
+            note.starts_with("`db.fresh` is created from runs of an older rivet"),
+            "{note}"
+        );
+        for (strategy, rows) in [("keyset", 0), ("full", 2), ("full", 0)] {
+            assert_eq!(noted(strategy, rows), None, "{strategy} {rows}");
+        }
+    }
+
     /// Record `run` of `plan`'s prefix as loaded into `target` with `rows`, and its staged files as gone.
     fn delivered_before(
         state: &StateStore,
@@ -2697,6 +2722,70 @@ mod load_ledger_tests {
         }
     }
 
+    /// A first load of runs that do not record where they began: read from the first key they make the table, in both layouts; past an earlier run they are refused; where nothing tells, they are loaded with a note and never taken as the base.
+    #[test]
+    fn a_first_load_tells_apart_runs_that_do_not_record_where_they_began() {
+        use load::plan::{CdcLayout, LoadMode};
+        let missing = Some((5, Some("RIVET_LOAD_TARGET_MISSING")));
+        let (start, later, range) = ("keyset_start", "keyset_456fc3181822c68e", "pk_w0_0");
+        for (case, low, page, recorded_end, refused_in) in [
+            ("from the first key", Some("1"), start, None, [false, false]),
+            (
+                "ranges with no lower bound",
+                None,
+                range,
+                None,
+                [false, false],
+            ),
+            ("past a key", Some("6"), later, None, [true, true]),
+            (
+                "ranges past a recorded end",
+                Some("6"),
+                range,
+                Some("6"),
+                [true, true],
+            ),
+            (
+                "ranges past another end",
+                Some("6"),
+                range,
+                Some("5"),
+                [false, true],
+            ),
+            (
+                "ranges past an unknown key",
+                Some("6"),
+                range,
+                None,
+                [false, true],
+            ),
+        ] {
+            for (layout, refused) in [CdcLayout::LogAndView, CdcLayout::BaseAndBuffer]
+                .into_iter()
+                .zip(refused_in)
+            {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let plan = plan_of(&dir, "old", LoadMode::Incremental, layout);
+                stage_old_keyset_run(&dir, "r-1", low, page);
+                if let Some(end) = recorded_end {
+                    let row = crate::state::MetricRow {
+                        export_name: "orders".into(),
+                        run_id: "r-0".into(),
+                        status: "success".into(),
+                        cursor_max: Some(end.into()),
+                        ..Default::default()
+                    };
+                    state.metrics().record_metric_full(&row).unwrap();
+                }
+                let fake = crate::load_tests::fake_loader(1);
+                let seen = incremental_cycle(&dir, &state, &plan, "L1", fake);
+                let stopped = (seen.exit == missing, seen.writes.is_empty());
+                assert_eq!(stopped, (refused, refused), "{case} {layout:?}: {seen:?}");
+            }
+        }
+    }
+
     /// An empty baseline whose stream already filled a buffer is not healed into an empty base once that buffer is gone too.
     #[test]
     fn a_base_and_buffer_both_gone_are_not_replaced_by_an_empty_base() {
@@ -2744,10 +2833,31 @@ mod load_ledger_tests {
         stage_run_over(dir, run, at, extraction);
     }
 
+    /// Stage a keyset run as rivet 0.34 wrote one: its one part is named after its `page`, and nothing says where it began.
+    fn stage_old_keyset_run(dir: &tempfile::TempDir, run: &str, low: Option<&str>, page: &str) {
+        let extraction = serde_json::json!({
+            "strategy": "keyset",
+            "cursor_low": low,
+            "cursor_high": "9",
+        });
+        let part = format!("orders_{run}_{page}.parquet");
+        stage_part_over(dir, run, "2026-08-22T00:00:00Z", extraction, &part);
+    }
+
     /// Stage a run of one part whose manifest holds `extraction`.
     fn stage_run_over(dir: &tempfile::TempDir, run: &str, at: &str, extraction: serde_json::Value) {
-        let part = format!("part-{run}.parquet");
-        let mut m = live_only_decisions::success_manifest(run, &part);
+        stage_part_over(dir, run, at, extraction, &format!("part-{run}.parquet"));
+    }
+
+    /// Stage a run of the one part `part` whose manifest holds `extraction`.
+    fn stage_part_over(
+        dir: &tempfile::TempDir,
+        run: &str,
+        at: &str,
+        extraction: serde_json::Value,
+        part: &str,
+    ) {
+        let mut m = live_only_decisions::success_manifest(run, part);
         m.mode = "incremental".into();
         m.started_at = at.into();
         m.source.extraction = Some(serde_json::from_value(extraction).unwrap());
@@ -4539,6 +4649,22 @@ mod live_only_decisions {
         assert_eq!(loads.len(), 1, "the marker was replaced");
         assert_eq!(loads[0].status, "success");
         assert!(state.loads().has_landed_load(&target.into()).unwrap());
+    }
+
+    /// A load that wrote its table from a run still writing makes the table rivet's own and leaves the run to be read again; one that wrote nothing owns nothing.
+    #[test]
+    fn a_first_load_beside_an_ending_run_owns_its_table() {
+        let state = StateStore::open_in_memory().unwrap();
+        let target = "p.d.orders";
+        let mut ctx = ctx_for(&state, "load-early", target);
+        ctx.active_at_fetch = Some(["r1".to_string()].into());
+
+        ctx.record_empty_runs(&["r1".to_string()]);
+        assert!(!state.loads().has_landed_load(&target.into()).unwrap());
+
+        assert_eq!(ctx.record_success(&["r1".to_string()], 0), ["r1"]);
+        assert!(state.loads().has_landed_load(&target.into()).unwrap());
+        assert!(!state.loads().is_loaded("r1").unwrap());
     }
 
     /// Neither a refused nor a failed first load makes a foreign table rivet's own; a success does.
