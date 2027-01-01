@@ -214,10 +214,15 @@ pub(crate) fn refuse_an_unpublished_table(source: SourceLink<'_>, at: SlotRef<'_
         refuse_an_unpublished_table_on(client, at)?;
         late_publication::in_doubt(client, at)
     })?;
-    if in_doubt && seeded!("check-blind-to-a-late-publication", false, true) {
-        return late_publication::refuse_an_older_change(source, at);
+    if in_doubt {
+        seeded!(
+            "check-blind-to-a-late-publication",
+            Ok(()),
+            late_publication::refuse_an_older_change(source, at)
+        )
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 /// [`refuse_an_unpublished_table`] asked on `client`.

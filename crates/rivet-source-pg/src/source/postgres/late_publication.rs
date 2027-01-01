@@ -14,16 +14,20 @@ const IN_DOUBT_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pg_publication p, pg_re
         AND current_setting('server_version_num')::pg_catalog.int4 >= 140000 \
         AND age(p.xmin) <= age(s.catalog_xmin))";
 
-/// A temporary copy of the slot at its position, named by this session: the slot itself is never held, so a run beside it is not refused, and the server drops the copy with the session.
+/// A temporary copy of the slot at its position, named by this session: the slot itself is never held, so a run beside it is not refused, and the server drops the copy when a statement of the session fails.
 const COPY_SQL: &str = "SELECT slot_name::pg_catalog.text FROM pg_copy_logical_replication_slot(\
      $1, ('rivet_check_' || pg_backend_pid())::pg_catalog.name, true)";
+
+/// Ends the copy: a pooler keeps the session, and with it a temporary slot.
+const DROP_COPY_SQL: &str = "SELECT pg_drop_replication_slot($1)";
 
 /// The first changes of the copy, streamed: a large transaction is not decoded whole before the first of them is sent.
 const FIRST_CHANGES_SQL: &str = "SELECT count(*) FROM pg_logical_slot_peek_binary_changes(\
      $1, NULL, $2, 'proto_version', '2', 'publication_names', $3, 'streaming', 'on')";
 
-/// The limits each statement of the look has on the server.
-const LIMITS_SQL: &str = "SET logical_decoding_work_mem = '64kB'; SET statement_timeout = '2s'";
+/// The limits each statement of the look has on the server; they end with the transaction, so a pooler's next client does not meet them.
+const LIMITS_SQL: &str =
+    "SET LOCAL logical_decoding_work_mem = '64kB'; SET LOCAL statement_timeout = '2s'";
 
 /// How many rows the read asks for: PostgreSQL 14 also sends two for each transaction that changed no table.
 const FIRST_CHANGES: i32 = 1000;
@@ -79,26 +83,27 @@ pub(super) fn in_doubt(client: &mut Client, at: SlotRef<'_>) -> Result<bool> {
     Ok(row.get(0))
 }
 
-/// Read the first changes of a copy of the slot of `at`.
-fn read_the_first_changes(
+/// Read the first changes of a copy of the slot of `at`, in one transaction that leaves the session as it was.
+pub(super) fn read_the_first_changes(
     client: &mut Client,
     at: SlotRef<'_>,
 ) -> std::result::Result<(), postgres::Error> {
-    client.batch_execute(LIMITS_SQL)?;
-    let copy: String = client
+    let mut tx = client.transaction()?;
+    tx.batch_execute(LIMITS_SQL)?;
+    let copy: String = tx
         .query_typed_one(COPY_SQL, &[(&at.slot, Type::NAME)])?
         .get(0);
     let option = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, at.publication);
-    client
-        .query_typed_one(
-            FIRST_CHANGES_SQL,
-            &[
-                (&copy, Type::NAME),
-                (&FIRST_CHANGES, Type::INT4),
-                (&option, Type::TEXT),
-            ],
-        )
-        .map(|_| ())
+    tx.query_typed_one(
+        FIRST_CHANGES_SQL,
+        &[
+            (&copy, Type::NAME),
+            (&FIRST_CHANGES, Type::INT4),
+            (&option, Type::TEXT),
+        ],
+    )?;
+    tx.query_typed_one(DROP_COPY_SQL, &[(&copy, Type::NAME)])?;
+    tx.commit()
 }
 
 /// Refuse what the run is refused at its first read: a change the publication did not exist for.

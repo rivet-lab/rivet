@@ -2551,6 +2551,46 @@ mod tests {
         assert_eq!(plugins(&mut owner, "new"), [None, Some("pgoutput".into())]);
     }
 
+    /// Live: the look at a slot's first changes, passed or refused, leaves the session a pooler would hand on without the copy of the slot and with the settings it had.
+    #[test]
+    #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
+    fn live_a_look_at_the_first_changes_leaves_its_session_as_it_was() {
+        let mut p = Pair::new("look", "CREATE TABLE k (id int PRIMARY KEY);", "public.k");
+        p.client
+            .batch_execute("INSERT INTO k VALUES (1); SET statement_timeout = '77s'")
+            .unwrap();
+        let slot = format!("{}_new", p.db);
+        for (publication, passes) in [(slot.as_str(), true), ("never_made", false)] {
+            for look in 1..=2 {
+                let at = SlotRef {
+                    slot: &slot,
+                    publication,
+                    tables: &[],
+                    export_args: None,
+                };
+                let ended = crate::source::postgres::late_publication::read_the_first_changes(
+                    &mut p.client,
+                    at,
+                );
+                assert_eq!(ended.is_ok(), passes, "{publication}, look {look}");
+                if let Err(e) = ended {
+                    assert_eq!(e.code(), Some(&SqlState::UNDEFINED_OBJECT), "{e}");
+                }
+                let left = p
+                    .client
+                    .query_one(
+                        "SELECT (SELECT count(*) FROM pg_replication_slots WHERE active_pid = pg_backend_pid()), \
+                         current_setting('statement_timeout'), current_setting('logical_decoding_work_mem')",
+                        &[],
+                    )
+                    .unwrap();
+                let left: (i64, String, String) = (left.get(0), left.get(1), left.get(2));
+                let as_it_was = (0, "77s".to_string(), "64MB".to_string());
+                assert_eq!(left, as_it_was, "{publication}, look {look}");
+            }
+        }
+    }
+
     /// Live: a server with no free slot and a slot somebody reads are answered by code with the remedy; any other error keeps its cause.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
