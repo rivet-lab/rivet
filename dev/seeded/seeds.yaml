@@ -9310,6 +9310,7 @@ seeds:
       mssql:
         cells:
           - a_connection_cut_mid_read_is_retried_mssql
+          - a_connection_lost_at_any_request_is_told_as_lost
       mongo:
         cells:
           - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
@@ -11924,22 +11925,6 @@ seeds:
         na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
       mongo:
         na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
-  - name: mssql-lost-connection-told-as-protocol
-    class: "a SQL Server connection lost while one statement is sent is told to every later statement as a protocol error of the driver, so a lost connection ends the run with exit 1 and no retry instead of exit 2"
-    history: "found 2027-01-01 on 0.35.0: exit 1, `connection was left in an inconsistent state by a cancelled write`; the driver fork now keeps the io error that lost the connection"
-    scope: source
-    engines:
-      mssql:
-        patch: mssql-lost-connection-told-as-protocol/mssql.patch
-        cells: [a_connection_lost_at_any_request_is_told_as_lost]
-      postgres:
-        na: "the patch puts back the earlier SQL Server driver, which no other engine links"
-      mysql:
-        na: "the patch puts back the earlier SQL Server driver, which no other engine links"
-      oracle:
-        na: "the patch puts back the earlier SQL Server driver, which no other engine links"
-      mongo:
-        na: "the patch puts back the earlier SQL Server driver, which no other engine links"
   - name: oracle-cdc-broken-text-replaced
     class: "an Oracle CDC run delivers a captured NVARCHAR2 with half of a surrogate pair with U+FFFD in place of it, exit 0: the SQL text of the change is taken for one of an unknown shape and the value is asked of MINE_VALUE, which converts it to the database character set"
     history: "found 2027-01-01 on 0.35.0: D83D0078 in the table, U+FFFD and x in the file, exit 0"
