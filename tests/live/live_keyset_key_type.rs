@@ -826,6 +826,7 @@ fn init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_d
     let _mssql = needs::<Mssql>();
     let _fine = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts7_init", "DATETIME2(7)");
     let _micro = AliasType::create(SqlEngine::Mssql, "rivet_ks_ts6_init", "DATETIME2(6)");
+    let micro = "dbo.rivet_ks_ts6_init";
     init_scaffolds_a_keyset_key_exactly_when_the_planner_admits_it(
         SqlEngine::Mssql,
         Case {
@@ -833,7 +834,7 @@ fn init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_d
             ..alias_dt2_7("dbo.rivet_ks_ts7_init")
         },
         Case {
-            key_ddl: "dbo.rivet_ks_ts6_init",
+            key_ddl: micro,
             ..MSSQL_DT2_6
         },
     );
