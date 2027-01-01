@@ -977,7 +977,7 @@ fn a_login_that_cannot_tell_a_new_table_is_warned(e: SqlEngine) {
 /// A MySQL table made in one second with another of its columns: runs go on while it stays, and the run after the two swap names is refused, though the catalog shows one time for both.
 fn a_table_swapped_with_its_twin_is_refused(e: SqlEngine) {
     let (table, _guard) = e.range_table("mode_transition");
-    let twin = e.twin_of_mysql(&table);
+    let twin = e.twin_made_at_once(&table);
     let _twin = MysqlTable::adopt(twin.clone());
     e.insert(&table, 1..=10, 180, Some(10));
     let dest = Stages::fresh();

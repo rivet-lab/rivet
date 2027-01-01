@@ -127,12 +127,7 @@ struct Look {
 
 /// `name` as a literal no SQL mode reads another way.
 fn literal(name: &str) -> String {
-    use std::fmt::Write as _;
-    let mut hex = String::with_capacity(name.len() * 2);
-    for byte in name.bytes() {
-        let _ = write!(hex, "{byte:02X}");
-    }
-    format!("_utf8mb4 X'{hex}'")
+    format!("_utf8mb4 X'{}'", crate::types::hex_bytes(name.as_bytes()))
 }
 
 /// The table `schema.table` as the catalog tells it now, its log ending at `end`; `None` when there is no such relation.
@@ -595,7 +590,7 @@ mod tests {
     /// A name is spelled by its bytes, so no quote or backslash ends it.
     #[test]
     fn a_name_is_a_literal_by_its_bytes() {
-        assert_eq!(literal("t'\\é"), "_utf8mb4 X'74275CC3A9'");
+        assert_eq!(literal("t'\\é"), "_utf8mb4 X'74275cc3a9'");
     }
 
     /// The server is asked for its log only when the time moved, or a twin makes an equal time no evidence, and the place to read from is known.

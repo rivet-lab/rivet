@@ -1009,6 +1009,14 @@ defects:
     oracle: { na: "the catalog's number of the table is compared whatever was logged, graded by cdc-replaced-table-read-on" }
     mongo: { na: "a member writes every drop and rename to the oplog the stream reads" }
 
+  - id: mysql-unlogged-change-behind-an-alter
+    what: "a logged ALTER is taken for the cause of any later time of the table, so a table created again after it with the log turned off passes: a CDC stream keeps the old table's rows and misses the new one's, exit 0"
+    postgres: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    mysql: { caught_by: ["lib:an_alter_explains_its_own_second_only", "a_replaced_cdc_table_is_refused_by_code_mysql"] }
+    mssql: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    oracle: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    mongo: { na: "the UUID of a collection outlives every collMod, so no statement is read to explain one" }
+
   - id: mysql-altered-table-not-known-again
     what: "the statement of the binary log that explains why a table was written down anew is not read, so an ALTER, an index or OPTIMIZE looks like a table created again and stops a healthy CDC stream"
     postgres: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }

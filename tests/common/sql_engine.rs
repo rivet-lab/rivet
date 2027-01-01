@@ -661,11 +661,10 @@ impl SqlEngine {
     }
 
     /// The name of a table with the columns of `table`, both made anew by MySQL in one second, so its catalog tells them apart by nothing; `table` is empty after.
-    pub fn twin_of_mysql(self, table: &str) -> String {
+    pub fn twin_made_at_once(self, table: &str) -> String {
         let twin = format!("{table}_twin");
         loop {
             self.drop_table(table);
-            self.exec(&format!("DROP TABLE IF EXISTS {twin}"));
             self.range_table_again(table);
             self.range_table_again(&twin);
             let seconds: Option<i64> = mysql::prelude::Queryable::query_first(
@@ -679,6 +678,7 @@ impl SqlEngine {
             if seconds == Some(1) {
                 return twin;
             }
+            self.drop_table(&twin);
         }
     }
 
