@@ -152,7 +152,7 @@ impl Warning {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict};
     use serde_json::json;
 
     /// A minimal diagnostic whose parallel level is the only varying input.

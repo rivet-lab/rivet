@@ -455,7 +455,12 @@ __pos IS NOT NULL AND NOT ({known}), \
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::change_order::{
+        ChArm, ChPack, ChWhen, Dialect, Key, MONGO, MONGO_LEGACY_REFUSAL, MYSQL, ORACLE, POSTGRES,
+        Part, PartKind, ROWS, Row, SQL_SERVER, Val, binlog_ordinal, clickhouse_legacy_refusal,
+        clickhouse_version_expr, key,
+    };
+    use serde_json::Value as Json;
 
     const VERSION_EXPR: &str = concat!(
         "bitOr(bitShiftLeft(toUInt256(multiIf(__pos IS NULL, toUInt128(0), ",

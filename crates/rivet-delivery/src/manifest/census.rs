@@ -321,9 +321,12 @@ mod tests {
         assert!(!finished_after("junk-a", "junk-b"));
     }
 
-    use super::*;
+    use crate::manifest::census::{
+        CensusRun, ManifestCensus, ensure_single_generation, finished_after,
+    };
     use crate::manifest::{
-        MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, SplitWindow,
+        MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
+        PartStatus, RunManifest, SplitWindow,
     };
 
     /// A minimal Success manifest with the fields the census reads.

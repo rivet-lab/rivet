@@ -5,7 +5,8 @@
 > (release 23.26.3, `gvenzl/oracle-free:23-slim-faststart`, the stand's `oracle` compose service); 21c XE was run by hand.
 > `mode: cdc` reads the redo logs through LogMiner (see the Oracle section of
 > [cdc.md](cdc.md) for the prerequisites). The driver is Oracle's pure-Rust thin
-> driver `oracledb 26.0.0-beta.7`; no Oracle client install is needed.
+> driver `oracledb 26.0.0-beta.7` with two fixes of ours, published as
+> [`rivet-oracledb`](https://crates.io/crates/rivet-oracledb); no Oracle client install is needed.
 
 ## Connecting
 
@@ -130,7 +131,7 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
 ## Known limits
 
 - The driver is itself a **beta**: Oracle has published no stable `oracledb` crate, so rivet pins
-  `oracledb =26.0.0-beta.7` exactly and moves it only after the Oracle live tests pass on the new
+  its fork `rivet-oracledb =26.0.0-beta.7` exactly and moves it only after the Oracle live tests pass on the new
   version. It sits behind the `oracle` cargo feature, which is **on by default**.
 - TLS verifies the server against the public CA bundle compiled into the driver
   (`webpki-roots`) only: no system trust store, no `tls.ca_file` (refused), no

@@ -1,16 +1,14 @@
 //! The compaction driver graded over the fake loader.
 
-#[cfg(test)]
-use crate::config::load::BaseSupport;
-use crate::load;
-use crate::load::ledger::ledger_status;
-use crate::load::{ObjectKind, Ownership};
 use rivet_load::facade::load::compact::*;
 
 mod tests {
     use crate::load_tests::compact;
+    use rivet_load::facade::load::compact::{compact_gate_of, compact_order_of, compact_preflight};
 
-    use super::*;
+    use crate::config::load::BaseSupport;
+    use crate::load;
+    use crate::load::ledger::ledger_status;
 
     /// Compact's pre-merge stops are journaled as refusals, never as failures.
     #[test]
@@ -157,7 +155,11 @@ mod base_rows_tests {
 }
 
 mod compact_gate_tests {
-    use super::*;
+    use crate::load;
+    use crate::load::{ObjectKind, Ownership};
+    use rivet_load::facade::load::compact::{
+        CompactArgs, CompactGate, compact_gate, run_compacts, several_failed,
+    };
 
     /// Every shape the base can be in when `rivet compact` reaches it.
     #[test]

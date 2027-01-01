@@ -79,6 +79,7 @@ fn mark(row: Vec<Option<String>>, second: &str) -> Option<ColumnMark> {
         number: None,
         definition: type_at(&tokens(&native), 0).unwrap_or(native),
         rows: second.to_string(),
+        signs: None,
     })
 }
 

@@ -200,11 +200,16 @@ pub fn clickhouse_final_view(view_fqtn: &str, changes_fqtn: &str) -> String {
     format!(
         "CREATE OR REPLACE VIEW {view} AS\n\
          SELECT * EXCEPT (__op, __pos, __seq, __ver),\n\
-         \x20      ifNull(__op = 'delete', false) AS {flag}\n\
+         \x20      {deleted} AS {flag}\n\
          FROM {changes} FINAL\n\
          SETTINGS do_not_merge_across_partitions_select_final = 0",
         view = wh.quote_fqtn(view_fqtn),
         changes = wh.quote_fqtn(changes_fqtn),
+        deleted = seeded!(
+            "cdc-delete-flag-inverted",
+            "ifNull(__op <> 'delete', true)",
+            "ifNull(__op = 'delete', false)"
+        ),
         flag = cdc::DELETE_FLAG_COLUMN,
     )
 }

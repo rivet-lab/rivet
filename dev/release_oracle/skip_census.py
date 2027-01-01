@@ -9,9 +9,9 @@ was to run and did not.
 `--verdicts LOG --lane ci|gate` grades the rig oracle's verdict log (`RIVET-ORACLE-<VERDICT> <test>
 [<export>] — <detail>`, tests/common/verify.rs) instead: a passing test's stderr is hidden, so the
 log is the only proof the oracle ran. A run that did not exit 0 logs REFUSED (graded against its
-pre-run snapshot, tests/common/refusal.rs) or UNGRADED (the test crashed it); both are reported. Each count of runs the oracle did not fully grade must land
-within its noise of the lane's ceiling, both ways: over it is a run the oracle used to grade and no
-longer does; under it is a closed gap, and the ceiling comes down in the same PR.
+pre-run snapshot, tests/common/refusal.rs) or UNGRADED (the test crashed it); both are reported. A run that exited 0 and that
+the oracle did not grade in full fails the CI lane by name, unless another run of the same log graded what it
+owed: a capped run is paid by the stream's next one, a backfill recipe by the stream it feeds.
 
     python3 -m dev.release_oracle.skip_census --verdicts target/rivet-oracle.log --lane ci
 
@@ -45,49 +45,34 @@ BACKFILL = "a `cdc.backfill` recipe feeds its CDC export's stream"
 #: The verdicts that grade a run against the source or the stream.
 GRADED = ("PASS", "FAIL", "XFAIL", "PARTIAL")
 
-#: Per lane, per counter: (ceiling, noise). Noise is what rivet's clock moves between runs of one commit (the
-#: `cdc.backfill` SKIPs, `settle:` PARTIALs). The gate runs every live module (CI skips the warehouse, Mongo and
-#: exclusive ones), so only the first-run counter transfers to it. Measured on #433 (CI run 37108478817):
-#: first-run 61, all MySQL checkpoints a test wrote itself; with Rig::pin_binlog_here recording their anchor: 0.
-#: `deferred`: the capped `rivet cdc` runs a lane runs (each owes its remainder to the stream's next run, graded there).
-#: 2026-10-08 (#484, CI run 37720250883): skip 49 -> 53 and partial 39 -> 47 are the Oracle twins of cells already counted (the
-#: `--pool --split` sibling a `--resume` run skips and its resumed plan, the two `settle:` cells); deferred 6 -> 8 the capped
-#: `rivet cdc` drains on PostgreSQL and SQL Server.
-#: 2026-10-08 (#504, CI run 37827006036): deferred 8 -> 9, the capped drain of `pg_cdc_cli_rollover_1_delivers_the_pending_changes`,
-#: which CI skipped while it was an `open_defect_` cell; its remainder is graded by the cell's own next drain.
-#: 2026-10-09 (#508, CI run 37857783286 measured 66 = 42 `--resume` + 24 `settle:`): partial 47 -> 24. A `--resume` run is graded
-#: against the source as it is now (it plans the keys the source holds now), so its 42 runs leave the counter: 26 counted on main,
-#: 12 of the new crash-then-grow cells, 4 `run_resume_over_deleted_tasks_*` off `open_defect_`. The 24 left are `settle:` runs:
-#: 20 counted on main and the 4 `incremental_adding_settle_*`, opted out (OFF) on main and graded now.
-#: 2026-10-29 (#719): skip 53 -> 59 (CI measured 56 on main): 3 column-grants cells grade nothing by design (2 backfill recipes whose stream carries the rows, 1 `time_window`); closes when the oracle reads a relative window.
-#: 2026-11-18 (nightly run 44227262825, 4 legs, skip 84): 42 of the 84 are `cdc.backfill` recipe runs, out of the counter and paired per test (`unpaired_backfills`); #1035 made every one-table MySQL/PostgreSQL CDC init scaffold a backfill recipe, so 20 tests carry them. 59 -> 42 is the rest: 14 skipped-export reruns, 12 empty-source runs, 10 `time_window`, 5 keyless CDC, 1 unset url_env.
-#: 2026-11-25 (nightly runs 45345157060, 45536865386, 45553927600, every E2E leg green, all measured skip 42, partial 26, deferred 9; so did the green nightlies 43670316589 and 43708582230 and the 11-18..11-20 runs 44227262825, 44448295918, 44664682652 once their backfill SKIPs were paired): skip 37 -> 42, partial 20 -> 26, deferred 7 -> 9, undoing the 2026-11-24 fall. Runs 44978587648 and 45019189856 (37/20/7) had 183-204 red tests per leg that logged no verdict (3 skipped-export reruns, 2 `time_window`, 6 `settle:` PARTIALs, 2 capped drains missing), and a red leg is now refused by `--legs-result`. Lower again only from a run whose every leg is green.
-#: 2026-12-22 (#1597; nightly run 50434923550, every E2E leg green, measured skip 86): 42 -> 22. The oracle now reads a relative window (34 `time_window` runs) and grades the delivery a `--resume` left standing (30 skipped-export runs). The 22 left: 16 empty-source runs, 5 keyless CDC, 1 unset url_env.
-VERDICT_CEILINGS: dict[str, dict[str, tuple[int, int]]] = {
-    "ci": {
-        "first-run": (0,  # ratchet-pin: rig-oracle-first-run (review 2027-02-01)
-                      0),
-        "skip": (22,  # ratchet-pin: rig-oracle-skip (review 2027-02-01)
-                 3),
-        "partial": (26,  # ratchet-pin: rig-oracle-partial (review 2027-02-01)
-                    3),
-        "deferred": (9,  # ratchet-pin: rig-oracle-deferred (review 2027-02-01)
-                     0),
-    },
-    "gate": {"first-run": (0,  # ratchet-pin: rig-oracle-first-run-gate (review 2027-02-01)
-                           0)},
-}
+#: Per lane, the classes of ungraded runs it refuses; the gate also runs the modules CI skips, and refuses a CDC stream's ungraded first run only.
+UNGRADED = {"ci": ("first-run", "skip", "partial"), "gate": ("first-run",)}
+
+#: A verdict line: verdict, test, export, detail.
+VERDICT_LINE = re.compile(r"RIVET-ORACLE-([A-Z]+) (\S+) \[(.*?)\] — (.*)")
+
+
+def ungraded_class(verdict: str, detail: str) -> str | None:
+    """The class of a run the oracle did not grade in full (`first-run`, `backfill`, `skip`, `partial`), or None for any other verdict."""
+    if verdict not in FIRST_RUN:
+        return None
+    if FIRST_RUN[verdict] in detail:
+        return "first-run"
+    return "backfill" if verdict == "SKIP" and BACKFILL in detail else verdict.lower()
+
+
+def ungraded_runs(text: str, lane: str) -> list[str]:
+    """One line per run of the classes `lane` refuses, naming the test, the export and the oracle's reason."""
+    rows = (VERDICT_LINE.match(l) for l in text.splitlines())
+    return [f"{m[2]} [{m[3]}]: the oracle did not grade this run in full ({m[1]}): {m[4]}"
+            for m in rows if m and ungraded_class(m[1], m[4]) in UNGRADED[lane]]
 
 
 def verdict_counts(text: str) -> Counter:
-    """Verdict lines per class, plus `first-run` and the SKIP/PARTIAL counts besides it (`skip`, `partial`)."""
-    lines = [l for l in text.splitlines() if l.startswith("RIVET-ORACLE-")]
-    n: Counter = Counter(re.match(r"RIVET-ORACLE-([A-Z]+) ", l).group(1) for l in lines if re.match(r"RIVET-ORACLE-[A-Z]+ ", l))
-    first = {v: sum(1 for l in lines if l.startswith(f"RIVET-ORACLE-{v} ") and why in l) for v, why in FIRST_RUN.items()}
-    n["first-run"] = sum(first.values())
-    n["backfill"] = sum(1 for l in lines if l.startswith("RIVET-ORACLE-SKIP ") and BACKFILL in l)
-    n["skip"], n["partial"] = n["SKIP"] - first["SKIP"] - n["backfill"], n["PARTIAL"] - first["PARTIAL"]
-    n["deferred"] = n["DEFERRED"]
+    """Verdict lines per verdict, plus the runs not graded in full per class (`ungraded_class`)."""
+    n: Counter = Counter()
+    for m in filter(None, map(VERDICT_LINE.match, text.splitlines())):
+        n.update(filter(None, (m[1], ungraded_class(m[1], m[4]))))
     return n
 
 
@@ -142,36 +127,30 @@ def verdict_reasons(text: str) -> Counter:
 
 
 def verdict_errors(text: str, lane: str) -> list[str]:
-    """What is wrong with a lane's verdict log: no verdict, no PASS, or a counter outside its band."""
+    """What is wrong with a lane's verdict log: no verdict, no PASS, or a run nothing graded in full."""
     if not text.strip():
         return ["no rig oracle verdict was logged - the oracle did not run"]
     n = verdict_counts(text)
     if not n["PASS"]:
         return ["the rig oracle logged no PASS verdict"]
-    errs = unpaid_deferrals(text) + unpaired_backfills(text)
+    errs = ungraded_runs(text, lane) + unpaid_deferrals(text) + unpaired_backfills(text)
     if n["RERUN"] > RERUN_CEILING:
         errs.append(f"{n['RERUN']} RERUN verdicts, ceiling {RERUN_CEILING}: the oracle's reader crashes too often to call it chance")
-    for what, (ceiling, noise) in VERDICT_CEILINGS[lane].items():
-        if n[what] > ceiling + noise:
-            errs.append(f"{n[what]} {what} verdicts, ceiling {ceiling}: a run the oracle used to grade is no longer graded")
-        elif n[what] < ceiling - noise:
-            errs.append(f"{n[what]} {what} verdicts, ceiling {ceiling}: a gap closed - lower {lane}/{what} to {n[what]} "
-                        "in VERDICT_CEILINGS so a later regression cannot spend the headroom")
     return errs
 
 
 def verdict_report(text: str, lane: str) -> list[str]:
-    """The counts a lane's census prints: per class, per reason, and each banded counter against its ceiling."""
+    """The counts a lane's census prints: per class, per reason, and the classes the lane refuses."""
     n = verdict_counts(text)
     out = [f"{v} {n[v]}" for v in ("PASS", "PARTIAL", "DEFERRED", "XFAIL", "SKIP", "OFF", "REFUSED", "UNGRADED", "RERUN", "FAIL")]
     out += [f"backfill SKIPs paired with a graded stream: {n['backfill']}"]
     out += ["per reason (numbers folded to N):"] + [f"{c:7d} {r}" for r, c in verdict_reasons(text).most_common()]
-    out += [f"{what}: {n[what]} (ceiling {c} +-{z})" for what, (c, z) in VERDICT_CEILINGS[lane].items()]
+    out += [f"not graded in full, {what}: {n[what]}" for what in UNGRADED[lane]]
     return out
 
 
 def verify_oracle_verdict_census(led, log: Path | None = None, may_be_empty: bool = False) -> None:
-    """Gate cell: the rig oracle graded the live modules this gate ran, and its ungraded first CDC runs stay within the gate's ceilings; `may_be_empty` records a DESIGN skip, not a FAIL, for a log with no verdict."""
+    """Gate cell: the rig oracle graded the live modules this gate ran, and every CDC stream's first run among them; `may_be_empty` records a DESIGN skip, not a FAIL, for a log with no verdict."""
     import os
 
     from .core import SkipCause
@@ -190,8 +169,7 @@ def verify_oracle_verdict_census(led, log: Path | None = None, may_be_empty: boo
     if not errs:
         n = verdict_counts(text)
         led.passed("all", "-", "oracle-verdict-census", "-",
-                   f"rig oracle verdict census: first CDC runs ungraded {n['first-run']} (ceiling "
-                   f"{VERDICT_CEILINGS['gate']['first-run'][0]}), PASS {n['PASS']}, SKIP {n['SKIP']}, "
+                   f"rig oracle verdict census: first CDC runs ungraded {n['first-run']}, PASS {n['PASS']}, SKIP {n['SKIP']}, "
                    f"PARTIAL {n['PARTIAL']}, OFF {n['OFF']}", "census")
 
 
@@ -200,7 +178,7 @@ def legs_refusal(result: str) -> str | None:
     if result == "success":
         return None
     return (f"the E2E legs ended `{result or 'unknown'}`, not `success`: a leg that was cancelled or failed left no log or a short one, "
-            "so this census would grade a partial log and misreport a ceiling")
+            "so this census would grade a partial log")
 
 
 def _lacking(raw: list[str]) -> list[str]:
@@ -243,62 +221,55 @@ def _legs_self_test() -> None:
     assert legs_refusal("success") is None
     tmp = Path(tempfile.mkdtemp(prefix="rivet-legs-census-"))
     short = tmp / "oracle.log"
-    short.write_text(at_ceiling("ci").replace("RIVET-ORACLE-SKIP", "RIVET-ORACLE-OFF", 4))
-    assert any("gap closed" in e for e in verdict_errors(short.read_text(), "ci")), "the log below the ceiling reads as a closed gap"
+    short.write_text(GRADED_LOG + "RIVET-ORACLE-SKIP live_x::s [e] — stdout destination\n")
     skips = tmp / "skips.log"
     skips.write_text("RIVET-SKIP live_x::ran_nothing — pgbouncer-state (:6433) is down\n")
     for result in ("cancelled", "failure", "skipped", ""):
         for argv in (["--verdicts", str(short), "--lane", "ci"], [str(skips)]):
             code, err = _run_main([*argv, "--legs-result", result])
             assert code == 1 and "not `success`" in err, (result, argv, code, err)
-            assert "gap closed" not in err and "skipped itself" not in err, (result, argv, err)
+            assert "did not grade" not in err and "skipped itself" not in err, (result, argv, err)
             assert (f"`{result}`" in err) or (not result and "`unknown`" in err), (result, err)
     code, err = _run_main(["--verdicts", str(short), "--lane", "ci", "--legs-result", "success"])
-    assert code == 1 and "gap closed" in err, "a successful matrix is graded as before"
+    assert code == 1 and "did not grade" in err, "a successful matrix is graded as before"
     code, err = _run_main([str(skips), "--legs-result", "success"])
     assert code == 1 and "skipped itself" in err, (code, err)
-    print("self-test ok: a matrix with a cancelled or failed leg is refused by name, not graded as a ceiling")
+    print("self-test ok: a matrix with a cancelled or failed leg is refused by name, not graded")
 
 
-def at_ceiling(lane: str) -> str:
-    """A verdict log whose every banded counter of `lane` sits exactly at its ceiling."""
-    c = {k: v[0] for k, v in VERDICT_CEILINGS[lane].items()}
-    lines = ["RIVET-ORACLE-PASS live_x::a [e] — grade 12 ms: ok"]
-    lines += [f"RIVET-ORACLE-PARTIAL live_x::f{i} [e] — grade 3 ms: {FIRST_RUN['PARTIAL']} (no source image)" for i in range(c["first-run"])]
-    lines += [f"RIVET-ORACLE-SKIP live_x::s{i} [e] — stdout destination" for i in range(c.get("skip", 0))]
-    lines += [f"RIVET-ORACLE-PARTIAL live_x::p{i} [e] — settle: rows past cursor_high" for i in range(c.get("partial", 0))]
-    for i in range(c.get("deferred", 0)):
-        lines += [f"RIVET-ORACLE-DEFERRED live_x::d{i} [t] — a bounded run reached --max-events 2",
-                  f"RIVET-ORACLE-PASS live_x::d{i} [t] — grade 3 ms {{}}"]
-    return "\n".join(lines) + "\n"
+#: A verdict log of one graded run and one capped run its next run paid.
+GRADED_LOG = ("RIVET-ORACLE-PASS live_x::a [e] — grade 12 ms: ok\n"
+              "RIVET-ORACLE-DEFERRED live_x::d0 [t] — a bounded run reached --max-events 2\n"
+              "RIVET-ORACLE-PASS live_x::d0 [t] — grade 3 ms {}\n")
 
 
 def _verdict_self_test() -> None:
-    """RED-provable: one ungraded first CDC run more than the ceiling fails every lane; so does an empty log."""
-    extra = f"RIVET-ORACLE-SKIP live_x::new [e] — grade 1 ms: {FIRST_RUN['SKIP']}, and no earlier source image\n"
-    for lane in VERDICT_CEILINGS:
-        log = at_ceiling(lane)
-        assert verdict_errors(log, lane) == [], (lane, verdict_errors(log, lane))
-        noise = VERDICT_CEILINGS[lane]["first-run"][1]
-        errs = verdict_errors(log + extra * (noise + 1), lane)
-        assert len(errs) == 1 and "first-run" in errs[0] and "no longer graded" in errs[0], (lane, errs)
-        assert verdict_errors("", lane) and verdict_errors(log.replace("PASS", "OFF"), lane)
+    """RED-provable: drop a class from `UNGRADED` and its one run below passes; an empty log fails every lane."""
+    first = f"RIVET-ORACLE-SKIP live_x::new [e] — grade 1 ms: {FIRST_RUN['SKIP']}, and no earlier source image\n"
+    first_part = f"RIVET-ORACLE-PARTIAL live_x::new [e] — grade 1 ms: {FIRST_RUN['PARTIAL']} (no source image)\n"
+    skip = "RIVET-ORACLE-SKIP live_x::new [e] — stdout destination\n"
+    partial = "RIVET-ORACLE-PARTIAL live_x::new [e] — settle: rows past cursor_high\n"
+    for lane in UNGRADED:
+        assert verdict_errors(GRADED_LOG, lane) == [], (lane, verdict_errors(GRADED_LOG, lane))
+        for line, refused in ((first, True), (first_part, True), (skip, lane == "ci"), (partial, lane == "ci")):
+            errs = verdict_errors(GRADED_LOG + line, lane)
+            assert len(errs) == refused and all("live_x::new [e]" in e for e in errs), (lane, line, errs)
+        assert verdict_errors("", lane) and verdict_errors(GRADED_LOG.replace("PASS", "OFF"), lane)
     fed = f"RIVET-ORACLE-SKIP live_x::bf [recipe] — grade 2 ms: {BACKFILL}, not its own destination\n"
     stream = "RIVET-ORACLE-PASS live_x::bf [recipe_cdc] — grade 9 ms: ok\n"
-    assert verdict_errors(at_ceiling("ci") + fed * 50 + stream, "ci") == [], "a paired backfill SKIP is not a counted skip"
-    assert verdict_counts(at_ceiling("ci") + fed + stream)["backfill"] == 1
-    lone = verdict_errors(at_ceiling("ci") + fed + fed.replace("live_x::bf", "live_x::other") + stream, "ci")
+    assert verdict_errors(GRADED_LOG + fed * 50 + stream, "ci") == [], "a paired backfill SKIP is not an ungraded run"
+    assert verdict_counts(GRADED_LOG + fed + stream)["backfill"] == 1
+    lone = verdict_errors(GRADED_LOG + fed + fed.replace("live_x::bf", "live_x::other") + stream, "ci")
     assert len(lone) == 1 and "live_x::other [recipe]" in lone[0], lone
     assert unpaired_backfills(fed + "RIVET-ORACLE-PASS live_x::bf [recipe] — ok\n"), "the recipe's own verdict does not pair it"
     rerun = "RIVET-ORACLE-RERUN live_x::a [e] — oracle reader crashed (grade): signal: 11 (SIGSEGV) after 1.0s; read once more\n"
-    assert verdict_errors(at_ceiling("ci") + rerun * RERUN_CEILING, "ci") == [], "a rare reader crash is counted, not failed"
-    assert any("RERUN" in e for e in verdict_errors(at_ceiling("ci") + rerun * (RERUN_CEILING + 1), "ci")), "a crashing reader fails the lane"
-    n = verdict_counts(at_ceiling("ci") + "RIVET-ORACLE-SKIP t [e] — " + FIRST_RUN["SKIP"] + "\n")
-    ci = {k: v[0] for k, v in VERDICT_CEILINGS["ci"].items()}
-    assert (n["first-run"], n["skip"], n["partial"]) == (ci["first-run"] + 1, ci["skip"], ci["partial"]), n
+    assert verdict_errors(GRADED_LOG + rerun * RERUN_CEILING, "ci") == [], "a rare reader crash is counted, not failed"
+    assert any("RERUN" in e for e in verdict_errors(GRADED_LOG + rerun * (RERUN_CEILING + 1), "ci")), "a crashing reader fails the lane"
+    n = verdict_counts(GRADED_LOG + first + skip)
+    assert (n["first-run"], n["skip"], n["partial"]) == (1, 1, 0), n
     assert verdict_reasons("RIVET-ORACLE-OFF t [e] — grade-load 41 ms: why 7 {x: 1}") == Counter({"OFF why N": 1})
     assert verdict_reasons("RIVET-ORACLE-PARTIAL t [e] — grade-stdout 9 ms: why") == Counter({"PARTIAL why": 1})
-    unpaid = at_ceiling("ci").replace("RIVET-ORACLE-PASS live_x::d0 [t]", "RIVET-ORACLE-SKIP live_x::d0 [t]")
+    unpaid = GRADED_LOG.replace("RIVET-ORACLE-PASS live_x::d0 [t]", "RIVET-ORACLE-SKIP live_x::d0 [t]")
     assert unpaid_deferrals(unpaid) == ["live_x::d0 [t]: a capped run deferred its remainder and no later run of the stream was graded"], \
         unpaid_deferrals(unpaid)
     assert any("deferred its remainder" in e for e in verdict_errors(unpaid, "ci")), "an unpaid deferral fails the lane"
@@ -311,11 +282,11 @@ def _verdict_self_test() -> None:
     assert verdict_reasons(refused) == Counter({
         "REFUSED exit N: left only failure-record xN; destination of `X` not compared: why": 1,
         "UNGRADED exit N: the test injected RIVET_TEST_PANIC_AT=X; a crash is graded by the run that resumes it": 1}), verdict_reasons(refused)
-    assert "REFUSED 1" in verdict_report(at_ceiling("ci") + refused, "ci") and "UNGRADED 1" in verdict_report(at_ceiling("ci") + refused, "ci")
+    assert "REFUSED 1" in verdict_report(GRADED_LOG + refused, "ci") and "UNGRADED 1" in verdict_report(GRADED_LOG + refused, "ci")
     from .core import Ledger, Status
 
     log = Path(tempfile.mkdtemp(prefix="rivet-verdict-census-")) / "oracle.log"
-    for body, want in ((at_ceiling("gate"), Status.PASS), (at_ceiling("gate") + extra, Status.FAIL)):
+    for body, want in ((GRADED_LOG, Status.PASS), (GRADED_LOG + first, Status.FAIL)):
         log.write_text(body)
         led = Ledger(colour=False)
         verify_oracle_verdict_census(led, log)
@@ -325,11 +296,11 @@ def _verdict_self_test() -> None:
         led = Ledger(colour=False)
         verify_oracle_verdict_census(led, log, may_be_empty=empty_ok)
         assert [c.status for c in led.cells] == [want], (empty_ok, [(c.status, c.detail) for c in led.cells])
-    log.write_text(at_ceiling("gate") + extra)
+    log.write_text(GRADED_LOG + first)
     led = Ledger(colour=False)
     verify_oracle_verdict_census(led, log, may_be_empty=True)
     assert [c.status for c in led.cells] == [Status.FAIL], "a log that has verdicts is graded even where an empty one is allowed"
-    print("self-test ok: the oracle verdict census fails one ungraded first CDC run past its ceiling, and an empty log")
+    print("self-test ok: the oracle verdict census fails one run not graded in full, and an empty log")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -338,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lacking", action="append", default=[],
                     help="a prerequisite this lane does not provide; a skip whose reason names it is explained")
     ap.add_argument("--verdicts", type=Path, help="grade this rig oracle verdict log instead of a skip log")
-    ap.add_argument("--lane", choices=sorted(VERDICT_CEILINGS), default="ci", help="whose ceilings --verdicts reads")
+    ap.add_argument("--lane", choices=sorted(UNGRADED), default="ci", help="the lane that wrote the --verdicts log")
     ap.add_argument("--legs-result", help="needs.e2e.result of the matrix that wrote the logs; anything but `success` refuses to grade")
     ap.add_argument("--self-test", action="store_true")
     ns = ap.parse_args(argv)

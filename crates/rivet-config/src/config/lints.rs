@@ -141,7 +141,9 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::lints::{
+        closest_match, did_you_mean_from_message, levenshtein, parse_unknown_field_message,
+    };
 
     #[test]
     fn levenshtein_identical_is_zero() {

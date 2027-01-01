@@ -318,7 +318,10 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::init::table::{
+        ColumnInfo, TableFilter, TableInfo, catalog_order, glob_match, mark_keyset_refusals,
+        probe_keyset_refusals, require_readable, scan_step, select_all, unreadable_table_warning,
+    };
 
     fn col(name: &str) -> ColumnInfo {
         ColumnInfo {

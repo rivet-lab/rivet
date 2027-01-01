@@ -104,7 +104,10 @@ macro_rules! eprintln {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::console::{LOST, Stdout, settle};
+    use std::io;
+    use std::io::{ErrorKind, Write};
+    use std::sync::OnceLock;
 
     /// A disk with no room left.
     struct Full;

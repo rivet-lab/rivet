@@ -2,6 +2,7 @@
 
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod characterization;
+mod column_signs;
 mod cursor;
 pub(crate) mod decimal;
 mod delivery;
@@ -23,6 +24,7 @@ mod rivet_type;
 mod source_column;
 pub(crate) mod target;
 
+pub use column_signs::ColumnSigns;
 pub use cursor::CursorState;
 pub use delivery::{
     Delivery, TextForm, decimal_plain, hex_bytes, is_zoned_timestamp_label, iso_timestamp_nanos,
@@ -110,7 +112,15 @@ pub fn overrides_for_unit<V: Clone>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::fidelity::TypeFidelity;
+    use crate::types::mapping::{
+        TypeMapping, build_arrow_field, derive_fidelity, rivet_type_to_arrow,
+    };
+    use crate::types::rivet_type::{RivetType, TimeUnit};
+    use crate::types::source_column::SourceColumn;
+    use crate::types::{
+        ColumnOverrides, is_time_of_day, overrides_for_table, timestamp_nanos_or_refuse,
+    };
 
     #[test]
     fn overrides_for_table_bare_applies_qualified_wins_foreign_excluded() {

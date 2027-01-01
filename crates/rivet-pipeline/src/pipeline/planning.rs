@@ -282,7 +282,7 @@ pub fn plan_and_admit(
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
-            crate::pipeline::keyset::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
+            crate::pipeline::keyset::boundaries::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
             }
@@ -605,7 +605,9 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use crate::pipeline::planning::plan_run_over;
     use crate::pipeline::planning::test_support::*;
+    use crate::pipeline::sessions::RunSessions;
 
     /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
     #[test]
@@ -627,8 +629,17 @@ mod tests {
         assert_eq!(on(|o| o.strict = true), (false, false, false, true));
     }
 
-    use super::*;
+    use crate::config::Config;
+    use crate::error::Result;
+    use crate::pipeline::planning::{
+        AdmittedExport, PlanFlags, admit_columns, connected, described_statement,
+        plan_batch_export, plan_run, refuse_recorded_unit, refuse_stream_columns, refuse_to_seal,
+        refuse_uncuttable_chunks, refuse_unless_the_source_was_away, refuse_unreadable_statement,
+    };
+    use crate::source::Source;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::state::StateStore;
+    use std::path::Path;
 
     /// A connected source is handed to the plan, a failed connection is not.
     #[test]

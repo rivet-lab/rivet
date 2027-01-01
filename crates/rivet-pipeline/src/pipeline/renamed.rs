@@ -109,7 +109,9 @@ pub(super) fn accept_renamed(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::Config;
+    use crate::pipeline::renamed::{accept_renamed, refuse_renamed_export};
+    use crate::state::{ProgressKey, StateStore};
 
     const LANDING: &str = "file:///out/orders";
 

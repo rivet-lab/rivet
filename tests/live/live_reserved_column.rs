@@ -140,7 +140,7 @@ fn reserved_column_is_refused_into_bigquery(kind: SourceType) {
     reserved_column_is_refused(sql(kind), WarehouseKind::BigQuery, "__is_deleted");
 }
 
-/// The operator-contract row `reserved_source_column_snowflake` on the source `kind`.
+/// The operator-contract row `reserved_source_column_snowflake` on the source `kind`. Fix cell of #2145 (oracle).
 fn reserved_column_is_refused_into_snowflake(kind: SourceType) {
     reserved_column_is_refused(sql(kind), WarehouseKind::Snowflake, "__is_deleted");
 }

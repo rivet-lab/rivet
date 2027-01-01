@@ -781,14 +781,27 @@ pub(super) mod reached {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::capability::RunnerCapabilities as _;
     use crate::config::{ExportMode, SourceType};
-    use crate::pipeline::chunked;
-    use crate::pipeline::single;
-    use crate::pipeline::unit_driver;
+    use crate::destination::Destination;
+    use crate::error::Result;
+    use crate::pipeline::commit::{Observations, PartKind, PartRecord, UnitChecksums};
+    use crate::pipeline::fan_in::FanIn;
+    use crate::pipeline::open_columns::TypesFrom;
+    use crate::pipeline::unit_driver::{
+        ChunkDest, ChunkSpec, Fingerprint, PageRead, PageSpec, SealedChunk, commit_debris,
+        commit_page_debris, drive_chunk, page_part_cursor, part_file_name, reached, read_page,
+        refuse_an_incomparable_cursor, rows_as_i64, runner_of, seal_page,
+    };
+    use crate::pipeline::{RunSummary, chunked, single, unit_driver};
     use crate::plan::test_support::test_plan;
+    use crate::plan::{ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
+    use crate::source::Source;
+    use crate::state::StateStore;
+    use rivet_core::facade::runner::{BatchRunner, UnitPhase};
     use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI64;
 
     /// The hook names the env-surface pin list declares for the unit driver under `call`.
     fn pinned_hooks(call: &str) -> BTreeSet<String> {

@@ -264,7 +264,7 @@ Long form: the rivet-architect design of 2026-12-13, kept outside the repository
   4. *Typed delivery outcome.* KEY CLAIM: `leg_violations` (`tests/offline/type_capability_matrix_guard.rs:437-470`) compares each leg with a hand `type` that `expected_leg` (:380-400) already derives. RED: a pg type flipped from TextForm to native turns the reviewed pin RED offline and the body RED live on the second client.
 - **Owner decisions, 2026-12-13 (owner), all accepted as recommended.**
   1. Rows are product enums (`SourceType`, `StateRef`, `ExportTarget`, `codes`); test enums only for harness axes.
-  2. attestation, guarantee, perf, bench, cdc-evidence and release-gate become generated reports from tests, and their duplicates are deleted. guarantee stays the owner's list, each row linking its test.
+  2. attestation, guarantee, perf, bench, cdc-evidence and release-gate become generated reports from tests, and their duplicates are deleted. guarantee stays the owner's list, each row linking its test. Changed 2026-12-30 (owner): attestation, perf and bench stay hand.
   3. No hand cell count: the generator emits it, shrink-only.
   4. Three shrink-only pins: no-check, weak-only, self-oracle. The no-check pin counts tests (74), not strings (148).
   5. A plan line for each of the 15 matrices above that had none; the seam per matrix is section 1 of the long form.
@@ -279,18 +279,19 @@ Long form: the rivet-architect design of 2026-12-13, kept outside the repository
 
 #### Amendment 2026-12-21 (owner) - Every matrix derived from a product type
 
-Decision: every `docs/*-matrix.yaml` and `docs/bench/matrix.yaml` is formed from code (design rule 18). No row stays hand and no row stays semi-generated. This replaces the plan of the 2026-12-13 amendment *Generated matrices*. The 13 owner decisions of 2026-12-13 stand; this section cites them by number and reopens none.
+Decision: every `docs/*-matrix.yaml` and `docs/bench/matrix.yaml` is formed from code (design rule 18). No row stays hand and no row stays semi-generated, except in attestation, perf and bench (changed 2026-12-30, owner; source H below). This replaces the plan of the 2026-12-13 amendment *Generated matrices*. The 13 owner decisions of 2026-12-13 stand; this section cites them by number and reopens none.
 
 Facts at `origin/main` 350576ff5. Every type cited as existing was found at that commit by `grep`; a type not found is listed under *Types to add*, never cited as existing. Done already: `cycle` (#1579, `dev/pytools/cycle_matrix.py`, `tests/offline/cycle_matrix_guard.rs`) and `config-validation` (#1619, `dev/pytools/rule_matrix.py`, `tests/offline/rule_matrix_guard.rs`).
 
-**Four sources of rows.**
+**Five sources of rows.**
 
 | Source | Meaning | Matrices |
 |---|---|---|
 | P, product type | rows are the values of a product enum or a product schema that exists today (decision 1) | 8 |
 | A, product type to add | rows are the values of a product enum not yet written; the type is listed below | 9 |
 | S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 13 |
-| R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 6 |
+| R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 3 |
+| H, hand | not a coverage grid; the rows are published claims or measurements a person writes down, and no product type or test lists them. Each file keeps its guard (`attestation_matrix_guard.rs`, `perf_matrix_guard.rs`, `bench_matrix_guard.rs`) | 3 |
 
 **Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs`) over `Capability`, listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs`); for a runner, `RunnerCapabilities::runs_on` and `needs()` (`crates/rivet-config/src/config/capability.rs`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
 
@@ -298,42 +299,42 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 
 | Matrix | Src | Rows derived from | Columns derived from | Absent cells from | ADR-0044 |
 |---|---|---|---|---|---|
-| attestation | R | published claims, each tagged on the test that grades it | none | none | none |
+| attestation | H | published claims, and who checks each one | none | none | none |
 | behaviour | P | deleted as a matrix: `mode_*` rows fold into cycle (`ExportMode`, `crates/rivet-config/src/config/export.rs:864`); `config_*` rows into cross-config; `incremental_settle` and `query_text_non_ascii` become scenario rows of cross-config. Done 2026-12-23: the tests of the `mode_*` rows were already rows of chunking and cli-flag, so nothing moved to cycle | - | - | none |
 | cdc-axis | A | `CdcField::ALL`, `CdcHook::ALL` and `CdcPromise::ALL` (`tests/scenarios/src/cdc_axis.rs`), harness axes (decision 1); `the_cdc_axis_rows_are_the_fields_and_the_crash_points_of_a_stream` holds the fields equal to `CdcExportConfig` in the published schema and the points equal to the `cdc_…` points of the product | `SourceType::ALL` | `CdcField::engines`: a field of one engine's stream has that engine's cell only (`only:`) | none |
 | cdc-cli-surface | A | `CdcFlag::ALL` (`tests/scenarios/src/cdc_flag.rs`), a harness axis (decision 1): one variant per flag of `rivet cdc`; `the_cdc_flag_rows_are_the_flags_of_the_command` holds it equal to the clap tree through the generated reference | `SourceType::ALL` (`crates/rivet-core/src/engine.rs:39`) | `CdcFlag::engines`: an option of one engine's stream has that engine's cell only (`only:`); the command accepts it on every other engine and does not read it | none |
-| cdc-evidence | R | seeded recall over `dev/seeded` | engines from `SourceType::answer(Capability::Mode(Cdc))`, not file presence | capability answer | none |
+| cdc-evidence | R | seeded recall over `dev/seeded`, done 2026-12-30: a row per seed whose defect stands in a change stream (`tests/offline/cdc_evidence_matrix_guard.rs`); the 17 hand rows are seeds now, and `skip_is_not_a_pass` is held by its guard alone | engines from `SourceType::answer(Capability::Mode(Cdc))`, not file presence | capability answer | none |
 | cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
 | cdc-type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; a `RivetType` that is no common kind and the hand value tests as scenario rows | `SourceType::ALL` | no column of that kind the change stream captures: `EngineTypes::cdc_common_kinds` does not list it | none |
 | chunking | S | scenario attribute | `SourceType::ALL` | `Capability::RangeSplit` and `Mode(Chunked)` | none |
 | cli-flag | S | scenario attribute; its flags are compared with the clap tree, one `--mode` row per `ExportMode` | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
 | cli-surface | S | scenario attribute; the `--export` and `--last` rows are each one test over the leaves whose clap arguments hold the flag | `Leaf::ALL` (`src/cli/roles.rs:97`), replacing the hand `state` subcommand columns | none | none |
 | config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
-| cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source). 2026-12-23: the hand rows moved first, as scenario rows; the derivation from the leaf fields is still owed | `SourceType::ALL` | capability answer of the field's capability | none |
+| cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source). 2026-12-23: the hand rows moved first, as scenario rows; 2026-12-30: a row per leaf property of the schema, each held by a test that fails without the field (`tests/scenarios/src/config_field.rs`) | `SourceType::ALL` | capability answer of the field's capability | none |
 | csv-fidelity | A | `CommonKind::ALL` for value rows, both columns graded by `crates/rivet-delivery/src/format/csv_kinds.rs`, a leading `=` included; the hand tests as scenario rows | `CsvPromise::ALL`, a harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
 | cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
 | destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
 | durability-ordering | S | the rows of `tests/scenarios/src/runner.rs`; the crash-order rows by phase are the resilience matrix's | `Runner::all()`: `BatchRunner::ALL`, then the change stream; a harness axis (decision 1) | `Reach`, derived from what a runner is (how it cuts the source, parallel, resumes); a runner carried by a `Seam` has no cell of its own | none |
 | fail-loud | S | scenario rows, each a condition its body triggers through the product and declares the codes it must raise; completeness is read from `codes::ALL` (`crates/rivet-core/src/error.rs:762`): every code whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal has at least one row, else the guard is RED | `SourceType::ALL` for a body that takes a `SourceType`; a row whose bodies live in other crates or on a stand lists them as external cells | capability answer; a code no engine can reach is a finding, not a cell | none |
 | fuzz | A | `FuzzTarget::ALL` (`tests/scenarios/src/fuzz.rs`), a harness axis (decision 1): one variant per entry fn of `src/fuzz.rs`; `every_fuzz_matrix_target_is_fully_wired` holds it equal to the entry fns, the binaries of the fuzz crate and the nightly jobs. A parser no target feeds is a row with a gap; `fuzz_outbound_url_gate` had no entry fn and is deleted | none: a target reads bytes, so every row runs once and names its engines in its text | none | none |
-| guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
+| guarantee | R | the owner's sentence list (done 2026-12-30: the engines of a row come from the product, see the reports table) | `SourceType::ALL` where a row has a column of an engine | `on_engines_with:`, a capability id or a kind of `EngineTypes::common_kinds`; `engines:` where the sentence itself speaks of some engines | none |
 | load-mode | S | scenario attribute; every row names one test and says which load modes it is about, because most modes have their own write contract | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`) | none: every row runs once; the old `na` cells said that a mode has another contract or passes the same shared seam, which is now the row's text | none |
 | load-spec | A | `PartitionBy::ALL` (`tests/scenarios/src/partition.rs`, held to `PartitionForm::VARIANT_NAMES`), the column form over `CommonKind::ALL`; `Granularity::ALL` and `LoadMode::ALL` swept in the body; the hand tests as scenario rows | `LoadTargetKind::ALL` | none: a form a warehouse lacks is a cell that asserts its coded refusal | none |
 | mode-transition | P | `ModeClass::ALL` pairs and `VerdictKind::ALL` (`crates/rivet-pipeline/src/pipeline/prefix_verdict.rs`); edit rows (cursor, query, repoint) as scenario rows. 2026-12-23: the 58 hand rows moved first, as scenario rows. Done 2026-12-30: a row per ordered pair of two classes a config can name (20: 17 derived, 3 held by a scenario row) and a row per verdict, whose cell runs `--resume` for every class of its engine (`tests/scenarios/src/transition.rs`); a unit of a split plan is no class a config names | `SourceType::ALL` | `Capability::Mode(_)` for each side of the pair | none |
 | operator-contract | S | scenario attribute replaces the hand `body:` rows (#1550); exit rows from `Leaf::ALL` x `ExitClass` (`crates/rivet-core/src/error.rs:39`) | `SourceType::ALL` | capability answer; an engine whose test or stand is missing is not absent, its row names it under `gaps:` with the reason and it is a counted gap | none |
-| perf | R | the gate perf run (`dev/release_oracle/perf_matrix.py`) | engines from `SourceType::ALL`, not the hand `ENGINES` | none | none |
+| perf | H | measurements | engines from `SourceType::ALL` | none | none |
 | pool-split | S | scenario attribute; a row with no engine axis declares it there | `SourceType::ALL` | `Capability::RangeSplit` | none |
 | release-gate | R | typed gate-check ids (ADR-0043 H10) | engines from `SourceType::ALL` | capability answer | none |
 | resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`crates/rivet-core/src/runner.rs`), derived in `tests/scenarios/src/crash.rs`; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
 | runner-coverage | S | the rows of `tests/scenarios/src/runner.rs` | `Runner::all()`: `BatchRunner::ALL`, then the change stream; a harness axis (decision 1) | `Reach`, derived from what a runner is (how it cuts the source, parallel, resumes); a runner carried by a `Seam` has no cell of its own | none |
-| sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows. 2026-12-23: the hand rows moved first, as scenario rows; every code of `codes::ALL` whose kind is Refusal or Busy has a row, else the guard is RED; the derivation of the kill, corrupt, edit and beside rows from product types is still owed | `SourceType::ALL` | capability answer | none |
+| sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows. 2026-12-23: the hand rows moved first, as scenario rows; every code of `codes::ALL` whose kind is Refusal or Busy has a row, else the guard is RED; done 2026-12-30 (`tests/scenarios/src/sabotage.rs`): a row per state table of `TABLE_ROLES` whose rows are lost between two runs and a row per command of `Leaf::ALL` beside a live run, each derived or held by a scenario row; every pair of a phase and a runner is a `batch_crash_*` row of the resilience matrix | `SourceType::ALL` | capability answer | none |
 | scenario-artifact | S | scenario registry | `ArtifactClass::ALL` (`tests/scenarios/src/artifact.rs`), a harness axis (decision 1) | capability answer; an engine missing from the runner's tables of stands (`driver_gap`) is not absent, it is a counted gap | none |
 | source-conformance | A | `SourceMethod::ALL` (`tests/scenarios/src/source_method.rs`), a harness axis (decision 1): the methods of `Source` and `Catalog`, in the one list the recording source of the live cells is written from; neither trait has a default body, so a method outside the list does not compile there | `SourceType::ALL` | none: every method is required (D2) | none |
 | type-capability | A | the rows stay hand, as the oracle; `EngineTypes::native_types`, read off each engine's type mapping, names the types that must have one, and `the_type_ledger_holds_every_native_type_<engine>` compares it with the seeded golden table | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | none |
 | type-fidelity | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; the hand value tests and the MongoDB document tests as scenario rows | `SourceType::ALL` | no native type of that kind on the engine: `EngineTypes::common_kinds` does not list it | none |
 | url-safety | S | scenario attribute; every row names one test, and a test that covers every engine reads `SourceType::ALL` | `SourceType::ALL` | none: the "driver owns the parse" `na` cells are deleted, not moved to a capability | none |
 | warehouse-load | A | `CommonKind::ALL`, derived in `tests/scenarios/src/kind.rs`; the hand resolver tests as scenario rows | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
-| bench | R | `dev/bench/smoke.py` results | none | none | none |
+| bench | H | benchmark set-up and results | none | none | none |
 
 **Types to add.**
 
@@ -357,11 +358,8 @@ Facts at `origin/main` 350576ff5. Every type cited as existing was found at that
 
 | Report | Source of truth | Generator reads |
 |---|---|---|
-| attestation | the fields rivet writes: `RunManifest` (`crates/rivet-delivery/src/manifest.rs:236`) and the state tables by `TableRole` | each claim's tag on the test that corrupts and re-reads it |
-| guarantee | the owner's sentence list, the one hand input left; each row links its test | the guarantee id in each scenario attribute; the four phase rows from `UnitPhase::ALL` |
-| perf | the gate perf run | `dev/release_oracle/perf_matrix.py` output |
-| bench | `dev/bench/smoke.py` results | the smoke run output |
-| cdc-evidence | seeded recall: `dev/seeded` seeds caught or missed | the recall verdicts per seed and engine |
+| guarantee | the owner's sentence list, the one hand input left; each row links its test | `every_engine` spelled out over `SourceType::ALL` less the engines that do not answer its `on_engines_with:`; the four phase rows from `UnitPhase::ALL`. Changed 2026-12-30: the link stays in the row and not in a scenario attribute, because 100 of the 276 linked tests have no scenario, and the row also quotes the assertion the test must keep, which an id on the test does not hold |
+| cdc-evidence | seeded recall: `dev/seeded` seeds caught or missed | `dev/seeded/seeds.yaml`: the tests that catch each seed per engine; the recall fails on a seed no test catches |
 | release-gate | the gate `Ledger` (`dev/release_oracle/core.py`) per typed gate id | the ledger of the gate run |
 
 A report has no hand cell and no hand count (decision 3). Its duplicates are deleted.
@@ -389,7 +387,7 @@ A report's guard checks that the file equals its generator's output and that eve
 | 7 | `Runner`, in `tests/scenarios` | durability-ordering, runner-coverage | no |
 | 8 | `FuzzTarget`, in `tests/scenarios` | fuzz | no |
 | 9 | typed gate-check id (ADR-0043 H10) | release-gate | no |
-| 10 | none | attestation, guarantee, perf, bench, cdc-evidence | no |
+| 10 | none | guarantee, cdc-evidence | no |
 
 Groups 0 to 6 may run in parallel within the WIP cap.
 

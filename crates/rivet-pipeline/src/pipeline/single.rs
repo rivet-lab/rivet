@@ -341,7 +341,7 @@ pub(crate) fn run_export(
             return run_chunked_sequential(reader, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::KeysetParallel => {
-            return keyset::run_keyset_parallel(
+            return keyset::parallel::run_keyset_parallel(
                 engines,
                 &mut **src,
                 plan,
@@ -508,9 +508,19 @@ fn is_port_closed(e: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::pipeline::single;
+    use crate::error::Result;
+    use crate::error::codes::STATE_BACKEND_FAILED;
+    use crate::journal::RunEvent;
+    use crate::pipeline::open_columns::TypesFrom;
+    use crate::pipeline::single::{
+        ExportRetry, Reader, a_unit_was_retried, cursor_is_past, decide_export_retry,
+        is_port_closed, pinned_by, refuse_a_cursor_past_the_manifest, run_single_export,
+        should_fail_fast_on_connect, single_query,
+    };
+    use crate::pipeline::{RunSummary, single};
+    use crate::plan::ResolvedRunPlan;
     use crate::plan::test_support::test_plan;
+    use crate::source::Source;
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;

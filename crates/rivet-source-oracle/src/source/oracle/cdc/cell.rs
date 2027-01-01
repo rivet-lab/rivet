@@ -435,13 +435,13 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 
 /// One cell LogMiner printed, or why it has no faithful value.
 pub(super) fn mined_cell(
-    raw: Option<String>,
+    raw: Option<&str>,
     kind: ColKind,
     (owner, table, name): (&str, &str, &str),
 ) -> Result<RivetValue> {
     match raw {
         None => Ok(RivetValue::Null),
-        Some(s) if is_number_infinity(kind, &s) => Err(crate::error::coded(
+        Some(s) if is_number_infinity(kind, s) => Err(crate::error::coded(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(
                 "oracle cdc: `{owner}.{table}`.{name} holds Oracle's NUMBER infinity \
@@ -453,7 +453,7 @@ pub(super) fn mined_cell(
                 crate::source::cdc::checkpoint_identity::RECOVER
             ),
         )),
-        Some(s) if is_sub_microsecond_interval(kind, &s) => Err(crate::error::coded(
+        Some(s) if is_sub_microsecond_interval(kind, s) => Err(crate::error::coded(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(
                 "oracle cdc: `{owner}.{table}`.{name} holds an INTERVAL DAY TO SECOND with a \
@@ -464,7 +464,7 @@ pub(super) fn mined_cell(
                 crate::source::cdc::checkpoint_identity::RECOVER
             ),
         )),
-        Some(s) => decode(kind, &s).map_err(|e| {
+        Some(s) => decode(kind, s).map_err(|e| {
             crate::error::coded(
                 crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
                 format!("oracle cdc: `{owner}.{table}`.{name}: {e}"),

@@ -103,8 +103,8 @@ pub(super) fn chunk_candidates(info: &TableInfo) -> Vec<ChunkCandidate> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::init::{ColumnInfo, TableInfo};
+    use crate::init::candidates::{chunk_candidates, cursor_candidates, suggest_cursor_fallback};
+    use crate::init::{ColumnInfo, CursorCandidateReason, TableInfo, TableStrategy};
 
     fn col(name: &str, ty: &str, pk: bool, nullable: bool) -> ColumnInfo {
         ColumnInfo {

@@ -1,9 +1,24 @@
-use super::*;
+use crate::bigquery::ddl::{
+    build_adoption_sql, build_alter_add_columns_sql, build_clone_sql, build_column_overlap_sql,
+    build_create_changes_sql, build_empty_table_sql, build_file_schema, build_leftovers_sql,
+    build_load_data_sql, build_rebuild_copy_sql, build_rebuild_swap_sql, build_rename_columns_sql,
+    build_schema, empty_run_note, leftover_names,
+};
 use crate::bigquery::row_policies::{build_policies_sql, build_policy_probe_sql};
-use crate::bigquery::shape::DAY_MS;
+use crate::bigquery::shape::{
+    DAY_MS, TableProps, TableShape, changelog_options_sql, changelog_partition, classify_drift,
+    clustering_patch, creation_options, keeps_own_clustering, options_drift, parse_table_props,
+    parse_table_shape, rebuild_policy_refusal, shape_conflict, table_clustering, unwanted_expiry,
+};
+use crate::bigquery::{
+    BigQueryLoader, augment_partition_limit, build_labels, clusterable, compact_summary,
+    is_meta_column, nothing_to_compact, sanitize_label,
+};
 use crate::bq_rest::RowPolicy;
 use crate::bq_rest::stand::StandApi as _;
-use crate::types::target::TargetStatus;
+use crate::load::TargetLoader;
+use crate::load::plan::{Clustering, Granularity, PartitionKey, TablePartition};
+use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetStatus};
 
 fn spec(name: &str, cast: Option<&str>, status: TargetStatus) -> TargetColumnSpec {
     TargetColumnSpec {

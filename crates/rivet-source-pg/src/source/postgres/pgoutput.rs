@@ -1007,7 +1007,12 @@ mod tests {
         out
     }
 
-    use super::*;
+    use crate::source::cdc::tx_buffer::TxBuffer;
+    use crate::source::postgres::cdc::TX_TERMS;
+    use crate::source::postgres::pgoutput::{
+        Assembler, BARRIER_PREFIX, Cell, Closed, Column, KeepColumns, Message, decode,
+        is_our_barrier, value_from_binary,
+    };
 
     /// Commit the open transaction and return the refusal its only change carries.
     fn only_poison(a: &mut Assembler) -> String {
@@ -2296,7 +2301,7 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::postgres::pgoutput::{Assembler, Cell, Message, decode};
 
     /// A truncated message and a row before its Relation are reader invariants (exit 6), and a poisoned transaction re-raises the ORIGINAL cause with its code.
     #[test]

@@ -59,7 +59,7 @@ def _lane_self_test() -> None:
 
 def _perf_and_rss_self_test() -> None:
     """One split per perf section and per flat-RSS engine, batch and CDC."""
-    from . import guarantees, perf, upgrade
+    from . import guarantees, perf, perf_conns, upgrade
 
     sections = ("_aa", "_batch", "_off_happy_path", "_cdc", "_conns", "_batch_conns", "_load", "_ch_load", "_cdc20")
     led = Ledger(colour=False)
@@ -68,8 +68,9 @@ def _perf_and_rss_self_test() -> None:
         st.enter_context(mock.patch.object(perf, "_require_prev_binary", lambda *a, **k: Path("prev")))
         for name in sections:
             st.enter_context(mock.patch.object(perf, name, lambda *a, **k: None))
+        st.enter_context(mock.patch.object(perf_conns, "verify", lambda *a, **k: None))
         perf.verify_perf_regression(led)
-    assert len(_names(led, "perf ")) == len(sections) and "perf aa" in _names(led), led._splits
+    assert len(_names(led, "perf ")) == len(sections) + 1 and "perf aa" in _names(led), led._splits
 
     led = Ledger(colour=False)
     led._buf = []

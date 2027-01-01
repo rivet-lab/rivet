@@ -137,6 +137,15 @@ scenarios:
     oracle: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_oracle }
     mongo: { test: an_added_column_the_server_fills_reaches_the_earlier_rows_mongo }
 
+  - id: cdc_neighbour_of_a_retyped_column
+    what: "a column nobody altered stops no stream when another column is retyped and the rows are written anew: PostgreSQL over both slot kinds, where the server writes the definition of its neighbours anew too, and after a VACUUM FULL; MySQL, SQL Server and Oracle; MongoDB carries the value in the `document` column."
+    needs: [mode_cdc]
+    postgres: { test: a_neighbour_of_a_retyped_column_reads_on_postgres }
+    mysql: { test: a_neighbour_of_a_retyped_column_reads_on_mysql }
+    mssql: { test: a_neighbour_of_a_retyped_column_reads_on_mssql }
+    oracle: { test: a_neighbour_of_a_retyped_column_reads_on_oracle }
+    mongo: { test: a_neighbour_of_a_retyped_column_reads_on_mongo }
+
   - id: cdc_column_added_while_a_run_is_open_mssql
     what: "SQL Server: a capture instance never carries a column added after it was created, so a run open over one stops with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) instead of rolling; the printed remedy delivers every value of the column."
     varies: none
@@ -335,7 +344,7 @@ scenarios:
     cell: { test: roast_mssql_cdc_oversized_transaction_bails_loud_not_oom }
 
   - id: cdc_oversized_transaction_bails_loud_oracle
-    what: "Oracle: a one-row transaction past the byte cap (RIVET_CDC_MAX_TX_BYTES) is refused, and the next run reads it again, never skipped."
+    what: "Oracle: a one-row transaction past the byte cap (RIVET_CDC_MAX_TX_BYTES) is refused when spilling is off (RIVET_CDC_SPILL_DIR=0), and the next run reads it again, never skipped."
     varies: none
     cell: { test: oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops }
 

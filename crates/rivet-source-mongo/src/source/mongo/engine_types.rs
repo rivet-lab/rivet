@@ -80,10 +80,10 @@ impl EngineTypes for MongoEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::error::codes;
-    use crate::types::ColumnOverrides;
+    use crate::source::mongo::MongoEngine;
     use crate::types::override_table::{override_is_read, resolve_column};
+    use crate::types::{ColumnOverrides, EngineTypes, RivetType};
 
     fn one(column: &str, t: RivetType) -> ColumnOverrides {
         ColumnOverrides::from([(column.to_string(), t)])

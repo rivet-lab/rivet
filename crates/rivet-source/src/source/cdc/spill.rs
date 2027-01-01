@@ -381,7 +381,13 @@ impl Drop for SpillFile {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::source::cdc::spill::{
+        Cur, SpillFile, encode_event, get_value, pid_is_alive, spill_file_pid, sweep_dead_spills,
+        sweep_dead_spills_now, tag,
+    };
+    use std::io::BufWriter;
+    use std::path::PathBuf;
 
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("spill dir")
@@ -1021,6 +1027,7 @@ impl SpooledTx {
             self.at,
             self.reader.len(),
         );
+        ev.committed |= seeded!("spilled-row-closes-its-transaction", true, false);
         self.at += 1;
         Ok(Some(ev))
     }
@@ -1028,7 +1035,11 @@ impl SpooledTx {
 
 /// A row closes its transaction when nothing follows it, or what follows belongs to a different one.
 pub(crate) fn closes_group(this: &Position, next: Option<&Position>) -> bool {
-    next.is_none_or(|n| n.0 != this.0)
+    seeded!(
+        "spilled-row-closes-its-transaction",
+        true,
+        next.is_none_or(|n| n.0 != this.0)
+    )
 }
 
 /// A spilled tail holding MORE THAN ONE transaction — SQL Server's shape.
@@ -1472,8 +1483,13 @@ pub fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
 
 #[cfg(test)]
 mod frame_tests {
-    use super::*;
+    use crate::source::cdc::spill::{
+        Shapes, SpillFile, SpooledGroups, SpooledTx, closes_group, decode_event, encode_event, tag,
+    };
+    use crate::source::cdc::value::{RivetValue, WireLabels};
+    use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
     use serde_json::json;
+    use std::sync::Arc;
 
     fn ev() -> ChangeEvent {
         ChangeEvent {
@@ -1890,7 +1906,9 @@ mod frame_tests {
 /// MEASURED cost of spilling, not estimated.
 #[cfg(test)]
 mod spill_cost {
-    use super::*;
+    use crate::source::cdc::spill::{SpillFile, decode_event, encode_event};
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
     use serde_json::json;
 
     /// Measurements must be ASKED for, not swept up.
@@ -2066,7 +2084,8 @@ mod spill_cost {
 /// What ONE buffered change actually costs in memory.
 #[cfg(test)]
 mod event_cost {
-    use super::*;
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
     use serde_json::json;
 
     /// Measurements must be ASKED for, not swept up.
@@ -2167,7 +2186,7 @@ mod event_cost {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
+    use crate::source::cdc::spill::{decode_event, flock_refusal, flush_refusal, write_refusal};
 
     /// The two environment refusals of the spill directory, driven through their builders (an `flock`-refusing or full filesystem cannot be staged offline), and a corrupt frame.
     #[cfg(unix)]

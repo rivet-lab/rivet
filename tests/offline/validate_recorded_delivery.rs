@@ -189,13 +189,11 @@ fn a_prefix_never_delivered_is_still_legacy_run_exit_0_and_creates_no_state() {
 }
 
 #[test]
-fn a_state_with_no_success_for_the_prefix_leaves_it_never_delivered() {
+fn a_state_with_no_delivery_and_no_open_run_leaves_the_prefix_never_delivered() {
     let dir = tempfile::tempdir().unwrap();
     let prefix = dir.path().join("out");
     let cfg = write_cfg(dir.path(), &prefix);
     record_run(&cfg, "orders", "failed", &uri(&prefix), "failed");
-    record_run(&cfg, "orders", "stopped", &uri(&prefix), "interrupted");
-    record_run(&cfg, "orders", "running", &uri(&prefix), "running");
     record_run(
         &cfg,
         "other",
@@ -220,6 +218,70 @@ fn a_state_with_no_success_for_the_prefix_leaves_it_never_delivered() {
     let o = validate(&cfg, &[]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(text(&o).contains("legacy_run"), "{}", text(&o));
+}
+
+#[test]
+fn an_unfinished_run_without_a_manifest_exits_3_by_code_at_every_depth() {
+    for status in ["interrupted", "running"] {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("out");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(prefix.join("part-000001.parquet"), "x").unwrap();
+        let cfg = write_cfg(dir.path(), &prefix);
+        record_run(&cfg, "orders", "r7", &uri(&prefix), status);
+        for depth in ["light", "sample", "full"] {
+            let o = validate(&cfg, &["--depth", depth]);
+            assert_eq!(o.status.code(), Some(3), "{status}: {}", text(&o));
+            assert!(
+                text(&o).contains("RIVET_VERIFY_DELIVERY_UNFINISHED")
+                    && text(&o).contains("the run 'r7' of `orders`"),
+                "{status}: {}",
+                text(&o)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_run_elsewhere_or_of_another_export_leaves_the_prefix_never_delivered() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("out");
+    let cfg = write_cfg(dir.path(), &prefix);
+    let sibling = uri(&dir.path().join("out-2"));
+    record_run(&cfg, "orders", "sibling", &sibling, "running");
+    record_run(&cfg, "other", "theirs", &uri(&prefix), "interrupted");
+    record_run(&cfg, "orders#note", "no-unit", &uri(&prefix), "running");
+    let o = validate(&cfg, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("legacy_run"), "{}", text(&o));
+}
+
+#[test]
+fn a_split_export_with_an_unfinished_unit_exits_3_until_its_marker_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("out");
+    let cfg = write_cfg(dir.path(), &prefix);
+    record_run(&cfg, "orders#1", "u1", &uri(&prefix), "running");
+    record_run(
+        &cfg,
+        "orders#1",
+        "far",
+        &uri(&dir.path().join("far")),
+        "running",
+    );
+    let refused = |o: &Output| {
+        assert_eq!(o.status.code(), Some(3), "{}", text(o));
+        assert!(text(o).contains("the run 'u1' of `orders`"), "{}", text(o));
+    };
+    refused(&validate(&cfg, &[]));
+    stage_dataset(&prefix);
+    let whole = validate(&cfg, &[]);
+    assert_eq!(whole.status.code(), Some(0), "{}", text(&whole));
+    std::fs::remove_file(prefix.join("_SUCCESS")).unwrap();
+    refused(&validate(&cfg, &[]));
+    record_run(&cfg, "orders#1", "u1", &uri(&prefix), "success");
+    let finished = validate(&cfg, &[]);
+    assert_eq!(finished.status.code(), Some(0), "{}", text(&finished));
 }
 
 #[test]

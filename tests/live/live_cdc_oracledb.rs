@@ -4,6 +4,9 @@ use std::path::Path;
 
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc::{
+    SPILL_CRASH_ROWS, assert_spilled_transaction_whole_once, crash_with_a_spilled_tail,
+};
 use rivet::config::SourceType;
 
 /// A `RIVET` table the capture user can read, logged with ALL columns (a whole row per change).
@@ -594,7 +597,7 @@ pub(crate) fn type_table() -> OracleTable {
 }
 
 pub(crate) fn seed_types(table: &str) {
-    for row in [
+    let rows = [
         "1, 123.45, 1.5, 42, 9007199254740993, 1.5, 2.25, \
          TO_DATE('2024-02-29 13:14:15','YYYY-MM-DD HH24:MI:SS'), \
          TO_TIMESTAMP('2024-02-29 13:14:15.123456','YYYY-MM-DD HH24:MI:SS.FF'), \
@@ -616,7 +619,13 @@ pub(crate) fn seed_types(table: &str) {
         "4, -0.000000000000000000000000000000000000001, 0.5, 0, 0, -0.1, 0.1, NULL, NULL, \
          NULL, NULL, NULL, NULL, NULL, NULL, NULL, INTERVAL '-0-1' YEAR TO MONTH, \
          INTERVAL '1 00:00:00.000001' DAY TO SECOND, CHARTOROWID('12ABCDEF.0123.03FF')",
-    ] {
+    ];
+    add_each(table, &rows);
+}
+
+/// Add each of `rows` to `table`, a transaction a row.
+fn add_each(table: &str, rows: &[&str]) {
+    for row in rows {
         ora_exec(&format!("INSERT INTO {table} VALUES ({row})"));
     }
 }
@@ -664,7 +673,13 @@ fn oracle_cdc_non_utc_session_matches_batch() {
         .run_ok();
     seed_types(t.name());
     let cdc_out = d.path().join("cdc");
-    rig(&t, &ckpt, &cdc_out).export_line(declared).run_ok();
+    let ran = rig(&t, &ckpt, &cdc_out).export_line(declared).run();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    assert!(
+        !said.contains(UNREAD_TEXT),
+        "every captured type is read from the printed text: {said}"
+    );
     let batch = Rig::oracle_batch(t.name()).export_line(declared);
     batch.run_ok();
     let cdc = duckdb_run_sql_json(&cells_sql(&cdc_out, true));
@@ -1356,8 +1371,10 @@ fn oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops() {
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
     ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
 
-    let refused =
-        rig(&t, &ckpt, &d.path().join("refused")).run_with_envs(&[("RIVET_CDC_MAX_TX_BYTES", "1")]);
+    let refused = rig(&t, &ckpt, &d.path().join("refused")).run_with_envs(&[
+        ("RIVET_CDC_MAX_TX_BYTES", "1"),
+        ("RIVET_CDC_SPILL_DIR", "0"),
+    ]);
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(
         !refused.status.success()
@@ -1373,6 +1390,114 @@ fn oracle_cdc_byte_cap_counts_the_first_row_and_defers_not_drops() {
         cdc_id_ops(&out),
         ops(&[(1, "insert")]),
         "the refused transaction is re-read on the next run, never skipped"
+    );
+}
+
+/// Insert `rows` rows into `table (id, v)` in one transaction, `id` counted by the expression `id` over LEVEL.
+fn add_rows(table: &str, id: &str, rows: i64) {
+    let select = format!("SELECT {id}, LEVEL FROM dual CONNECT BY LEVEL <= {rows}");
+    SqlEngine::Oracle.insert_select(table, "id, v", &select);
+}
+
+/// An Oracle transaction past the memory cap goes to disk with no setting that asks for it, and delivers the rows a transaction under the cap delivers, in the same order, with the next one behind it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_cspill", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let stream = |leg: &str| {
+        let ckpt = d.path().join(leg).join("cdc.ckpt");
+        (rig(&t, &ckpt, &d.path().join(leg).join("out")), ckpt)
+    };
+    let ((spilling, ckpt), (whole, _)) = (stream("spilling"), stream("whole"));
+    spilling.run_ok();
+    whole.run_ok();
+    add_rows(t.name(), "MOD(LEVEL + 199, 400) + 1", 400);
+    add_rows(t.name(), "400 + LEVEL", 3);
+
+    let said = spilling.run_with_envs(&[("RIVET_CDC_MAX_TX_ROWS", "50")]);
+    let log = String::from_utf8_lossy(&said.stderr);
+    assert!(
+        said.status.success()
+            && log.contains("oracle cdc: commit SCN at ")
+            && log.contains("passed the in-memory cap at 51 rows")
+            && log.contains("delivered 0 rows from memory and 400 from disk"),
+        "{log}"
+    );
+    whole.run_ok();
+    let ids: Vec<i64> = (201..=400).chain(1..=200).chain(401..=403).collect();
+    let delivered = |leg: &Rig| -> Vec<(i64, i64)> {
+        let changes = read_cdc_changes(&leg.out_dir());
+        changes.iter().map(|c| (c.id, c.seq)).collect()
+    };
+    let spilled = delivered(&spilling);
+    assert_eq!(spilled.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids);
+    assert_eq!(
+        spilled,
+        delivered(&whole),
+        "the same rows, numbers and order"
+    );
+    let spill = ckpt.with_file_name(".rivet-spill");
+    assert_eq!(
+        std::fs::read_dir(&spill).unwrap().count(),
+        0,
+        "nothing is left in {}",
+        spill.display()
+    );
+}
+
+/// A crash while a transaction is read back from disk loses none of it on resume.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn roast_oracle_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table("ora_cspcrash", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
+    let out = d.path().join("out");
+    let rig = rig(&t, &d.path().join("cdc.ckpt"), &out).cdc("rollover: 5");
+    rig.run_ok();
+    add_rows(t.name(), "LEVEL - 1", SPILL_CRASH_ROWS);
+    crash_with_a_spilled_tail(&rig);
+    let resumed = rig.run_with_env("RIVET_CDC_MAX_TX_ROWS", "4");
+    let log = String::from_utf8_lossy(&resumed.stderr);
+    assert!(
+        resumed.status.success() && !log.contains("from disk"),
+        "the first acknowledgement follows the whole transaction: {log}"
+    );
+    let ids: Vec<i64> = cdc_id_ops(&out).into_iter().map(|(id, _)| id).collect();
+    assert_spilled_transaction_whole_once(&ids);
+}
+
+/// An Oracle transaction twelve times larger costs the run next to no more memory, and is delivered whole in one part.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_memory_does_not_grow_with_the_transaction() {
+    let _oracle = needs::<InTurn<Oracle>>();
+    let peak = |rows: i64| {
+        let s = CdcScenario::oracle_cols_with(
+            "ora_cmem",
+            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), pad VARCHAR2(1000)",
+            |rig, _| rig.measure_peak_memory(),
+        );
+        s.rig.run_ok();
+        let select = format!(
+            "SELECT LEVEL, LEVEL, RPAD('x', 1000, 'x') FROM dual CONNECT BY LEVEL <= {rows}"
+        );
+        SqlEngine::Oracle.insert_select(&s.table, "id, v, pad", &select);
+        s.rig.run_ok();
+        let parts = declared_parquet_parts(&s.rig.out_dir());
+        assert_eq!(parts.len(), 1, "one transaction, one part");
+        assert_eq!(
+            i64::try_from(total_parquet_rows(&s.rig.out_dir())).unwrap(),
+            rows
+        );
+        s.rig.peak_child_rss_bytes() >> 20
+    };
+    let (small, large) = (peak(5_000), peak(60_000));
+    assert!(
+        large < small + 48,
+        "the peak grew from {small} MiB at 5,000 rows to {large} MiB at 60,000"
     );
 }
 
@@ -1929,6 +2054,73 @@ fn oracle_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
     );
 }
 
+/// The columns of the contents query around the SQL text of a change.
+const PRINTED_TEXT: &str =
+    "TO_CHAR(STATUS), INFO, SQL_REDO, ROW_ID, TO_CHAR(SCN), USERNAME, TO_CHAR(CSF)";
+
+/// What a run says when it cannot read the SQL text of a change.
+const UNREAD_TEXT: &str = "has a shape rivet does not know";
+
+/// A change whose SQL text LogMiner splits over several rows, with quotes, line ends and wide characters, is read as the batch reads the row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_printed_over_several_rows_is_read_whole() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let d = tempfile::tempdir().unwrap();
+    let t = cdc_table(
+        "ora_long",
+        "id NUMBER(18) PRIMARY KEY, v VARCHAR2(4000), n NVARCHAR2(1000), w VARCHAR2(4000), r RAW(2000)",
+    );
+    let ckpt = d.path().join("cdc.ckpt");
+    rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
+    add_each(
+        t.name(),
+        &[
+            "1, RPAD('''', 4000, ''''), RPAD(UNISTR('\\0416'), 1000, UNISTR('\\D83D\\DE00')), \
+         RPAD('\" = NULL and \"', 4000, 'x'), UTL_RAW.COPIES('00FF', 1000)",
+            "2, RPAD(UNISTR('\\0416'), 4000, UNISTR('\\0416')), UNISTR('\\005C') || 'x''' || CHR(10), \
+         'a' || CHR(10) || CHR(13) || CHR(9) || 'b'';', NULL",
+            "3, NULL, NULL, 'NULL', NULL",
+        ],
+    );
+    let out = d.path().join("cdc");
+    let ran = rig(&t, &ckpt, &out).run();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    assert!(!said.contains(UNREAD_TEXT), "{said}");
+    assert_eq!(dir_parquet_i64(&out, "ID"), [1, 2, 3]);
+}
+
+/// A change printed in a shape rivet does not know is asked for column by column, under the exact spelling of each name, and delivered.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_printed_in_an_unknown_shape_is_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let t = cdc_table(
+        "ora_shape",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), \"_x\" NUMBER(18)",
+    );
+    let (forward, via) = respelled_source(oracle_cdc_url());
+    let rig = Rig::oracle_cdc(t.name()).source_url(&via);
+    rig.run_ok();
+    SqlEngine::Oracle.insert_select(t.name(), "id, v, \"_x\"", "SELECT 1, 10, 7 FROM dual");
+    ora_exec(&format!("UPDATE {} SET v = 20, \"_x\" = 8", t.name()));
+    forward.reword(
+        PRINTED_TEXT,
+        "'0','',REPLACE(SQL_REDO,'update','merge into'),ROW_ID,'1','','0'",
+    );
+    let out = rig.run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains(UNREAD_TEXT), "{said}");
+    assert_eq!(
+        cdc_id_ops(&rig.out_dir()),
+        ops(&[(1, "insert"), (1, "update")])
+    );
+    assert_eq!(dir_parquet_i64(&rig.out_dir(), "V"), [10, 20]);
+    assert_eq!(dir_parquet_i64(&rig.out_dir(), "_x"), [7, 8]);
+}
+
 /// A mined number of a size no NUMBER has stops the run with a code, not the process. Fix cell of #1899.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1940,8 +2132,8 @@ fn oracle_cdc_a_garbled_number_stops_the_run_with_a_code() {
     rig.run_ok();
     put(t.name(), 1, 10);
     forward.reword(
-        "SYS.DBMS_LOGMNR.MINE_VALUE(REDO_VALUE, ",
-        "COALESCE('1E9223372036854775807', ",
+        PRINTED_TEXT,
+        "'0','',REPLACE(SQL_REDO,'''10''','''1E9223372036854775807'''),ROW_ID,1,'',0",
     );
     let out = rig.run();
     assert_refused(

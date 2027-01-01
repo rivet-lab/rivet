@@ -1,19 +1,14 @@
 //! The shared CDC builders graded under each warehouse's dialect.
 
 #[cfg(test)]
-use crate::config::SourceType;
-#[cfg(test)]
-use crate::config::capability::{Capability, EngineCapabilities as _};
-#[cfg(test)]
-use crate::config::load::LoadTargetKind;
-#[cfg(test)]
 use crate::load::cdc::*;
-use crate::load::target::Warehouse;
-#[cfg(test)]
-use crate::types::target::{BqType, ChType, SfType, TargetType};
 
 #[cfg(test)]
 mod tests {
+    use crate::config::capability::EngineCapabilities as _;
+    use crate::load::cdc::{
+        CompactOrder, CursorKey, dedup_view_sql, inc_dedup_view_sql, meta_column_specs, meta_spec,
+    };
     use crate::load_tests::cdc;
 
     /// The re-baseline's tombstones: each live base row with no buffer row for its key, under its last values.
@@ -36,7 +31,11 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::config::SourceType;
+    use crate::config::capability::Capability;
+    use crate::config::load::LoadTargetKind;
+    use crate::load::target::Warehouse;
+    use crate::types::target::{BqType, ChType, SfType, TargetType};
 
     const WAREHOUSES: [&dyn Warehouse; 2] =
         [&crate::bigquery::BigQuery, &crate::snowflake::Snowflake];
@@ -504,7 +503,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
 
 #[cfg(test)]
 mod replace_compact_tests {
-    use super::*;
+    use crate::load::cdc::{CompactOrder, replace_compact_sql};
 
     fn script(deleted_flag: bool) -> String {
         replace_compact_sql(

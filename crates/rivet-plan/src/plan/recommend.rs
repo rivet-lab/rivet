@@ -282,8 +282,11 @@ fn wave_from_score(score: i32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::plan::PlanDiagnostics;
+    use crate::plan::recommend::recommend_export;
+    use crate::plan::{
+        CostClass, CursorQuality, PlanDiagnostics, PrioritizationInputs,
+        PrioritizationStrategyKind, RecommendationReasonKind,
+    };
 
     fn diag_efficient() -> PlanDiagnostics {
         PlanDiagnostics {
