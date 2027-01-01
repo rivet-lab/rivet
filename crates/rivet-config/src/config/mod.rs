@@ -304,7 +304,20 @@ impl Config {
             if let Some(tls) = &mut self.source.tls
                 && let Some(written) = tls.ca_file.clone()
             {
-                tls.ca_file = Some(anchor.file("source: tls.ca_file", &written)?);
+                let anchored = anchor.file("source: tls.ca_file", &written)?;
+                if seeded!(
+                    "source-ca-file-unread-at-load",
+                    false,
+                    tls.mode.is_enforced()
+                ) {
+                    ca_certificates(
+                        "source",
+                        "tls.ca_file",
+                        &anchored,
+                        &crate::error::codes::CONFIG_TLS_CA_INVALID,
+                    )?;
+                }
+                tls.ca_file = Some(anchored);
             }
             if let Some(load) = &mut self.load {
                 match &mut load.target {

@@ -1489,9 +1489,9 @@ fn write_lock_not_taken(db: Option<&str>, e: rusqlite::Error) -> anyhow::Error {
             crate::error::codes::STATE_FILE_CORRUPT,
             format!(
                 "state: {msg} — the state DB file is CORRUPT (or not a SQLite file at \
-             all), not locked. Move it aside and re-run (rivet rebuilds state; \
-             incremental cursors and skip-ledgers start fresh), or restore it from \
-             a backup."
+             all), not locked. Restore it from a backup, or move it aside and re-run: rivet \
+             rebuilds the state, and an export that reads past a stored cursor then stops and \
+             says how to keep its progress or start it over."
             ),
         );
     }

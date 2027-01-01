@@ -650,6 +650,9 @@ pub(crate) fn check_query_file_path(export_name: &str, file: &str) -> crate::err
     Ok(())
 }
 
+/// How a table whose name `table:` cannot spell is exported.
+const QUOTED_NAME: &str = "quote such a name in `query:`; MongoDB takes no `query:`, so export a view of the collection under a plain name";
+
 /// Validate the value of the `table:` YAML shortcut.
 pub(crate) fn validate_table_shortcut_ident(
     export_name: &str,
@@ -680,13 +683,13 @@ pub(crate) fn validate_table_shortcut_ident(
         if !(first.is_ascii_alphabetic() || first == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
-                "export '{export_name}': 'table' segment '{part}' must start with a letter or underscore (use 'query:' for quoted identifiers)"
+                "export '{export_name}': 'table' segment '{part}' must start with a letter or underscore ({QUOTED_NAME})"
             );
         }
         if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
-                "export '{export_name}': 'table' segment '{part}' contains non-identifier characters (use 'query:' for quoted identifiers)"
+                "export '{export_name}': 'table' segment '{part}' contains non-identifier characters ({QUOTED_NAME})"
             );
         }
     }

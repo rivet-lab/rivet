@@ -71,7 +71,7 @@ fn exports_to_validate(
                     "validate could not list the partitions of a `partition_by` export: the \
                          source holds the partition list and was not readable.\n  {e:#}\n  \
                          Validate one partition without the source with \
-                         `rivet validate --export <name> --prefix <partition directory>`."
+                         `rivet validate -c <config> --export <name> --prefix <partition directory>`."
                 ),
             )
         })
@@ -202,7 +202,11 @@ pub fn run_validate_command(
     let mut hard_failures: Vec<String> = Vec::new();
 
     for export in &exports {
+        let graded = all_results.len();
         verify_export(export, &target, &mut all_results, &mut hard_failures);
+        for verdict in all_results.iter_mut().skip(graded) {
+            verdict.mode = Some(crate::plan::load_settings::load_mode_of(&config, export));
+        }
     }
 
     if target.depth.reads_source() {
@@ -430,6 +434,18 @@ pub struct ExportVerdict {
     pub resolved_prefix: String,
     pub verification: ManifestVerification,
     pub recorded_as: Option<(String, crate::config::DestinationConfig)>,
+    /// How the export reads its source, which decides how lost rows are delivered again.
+    pub mode: Option<crate::plan::load_settings::LoadMode>,
+}
+
+impl ExportVerdict {
+    /// How the export delivers again the rows its findings say are lost; `None` when none are.
+    fn delivers_again(&self) -> Option<String> {
+        let lost = self.verification.failures.iter().any(|f| f.loses_rows());
+        self.mode
+            .filter(|_| lost)
+            .map(|m| m.delivers_again(", then `rivet load` if the export is loaded"))
+    }
 }
 
 /// Render the destination's resolved prefix for human/JSON output.
@@ -628,6 +644,7 @@ fn verify_one_prefix(
                 resolved_prefix,
                 verification: v,
                 recorded_as,
+                mode: None,
             });
             if target.depth.runs_part_download()
                 && run_cdc_pos_check
@@ -645,6 +662,14 @@ fn verify_one_prefix(
                 display_name, resolved_prefix, e
             ));
         }
+    }
+}
+
+/// One line under the findings that lost rows: how this export delivers them again.
+fn render_way_out(h: &mut impl std::io::Write, r: &ExportVerdict) -> std::io::Result<()> {
+    match r.delivers_again() {
+        Some(way) => writeln!(h, "  way out:   restore the files from a copy, or: {way}"),
+        None => Ok(()),
     }
 }
 
@@ -676,6 +701,7 @@ fn render_pretty(
             for failure in &v.failures {
                 writeln!(h, "  failure:   [{}] {}", failure.error_code(), failure)?;
             }
+            render_way_out(h, r)?;
             continue;
         }
         writeln!(
@@ -724,6 +750,7 @@ fn render_pretty(
             };
             writeln!(h, "  {}   [{}] {}", label, failure.error_code(), failure)?;
         }
+        render_way_out(h, r)?;
     }
 
     if !hard_failures.is_empty() {
@@ -787,6 +814,7 @@ fn render_json(
                     "export_name": r.name,
                     "resolved_prefix": r.resolved_prefix,
                     "verification": verification_json(&r.verification),
+                    "way_out": r.delivers_again(),
                 })
             })
             .collect::<Vec<_>>(),
@@ -884,6 +912,7 @@ pub mod test_support {
                 };
                 (export.to_string(), dest)
             }),
+            mode: None,
         }
     }
 }
@@ -1002,6 +1031,7 @@ mod tests {
             resolved_prefix: "./output/orders/".into(),
             verification: ManifestVerification::legacy(),
             recorded_as: None,
+            mode: None,
         };
         let mut out: Vec<u8> = Vec::new();
         render_pretty(&mut out, std::slice::from_ref(&verdict), &[]).unwrap();
@@ -1029,6 +1059,7 @@ mod tests {
                     ..read_error_verdict()
                 },
                 recorded_as: None,
+                mode: None,
             };
             let mut out: Vec<u8> = Vec::new();
             render_pretty(&mut out, &[verdict], errors).unwrap();
@@ -1469,7 +1500,9 @@ mod tests {
         let text = format!("{err:#}");
         assert!(
             text.contains("validate could not list the partitions of a `partition_by` export")
-                && text.contains("rivet validate --export <name> --prefix <partition directory>"),
+                && text.contains(
+                    "rivet validate -c <config> --export <name> --prefix <partition directory>"
+                ),
             "the refusal names its cause and its remedy: {text}"
         );
         assert!(
@@ -1935,7 +1968,7 @@ mod tests {
                     v.failures[0].to_string(),
                     "the run 'r1' of `orders` began at out and did not finish, so the files there \
                      are not a complete export. If that run is still going, wait for it; otherwise \
-                     finish the export with `rivet run --export orders`, then validate"
+                     finish the export with `rivet run -c <config> --export orders`, then validate"
                 );
             }
         }

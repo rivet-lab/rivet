@@ -24,23 +24,29 @@ fn rebaseline(rig: &Rig) {
     reset_state(rig);
 }
 
-/// A bare Oracle `NUMBER` cursor lands as text: the load is refused twice and by `check`, the warehouse is unchanged, and `columns: {VER: int64}` then delivers the source in numeric order across a digit boundary.
-#[cfg(feature = "oracle")]
-fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
-    let e = SqlEngine::Oracle;
+/// A cursor of the source type `bare`, a number with no precision, lands as text: the load is refused twice and by `check`, the warehouse is unchanged, and `decimal(20,0)` under `columns:` then delivers the source in numeric order across a digit boundary.
+fn a_bare_number_cursor_is_refused(e: SqlEngine, bare: &str, kind: WarehouseKind) {
     kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadm") else {
         return;
     };
     let (table, _guard) = e.create(
         "kadm",
-        "id NUMBER(10) PRIMARY KEY, ver NUMBER NOT NULL, v VARCHAR2(10)",
+        &format!(
+            "id {} PRIMARY KEY, ver {bare} NOT NULL, v VARCHAR(10)",
+            e.range_int()
+        ),
     );
+    let (id, ver) = match e.folds_upper() {
+        true => ("ID", "VER"),
+        false => ("id", "ver"),
+    };
+    let declared = format!("columns: {{ {ver}: \"decimal(20,0)\" }}");
     w.adopt(&table);
     for row in ["1, 9, 'old1'", "2, 99, 'old2'"] {
         e.exec(&format!("INSERT INTO {table} (id, ver, v) VALUES ({row})"));
     }
-    let mut rig = incremental(e, &w, &table, "ver", "ID");
+    let mut rig = incremental(e, &w, &table, "ver", id);
     rig.run_ok();
     let before = w.fingerprint(&rig, &table);
 
@@ -57,12 +63,12 @@ fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
         INEXACT,
         vec![
             Remedy::new(
-                "Declare `VER` under the export's `columns:` with a numeric type",
+                &format!("Declare `{ver}` under the export's `columns:` as a `decimal(p,s)` that holds its values (`decimal(20,0)` for whole numbers)"),
                 Then::DeliversTheSource,
                 |rig| {
                     rebaseline(rig);
-                    rig.amend_export_lines(&["columns: { VER: int64 }"]);
-                    SqlEngine::Oracle.exec(&format!(
+                    rig.amend_export_lines(&[&declared]);
+                    e.exec(&format!(
                         "UPDATE {table} SET ver = 100, v = 'new2' WHERE id = 2"
                     ));
                     rig.run_ok();
@@ -72,18 +78,18 @@ fn oracle_number_cursor_is_refused(kind: WarehouseKind) {
                 "declared the column and reloaded without running the export again",
                 Then::Refuses(INEXACT),
                 |rig| {
-                    rig.amend_export_lines(&["columns: { VER: int64 }"]);
+                    rig.amend_export_lines(&[&declared]);
                 },
             ),
         ],
     );
     assert!(
         text.contains("orders `99` after `100`")
-            && text.contains("a `number` in the source that lands as text"),
+            && text.contains("in the source that lands as text"),
         "the refusal names the order column and why:\n{text}"
     );
     assert_eq!(
-        w.pairs(&rig, &table, "ID", "VER", false, false),
+        w.pairs(&rig, &table, id, ver, false, false),
         vec![(1, 9), (2, 100)],
         "the view orders VER as a number: 100 replaces 99"
     );
@@ -400,7 +406,14 @@ fn a_microsecond_key_is_admitted(e: SqlEngine, ty: &str, kind: WarehouseKind, vi
 #[ignore = "live: requires docker compose stand"]
 fn an_oracle_number_cursor_is_refused_into_clickhouse() {
     let (_oracle, _clickhouse, _gcs) = needs::<(Oracle, ClickHouse, FakeGcs)>();
-    oracle_number_cursor_is_refused(WarehouseKind::ClickHouse);
+    a_bare_number_cursor_is_refused(SqlEngine::Oracle, "NUMBER", WarehouseKind::ClickHouse);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_numeric_cursor_with_no_precision_is_refused() {
+    let (_pg, _clickhouse, _gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
+    a_bare_number_cursor_is_refused(SqlEngine::Pg, "NUMERIC", WarehouseKind::ClickHouse);
 }
 
 #[cfg(feature = "oracle")]

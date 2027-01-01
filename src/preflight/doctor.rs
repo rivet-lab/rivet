@@ -176,7 +176,8 @@ fn config_check(config_path: &str, json: bool, checks: &mut Vec<DoctorCheck>) ->
             }
             Err(crate::error::recoded(
                 &e,
-                crate::error::codes::CLI_PREFLIGHT_FAILED,
+                crate::error::registered_code(&e)
+                    .unwrap_or(crate::error::codes::CLI_PREFLIGHT_FAILED),
                 "doctor: config check failed (see output above)",
             ))
         }

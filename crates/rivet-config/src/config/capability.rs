@@ -478,8 +478,8 @@ impl EngineCapabilities for SourceType {
                 codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                 format!(
                     "partition_by is not supported on a {self:?} source — it builds SQL \
-                     min/max/NULL probes over the partition column. Drop `partition_by:` and \
-                     export the collection whole."
+                     min/max/NULL probes over the partition column. Drop `partition_by:`, \
+                     take `{{partition}}` out of the destination, and export the collection whole."
                 ),
             )),
         }

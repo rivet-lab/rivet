@@ -148,27 +148,6 @@ fn missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<M
 /// How many missing keys a refusal prints before it counts the rest.
 const MISSING_SHOWN: usize = 8;
 
-/// How an export loaded in `mode` delivers again what a lost part held.
-fn lost_part_remedy(mode: LoadMode) -> &'static str {
-    match mode {
-        LoadMode::Full => "run `rivet run` again, then load",
-        LoadMode::Incremental => {
-            "this export reads only the rows past its stored cursor, so set a new \
-             `destination.prefix` (the lost run can stay selected under the old one), run \
-             `rivet state reset -c <config> --export <name>`, then `rivet run`, then load (the \
-             whole table is delivered again and lands beside the rows already loaded; a load keyed \
-             on `pk:` serves one row per key)"
-        }
-        LoadMode::Cdc => {
-            "the lost change events cannot be read again from the source, so take a new baseline: \
-             set a new `destination.prefix` for this export, not one inside the old prefix, and \
-             keep its `cdc.backfill:` (an export without one needs `cdc.initial: snapshot`), then \
-             `rivet run`, then load; a baseline holds no deletes, so if rows were deleted at the \
-             source, TRUNCATE `<table>__changes`, if it exists, before that load"
-        }
-    }
-}
-
 /// The refusal text: each run's missing parts, that no row was written, and the remedy for `mode`.
 fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str, mode: LoadMode) -> String {
     let runs: Vec<String> = missing
@@ -199,7 +178,7 @@ fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str, mode: LoadM
         "{} are no longer under {gcs_prefix}; no row was written to the target, which keeps what it \
          held. Loading the rest would deliver an incomplete table. Remedy: {}",
         runs.join("; "),
-        lost_part_remedy(mode)
+        mode.delivers_again(", then load")
     )
 }
 

@@ -135,7 +135,7 @@ fn one_stream_lines(
         "# The batch exports are the stream's baseline RECIPES (paired by table): they say \
          HOW to read a table — keyset / range / full, as a batch export would — and the \
          stream runs them once, after the anchor, into its own `snapshot/`. `rivet run` \
-         skips them on its own; `rivet run -e <table>` exports one alone."
+         skips them on its own; `rivet run -c <config> -e <table>` exports one alone."
             .to_string(),
     );
     lines.push("exports:".to_string());

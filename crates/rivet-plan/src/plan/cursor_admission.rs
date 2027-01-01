@@ -187,7 +187,8 @@ pub(crate) fn admission(
             crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED,
             "export '{}': cursor_column '{column}' {cause}, so the cursor could never advance past it \
              and every run would re-read the whole table; nothing was read or written. Use an integer, \
-             decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: chunked` or `mode: full`",
+             decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: full`, or `mode: chunked` \
+             where the table has a key",
             export.name
         ),
     }

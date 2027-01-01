@@ -704,6 +704,26 @@ fn cdc_not_enabled(ci: &str) -> anyhow::Error {
     )
 }
 
+/// Why `table` of the cdc schema did not answer for capture instance `ci`: it is not there, or the server refused the read.
+pub(super) fn catalog_unread(table: &str, ci: &str, e: tiberius::error::Error) -> anyhow::Error {
+    match ReadRefusal::of(e.code()) {
+        ReadRefusal::NoObject if !seeded!("cdc-off-told-as-a-missing-grant", true, false) => {
+            cdc_not_enabled(ci)
+        }
+        ReadRefusal::NoObject | ReadRefusal::Denied | ReadRefusal::Other => {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
+                &format!(
+                    "sqlserver cdc: reading {table} for capture instance '{ci}' (the login needs \
+                 SELECT on the cdc schema)"
+                ),
+                e,
+            )
+        }
+    }
+}
+
 /// The refusal of a `table:` that names another relation than its capture instance emits.
 fn capture_instance_mismatch(
     export: &str,
@@ -752,17 +772,7 @@ pub(crate) fn source_object_of(
                 )
                 .await
         })
-        .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                &format!(
-                    "sqlserver cdc: reading cdc.change_tables for capture instance \
-                 '{capture_instance}' (the login needs SELECT on the cdc schema)"
-                ),
-                e,
-            )
-        })?;
+        .map_err(|e| catalog_unread("cdc.change_tables", capture_instance, e))?;
     let row = rt.block_on(async { rows.into_row().await }).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::SOURCE_QUERY_FAILED,
@@ -825,8 +835,13 @@ pub(super) fn emitted_relation(
                      `capture_instance:`",
         }),
         Err(e) => Err(UnresolvedCapture {
+            remedy: match crate::error::named_code(&e) {
+                Some(code) if code.id == codes::SOURCE_CDC_PREREQUISITE.id => {
+                    "Enable change data capture as it says"
+                }
+                _ => "Restore this login's SELECT on the cdc schema",
+            },
             why: format!("could not read cdc.change_tables for '{ci}': {e:#}"),
-            remedy: "Restore this login's SELECT on the cdc schema",
         }),
     }
 }

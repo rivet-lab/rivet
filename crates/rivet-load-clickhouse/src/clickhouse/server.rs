@@ -215,7 +215,11 @@ impl Server {
                 Failure::Status(status.as_u16(), code),
                 crate::load::warehouse_http_error(
                     status.as_u16(),
-                    format!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text)),
+                    format!(
+                        "ClickHouse (HTTP {status}): {}{}",
+                        trim_ch_error(&text),
+                        way_out(code)
+                    ),
                 ),
             )),
         }
@@ -355,6 +359,21 @@ pub(super) fn parse_pair(tsv: &str) -> Option<(u64, u64)> {
 }
 
 /// The head of a ClickHouse error, without its stack trace.
+/// `TOO_MANY_PARTS` in `X-ClickHouse-Exception-Code`.
+const TOO_MANY_PARTS: u32 = 252;
+
+/// What the operator changes for an answer whose own words do not say it.
+fn way_out(exception: Option<u32>) -> &'static str {
+    match exception {
+        Some(TOO_MANY_PARTS) => {
+            "\n  Hint: one insert touched too many partitions, or the table has too many unmerged \
+             parts. Set a coarser `granularity:` under the export's `load.partition:` (`month` for \
+             `day`), or let the merges finish, then load again"
+        }
+        _ => "",
+    }
+}
+
 fn trim_ch_error(text: &str) -> String {
     text.lines()
         .take(6)
