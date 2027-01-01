@@ -156,8 +156,9 @@ fn read_evidence(
     if let (Some((plan, due)), Read::Done(listing)) = (due, &ev.listing) {
         let told = |run: &PromisedRun| finalize::told_by_state(plan, &ev.export_family, state, run);
         let found = incomplete_runs(dest.as_ref(), due, listing).map(|runs| {
+            let canonical = !matches!(ev.manifest, Read::Done(None));
             let delivered = |(run, held): (PromisedRun, Option<RunManifest>)| Delivered {
-                named: held.is_some(),
+                named: canonical && held.is_some(),
                 run: held.map_or_else(|| told(&run), |held| read_past(held, &run)),
             };
             runs.into_iter().map(delivered).collect::<Vec<_>>()
@@ -180,16 +181,21 @@ fn due_here(promise: Promise, uri: &str) -> Option<Vec<PromisedRun>> {
     told.then_some(due)
 }
 
-/// The `due` runs the `listing` does not hold whole, each with the success manifest that names it at the prefix; that manifest is read only for them.
+/// The `due` runs the `listing` does not hold whole, and the newest one where it has no `manifest.json`, each with the success manifest that names it at the prefix; that manifest is read only for them.
 pub(crate) fn incomplete_runs(
     dest: &dyn crate::destination::Destination,
     due: Vec<PromisedRun>,
     listing: &[ObjectMeta],
 ) -> Result<Vec<(PromisedRun, Option<RunManifest>)>> {
     let listed: BTreeMap<&str, &ObjectMeta> = listing.iter().map(|m| (m.key.as_str(), m)).collect();
+    let unmarked = match listed.contains_key(crate::manifest::MANIFEST_FILENAME) {
+        true => None,
+        false => due.last().map(|run| run.run_id.clone()),
+    };
     let whole = |run: &PromisedRun| {
         let name = crate::manifest::run_unique_manifest_name(&run.run_id);
-        listed.contains_key(name.as_str())
+        unmarked.as_ref() != Some(&run.run_id)
+            && listed.contains_key(name.as_str())
             && run.files.iter().all(|f| {
                 let found = listed.get(f.file_name.as_str()).copied();
                 let part = commit::logged_part(0, f.clone());
@@ -641,7 +647,7 @@ mod tests {
         assert_eq!(verdict_of("full"), VerdictKind::Complete);
     }
 
-    /// A due run is asked for its manifest only where a file or that manifest is missing, and the key it read past is the state's after a resume.
+    /// A due run is asked for its manifest only where a file or that manifest is missing or it is the newest beside no `manifest.json`, and the key it read past is the state's after a resume.
     #[test]
     fn only_a_run_that_is_not_whole_is_looked_into() {
         use crate::pipeline::prefix_gate::{incomplete_runs, read_past};
@@ -690,7 +696,6 @@ mod tests {
             record("bb", "b.parquet", 2),
             record("ccc", "c.parquet", 1),
         ];
-        std::fs::remove_file(dir.path().join(run_unique_manifest_name("ccc"))).unwrap();
         let store = crate::destination::create_destination(&dest).unwrap();
         let found = || {
             let listing = store.list_prefix("").unwrap();
@@ -701,6 +706,9 @@ mod tests {
             };
             found.into_iter().map(told).collect::<Vec<_>>()
         };
+        let copy = |run: &str| (run.to_string(), Some(run.to_string()));
+        assert_eq!(found(), [copy("bb"), copy("ccc")], "no `manifest.json`");
+        std::fs::remove_file(dir.path().join(run_unique_manifest_name("ccc"))).unwrap();
         let (named, unnamed) = (("bb".into(), Some("bb".into())), ("ccc".into(), None));
         assert_eq!(found(), [named.clone(), unnamed]);
         let m = RunManifest {
