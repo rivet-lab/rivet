@@ -890,6 +890,7 @@ impl Config {
             Knob::tuning(&scope, t)?;
         }
         Knob::workers(&scope, export.parallel)?;
+        Knob::uploads(&export.name, export.upload_parallelism)?;
         Knob::megabytes(&scope, "chunk_size_memory_mb", export.chunk_size_memory_mb)?;
         let budget = export.destination.oneshot_budget_mb;
         Knob::megabytes(&scope, "destination.oneshot_budget_mb", budget)?;

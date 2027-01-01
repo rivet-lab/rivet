@@ -55,4 +55,5 @@ pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::types;
 pub(crate) use rivet_core::facade::unreachable;
 pub(crate) use rivet_core::facade::url_text;
+pub(crate) use rivet_core::facade::workers;
 pub(crate) use rivet_env::facade::host_env;
