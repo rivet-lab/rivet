@@ -187,11 +187,13 @@ pub(super) fn first_captured(
 /// One rendered row image: its values and the positions no decoder read.
 pub(super) type RenderedImage = Option<(Vec<RivetValue>, Vec<usize>)>;
 
-/// The positions no decoder read in the images that hold all `arity` columns; an image that lacks columns is refused as such where its table is captured.
+/// The positions no decoder read in a row whose images hold all `arity` columns; a row with an image that lacks columns is refused as such where its table is captured.
 pub(super) fn unread_cells(images: [&RenderedImage; 2], arity: usize) -> Vec<usize> {
-    let whole = images.into_iter().flatten();
-    let whole = whole.filter(|(values, _)| values.len() == arity);
-    whole.flat_map(|(_, unread)| unread.clone()).collect()
+    let images = images.into_iter().flatten();
+    if images.clone().any(|(values, _)| values.len() != arity) {
+        return Vec::new();
+    }
+    images.flat_map(|(_, unread)| unread.clone()).collect()
 }
 
 /// Refuses a row image that lacks columns of its table.
@@ -407,6 +409,7 @@ mod tests {
         assert_eq!(unread_cells([&image(2), &unread], 2), [1]);
         assert_eq!(unread_cells([&unread, &None], 2), [1]);
         assert!(unread_cells([&unread, &unread], 3).is_empty());
+        assert!(unread_cells([&image(1), &unread], 2).is_empty());
     }
 
     /// A whole image reads by its columns' character sets and a bad value is refused by its column; an image that lacks columns is left as it is.

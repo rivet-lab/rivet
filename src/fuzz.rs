@@ -48,7 +48,7 @@ pub fn mysql_binlog_time(data: &[u8]) {
 
 /// A MySQL JSON document of a binlog row event and a partial update of it; any bytes are printed or refused, never a panic.
 pub fn mysql_binlog_json(data: &[u8]) {
-    let _ = crate::source::mysql::read_any_json(data);
+    drop(crate::source::mysql::read_any_json(data));
 }
 
 /// Oracle LogMiner value text (`MINE_VALUE`) read as every kind a stream captures; any UTF-8 text is read or refused, never a panic.

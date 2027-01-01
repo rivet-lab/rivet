@@ -5419,7 +5419,7 @@ fn mysql_cdc_delivers_a_partial_json_update_as_the_whole_document() {
     let change = "SET side = JSON_SET(side, '$[0]', 2)";
     scn.sql(&format!("UPDATE {other_t} {change}"));
     scn.rig.run_ok();
-    scn.sql(&format!("UPDATE {t} {change}"));
+    scn.sql(&format!("UPDATE {t} {change}, id = 2, v = 9, doc = '8'"));
     let said = scn.rig.run_expect_fail();
     assert!(said.contains("RIVET_SOURCE_CDC_PREREQUISITE"), "{said}");
     assert!(said.contains("binlog_row_image"), "{said}");
