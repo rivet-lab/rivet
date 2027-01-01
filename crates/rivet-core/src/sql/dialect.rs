@@ -122,6 +122,14 @@ impl SqlEngine {
         }
     }
 
+    /// Whether a seek past `value` was wrong before it compared in the key's own type, so a run an older rivet read may miss or repeat rows at it.
+    pub fn was_sought_off_its_value(self, value: &str) -> bool {
+        match self {
+            Self::Mssql => instant_of(value).is_some(),
+            Self::Postgres | Self::Mysql | Self::Oracle => false,
+        }
+    }
+
     /// The comments and strings only this engine reads.
     pub(crate) fn lexis(self) -> Lexis {
         let shared = Lexis {

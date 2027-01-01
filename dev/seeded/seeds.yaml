@@ -9234,6 +9234,23 @@ seeds:
       mongo:
         na: "MongoDB keyset paging is not a SQL path"
 
+  - name: resume-trusts-pages-of-an-older-seek
+    class: "an interrupted keyset run that a rivet before the key-typed seek read over a SQL Server DATETIME is continued from its last page: the rows its pages skipped or repeated stay missing or doubled under a Success manifest, exit 0"
+    history: "found 2027-01-01 in the review of the DATETIME fix: 6,000 rows keyed by (DATETIME, id), stopped under 0.35.0 after page 5 and resumed with the fixed seek, are delivered as 5,995"
+    scope: source
+    engines:
+      mssql:
+        switch: resume-trusts-pages-of-an-older-seek
+        cells: [a_run_an_older_seek_left_unfinished_delivers_every_row_once, "lib:only_an_older_run_over_a_sql_server_instant_starts_again"]
+      postgres:
+        na: "a PostgreSQL seek always compared whole microseconds"
+      mysql:
+        na: "a MySQL seek always compared whole microseconds"
+      oracle:
+        na: "an Oracle seek always compared whole microseconds"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
   - name: seek-literal-typed-by-value
     class: "a boundary literal of a keyset, range, split or incremental seek is typed from the VALUE (a non-ASCII value is a Unicode literal) instead of from the key column, so on a SQL Server varchar key the page is ordered by the column collation and sought by Unicode rules: rows lost or repeated at a page boundary, exit 0"
     history: "found 2026-11-11 (the escape_mssql_literal ponytail note); RED on main 2026-11-11: a varchar key of a, e-acute+quote+z, e-acute-a, e-acute-z, e-acute-a, e-acute-b, z read 4 of 7 rows under parallel, incremental and keyset_incremental (rig oracle: source-only e-acute-a, e-acute-a, e-acute-b)"

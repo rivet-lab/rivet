@@ -283,3 +283,40 @@ fn order_equals_seek_mssql() {
 fn order_equals_seek_oracle() {
     grade(SqlEngine::Oracle);
 }
+
+/// A composite-key run over a `DATETIME` that the previous release (`RIVET_PREV_RELEASE_BIN`) left unfinished, read one page after another or by ranges: this build delivers every row once.
+#[test]
+#[ignore = "live: mssql + RIVET_PREV_RELEASE_BIN"]
+fn a_run_an_older_seek_left_unfinished_delivers_every_row_once() {
+    let engine = SqlEngine::Mssql;
+    engine.alive();
+    for (workers, stop) in [
+        (1, "after_keyset_page:2"),
+        (2, "keyset_parallel_range_committed:0"),
+    ] {
+        let (table, mut rig, _guard) = seeking(
+            engine,
+            "DATETIME",
+            ("NOT NULL", "NOT NULL"),
+            Mode::Composite,
+        );
+        rig.amend_export_lines(&["chunk_checkpoint: true", &format!("parallel: {workers}")]);
+        for (i, tick) in TICKS.iter().enumerate() {
+            let at = engine.timestamp_literal(&format!("2026-01-01 00:00:01.{tick}"));
+            insert_keys(engine, &table, &[at.clone(), at], 2 * i);
+        }
+        let Some(old) = rig.as_previous_release() else {
+            return;
+        };
+        let stopped = old.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", stop)]);
+        assert!(!stopped.status.success(), "the old run was not interrupted");
+        rig.run_ok();
+        let (ids, rows) = ids_and_rows(&read_all_parts(&rig.out_dir()));
+        let all = 2 * TICKS.len();
+        assert_eq!(
+            (ids.len(), rows),
+            (all, all),
+            "{workers} worker(s): {ids:?}"
+        );
+    }
+}

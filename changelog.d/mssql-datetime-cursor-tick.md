@@ -6,6 +6,7 @@
   stopped with `RIVET_SOURCE_KEYSET_KEY_COARSE`; an incremental run over an unchanged table
   was refused with `RIVET_STATE_CURSOR_PAST_SOURCE` when the newest row ended in 7 ms, and
   delivered that row again on every run when it ended in 3 ms. **Now** the value is compared in
-  the column's own type. **What to do:** export again every table read by a composite
+  the column's own type, and a `chunk_checkpoint` run an older release left unfinished over a date and
+  time key starts again with a warning instead of going on. **What to do:** export again every table read by a composite
   `chunk_by_key` with a `datetime` in it. A stored cursor continues as it is; rows already
   delivered twice stay in the destination until it is deduplicated by key or exported again.

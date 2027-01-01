@@ -851,7 +851,9 @@ impl Cursors<'_> {
                 key.population.as_str().into(),
             ],
         )?;
-        self.store.progress().record_run_shape(run_id, &key.shape)?;
+        self.store
+            .progress()
+            .record_run_shape(run_id, &key.shape.opened())?;
         Ok(())
     }
 
