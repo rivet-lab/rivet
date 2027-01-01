@@ -15343,6 +15343,23 @@ seeds:
       oracle:
         cells: [oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack]
 
+  - name: cdc-object-logged-elsewhere-passes
+    class: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED or performance_schema table) and every run succeeds without them"
+    history: "MEASURED 2027-01-01 on 0.35.0: check, doctor, run and validate exit 0 over an Oracle view under database-wide ALL COLUMNS logging and over a MySQL MERGE table, and no later change is delivered"
+    scope: source
+    switch: cdc-object-logged-elsewhere-passes
+    engines:
+      postgres:
+        na: "PostgreSQL judges every kind of relation in one place, which the seed cdc-table-not-checked-at-open turns off"
+      mysql:
+        cells: [roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table]
+      mssql:
+        na: "the server enables capture on a table only: sp_cdc_enable_table refuses a view, a synonym and a temporal history table (measured 2027-01-01)"
+      mongo:
+        na: "a view and a time-series collection are judged by the listing of collections, a seed of its own"
+      oracle:
+        cells: [oracle_cdc_refuses_a_view_before_the_first_ack]
+
   - name: cdc-table-name-read-as-written
     class: "one reading of a change stream's `table:` takes the configured text instead of the relation the other readings resolved: another table's columns, baseline or changes reach the export"
     history: "MEASURED on SQL Server 2026-08-26: the snapshot leg read a table of the same name in the default schema and wrote its row as the baseline, exit 0"

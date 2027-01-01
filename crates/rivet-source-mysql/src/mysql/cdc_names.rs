@@ -199,34 +199,65 @@ pub(crate) fn check_configured_tables_are_routable(
             }
             Some(r)
         };
-        let row: Option<String> = match (&resolved, &schema) {
+        let row: Option<(String, Option<String>)> = match (&resolved, &schema) {
             (Some(r), _) => conn
                 .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
+                    "SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES \
                      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
                     (&r.schema, &r.table),
                 )
                 .map_err(unanswered)?,
             (None, Some(s)) => conn
                 .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
+                    "SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES \
                      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
                     (s, &table),
                 )
                 .map_err(unanswered)?,
             (None, None) => conn
                 .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
+                    "SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES \
                      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
                     (&table,),
                 )
                 .map_err(unanswered)?,
         };
-        if let MysqlRoutingVerdict::Never(why) = classify_mysql_routing(cfg, row.as_deref()) {
+        let (kind, engine) = row.map_or((None, None), |(kind, engine)| (Some(kind), engine));
+        if let MysqlRoutingVerdict::Never(why) = classify_mysql_routing(cfg, kind.as_deref()) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED, "{why}");
+        }
+        if let Some((what, instead)) = engine.as_deref().and_then(written_elsewhere) {
+            return Err(crate::source::cdc::never_followed(
+                "mysql", cfg, what, instead,
+            ));
         }
     }
     Ok(())
+}
+
+/// Why the binlog misses changes to a table of this storage `engine`, and what to do instead; `None` when the table holds its own rows.
+fn written_elsewhere(engine: &str) -> Option<(&'static str, &'static str)> {
+    let found = [
+        (
+            "MRG_MYISAM",
+            "a MERGE table: a write to a table of its UNION is logged under that table's name",
+            "List the tables of its UNION in `tables:`, or export it with `mode: full`",
+        ),
+        (
+            "FEDERATED",
+            "a FEDERATED table: a write made on the remote server is not in this server's binlog",
+            "Point `source:` at the remote server and capture the table there, or export it with `mode: full`",
+        ),
+        (
+            "PERFORMANCE_SCHEMA",
+            "a table of performance_schema: the server logs no change to it",
+            "Take it out of this export and export it with `mode: full`",
+        ),
+    ]
+    .into_iter()
+    .find(|(name, ..)| engine.eq_ignore_ascii_case(name))
+    .map(|(_, what, instead)| (what, instead));
+    seeded!("cdc-object-logged-elsewhere-passes", None, found)
 }
 
 /// `SELECT DATABASE()`, empty for a db-less URL.
@@ -236,4 +267,25 @@ pub(crate) fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
         .map_err(unanswered)?
         .flatten()
         .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::mysql::cdc_names::written_elsewhere;
+
+    /// A table whose rows are written elsewhere is told apart from one that holds its own.
+    #[test]
+    fn only_an_engine_that_keeps_its_rows_elsewhere_is_refused() {
+        for (engine, said) in [
+            ("MRG_MYISAM", Some("a MERGE table")),
+            ("federated", Some("a FEDERATED table")),
+            ("PERFORMANCE_SCHEMA", Some("a table of performance_schema")),
+            ("InnoDB", None),
+            ("MyISAM", None),
+            ("MEMORY", None),
+        ] {
+            let what = written_elsewhere(engine).map(|(what, _)| what);
+            assert_eq!(what.and_then(|w| w.split(':').next()), said, "{engine}");
+        }
+    }
 }

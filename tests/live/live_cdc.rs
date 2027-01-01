@@ -3337,23 +3337,25 @@ fn the_cdc_reader_reads_the_manifest_declared_parts_not_the_directory() {
     assert_eq!(after.len(), 1, "exactly the still-declared part: {after:?}");
 }
 
-/// A configured MySQL VIEW must be refused at open — the binlog can never name it.
+/// A configured MySQL view, MERGE table or performance_schema table must be refused at open: the binlog names another table for its changes, or none.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table() {
-    let _mysql_cdc = needs::<MysqlCdc>();
+    let mysql_cdc = needs::<MysqlCdc>();
     let d = tempfile::tempdir().unwrap();
     let base = unique_name("cdc_vbase");
     let view = format!("{base}_v");
+    let merge = format!("{base}_m");
+    let _g = [Table(base.clone()), Table(merge.clone())];
     let mut c = conn();
-    c.query_drop(format!("DROP VIEW IF EXISTS {view}")).unwrap();
-    c.query_drop(format!("DROP TABLE IF EXISTS {base}"))
+    for (table, held) in [(&base, ""), (&merge, "ENGINE=MERGE UNION=()")] {
+        c.query_drop(format!(
+            "CREATE TABLE {table} (id INT PRIMARY KEY, v INT) {held}"
+        ))
         .unwrap();
-    c.query_drop(format!("CREATE TABLE {base} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
+    }
     c.query_drop(format!("CREATE VIEW {view} AS SELECT * FROM {base}"))
         .unwrap();
-    let _g = Table(base.clone());
     struct ViewGuard(String);
     impl Drop for ViewGuard {
         fn drop(&mut self) {
@@ -3387,6 +3389,29 @@ fn roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table() {
          operator would go read the grants docs for a problem that is not there. \
          Got: {msg}"
     );
+
+    let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
+    for (i, (name, said)) in [
+        (merge.as_str(), "a MERGE table"),
+        (
+            "performance_schema.threads",
+            "a table of performance_schema",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rig = Rig::mysql_cdc(name)
+            .source_url(&root_url)
+            .checkpoint_path(d.path().join(format!("m{i}.ckpt")))
+            .dest_path(d.path().join(format!("out_m{i}")));
+        rig.refused_before_the_run(false, &[], refused);
+        let run = rig.run();
+        assert_refused(&run, refused);
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(err.contains(name) && err.contains(said), "{err}");
+    }
 
     let base_rig = || {
         Rig::mysql_cdc(&base)
