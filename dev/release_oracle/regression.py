@@ -1504,8 +1504,9 @@ def _self_test() -> int:
         want("the field stage waits out field_replay's OWN restore worst case",
              seen.get(_FR_MODULE) == _FR_CLEANUP_WORST_CASE,
              f"{seen.get(_FR_MODULE)} vs {_FR_CLEANUP_WORST_CASE}")
-        want("the ab-diff stage waits for no cleanup: ab_regression writes nothing to the stand",
-             seen.get(_AB_MODULE) == 0.0, f"{seen.get(_AB_MODULE)}")
+        want("the ab-diff stage waits out ab_regression's OWN teardown worst case",
+             seen.get(_AB_MODULE) == _AB_CLEANUP_WORST_CASE,
+             f"{seen.get(_AB_MODULE)} vs {_AB_CLEANUP_WORST_CASE}")
     finally:
         _run_interruptible, _stand_globals = real_launcher, real_globals
 

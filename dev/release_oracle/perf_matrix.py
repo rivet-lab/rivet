@@ -48,6 +48,9 @@ PERF_MATRIX: dict[str, dict[str, Cell]] = {
     stage: {e: NO_PATH.get((stage, e)) for e in SOURCE_ENGINES} for group in GROUPS.values() for stage in group
 }
 
+#: The batch modes an engine refuses.
+MODES_NA: dict[tuple[str, str], str] = {("mongo", mode): _ONE_SCAN.reason for mode in ("chunked", "incremental")}
+
 CDC_URL_VARS = {"oracle": "RIVET_UPG_ORACLE_CDC_URL"}
 
 

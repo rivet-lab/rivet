@@ -124,8 +124,8 @@ const INSERT_PIN: usize = 1359; // ratchet-pin: statement-insert (review 2027-02
 // 751 -> 745 (2027-01-01): ADR-0043 H9, the TLS downgrade stage reads the seeded `users` and creates no table.
 // 741 -> 737 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
 // 737 -> 734 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
-// 734 -> 721 (2027-01-01): ADR-0043 H14 step 5, the batch, CDC and load cells make their tables from its one spec.
-const DROP_PIN: usize = 721; // ratchet-pin: statement-drop (review 2027-02-01)
+// 734 -> 722 (2027-01-01): ADR-0043 H14 step 5, the batch, CDC and load cells make their tables from its one spec.
+const DROP_PIN: usize = 722; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

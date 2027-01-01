@@ -43,7 +43,7 @@
    "full": {
     "connections": 1,
     "at_once": 1,
-    "requests": 23,
+    "requests": 22,
     "mysql_innodb_rows_read": 300000,
     "mysql_handler_read_rnd_next": 300048,
     "mysql_created_tmp_disk_tables": 0,
@@ -52,7 +52,7 @@
    "full-20-tables": {
     "connections": 1,
     "at_once": 1,
-    "requests": 175,
+    "requests": 174,
     "mysql_innodb_rows_read": 40000,
     "mysql_handler_read_rnd_next": 40637,
     "mysql_created_tmp_disk_tables": 0,
@@ -61,7 +61,7 @@
    "keyset": {
     "connections": 1,
     "at_once": 1,
-    "requests": 49,
+    "requests": 48,
     "mysql_innodb_rows_read": 300000,
     "mysql_handler_read_rnd_next": 47,
     "mysql_created_tmp_disk_tables": 0,
@@ -70,7 +70,7 @@
    "cdc": {
     "connections": 3,
     "at_once": 3,
-    "requests": 66,
+    "requests": 65,
     "mysql_innodb_rows_read": 0,
     "mysql_handler_read_rnd_next": 65,
     "mysql_created_tmp_disk_tables": 0,
