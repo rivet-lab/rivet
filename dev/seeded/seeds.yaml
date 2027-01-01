@@ -13367,7 +13367,7 @@ seeds:
       clickhouse:
         cells:
           - a_clickhouse_load_that_reaches_no_server_keeps_its_exit
-          - "lib:an_insert_a_busy_server_turned_away_exits_retryable"
+          - "lib:a_statement_a_busy_server_turned_away_exits_retryable"
       iceberg:
         na: "the load writes files itself and talks to no warehouse"
 
