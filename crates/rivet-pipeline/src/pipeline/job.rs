@@ -59,7 +59,7 @@ pub(super) fn run_export_job(
     }
     let recorded = load_spec::declared_overrides(config, export).and_then(|overrides| {
         load_spec::refuse_recorded_microseconds(
-            opts.engines,
+            opts.assembly(),
             config,
             export,
             state,
@@ -190,6 +190,7 @@ fn run_cdc_job(
     );
     let stream = Stream {
         engines: opts.engines,
+        warehouses: opts.warehouses,
         config,
         export,
         config_path,
@@ -412,6 +413,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
             split_quality: None,
             sessions: None,
         };
@@ -454,6 +456,7 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
             split_quality: None,
             sessions: None,
         };

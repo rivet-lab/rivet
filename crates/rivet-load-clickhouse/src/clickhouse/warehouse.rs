@@ -76,6 +76,24 @@ pub(super) fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// The ports ClickHouse and a proxy before it answer HTTP and HTTPS on, which name no other server.
+const HTTP_PORTS: [u16; 4] = [80, 443, 8123, 8443];
+
+/// The host of a ClickHouse URL, or of one written without its scheme, and its port when it is not a usual one.
+fn server_of(address: &str) -> Option<String> {
+    let address = address.trim();
+    let url = match address.contains("://") {
+        true => reqwest::Url::parse(address),
+        false => reqwest::Url::parse(&format!("http://{address}")),
+    }
+    .ok()?;
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    Some(match url.port().filter(|port| !HTTP_PORTS.contains(port)) {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
 /// The ClickHouse target.
 #[derive(Debug)]
 pub struct ClickHouse;
@@ -170,6 +188,7 @@ impl Warehouse for ClickHouse {
 
     fn orchestrated_ranges(
         &self,
+        _ty: &TargetType,
     ) -> &'static [(
         crate::types::target::TemporalKind,
         crate::types::target::ValueRange,
@@ -177,8 +196,8 @@ impl Warehouse for ClickHouse {
         &[]
     }
 
-    fn refuses_null_lists(&self) -> bool {
-        false
+    fn null_list_refusal(&self, _ty: &TargetType) -> Option<&'static str> {
+        None
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {
@@ -191,6 +210,86 @@ impl Warehouse for ClickHouse {
 
     fn scratch_tables(&self, table: &str, _: crate::load::plan::LoadMode) -> Vec<String> {
         vec![swap_table(table)]
+    }
+
+    fn place(&self, names: &[&str]) -> String {
+        format!("ClickHouse database `{}`", names.join("."))
+    }
+
+    fn server_key(&self, address: &str) -> String {
+        server_of(address).unwrap_or_default()
+    }
+
+    fn reads_from(&self, dest: crate::config::DestinationType) -> bool {
+        matches!(
+            dest,
+            crate::config::DestinationType::Gcs
+                | crate::config::DestinationType::S3
+                | crate::config::DestinationType::Azure
+        )
+    }
+
+    fn readable_destinations(&self) -> &'static str {
+        "GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
+         ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
+         or drop the load block."
+    }
+
+    fn names_jobs(&self) -> bool {
+        true
+    }
+
+    fn renames_lookalikes(&self) -> bool {
+        false
+    }
+
+    fn budgets_partitions(&self) -> bool {
+        false
+    }
+
+    fn fills_an_added_column(&self) -> bool {
+        true
+    }
+
+    fn renames_a_column(&self) -> bool {
+        true
+    }
+
+    fn stops_at_a_retype(&self, was: &str, now: &str) -> bool {
+        let stamp = |label: &str| label.starts_with("Timestamp");
+        was != now && !(stamp(was) && stamp(now))
+    }
+
+    fn keeps_column_types(&self, mode: crate::load::plan::LoadMode) -> bool {
+        mode != crate::load::plan::LoadMode::Full
+    }
+
+    fn draft(
+        &self,
+        flag: &dyn Fn(&str) -> Option<crate::secret::Secret>,
+    ) -> Option<crate::load::target::LoadDraft> {
+        use crate::load::target::{DraftLine, LoadDraft};
+        Some(LoadDraft {
+            intro: &[
+                "# The warehouse half of the cycle: `rivet load` fills ClickHouse. A CDC table is",
+                "# a change log the engine collapses by key, read through the `<table>` view.",
+                "# Review every value below — they are guesses, not decisions.",
+            ],
+            own: vec![
+                DraftLine::Value("url", flag("--clickhouse-url")?, ""),
+                DraftLine::Value("database", flag("--clickhouse-database")?, ""),
+                DraftLine::Value(
+                    "user",
+                    flag("--clickhouse-user").unwrap_or_else(|| "default".into()),
+                    "",
+                ),
+                DraftLine::Fixed("  password_env: CLICKHOUSE_PASSWORD"),
+            ],
+            partition: (
+                crate::config::load::Granularity::Month,
+                "ClickHouse advises month or coarser; one INSERT block may touch at most 100 partitions",
+            ),
+        })
     }
 }
 

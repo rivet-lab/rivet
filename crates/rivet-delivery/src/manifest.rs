@@ -23,9 +23,6 @@ pub const QUARANTINE_PREFIX: &str = "_quarantine";
 /// The directory of an Iceberg table's own files, beside the parts the table is made of.
 const TABLE_METADATA_DIR: &str = "metadata";
 
-/// The start of the names, under a table's location, of the files `rivet compact` writes.
-pub const COMPACTED_PREFIX: &str = "data/compact-";
-
 /// Whether `key` is a metadata file of the Iceberg table `rivet load` keeps in `manifest_dir`.
 pub fn is_table_metadata(key: &str, manifest_dir: &str) -> bool {
     let dir = format!("{}/", join_key(manifest_dir, TABLE_METADATA_DIR));

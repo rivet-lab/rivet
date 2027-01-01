@@ -71,6 +71,8 @@ mod slot_cmd;
 pub(crate) mod split;
 mod stored_progress;
 mod summary;
+#[cfg(test)]
+mod test_warehouse;
 mod unit_driver;
 pub use rivet_core::facade::runner::{BatchRunner, UnitPhase};
 pub(crate) mod validate;
@@ -120,6 +122,20 @@ pub mod for_tests {
     };
     pub use crate::plan::build_time_window_query;
 }
+
+/// What the bin assembles and hands to the pipeline as a value (ADR-0044 rule 7): who answers for each source and for each warehouse.
+#[derive(Debug, Clone, Copy)]
+pub struct Assembly {
+    pub engines: crate::source::engine_interface::Engines,
+    pub warehouses: crate::load::target::Warehouses,
+}
+
+/// Both assemblies of a pipeline unit test.
+#[cfg(test)]
+pub(crate) const TEST_ASSEMBLY: Assembly = Assembly {
+    engines: TEST_ENGINES,
+    warehouses: test_warehouse::TEST_WAREHOUSES,
+};
 
 /// The engine assembly of a pipeline unit test: every engine answers its identity and refuses every read.
 #[cfg(test)]

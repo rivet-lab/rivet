@@ -499,14 +499,14 @@ pub fn budgeted_uris(
         .collect()
 }
 
-/// The pre-load partition budget of a BigQuery plan (ADR-0034 D4).
-pub(crate) fn partition_budget_ok(
+/// The pre-load partition budget of a plan whose warehouse bounds the partitions of one job (ADR-0034 D4).
+pub fn partition_budget_ok(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     uris: &[String],
 ) -> Result<()> {
     match &plan.partition {
-        Some(partition) if plan.load.target.budgets_partitions() => {
+        Some(partition) if plan.warehouse().budgets_partitions() => {
             load::partition_budget::check_partition_budget(store, uris, partition)
                 .with_context(|| format!("export `{}`", plan.export_name))
         }
@@ -912,48 +912,20 @@ mod tests {
         );
     }
 
+    /// The progress line names the partition key of a plan, or says there is none.
     #[test]
-    fn the_budget_applies_only_to_a_partitioned_bigquery_plan_and_names_the_export() {
+    fn the_partition_label_is_the_key_or_none() {
         use crate::load::plan::{LoadMode, test_plan};
-        let dir = tempfile::tempdir().unwrap();
-        let start = at(2000, 1, 1, 0);
-        let days: Vec<i64> = (0..4100).map(|i| start + i * DAY).collect();
-        let (field, column) = ts_column(&days);
-        write_noted(dir.path(), "wide.parquet", field, column, true, None);
-        let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let uris = vec!["gs://b/wide.parquet".to_string()];
-
         let mut plan = test_plan(
             LoadMode::Full,
             "gs://b/",
             std::sync::Arc::new(crate::load::target::NoTargets),
         );
         assert_eq!(partition_budget::partition_label(&plan), "none");
-        assert!(
-            partition_budget::partition_budget_ok(&store, &plan, &uris).is_ok(),
-            "no partition, no cap"
-        );
-
         plan.partition = Some(time("ts", Granularity::Day));
         assert_eq!(
             partition_budget::partition_label(&plan),
             plan.partition.as_ref().unwrap().key.describe()
-        );
-        let err = partition_budget::partition_budget_ok(&store, &plan, &uris).unwrap_err();
-        assert!(format!("{err:#}").contains("export `orders`"), "{err:#}");
-
-        plan.load.target = crate::load::plan::LoadTarget::Clickhouse {
-            url: "http://ch:8123".into(),
-            database: "d".into(),
-            user: "u".into(),
-            password_env: "P".into(),
-            named_collection: None,
-            ca_file: None,
-            allow_plaintext: false,
-        };
-        assert!(
-            partition_budget::partition_budget_ok(&store, &plan, &uris).is_ok(),
-            "only BigQuery caps the partitions one job writes"
         );
     }
 

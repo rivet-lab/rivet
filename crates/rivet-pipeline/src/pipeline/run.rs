@@ -32,6 +32,8 @@ pub struct RunOptions<'a> {
     pub strict: bool,
     /// The engine assembly the bin hands to the run.
     pub engines: crate::source::engine_interface::Engines,
+    /// The warehouse assembly the bin hands to the run.
+    pub warehouses: crate::load::target::Warehouses,
     /// The quality measurements the units of a split export share.
     pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
     /// The source connections the exports of the run share; `None` gives each export its own.
@@ -39,6 +41,14 @@ pub struct RunOptions<'a> {
 }
 
 impl<'a> RunOptions<'a> {
+    /// The assemblies the run was handed.
+    pub(crate) fn assembly(&self) -> crate::pipeline::Assembly {
+        crate::pipeline::Assembly {
+            engines: self.engines,
+            warehouses: self.warehouses,
+        }
+    }
+
     /// These options with the connections of `sessions` shared by the exports of the run.
     fn sharing<'s>(self, sessions: &'s RunSessions) -> RunOptions<'s>
     where
@@ -54,7 +64,10 @@ impl<'a> RunOptions<'a> {
 impl RunOptions<'_> {
     /// The options of an `apply` of a whole config: no validate, reconcile, params, parallel snapshots or strict.
     pub fn apply(
-        engines: crate::source::engine_interface::Engines,
+        crate::pipeline::Assembly {
+            engines,
+            warehouses,
+        }: crate::pipeline::Assembly,
         force: bool,
         resume: bool,
     ) -> Self {
@@ -67,6 +80,7 @@ impl RunOptions<'_> {
             parallel_snapshots: false,
             strict: false,
             engines,
+            warehouses,
             split_quality: None,
             sessions: None,
         }
@@ -1763,7 +1777,7 @@ mod sharing_tests {
     #[test]
     fn shared_options_carry_the_connections_of_the_run() {
         let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
-        let alone = RunOptions::apply(crate::pipeline::TEST_ENGINES, true, true);
+        let alone = RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, true, true);
         assert!(alone.sessions.is_none());
         let shared = alone.sharing(&sessions);
         assert!(
@@ -3559,7 +3573,7 @@ mod run_end_tests {
             &config.source,
             dir.path(),
             &exports,
-            &RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            &RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             (None, false),
         )
         .unwrap_err();

@@ -2,8 +2,10 @@
 
 use anyhow::Result;
 
-use crate::config::load::PartitionSpec;
+use crate::config::DestinationType;
+use crate::config::load::{Granularity, LoadTargetKind, PartitionSpec};
 use crate::load::plan::{LoadMode, PartitionKey};
+use crate::secret::Secret;
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
 /// A warehouse target: its SQL dialect, its type and partition rules and what its load checks, as the shared driver asks them.
@@ -61,11 +63,11 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// Whether a table holds a bounded number of partitions.
     fn caps_partitions_per_table(&self) -> bool;
 
-    /// The date and timestamp ranges the shared driver checks staged footers against before a load.
-    fn orchestrated_ranges(&self) -> &'static [(TemporalKind, ValueRange)];
+    /// The date and timestamp ranges the shared driver checks the staged footers of a column of type `ty` against before a load; empty when it checks none.
+    fn orchestrated_ranges(&self, ty: &TargetType) -> &'static [(TemporalKind, ValueRange)];
 
-    /// Whether a NULL list in a staged part is refused before a load.
-    fn refuses_null_lists(&self) -> bool;
+    /// Why a NULL list staged for a column of type `ty` is refused before a load; `None` when the table keeps it.
+    fn null_list_refusal(&self, ty: &TargetType) -> Option<&'static str>;
 
     /// Whether `rivet check` asks this warehouse with the credential of the export's destination rather than the ambient one.
     fn asks_with_the_destination_credential(&self) -> bool;
@@ -75,6 +77,98 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
 
     /// The name this warehouse files a table written as `table` under: two spellings with one answer are one table.
     fn table_identity(&self, table: &str) -> String;
+
+    /// The place a load writes to, by the `names` its tables stand under.
+    fn place(&self, names: &[&str]) -> String;
+
+    /// The one spelling of the server `address` names, without its scheme, login and path; empty where a table's full name says which server holds it, and for an address no client could dial.
+    fn server_key(&self, address: &str) -> String;
+
+    /// Whether a load can read an export staged on `dest`.
+    fn reads_from(&self, dest: DestinationType) -> bool;
+
+    /// Where a load reads the exported files, as a refusal lists it.
+    fn readable_destinations(&self) -> &'static str;
+
+    /// Whether the warehouse names each job or statement rivet runs.
+    fn names_jobs(&self) -> bool;
+
+    /// Whether a load renames a column spelled with look-alike letters.
+    fn renames_lookalikes(&self) -> bool;
+
+    /// Whether one load job may write only a bounded number of partitions.
+    fn budgets_partitions(&self) -> bool;
+
+    /// Whether a load can show a value in rows loaded before their column was added.
+    fn fills_an_added_column(&self) -> bool;
+
+    /// Whether a load gives a column of the loaded tables the name the source renamed it to.
+    fn renames_a_column(&self) -> bool;
+
+    /// Whether a load stops by itself at a column whose type `was` and is `now`, both as a schema baseline records them.
+    fn stops_at_a_retype(&self, was: &str, now: &str) -> bool;
+
+    /// Whether a load in `mode` writes into a table that keeps the column types an earlier load gave it.
+    fn keeps_column_types(&self, mode: LoadMode) -> bool;
+
+    /// The `load:` block `rivet init` drafts from the flags that name this warehouse; `None` when they do not name it whole.
+    fn draft(&self, flag: &dyn Fn(&str) -> Option<Secret>) -> Option<LoadDraft>;
+}
+
+/// What a warehouse puts into the `load:` block `rivet init` drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadDraft {
+    /// The comment lines above the block.
+    pub intro: &'static [&'static str],
+    /// The warehouse's own lines, in order.
+    pub own: Vec<DraftLine>,
+    /// The partition granularity init proposes, and why.
+    pub partition: (Granularity, &'static str),
+}
+
+/// One line of a drafted `load:` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftLine {
+    /// A key, the value the operator gave, and the comment behind it.
+    Value(&'static str, Secret, &'static str),
+    /// A line written as it stands.
+    Fixed(&'static str),
+}
+
+/// The warehouse assembly the bin hands to shared code as a value (ADR-0044 rule 7).
+#[derive(Debug, Clone, Copy)]
+pub struct Warehouses {
+    /// The warehouse that answers for a `load:` target.
+    pub of: fn(LoadTargetKind) -> &'static dyn Warehouse,
+}
+
+impl Warehouses {
+    /// The warehouse the `rivet init` flags name, and its draft of a `load:` block.
+    pub fn draft(
+        self,
+        flag: &dyn Fn(&str) -> Option<Secret>,
+    ) -> Option<(LoadTargetKind, LoadDraft)> {
+        LoadTargetKind::ALL
+            .into_iter()
+            .find_map(|kind| Some((kind, (self.of)(kind).draft(flag)?)))
+    }
+
+    /// Whether the warehouse of `kind` partitions by `spec` a column that lands there as `landed`.
+    pub fn partitions(
+        self,
+        kind: LoadTargetKind,
+        spec: &PartitionSpec,
+        landed: &TargetType,
+    ) -> bool {
+        (self.of)(kind)
+            .partition_expr("init", spec, &|_| Ok(landed.clone()))
+            .is_ok()
+    }
+
+    /// The warehouse `config` loads into, `None` without a `load:` block.
+    pub fn of_config(self, config: &crate::config::Config) -> Option<&'static dyn Warehouse> {
+        config.load.as_ref().map(|l| (self.of)(l.target.kind()))
+    }
 }
 
 /// The target choice the `rivet` bin assembles (ADR-0044 Rule 7): the warehouse, the loader and the check's question each `load:` target names.

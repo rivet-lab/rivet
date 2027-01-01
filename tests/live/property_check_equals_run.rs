@@ -1070,7 +1070,11 @@ fn the_axes_come_from_the_code() {
         );
     }
     assert_eq!(
-        enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind").len(),
+        enum_idents(
+            "crates/rivet-config/src/config/load_target.rs",
+            "LoadTargetKind"
+        )
+        .len(),
         4
     );
     let leaves = config_leaves("/nonexistent.yaml");
@@ -3012,7 +3016,10 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
 
 /// A NOT_GRADED row per warehouse adapter of `load:`, read from `LoadTargetKind`.
 fn emit_load_rows(rows: &mut Vec<String>) {
-    for k in enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind") {
+    for k in enum_idents(
+        "crates/rivet-config/src/config/load_target.rs",
+        "LoadTargetKind",
+    ) {
         emit(
             rows,
             &format!("any/full/load-{}/-/load-run", k.to_lowercase()),

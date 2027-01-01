@@ -29,13 +29,13 @@ fn the_target_has_no_sql_and_no_limits() {
     assert_eq!(Iceberg.parse_text("a", &long), None);
     assert_eq!(Iceberg.cluster_limit(), None);
     assert_eq!(Iceberg.unclusterable(&long), None);
-    assert!(Iceberg.orchestrated_ranges().is_empty());
+    assert!(Iceberg.orchestrated_ranges(&long).is_empty());
     assert!(Iceberg.keeps_a_full_table_as_baseline());
     let no = [
         Iceberg.sorts_null_first_descending(),
         Iceberg.dedups_within_a_partition_only(),
         Iceberg.caps_partitions_per_table(),
-        Iceberg.refuses_null_lists(),
+        Iceberg.null_list_refusal(&long).is_some(),
         Iceberg.asks_with_the_destination_credential(),
     ];
     assert_eq!(no, [false; 5]);

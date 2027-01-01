@@ -12,6 +12,7 @@ mod format;
 mod gcp_secret;
 mod lints;
 pub(crate) mod load;
+pub(crate) mod load_target;
 mod notifications;
 pub(crate) mod quantity;
 pub(crate) mod resolve;
@@ -306,24 +307,8 @@ impl Config {
             {
                 tls.ca_file = Some(anchor.file("source: tls.ca_file", &written)?);
             }
-            if let Some(load) = &mut self.load {
-                match &mut load.target {
-                    load::LoadTarget::Snowflake {
-                        private_key_path, ..
-                    } => {
-                        *private_key_path =
-                            anchor.file("load: private_key_path", private_key_path)?;
-                    }
-                    load::LoadTarget::Clickhouse {
-                        ca_file: Some(ca_file),
-                        ..
-                    } => {
-                        *ca_file = anchor.file("load: ca_file", ca_file)?;
-                    }
-                    load::LoadTarget::Bigquery { .. }
-                    | load::LoadTarget::Clickhouse { .. }
-                    | load::LoadTarget::Iceberg => {}
-                }
+            for (key, file) in self.load.iter_mut().flat_map(|l| l.target.files_mut()) {
+                *file = anchor.file(&format!("load: {key}"), file)?;
             }
         }
         for export in &mut self.exports {
@@ -420,13 +405,8 @@ impl Config {
 
     /// A ClickHouse `load.url` or a literal Slack `webhook_url` that is `http://` on a remote host is refused when the config is read.
     fn validate_outbound_urls_are_not_remote_plaintext(&self) -> crate::error::Result<()> {
-        if let Some(load::LoadTarget::Clickhouse {
-            url,
-            allow_plaintext,
-            ..
-        }) = self.load.as_ref().map(|l| &l.target)
-        {
-            url::require_https_clickhouse_url(url, *allow_plaintext)?;
+        if let Some(load) = &self.load {
+            load.target.refuse_remote_plaintext()?;
         }
         if let Some(url) = self
             .notifications
@@ -459,7 +439,7 @@ impl Config {
         let Some(load) = &self.load else {
             return Ok(());
         };
-        if load.target.compacts() {
+        if load.target.base_support().compacts() {
             return Ok(());
         }
         let base = |l: Option<LayoutChoice>| l == Some(LayoutChoice::BaseBuffer);
@@ -490,7 +470,8 @@ impl Config {
 
     /// Where a base is the default layout, a `mode.
     fn validate_a_default_base_has_a_baseline(&self) -> crate::error::Result<()> {
-        use crate::config::load::{BaseSupport, LayoutChoice};
+        use crate::config::load::LayoutChoice;
+        use crate::config::load_target::BaseSupport;
         let Some(load) = &self.load else {
             return Ok(());
         };
@@ -1283,7 +1264,7 @@ mod tests;
 mod audit_csv_compression {
     //! Finding #10: `format: csv` + a compression codec is a silent no-op (the file stays uncompressed but the manifest records the codec).
     use crate::config::capability::{Capability, EngineCapabilities as _};
-    use crate::config::{Config, load};
+    use crate::config::{Config, load_target};
 
     use crate::config::{CompressionType, FormatType, SourceType, compression_supported};
     fn yaml(format: &str, compression_line: &str) -> String {
@@ -1341,7 +1322,7 @@ mod audit_csv_compression {
         assert!(
             format!("{err:#}").contains(
                 &SourceType::Oracle
-                    .refusal(Capability::CdcLoad(load::LoadTargetKind::Snowflake))
+                    .refusal(Capability::CdcLoad(load_target::LoadTargetKind::Snowflake))
                     .expect("Oracle refuses a CDC load into Snowflake")
                     .why
             ),
