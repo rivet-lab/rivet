@@ -238,17 +238,31 @@ fn candidates<'r>(
         .collect()
 }
 
-/// The WARN text for the parts of a run an older release wrote: kept outside this run's manifest, with how to clear them.
-fn kept_beside_an_older_release(export: &str, run_id: &str, keys: &[String]) -> String {
+/// The names of `keys` for a log line: the first twenty, and whether there are more.
+fn shown(keys: &[String]) -> String {
     const SHOWN: usize = 20;
     let mut names: Vec<&str> = keys.iter().take(SHOWN).map(|k| base(k)).collect();
     if keys.len() > SHOWN {
         names.push("and more");
     }
+    names.join(", ")
+}
+
+/// The WARN text for the parts of `run_id` that stay for the reason `why`: one line, however many they are.
+fn kept_as_published(export: &str, run_id: &str, why: &str, keys: &[String]) -> String {
+    format!(
+        "export '{export}': kept {} part(s) of run {run_id} ({why}): {}; a re-read can deliver their rows twice",
+        keys.len(),
+        shown(keys),
+    )
+}
+
+/// The WARN text for the parts of a run an older release wrote: kept outside this run's manifest, with how to clear them.
+fn kept_beside_an_older_release(export: &str, run_id: &str, keys: &[String]) -> String {
     format!(
         "export '{export}': kept {} part(s) of run {run_id}: {}; {}, and removing them could leave that manifest naming a part that is gone. They stay outside this run's manifest: a reader that follows manifest.json is whole, a reader that globs the directory sees their rows twice. Finish or stop every run of the older release on this export; running the export again publishes a whole manifest, and once no run of the older release is live these parts can be deleted by hand",
         keys.len(),
-        names.join(", "),
+        shown(keys),
         Keep::LeaseLossNotRecorded,
     )
 }
@@ -291,6 +305,7 @@ impl Debris {
             ..Self::default()
         };
         let mut unrecorded: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut published: BTreeMap<(&str, String), Vec<String>> = BTreeMap::new();
         for (run, key) in found {
             match verdict(&evidence, run, &key) {
                 Verdict::Remove => debris
@@ -304,12 +319,17 @@ impl Debris {
                 Verdict::Keep(
                     why
                     @ (Keep::NamedByManifest | Keep::RunPublished | Keep::EvidenceUnreadable(_)),
-                ) => log::warn!(
-                    "export '{}': kept {key} of run {}, ({why}); a re-read can deliver its rows twice",
-                    plan.export_name,
-                    run.run_id
-                ),
+                ) => published
+                    .entry((&run.run_id, why.to_string()))
+                    .or_default()
+                    .push(key),
             }
+        }
+        for ((run_id, why), keys) in &published {
+            log::warn!(
+                "{}",
+                kept_as_published(&plan.export_name, run_id, why, keys)
+            );
         }
         for (run_id, keys) in &unrecorded {
             log::warn!(
@@ -1312,6 +1332,21 @@ mod tests {
         assert_eq!(
             Unreadable::SuccessWithoutManifest.to_string(),
             "_SUCCESS is published and manifest.json is not listed"
+        );
+    }
+
+    /// The parts that stay as published are told in one line per run, with the reason and up to twenty names.
+    #[test]
+    fn parts_kept_as_published_are_told_in_one_line() {
+        let keys: Vec<String> = (0..21).map(|i| format!("out/p{i:02}.parquet")).collect();
+        assert_eq!(
+            kept_as_published("orders", "run-1", "why", &keys[..2]),
+            "export 'orders': kept 2 part(s) of run run-1 (why): p00.parquet, p01.parquet; a re-read can deliver their rows twice"
+        );
+        let many = kept_as_published("orders", "run-1", "why", &keys);
+        assert!(
+            many.contains("kept 21 part(s)") && many.contains("p19.parquet, and more;"),
+            "{many}"
         );
     }
 
