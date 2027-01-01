@@ -205,6 +205,7 @@ fn mark_keyset_refusals(
             crate::source::keyset_key::column_refusal(
                 source,
                 mappings,
+                &[],
                 declared_wider,
                 crate::source::keyset_key::KeyShape::Single,
                 &c.name,
@@ -586,7 +587,7 @@ mod tests {
                     declared_wider: finer_list.clone(),
                     ..Default::default()
                 };
-                planner.admit_keyset_keys(source, &mappings);
+                planner.admit_keyset_keys(source, &mappings, &[]);
                 for (c, m) in columns.iter().zip(&mappings) {
                     assert_eq!(
                         !c.not_keyset,

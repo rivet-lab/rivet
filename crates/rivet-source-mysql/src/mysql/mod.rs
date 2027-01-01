@@ -27,6 +27,7 @@ mod folded_name;
 mod harmless_ddl;
 mod proxy;
 mod retyped;
+mod seek_bind;
 pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
@@ -1011,11 +1012,8 @@ fn mysql_run_export(
         &|declared| mappings_of(&statement.columns(), declared),
         Some(crate::source::Finer::default()),
     )?;
-    let mut result = match cursor_param {
-        Some(val) => conn.exec_iter(&statement, (val,)),
-        None => conn.exec_iter(&statement, ()),
-    }
-    .map_err(wrap_timeout)?;
+    let binds = seek_bind::seek_binds(&statement, request.incremental, cursor_param);
+    let mut result = conn.exec_iter(&statement, binds).map_err(wrap_timeout)?;
     let columns = result.columns().as_ref().to_vec();
 
     let (schema, arrow_types) = mysql_schema_and_arrow_types(&columns, column_overrides)?;

@@ -3,7 +3,7 @@
 use chrono::{Datelike, Months, NaiveDate};
 
 use crate::config::PartitionGranularity;
-use crate::sql::dialect::{SqlEngine, date_literal};
+use crate::sql::dialect::{SqlEngine, before_day, from_day};
 use crate::sql::strip_select_star_from;
 
 /// Hive's conventional partition label for rows whose partition key is NULL.
@@ -85,11 +85,11 @@ pub(crate) fn build_range_query(
 ) -> String {
     let q = crate::sql::quote_ident(engine, col);
     format!(
-        "SELECT * FROM ({base}) {d} WHERE {q} >= {lo} AND {q} < {hi}",
+        "SELECT * FROM ({base}) {d} WHERE {lo} AND {hi}",
         base = base_query,
         d = crate::sql::derived(engine, "_rivet_part"),
-        lo = date_literal(engine, lo),
-        hi = date_literal(engine, hi),
+        lo = from_day(engine, &q, base_query, lo),
+        hi = before_day(engine, &q, base_query, hi),
     )
 }
 
@@ -115,17 +115,15 @@ pub fn build_chunk_query_sql(
     engine: crate::sql::dialect::SqlEngine,
 ) -> anyhow::Result<String> {
     let quoted_col = crate::sql::quote_ident(engine, order_column);
-    let date_fmt = crate::sql::dialect::date_format(engine);
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
         if chunk_by_days {
             let (start_date, end_date) = day_window(start, end)?;
             return Ok(format!(
-                "SELECT * FROM {table} WHERE {col} >= '{s}' AND {col} < '{e}'",
+                "SELECT * FROM {table} WHERE {s} AND {e}",
                 table = table_ident,
-                col = quoted_col,
-                s = start_date.format(date_fmt),
-                e = end_date.format(date_fmt),
+                s = from_day(engine, &quoted_col, base_query, start_date),
+                e = before_day(engine, &quoted_col, base_query, end_date),
             ));
         }
         return Ok(format!(
@@ -140,12 +138,11 @@ pub fn build_chunk_query_sql(
     if chunk_by_days {
         let (start_date, end_date) = day_window(start, end)?;
         return Ok(format!(
-            "SELECT * FROM ({base}) {d} WHERE {col} >= '{start}' AND {col} < '{end}'",
+            "SELECT * FROM ({base}) {d} WHERE {start} AND {end}",
             base = base_query,
             d = crate::sql::derived(engine, "_rivet"),
-            col = quoted_col,
-            start = start_date.format(date_fmt),
-            end = end_date.format(date_fmt),
+            start = from_day(engine, &quoted_col, base_query, start_date),
+            end = before_day(engine, &quoted_col, base_query, end_date),
         ));
     }
 
@@ -677,58 +674,59 @@ mod tests {
 }
 
 #[cfg(test)]
-mod date_literal_dialect_tests {
-    use crate::plan::partition::{PartitionRange, build_range_query, date_literal};
-    use crate::sql::dialect::SqlEngine;
-    use crate::sql::dialect::date_format as date_literal_format;
+mod day_bound_tests {
+    use crate::plan::partition::build_range_query;
+    use crate::sql::dialect::{SqlEngine, before_day, from_day, since_day};
     use chrono::NaiveDate;
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
     }
 
-    /// SQL Server must receive the UNSEPARATED date literal.
+    /// A date range opens and closes with the day conditions of the dialect, over the query it wraps.
     #[test]
-    fn sql_server_gets_an_unseparated_date_literal_the_others_keep_iso() {
-        let range = PartitionRange {
-            lo: day("2024-03-05"),
-            hi: day("2024-04-01"),
-            label_value: "2024-03".to_string(),
-        };
-
-        let mssql = build_range_query(
-            "SELECT * FROM t",
-            "created_at",
-            range.bounds(),
-            SqlEngine::Mssql,
-        );
-        assert!(
-            mssql.contains("'20240305'") && mssql.contains("'20240401'"),
-            "SQL Server bounds must be DATEFORMAT-immune: {mssql}"
-        );
-        assert!(
-            !mssql.contains("'2024-03-05'"),
-            "the separated form is exactly what a non-us_english server misreads: {mssql}"
-        );
-
-        for engine in [SqlEngine::Postgres, SqlEngine::Mysql] {
-            let q = build_range_query("SELECT * FROM t", "created_at", range.bounds(), engine);
-            assert!(
-                q.contains("'2024-03-05'") && q.contains("'2024-04-01'"),
-                "{engine:?} parses ISO-with-dashes unambiguously and must keep it: {q}"
+    fn a_range_is_the_two_day_conditions_of_the_dialect() {
+        let (base, lo, hi) = ("SELECT * FROM t", day("2024-03-05"), day("2024-04-01"));
+        for engine in SqlEngine::ALL {
+            let key = crate::sql::quote_ident(engine, "at");
+            let q = build_range_query(base, "at", (lo, hi), engine);
+            let bounds = format!(
+                "WHERE {} AND {}",
+                from_day(engine, &key, base, lo),
+                before_day(engine, &key, base, hi)
             );
+            assert!(q.ends_with(&bounds), "{engine:?}: {q}");
         }
     }
 
-    /// The helper the date-CHUNK emitter shares.
+    /// SQL Server reads a day without separators, which no `DATEFORMAT` turns around, and its text key as ISO text; the others read ISO.
     #[test]
-    fn the_dialect_helper_is_engine_specific() {
-        assert_eq!(date_literal_format(SqlEngine::Mssql), "%Y%m%d");
-        assert_eq!(date_literal_format(SqlEngine::Postgres), "%Y-%m-%d");
-        assert_eq!(date_literal_format(SqlEngine::Mysql), "%Y-%m-%d");
-        let d = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
-        assert_eq!(date_literal(SqlEngine::Oracle, d), "DATE '2024-02-29'");
-        assert_eq!(date_literal(SqlEngine::Postgres, d), "'2024-02-29'");
-        assert_eq!(date_literal(SqlEngine::Mssql, d), "'20240229'");
+    fn a_day_is_spelled_for_the_engine_and_the_key() {
+        let d = day("2024-02-29");
+        for engine in [SqlEngine::Postgres, SqlEngine::Mysql, SqlEngine::Oracle] {
+            assert_eq!(from_day(engine, "k", "q", d), "k >= '2024-02-29'");
+            assert_eq!(before_day(engine, "k", "q", d), "k < '2024-02-29'");
+        }
+        let from = from_day(SqlEngine::Mssql, "k", "q", d);
+        let before = before_day(SqlEngine::Mssql, "k", "q", d);
+        assert!(
+            from.starts_with("k >= ' 20240229' AND k >= ISNULL(("),
+            "{from}"
+        );
+        assert!(
+            before.starts_with("k <= '20240229' AND k < ISNULL(("),
+            "{before}"
+        );
+        for bound in [from, before] {
+            assert!(bound.contains(", CAST('20240229' AS DATE))"), "{bound}");
+        }
+        assert_eq!(
+            since_day(SqlEngine::Oracle, "k", "q", d),
+            "k >= TIMESTAMP '2024-02-29 00:00:00'"
+        );
+        assert_eq!(
+            since_day(SqlEngine::Mysql, "k", "q", d),
+            "k >= '2024-02-29'"
+        );
     }
 }

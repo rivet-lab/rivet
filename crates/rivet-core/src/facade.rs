@@ -208,9 +208,9 @@ pub mod sql {
     };
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
-            date_format, date_literal, default_batch_rows, quote_for_source, sampler_estimate_sql,
-            spelled_dialect, timestamp_literal, uuid_byte_order,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_day, before_year_one_suffix, bound_again,
+            cap_floors, comma_joined, default_batch_rows, from_day, quote_for_source,
+            sampler_estimate_sql, since_day, spelled_dialect, uuid_byte_order,
         };
     }
 }

@@ -321,8 +321,10 @@ The cause is named after the column. Refused: `decimal`/`numeric` on PostgreSQL,
 MySQL and SQL Server, binary, boolean (`TINYINT(1)`, `BIT(1)`), a time of day,
 an interval, an array, JSON (a PostgreSQL `jsonb` key a seek: the server orders
 and compares it by its own btree order on both sides of the cursor), a MySQL
-`ENUM`/`SET` (it sorts by member position, not by the label the cursor binds), a
-column delivered as text (the one exception is an Oracle `NUMBER`, delivered as
+`ENUM`/`SET` (it sorts by member position, not by the label the cursor binds)
+and `BIT` (its bytes are compared with the digits of the cursor), a SQL Server
+`SQL_VARIANT` or CLR type, a column that `columns:` declares a type the server does
+not sort it by (text declared a date, a number or `uuid`, binary declared `uuid`), a column delivered as text (the one exception is an Oracle `NUMBER`, delivered as
 exact `decimal_plain` text), and a SQL Server `datetime2`/`datetimeoffset` finer
 than a microsecond declared `timestamp` / `timestamp_tz` (the default delivers it
 in nanoseconds, and a nanosecond key is admitted). On Oracle the catalog decides, not the delivered

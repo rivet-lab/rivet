@@ -3,7 +3,7 @@
 use crate::config::IncrementalCursorMode;
 use crate::source::CursorEdge;
 use crate::source::cursor_plan::IncrementalCursorPlan;
-use crate::sql::dialect::SqlEngine;
+use crate::sql::dialect::{SqlEngine, bound_again};
 use crate::sql::{alias, bind_marker, derived, page_limit, quote_ident};
 use crate::types::CursorState;
 
@@ -240,7 +240,9 @@ fn settle_predicates(
                 base: base_query,
                 expr: &bare,
             };
-            young_where.push(past(engine, &young, v, &inline_literal(engine, v, of)));
+            let rhs =
+                bound_again(engine).map_or_else(|| inline_literal(engine, v, of), str::to_string);
+            young_where.push(past(engine, &young, v, &rhs));
         }
         young_where.push(format!("{} >= {threshold}", target(&young_ref)?));
         preds.push(format!(
@@ -341,7 +343,7 @@ pub(crate) fn build_tuple_keyset_query(
         .and_then(<[String]>::first)
         .and_then(|lead| engine.seek_floor(lead))
         .zip(cols.first())
-        .map(|(floor, lead)| format!("{lead} > {floor}"));
+        .map(|(floor, lead)| format!("{lead} >= {floor}"));
     let preds: Vec<String> = [
         floor,
         last.map(|v| tuple_after(cols.get(..v.len()).unwrap_or_default(), &lits(v)))
@@ -538,7 +540,7 @@ mod tests {
             "SELECT * FROM t",
             "2024-01-01T10:00:00.456667",
         );
-        let floor = "[k] > CAST('2024-01-01T10:00:00.4526670' AS DATETIME2(7)) AND [k] > ISNULL(";
+        let floor = "[k] > '2024-01-01T10:00:00.456' AND [k] > ISNULL(";
         let plan = IncrementalCursorPlan {
             primary_column: "k".into(),
             fallback_column: None,
@@ -556,7 +558,7 @@ mod tests {
         }
         let (key, last) = (["k", "id"], [tick.to_string(), "7".to_string()]);
         let page = build_tuple_keyset_query(base, &key, Some(&last), None, 5, engine).unwrap();
-        let lead = floor.replace("[k] > ISNULL(", "[k] >= ISNULL(");
+        let lead = floor.replace("[k] >", "[k] >=");
         assert!(page.sql.contains(&lead), "{}", page.sql);
         let plain = wrap_key_range(base, "k", Some("7"), None, engine);
         assert!(plain.ends_with("WHERE [k] > '7'"), "{plain}");
@@ -1307,7 +1309,7 @@ mod tests {
              (`server_time` IS NULL OR `server_time` < (NOW() - INTERVAL 3600 SECOND)) AND \
              `idlink_va` < ALL (SELECT _rivet_young.`idlink_va` FROM (SELECT * FROM lva) AS \
              _rivet_young WHERE _rivet_young.`idlink_va` IS NOT NULL AND \
-             _rivet_young.`idlink_va` > '42' AND \
+             _rivet_young.`idlink_va` > ? AND \
              _rivet_young.`server_time` >= (NOW() - INTERVAL 3600 SECOND)) ORDER BY `idlink_va`"
         );
         assert_eq!(q.cursor_param.as_deref(), Some("42"));

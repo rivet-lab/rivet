@@ -1653,7 +1653,13 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
             chrono::NaiveDateTime::from_sql(cell)
                 .ok()
                 .flatten()
-                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.f").to_string())
+                .map(|dt| crate::types::iso_timestamp_nanos(dt, false))
+        }
+        ColumnData::DateTimeOffset(Some(v))
+            if seeded!("mssql-bound-in-its-own-offset", false, true) =>
+        {
+            let utc = tiberius::time::DateTimeOffset::new(v.datetime2(), 0);
+            arrow_convert::cell_text(&ColumnData::DateTimeOffset(Some(utc)))
         }
         other => seeded!(
             "mssql-scalar-text-debug-dump",
@@ -2130,21 +2136,21 @@ mod tests {
             (ColumnData::Date(Some(Date::new(693_595))), "1900-01-01"),
             (
                 ColumnData::DateTime2(Some(dt2(693_595, 452_961_234_567, 7))),
-                "1900-01-01 12:34:56.123456700",
+                "1900-01-01T12:34:56.123456700",
             ),
             (
                 ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
                     dt2(693_595, 36_000_000_000, 6),
                     330,
                 ))),
-                "1900-01-01 15:30:00.000000 +05:30",
+                "1900-01-01 10:00:00.000000 +00:00",
             ),
             (
                 ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
                     dt2(693_595, 123_456, 6),
                     -480,
                 ))),
-                "1899-12-31 16:00:00.123456 -08:00",
+                "1900-01-01 00:00:00.123456 +00:00",
             ),
             (ColumnData::Time(Some(Time::new(1_500, 3))), "00:00:01.500"),
             (ColumnData::Binary(Some(vec![0xDE, 0xAD].into())), "dead"),

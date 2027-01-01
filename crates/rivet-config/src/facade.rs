@@ -19,8 +19,8 @@ pub mod config {
     };
     pub mod capability {
         pub use crate::config::capability::{
-            Answer, Capability, EngineCapabilities, KeysetRules, ProgressIdentity,
-            RunnerCapabilities, TableNames, table_names,
+            Answer, Capability, EngineCapabilities, KeyForm, KeysetRules, ProgressIdentity,
+            RunnerCapabilities, TableNames, UnorderedKey, table_names,
         };
     }
     pub mod capability_cells {

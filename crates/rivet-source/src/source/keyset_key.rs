@@ -1,7 +1,10 @@
-//! The keyset key admission seam: which delivered column types the keyset cursor can advance.
+//! The key admission seam of every read that seeks: which columns a keyset page and an incremental cursor can advance past.
+
+use arrow::datatypes::{DataType, TimeUnit as ArrowUnit};
 
 use crate::config::SourceType;
-use crate::config::capability::EngineCapabilities as _;
+use crate::config::capability::{EngineCapabilities as _, KeyForm, UnorderedKey};
+use crate::types::override_table::{Kind, kind_of};
 use crate::types::{Delivery, RivetType, TextForm, TimeUnit, TypeMapping};
 
 /// The fractional-second digits a microsecond timestamp keeps.
@@ -21,6 +24,160 @@ pub enum KeyShape {
     Composite,
 }
 
+/// Whether an array of `data_type` is a type the cursor renderer reads.
+pub fn cursor_renders(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::UInt64
+            | DataType::Float32
+            | DataType::Float64
+            | DataType::Decimal128(_, _)
+            | DataType::Utf8
+            | DataType::Date32
+            | DataType::FixedSizeBinary(16)
+            | DataType::Timestamp(ArrowUnit::Microsecond | ArrowUnit::Nanosecond, _)
+    )
+}
+
+/// The entry of `source` that names the column of `mapping` as one the server sorts by another relation than it compares the cursor by; `coalesced` when the seek reads it through `COALESCE`.
+fn unordered_key(
+    source: SourceType,
+    mapping: &TypeMapping,
+    coalesced: bool,
+) -> Option<&'static UnorderedKey> {
+    if seeded!("seek-key-order-unchecked", true, false) {
+        return None;
+    }
+    let named = mapping.source_native_type.as_str();
+    let native = named.split_once('(').map_or(named, |(base, _)| base).trim();
+    source.keyset_rules().unordered_keys.iter().find(|key| {
+        key.natives.iter().any(|n| n.eq_ignore_ascii_case(native))
+            && match key.form {
+                KeyForm::Any => true,
+                KeyForm::Bare => !coalesced,
+                KeyForm::DeclaredText => mapping.arrow_type == Some(DataType::Utf8),
+            }
+    })
+}
+
+/// The cause of a text column declared another type.
+const TEXT_DECLARED: &str =
+    "holds text that `columns:` declares another type, and the server sorts it as the text";
+
+/// The cause of a column of bytes declared another type.
+const BYTES_DECLARED: &str =
+    "holds bytes that `columns:` declares another type, and the server sorts it as the bytes";
+
+/// The cause of a boolean declared text under `COALESCE`.
+const BOOL_DECLARED: &str =
+    "holds a boolean that `columns:` declares text, which the server does not compare as that text";
+
+/// The kind the server sorts `stored` by: a number of no declared precision is one, though it arrives as text or unmapped.
+fn sorted_kind(stored: &TypeMapping) -> Kind {
+    let named_number = stored.source_native_type.eq_ignore_ascii_case("numeric");
+    if named_number || matches!(stored.delivery, Delivery::Text(TextForm::DecimalPlain)) {
+        return Kind::Dec;
+    }
+    kind_of(&stored.rivet_type)
+}
+
+/// The cause a column held as `stored`, delivered as `declared`, hands the cursor a value the server sorts by another relation; `coalesced` when the seek reads it through `COALESCE`.
+fn declared_refusal(
+    stored: &TypeMapping,
+    declared: &TypeMapping,
+    coalesced: bool,
+) -> Option<&'static str> {
+    let (stored, declared) = (sorted_kind(stored), kind_of(&declared.rivet_type));
+    if stored == declared || seeded!("seek-key-declared-type-unchecked", true, false) {
+        return None;
+    }
+    let text = matches!(declared, Kind::Text | Kind::Json | Kind::Enum);
+    match stored {
+        Kind::Text | Kind::Json | Kind::Enum | Kind::Unsupported if !text => Some(TEXT_DECLARED),
+        Kind::Binary if !text || coalesced => Some(BYTES_DECLARED),
+        Kind::Bool if text && coalesced => Some(BOOL_DECLARED),
+        Kind::Text
+        | Kind::Json
+        | Kind::Enum
+        | Kind::Unsupported
+        | Kind::Binary
+        | Kind::Bool
+        | Kind::I16
+        | Kind::I32
+        | Kind::I64
+        | Kind::U64
+        | Kind::Dec
+        | Kind::F32
+        | Kind::F64
+        | Kind::Date
+        | Kind::Time
+        | Kind::Naive
+        | Kind::Utc
+        | Kind::NaiveNs
+        | Kind::UtcNs
+        | Kind::Interval
+        | Kind::Uuid
+        | Kind::List => None,
+    }
+}
+
+/// The mapping of `column` in `mappings`, its name as written before the same name in another case.
+fn mapping_named<'a>(mappings: &'a [TypeMapping], column: &str) -> Option<&'a TypeMapping> {
+    let exact = mappings.iter().find(|m| m.column_name == column);
+    exact.or_else(|| {
+        mappings
+            .iter()
+            .find(|m| m.column_name.eq_ignore_ascii_case(column))
+    })
+}
+
+/// The cause a column cannot be split into days, whose bounds are compared with it, or `None` when it can; a JSON text is compared as its text.
+pub fn day_split_refusal(source: SourceType, mapping: &TypeMapping) -> Option<&'static str> {
+    unordered_key(source, mapping, true)
+        .filter(|_| mapping.rivet_type != RivetType::Json)
+        .map(|key| key.cause)
+}
+
+/// Why a column cannot be an incremental cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CursorRefusal {
+    /// The server sorts it by another relation than it compares the cursor by: the cause and the way on.
+    Unordered(&'static UnorderedKey),
+    /// `columns:` declares it a type the server does not sort it by: the cause.
+    Declared(&'static str),
+    /// The cursor cannot hold a value of it.
+    Unrendered(String),
+}
+
+/// The cause a column cannot be an incremental cursor, read bare or through `COALESCE`, or `None` when it can; `stored` holds the columns under their own types.
+pub fn cursor_refusal(
+    source: SourceType,
+    mapping: &TypeMapping,
+    stored: &[TypeMapping],
+    coalesced: bool,
+) -> Option<CursorRefusal> {
+    if let Some(key) = unordered_key(source, mapping, coalesced) {
+        return Some(CursorRefusal::Unordered(key));
+    }
+    if let Some(cause) = mapping_named(stored, &mapping.column_name)
+        .and_then(|own| declared_refusal(own, mapping, coalesced))
+    {
+        return Some(CursorRefusal::Declared(cause));
+    }
+    match &mapping.arrow_type {
+        Some(t) if cursor_renders(t) => None,
+        Some(t) => Some(CursorRefusal::Unrendered(format!(
+            "lands as {t}, a type the cursor cannot render"
+        ))),
+        None => Some(CursorRefusal::Unrendered(
+            "has no type the cursor can render".to_string(),
+        )),
+    }
+}
+
 /// The cause a column cannot key a keyset seek, or `None` when the cursor reads it and re-binds it exactly.
 pub fn keyset_key_refusal(
     source: SourceType,
@@ -29,6 +186,9 @@ pub fn keyset_key_refusal(
     shape: KeyShape,
 ) -> Option<&'static str> {
     let rules = source.keyset_rules();
+    if let Some(key) = unordered_key(source, mapping, false) {
+        return Some(key.cause);
+    }
     if let Some(catalog) = rules.catalog_fact_refusals
         && seeded!(
             "keyset-key-oracle-override-lifts-the-catalog-fact",
@@ -62,6 +222,7 @@ pub fn keyset_key_refusal(
         | RivetType::Date
         | RivetType::String
         | RivetType::Text
+        | RivetType::Enum
         | RivetType::Uuid => None,
         RivetType::Decimal { scale: 0, .. } if rules.whole_decimal_keys => None,
         RivetType::Decimal { .. } => {
@@ -85,7 +246,6 @@ pub fn keyset_key_refusal(
             ..
         } => None,
         RivetType::Timestamp { .. } => Some("is a timestamp unit the cursor cannot render"),
-        RivetType::Enum => rules.enum_refusal,
         RivetType::Bool | RivetType::Time { .. } | RivetType::Binary
             if seeded!("keyset-key-type-unchecked", true, false) =>
         {
@@ -107,30 +267,25 @@ pub fn keyset_key_refusal(
     }
 }
 
-/// The cause `column`, as the engine delivers it in `mappings`, cannot key a keyset seek; `None` when it can.
-pub(crate) fn column_refusal(
+/// The cause `column`, as the engine delivers it in `mappings` and holds it in `stored`, cannot key a keyset seek; `None` when it can.
+pub fn column_refusal(
     source: SourceType,
     mappings: &[TypeMapping],
+    stored: &[TypeMapping],
     declared_wider: &[(String, Wider)],
     shape: KeyShape,
     column: &str,
 ) -> Option<&'static str> {
-    let Some(mapping) = mappings
-        .iter()
-        .find(|m| m.column_name == column)
-        .or_else(|| {
-            mappings
-                .iter()
-                .find(|m| m.column_name.eq_ignore_ascii_case(column))
-        })
-    else {
+    let Some(mapping) = mapping_named(mappings, column) else {
         return Some("is not among the columns the export delivers");
     };
     let wider = declared_wider
         .iter()
         .find(|(c, _)| c.eq_ignore_ascii_case(column))
         .map(|(_, kind)| *kind);
-    keyset_key_refusal(source, mapping, wider, shape)
+    mapping_named(stored, column)
+        .and_then(|own| declared_refusal(own, mapping, false))
+        .or_else(|| keyset_key_refusal(source, mapping, wider, shape))
 }
 
 /// Samples the offline tests that sweep every Rivet type share.
@@ -145,7 +300,10 @@ mod tests {
     /// The Oracle refusal text for a number with a scale or a float, as the operator reads it.
     const ORACLE_INEXACT_NUMBER: &str = "is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly whatever type `columns:` delivers it as";
     use crate::config::SourceType;
-    use crate::source::keyset_key::{KeyShape, Wider, column_refusal, keyset_key_refusal, samples};
+    use crate::config::capability::EngineCapabilities as _;
+    use crate::source::keyset_key::{
+        CursorRefusal, KeyShape, Wider, column_refusal, cursor_refusal, keyset_key_refusal, samples,
+    };
     use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeMapping};
 
     const ENGINES: [SourceType; 4] = [
@@ -361,6 +519,7 @@ mod tests {
                 SourceType::Postgres,
                 &mappings,
                 &[],
+                &[],
                 KeyShape::Single,
                 column,
             )
@@ -383,8 +542,194 @@ mod tests {
         let mappings = [named("K", RivetType::Int64)];
         let wider = [("k".to_string(), Wider::InexactNumber)];
         assert_eq!(
-            column_refusal(SourceType::Oracle, &mappings, &wider, KeyShape::Single, "K"),
+            column_refusal(
+                SourceType::Oracle,
+                &mappings,
+                &[],
+                &wider,
+                KeyShape::Single,
+                "K"
+            ),
             Some(ORACLE_INEXACT_NUMBER)
         );
+    }
+
+    /// The mapping of a column declared `native` and delivered as `rivet_type`.
+    fn native(native: &str, rivet_type: RivetType) -> TypeMapping {
+        TypeMapping::from_source(&SourceColumn::simple("k", native, false), rivet_type)
+    }
+
+    /// Whether a page refuses the column, a bare cursor does and a coalesced one does.
+    fn refused(source: SourceType, mapping: &TypeMapping) -> (bool, bool, bool) {
+        let cursor = |coalesced| {
+            matches!(
+                cursor_refusal(source, mapping, &[], coalesced),
+                Some(CursorRefusal::Unordered(_))
+            )
+        };
+        (
+            single(source, mapping).is_some(),
+            cursor(false),
+            cursor(true),
+        )
+    }
+
+    /// A type the server sorts otherwise than it compares is refused to a page and to a cursor alike, whatever `columns:` delivers it as.
+    #[test]
+    fn a_type_sorted_otherwise_than_compared_is_refused_to_a_page_and_a_cursor_alike() {
+        let (mysql, mssql) = (SourceType::Mysql, SourceType::Mssql);
+        for (source, name, delivered, want) in [
+            (mysql, "enum", RivetType::Enum, (true, true, false)),
+            (mysql, "set", RivetType::Text, (true, true, false)),
+            (mysql, "bit", RivetType::Int64, (true, true, true)),
+            (mysql, "BIT(8)", RivetType::UInt64, (true, true, true)),
+            (mysql, "float", RivetType::String, (true, true, true)),
+            (mysql, "float", RivetType::Float32, (false, false, false)),
+            (mysql, "double", RivetType::String, (false, false, false)),
+            (mysql, "json", RivetType::Json, (true, true, true)),
+            (mysql, "json", RivetType::Text, (true, true, true)),
+            (mssql, "ssvariant", RivetType::String, (true, true, true)),
+            (mssql, "udt", RivetType::String, (true, true, true)),
+            (mssql, "bit", RivetType::Int64, (false, false, false)),
+            (
+                SourceType::Postgres,
+                "enum",
+                RivetType::Enum,
+                (false, false, false),
+            ),
+        ] {
+            let mapping = native(name, delivered.clone());
+            assert_eq!(
+                refused(source, &mapping),
+                want,
+                "{source:?} {name} {delivered:?}"
+            );
+        }
+    }
+
+    /// Every type a keyset page admits is one an incremental cursor admits: the page's list is the cursor's, narrowed.
+    #[test]
+    fn a_key_a_page_admits_is_a_cursor_an_export_admits() {
+        for source in ENGINES {
+            let natives = source
+                .keyset_rules()
+                .unordered_keys
+                .iter()
+                .flat_map(|k| k.natives)
+                .chain(&["native"]);
+            for name in natives {
+                for rivet_type in samples::rivet_type_samples() {
+                    let mapping = native(name, rivet_type.clone());
+                    if single(source, &mapping).is_none() {
+                        let cursor = cursor_refusal(source, &mapping, &[], false);
+                        assert_eq!(cursor, None, "{source:?} {name} {rivet_type:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A column `columns:` declares a type the server does not sort it by is refused to a page and to a cursor; one whose delivered value keeps the order is admitted.
+    #[test]
+    fn a_column_declared_out_of_its_own_order_is_refused_to_a_page_and_a_cursor() {
+        let ts = || RivetType::Timestamp {
+            unit: TimeUnit::Microsecond,
+            timezone: None,
+        };
+        let dec = || RivetType::Decimal {
+            precision: 18,
+            scale: 2,
+        };
+        let opaque = || RivetType::Unsupported {
+            native_type: "n".into(),
+            reason: "r".into(),
+        };
+        let (text, bytes) = ("holds text", "holds bytes");
+        for (stored, declared, bare, coalesced) in [
+            (RivetType::Text, ts(), Some(text), Some(text)),
+            (RivetType::String, RivetType::Date, Some(text), Some(text)),
+            (RivetType::Text, RivetType::Int64, Some(text), Some(text)),
+            (RivetType::Text, RivetType::Uuid, Some(text), Some(text)),
+            (RivetType::Json, RivetType::Int64, Some(text), Some(text)),
+            (RivetType::Enum, RivetType::Int64, Some(text), Some(text)),
+            (opaque(), RivetType::Int64, Some(text), Some(text)),
+            (opaque(), RivetType::Text, None, None),
+            (RivetType::Binary, RivetType::Uuid, Some(bytes), Some(bytes)),
+            (RivetType::Binary, RivetType::Text, None, Some(bytes)),
+            (
+                RivetType::Bool,
+                RivetType::Text,
+                None,
+                Some("holds a boolean"),
+            ),
+            (RivetType::Int64, RivetType::Float64, None, None),
+            (RivetType::UInt64, RivetType::Float64, None, None),
+            (dec(), RivetType::Float64, None, None),
+            (RivetType::Int32, RivetType::Float64, None, None),
+            (RivetType::Int64, RivetType::Int32, None, None),
+            (RivetType::Int64, RivetType::Text, None, None),
+            (RivetType::Date, ts(), None, None),
+            (ts(), ts(), None, None),
+        ] {
+            let own = [native("n", stored.clone())];
+            let out = [native("n", declared.clone())];
+            for source in ENGINES {
+                let case = format!("{source:?} {stored:?} as {declared:?}");
+                for (is_coalesced, want) in [(false, bare), (true, coalesced)] {
+                    let got = cursor_refusal(source, &out[0], &own, is_coalesced);
+                    match want {
+                        Some(cause) => assert!(
+                            matches!(got, Some(CursorRefusal::Declared(c)) if c.starts_with(cause)),
+                            "{case}: {got:?}"
+                        ),
+                        None => assert_eq!(got, None, "{case}"),
+                    }
+                }
+                let page = |stored: &[TypeMapping]| {
+                    column_refusal(source, &out, stored, &[], KeyShape::Single, "K")
+                };
+                match bare {
+                    Some(cause) => assert!(page(&own).unwrap().starts_with(cause), "{case}"),
+                    None => assert_eq!(page(&own), page(&[]), "{case}"),
+                }
+            }
+        }
+    }
+
+    /// A number of no declared precision, which arrives as text or unmapped, is sorted as a number: declared one, it is admitted.
+    #[test]
+    fn a_number_of_no_precision_declared_a_number_is_admitted() {
+        let unmapped = RivetType::Unsupported {
+            native_type: "numeric".into(),
+            reason: "unmapped".into(),
+        };
+        let plain = native("number", RivetType::String).with_text(TextForm::DecimalPlain);
+        let whole = RivetType::Decimal {
+            precision: 38,
+            scale: 0,
+        };
+        for own in [native("numeric", unmapped), plain] {
+            for declared in [RivetType::Int64, whole.clone()] {
+                let out = native(&own.source_native_type, declared);
+                for coalesced in [false, true] {
+                    let got = cursor_refusal(
+                        SourceType::Oracle,
+                        &out,
+                        std::slice::from_ref(&own),
+                        coalesced,
+                    );
+                    assert_eq!(got, None, "{own:?}");
+                }
+                let page = column_refusal(
+                    SourceType::Oracle,
+                    std::slice::from_ref(&out),
+                    std::slice::from_ref(&own),
+                    &[],
+                    KeyShape::Single,
+                    "k",
+                );
+                assert_eq!(page, None, "{own:?}");
+            }
+        }
     }
 }

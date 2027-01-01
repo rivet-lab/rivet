@@ -793,6 +793,7 @@ impl SqlEngine {
             "cursor_column",
             "time_column",
             "cursor_fallback_column",
+            "partition_by",
         ];
         let lines: Vec<String> = lines
             .iter()
