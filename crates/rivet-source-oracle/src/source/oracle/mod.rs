@@ -82,13 +82,24 @@ fn driver_class(e: &oracledb::Error) -> crate::error::retry::RetryClass {
     }
 }
 
-/// The number the server or its listener gave a failure, carried by the coded stop built from it.
+/// The number the server or its listener gave a failure, carried by the coded stop built from it, with the one the last line of its message names: the cause under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct OraNumber(usize);
+struct OraNumber(usize, Option<usize>);
 
 /// Whether the stop `err` was built from a server failure with one of `numbers`.
 pub(crate) fn server_said(err: &anyhow::Error, numbers: &[usize]) -> bool {
     crate::error::rule_of::<OraNumber>(err).is_some_and(|n| numbers.contains(&n.0))
+}
+
+/// Whether the cause under the server failure the stop `err` was built from has the number `number`.
+pub(crate) fn server_blamed(err: &anyhow::Error, number: usize) -> bool {
+    crate::error::rule_of::<OraNumber>(err).is_some_and(|n| n.1 == Some(number))
+}
+
+/// The server number the last line of `msg` starts with.
+fn number_beneath(msg: &str) -> Option<usize> {
+    let told = msg.lines().next_back()?.trim_start().strip_prefix("ORA-")?;
+    told.split(':').next()?.parse().ok()
 }
 
 /// ORA-00904: the statement names a column the result does not have.
@@ -113,6 +124,7 @@ fn failure_of_class(
     class: crate::error::retry::RetryClass,
 ) -> anyhow::Error {
     let code = crate::error::codes::SOURCE_QUERY_FAILED;
+    let beneath = number_beneath(&msg);
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
@@ -122,7 +134,7 @@ fn failure_of_class(
         .naming(number.and_then(errors::oracle_absent))
         .refusing_value(number.is_some_and(errors::oracle_refuses_a_value));
     anyhow::Error::new(match number {
-        Some(number) => stop.ruled(OraNumber(number)),
+        Some(number) => stop.ruled(OraNumber(number, beneath)),
         None => stop,
     })
 }

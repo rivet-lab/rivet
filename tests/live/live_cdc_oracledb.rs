@@ -1697,6 +1697,61 @@ fn oracle_cdc_a_change_whose_row_the_log_does_not_name_is_delivered() {
     }
 }
 
+/// A change the log names by no row of the table, alone in its run, is delivered: a large value written in place, a row whose place another one took, and a row longer than a block.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_the_log_names_by_a_lost_or_partial_row_is_delivered() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let each = |ids: std::ops::RangeInclusive<i64>, sql: &dyn Fn(i64) -> String| {
+        ids.map(sql).collect::<Vec<_>>()
+    };
+    let long = "RPAD('x', 4000, 'x')";
+    let clob = format!("TO_CLOB({long}) || {long}");
+    let json = format!("JSON('[\"' || TO_CLOB({long}) || RPAD('y', 1000, 'y') || '\"]')");
+    for (kind, value, width, op) in [
+        ("CLOB", clob.as_str(), 9, "update"),
+        ("CLOB", "NULL", 900, "delete"),
+        ("JSON", json.as_str(), 3000, "insert"),
+    ] {
+        let s = graded(
+            "ora_misnamed",
+            &format!("id NUMBER(18) PRIMARY KEY, v NUMBER(9), p VARCHAR2(4000), x {kind}"),
+        );
+        let t = s.table.clone();
+        ora_await_history(&t);
+        s.rig.run_ok();
+        let put =
+            |id: i64| format!("INSERT INTO {t} VALUES ({id}, 1, RPAD('p', {width}, 'p'), {value})");
+        if op != "insert" {
+            for sql in each(1..=30, &put) {
+                ora_exec(&sql);
+            }
+            s.rig.run_ok();
+        }
+        let steps = match op {
+            "update" => each(1..=30, &|id| {
+                format!(
+                    "DECLARE l VARCHAR2(8000) := RPAD('z', 8000, 'z'); \
+                     BEGIN UPDATE {t} SET x = l WHERE id = {id}; END;"
+                )
+            }),
+            "delete" => {
+                let gone = each(1..=30, &|id| format!("DELETE FROM {t} WHERE id = {id}"));
+                [gone, each(31..=60, &put)].concat()
+            }
+            _ => each(1..=30, &put),
+        };
+        for sql in steps {
+            ora_exec(&sql);
+        }
+        s.rig.run_ok();
+        let told = read_cdc_changes(&s.rig.out_dir());
+        let mut ids: Vec<i64> = told.iter().filter(|c| c.op == op).map(|c| c.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=30).collect::<Vec<_>>(), "{kind}, {op}");
+    }
+}
+
 /// A transaction longer than one question to the history, which comes back to its first rows at the end.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1810,6 +1865,28 @@ fn oracle_cdc_a_change_whose_history_is_gone_is_refused_by_code() {
     refused_and_assert_complete(
         &s.rig,
         &["RIVET_SOURCE_CDC_UNDECODABLE", "before such a DDL"],
+    );
+}
+
+/// A large value the server has overwritten while it still keeps the undo stops the run with a code that names the column's own setting.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_large_value_kept_shorter_than_the_undo_is_refused_by_code() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded("ora_histlob", UNPRINTED);
+    let t = s.table.clone();
+    ora_exec(&format!("ALTER TABLE {t} MODIFY LOB (c) (RETENTION NONE)"));
+    ora_await_history(&t);
+    s.rig.run_ok();
+    s.insert(9);
+    s.rig.run_ok();
+    ora_exec(&format!(
+        "BEGIN FOR i IN 1..400 LOOP UPDATE {t} SET c = TO_CLOB(RPAD(i, 4000, 'x')) || \
+         RPAD(i, 30000, 'y'); COMMIT; END LOOP; END;"
+    ));
+    refused_and_assert_complete(
+        &s.rig,
+        &["RIVET_SOURCE_CDC_UNDECODABLE", "(RETENTION AUTO)"],
     );
 }
 

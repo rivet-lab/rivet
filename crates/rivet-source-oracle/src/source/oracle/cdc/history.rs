@@ -4,10 +4,10 @@ use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{ChangeEvent, ChangeOp, Position};
 use crate::source::oracle::cdc::cell::{ColKind, mined_cell};
-use crate::source::oracle::cdc::statement::{lookup_key, row_operation};
+use crate::source::oracle::cdc::statement::{LOCATOR, lookup_key, row_operation};
 use crate::source::oracle::cdc::tables::{Captured, names_a_row};
 use crate::source::oracle::cdc::{Change, MINED_ROWS, Mine, Mined};
-use crate::source::oracle::{FIRST_ROWS, Ora, arrow_convert, server_said};
+use crate::source::oracle::{FIRST_ROWS, Ora, arrow_convert, server_blamed, server_said};
 use oracledb::{Connection, ToDbValue};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -32,7 +32,7 @@ pub(super) enum Touch {
     Table,
     /// The transaction changed a row the next change in the log names, if none of it was rolled back.
     Next,
-    /// The row tells of a value kept outside the row, whose own change the log names too.
+    /// The row writes a part of a large value, which a row before it opened.
     Nothing,
 }
 
@@ -44,7 +44,7 @@ impl Touch {
         rowid: Option<&str>,
         key: Option<Vec<String>>,
     ) -> Self {
-        let changes = op == "UNSUPPORTED" || row_operation(op).is_some();
+        let changes = matches!(op, "UNSUPPORTED" | LOCATOR) || row_operation(op).is_some();
         if changes && !names_its_rows(t) {
             return Self::Table;
         }
@@ -65,8 +65,10 @@ fn names_its_rows(t: &Captured) -> bool {
 /// The rows of one table a portion of the log touched, and the commits they lie between.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Asked {
-    rowids: BTreeSet<String>,
-    keys: BTreeSet<Vec<String>>,
+    /// The rows named by ROWID, each with the commit and the transaction that changed it.
+    rows: BTreeSet<(String, u64, String)>,
+    /// The rows named by key, each with the commit and the transaction that changed it.
+    keys: BTreeSet<(Vec<String>, u64, String)>,
     /// Whether the log left a changed row unnamed.
     unnamed: bool,
     first: u64,
@@ -79,6 +81,65 @@ struct Touched {
     tables: BTreeMap<usize, Asked>,
     /// The table, the transaction and the commit of a [`Touch::Next`] whose row is not read yet.
     unpaired: Option<(usize, String, u64)>,
+}
+
+/// What the server answers of the rows the log names.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer<'a> {
+    /// It holds the change of each.
+    Held,
+    /// It holds no such change of a row, and the row did not stand: another ROWID or a key has it, or one transaction made and removed the row.
+    Unheld,
+    /// It holds no change of this row at this commit, and the row stood.
+    Lost(&'a str, u64),
+}
+
+impl Asked {
+    /// How the `versions` of the rows, read with their key, answer the log of `t`.
+    fn answer(&self, t: &Captured, versions: &[Version]) -> Answer<'_> {
+        let mut lives: HashMap<&str, BTreeMap<Option<u64>, &Version>> = HashMap::new();
+        for v in versions {
+            lives.entry(&v.rowid).or_default().insert(v.commit, v);
+        }
+        let mut answer = Answer::Held;
+        for (rowid, commit, xid) in &self.rows {
+            let life = lives.get(rowid.as_str());
+            let last = life.and_then(|l| l.range(..=Some(*commit)).next_back());
+            match last {
+                Some((at, v)) if *at == Some(*commit) && v.xid == *xid => {}
+                Some((_, v)) if !v.deleted => return Answer::Lost(rowid, *commit),
+                _ => answer = Answer::Unheld,
+            }
+        }
+        let held: BTreeSet<(Option<u64>, &str, String)> = versions
+            .iter()
+            .map(|v| (v.commit, v.xid.as_str(), format!("{:?}", v.cells)))
+            .collect();
+        let is_held = |(key, commit, xid): &(Vec<String>, u64, String)| {
+            let cells = key_cells(t, key);
+            cells.is_some_and(|c| held.contains(&(Some(*commit), xid, format!("{c:?}"))))
+        };
+        if !self.keys.iter().all(is_held) {
+            answer = Answer::Unheld;
+        }
+        answer
+    }
+}
+
+/// The columns a row of `t` is looked up by.
+fn key_columns(t: &Captured) -> Vec<Column> {
+    let key = lookup_key(t).unwrap_or_default();
+    key.iter()
+        .map(|(name, kind)| (name.to_string(), *kind))
+        .collect()
+}
+
+/// The `key` LogMiner printed of a row of `t` as the history gives it.
+fn key_cells(t: &Captured, key: &[String]) -> Option<Vec<RivetValue>> {
+    let cell = |((name, kind), text): (&Column, &String)| {
+        mined_cell(Some(text), *kind, (&t.owner, &t.table, name)).ok()
+    };
+    key_columns(t).iter().zip(key).map(cell).collect()
 }
 
 impl Touched {
@@ -100,10 +161,10 @@ impl Touched {
         let asked = self.asked(table, commit);
         match touch {
             Touch::Row(rowid) => {
-                asked.rowids.insert(rowid.clone());
+                asked.rows.insert((rowid.clone(), commit, xid.to_string()));
             }
             Touch::Key(key) => {
-                asked.keys.insert(key.clone());
+                asked.keys.insert((key.clone(), commit, xid.to_string()));
             }
             Touch::Table | Touch::Next | Touch::Nothing => asked.unnamed = true,
         }
@@ -133,9 +194,10 @@ impl Touched {
 struct CommitGroup {
     /// The number of each transaction.
     numbers: HashMap<String, u64>,
-    /// The rows of the open portion the transactions touched, by the number of their table.
-    rows: BTreeSet<(usize, String)>,
 }
+
+/// A captured column and how it is read.
+type Column = (String, ColKind);
 
 /// One question for the versions of a table.
 struct Question {
@@ -143,12 +205,21 @@ struct Question {
     binds: Vec<String>,
     /// The rows to fetch at a time.
     fetch: u32,
-    /// Whether the columns are selected.
-    values: bool,
+    /// The columns selected.
+    columns: Vec<Column>,
 }
 
 /// The versions a question is answered with.
-type Rows = Box<dyn Iterator<Item = Result<Version>> + Send>;
+struct Rows(Box<dyn Iterator<Item = Result<Version>> + Send>);
+
+impl Iterator for Rows {
+    type Item = Result<Version>;
+
+    /// The next version the server answers.
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
 
 /// Puts a question for the versions of a table to the server.
 type Ask = Box<dyn FnMut(&Captured, &Question) -> Result<Rows> + Send>;
@@ -173,11 +244,12 @@ struct Versions {
     /// The cells LogMiner could print of the row as it stands, by its ROWID.
     standing: HashMap<String, Vec<RivetValue>>,
     shape: Shape,
-    /// The changes found in the table whose rows are still to be asked for.
-    found: Option<Rows>,
+    /// The changes whose rows are still to be asked for.
+    found: Rows,
 }
 
 /// One version of a row.
+#[derive(Clone)]
 struct Version {
     rowid: String,
     deleted: bool,
@@ -217,42 +289,53 @@ impl Shape {
 /// Where the changes go: each with its transaction, its turn there and the name of its row.
 pub(super) type Push<'a> = &'a mut dyn FnMut((u64, u64, u64), ChangeEvent) -> Result<()>;
 
-/// The query for what `columns` select of the versions of `t` that are `of` interest, committed between its two binds.
-fn history_sql(t: &Captured, columns: &str, of: &str) -> String {
+/// The query for what `columns` select of the versions of `t` that are `of` interest, committed between its two binds, with a hint and a table to join beside it.
+fn history_sql(t: &Captured, columns: &str, beside: (&str, &str), of: &str) -> String {
+    let (hint, rows) = beside;
     format!(
-        "SELECT ROWIDTOCHAR(ROWID), VERSIONS_OPERATION, TO_CHAR(VERSIONS_STARTSCN), \
+        "SELECT {hint}ROWIDTOCHAR(V.ROWID), VERSIONS_OPERATION, TO_CHAR(VERSIONS_STARTSCN), \
          RAWTOHEX(VERSIONS_XID){columns} FROM \"{}\".\"{}\" \
-         VERSIONS BETWEEN SCN TO_NUMBER(:1) - 1 AND TO_NUMBER(:2) WHERE {of} \
+         VERSIONS BETWEEN SCN TO_NUMBER(:1) - 1 AND TO_NUMBER(:2) V{rows} WHERE {of} \
          ORDER BY VERSIONS_STARTSCN NULLS FIRST",
         t.owner, t.table
     )
 }
 
-/// The query for the versions of the rows of `t` with the `rowids` bound after the commits.
-fn versions_sql(t: &Captured, rowids: usize) -> String {
-    let columns: String = t
-        .columns
+/// The query for the `columns` of the versions of the rows of `t` with the `rowids` bound after the commits. Each row is read with its whole block: asked for a ROWID alone, the server gives no history of a deleted row whose place in the block is free again.
+fn rows_sql(t: &Captured, rowids: usize, columns: &[Column]) -> String {
+    let columns: String = columns
         .iter()
         .flat_map(|(name, kind)| kind.read_through(&format!("\"{name}\"")))
         .map(|expression| format!(", {expression}"))
         .collect();
     let binds: Vec<String> = (0..rowids)
-        .map(|i| format!("CHARTOROWID(:{})", i + 3))
+        .map(|i| format!("SELECT :{} RIVET$ROW FROM DUAL", i + 3))
         .collect();
-    history_sql(t, &columns, &format!("ROWID IN ({})", binds.join(", ")))
+    let rows = format!(
+        ", (SELECT /*+ NO_MERGE */ RIVET$ROW, \
+         CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'AAA') RIVET$FIRST, \
+         CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'H//') RIVET$LAST FROM ({})) R",
+        binds.join(" UNION ")
+    );
+    let hint = "/*+ LEADING(R) USE_NL(V) ROWID(V) */ ";
+    let of = "V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST AND ROWIDTOCHAR(V.ROWID) = RIVET$ROW";
+    history_sql(t, &columns, (hint, &rows), of)
 }
 
-/// The query for the ROWID of every row of `t` changed, or of those with one of the `keys` keys bound after the commits.
-fn changed_sql(t: &Captured, keys: usize) -> String {
+/// The query for every change of `t`.
+fn search_sql(t: &Captured) -> String {
     let changed = "VERSIONS_STARTSCN IS NOT NULL";
-    let Some(key) = lookup_key(t).filter(|_| keys > 0) else {
-        return history_sql(t, "", changed);
-    };
+    history_sql(t, "", ("/*+ FULL(V) */ ", ""), changed)
+}
+
+/// The query for the rows of `t` that stand at the commit bound first with one of the `keys` keys bound after it. It reads no history: the server can fail with ORA-00600 when it reads that through an index.
+fn standing_sql(t: &Captured, keys: usize) -> String {
+    let key = key_columns(t);
     let columns: Vec<String> = key.iter().map(|(name, _)| format!("\"{name}\"")).collect();
     let rows: Vec<String> = (0..keys)
         .map(|row| {
             let values = key.iter().enumerate().map(|(place, (_, kind))| {
-                let bind = row * key.len() + place + 3;
+                let bind = row * key.len() + place + 2;
                 if *kind == ColKind::Number {
                     format!("TO_NUMBER(:{bind})")
                 } else {
@@ -262,12 +345,14 @@ fn changed_sql(t: &Captured, keys: usize) -> String {
             format!("({})", values.collect::<Vec<_>>().join(", "))
         })
         .collect();
-    let of = format!(
-        "{changed} AND ({}) IN ({})",
+    format!(
+        "SELECT ROWIDTOCHAR(V.ROWID), NULL, NULL, NULL FROM \"{}\".\"{}\" \
+         AS OF SCN TO_NUMBER(:1) V WHERE ({}) IN ({})",
+        t.owner,
+        t.table,
         columns.join(", "),
         rows.join(", ")
-    );
-    history_sql(t, "", &of)
+    )
 }
 
 /// The `items` with the last repeated up to the next size of a list.
@@ -277,40 +362,47 @@ fn padded<T: Clone + Ord>(items: &BTreeSet<T>) -> Vec<T> {
     items.iter().chain(last).take(size).cloned().collect()
 }
 
-/// A question of `sql` for the commits from `first` to `last` with `rest` bound after them.
-fn question(
-    sql: String,
+/// The question for the `columns` of the versions of the rows `rowids` of `t`.
+fn rows_of(
+    t: &Captured,
+    rowids: &BTreeSet<String>,
     (first, last): (u64, u64),
-    rest: impl IntoIterator<Item = String>,
-    (fetch, values): (u32, bool),
+    columns: Vec<Column>,
 ) -> Question {
-    let bounds = [first.to_string(), last.to_string()];
+    let listed = padded(rowids);
+    let large = columns.iter().any(|(_, k)| k.is_large());
     Question {
-        sql,
-        binds: bounds.into_iter().chain(rest).collect(),
-        fetch,
-        values,
+        sql: rows_sql(t, listed.len(), &columns),
+        binds: [first.to_string(), last.to_string()]
+            .into_iter()
+            .chain(listed)
+            .collect(),
+        fetch: if large { FIRST_ROWS } else { MINED_ROWS },
+        columns,
     }
 }
 
-/// The question for the versions of the rows `rowids` of `t`.
-fn versions_of(t: &Captured, rowids: &BTreeSet<String>, bounds: (u64, u64)) -> Question {
-    let large = t.columns.iter().any(|(_, k)| k.is_large());
-    let listed = padded(rowids);
-    let fetch = if large { FIRST_ROWS } else { MINED_ROWS };
-    question(versions_sql(t, listed.len()), bounds, listed, (fetch, true))
+/// The question for every change of `t` committed from `first` to `last`.
+fn search_of(t: &Captured, (first, last): (u64, u64)) -> Question {
+    Question {
+        sql: search_sql(t),
+        binds: vec![first.to_string(), last.to_string()],
+        fetch: MINED_ROWS,
+        columns: Vec::new(),
+    }
 }
 
-/// The question for the changes of `t` between `bounds`, every one or those of `keys`.
-fn changes_of(t: &Captured, keys: &BTreeSet<Vec<String>>, bounds: (u64, u64)) -> Question {
+/// The question for the rows of `t` with one of `keys` at the commit `at`.
+fn standing_of(t: &Captured, keys: &BTreeSet<Vec<String>>, at: u64) -> Question {
     let listed = padded(keys);
-    let sql = changed_sql(t, listed.len());
-    question(
-        sql,
-        bounds,
-        listed.into_iter().flatten(),
-        (MINED_ROWS, false),
-    )
+    Question {
+        sql: standing_sql(t, listed.len()),
+        binds: std::iter::once(at.to_string())
+            .chain(listed.into_iter().flatten())
+            .collect(),
+        fetch: MINED_ROWS,
+        columns: Vec::new(),
+    }
 }
 
 /// The smallest list `n` ROWIDs fit in.
@@ -385,7 +477,11 @@ pub(super) fn history_denied(t: &Captured, e: anyhow::Error) -> anyhow::Error {
 
 /// The refusal for a history read the server answered with `e`.
 fn history_lost(t: &Captured, e: anyhow::Error) -> anyhow::Error {
-    let why = if server_said(&e, &[1555, 8180, 8181, 22924, 30052]) {
+    let why = if server_blamed(&e, 22924) {
+        "the server no longer keeps an old value of a large column, which it holds beside the undo by \
+         the column's own RETENTION and not by UNDO_RETENTION. Keep the values as long as the undo \
+         (ALTER TABLE ... MODIFY LOB (<column>) (RETENTION AUTO)), and run the export more often"
+    } else if server_said(&e, &[1555, 8180, 8181, 30052]) {
         "the server no longer keeps the undo of a change not read yet. Run the export more often \
          than the undo is kept, or keep it longer (UNDO_RETENTION, in seconds, and an undo \
          tablespace that can hold it)"
@@ -418,14 +514,12 @@ fn asked_through(conn: Connection) -> Ask {
             .build()
             .ora()?;
         let mut t = t.clone();
-        if !q.values {
-            t.columns.clear();
-        }
+        t.columns.clone_from(&q.columns);
         let rows = rows.query(&binds).ora()?;
-        Ok(Box::new(rows.map(move |row| {
+        Ok(Rows(Box::new(rows.map(move |row| {
             let row = row.ora()?;
             version(&t, &|i| row.get(i).ora(), &|i| row.get(i).ora())
-        })))
+        }))))
     })
 }
 
@@ -544,40 +638,27 @@ impl History {
             let t = table_at(&self.tables, *number)?;
             let bounds = (asked.first, asked.last);
             let mut ask = |q: Question| (self.ask)(t, &q).map_err(|e| history_lost(t, e));
-            let mut answers: Vec<(Rows, Option<Rows>)> = Vec::new();
-            let none = || -> Rows { Box::new(std::iter::empty()) };
-            if asked.unnamed {
-                answers.push((none(), Some(ask(changes_of(t, &BTreeSet::new(), bounds))?)));
-            } else {
-                if !asked.rowids.is_empty() {
-                    answers.push((ask(versions_of(t, &asked.rowids, bounds))?, None));
-                }
-                if !asked.keys.is_empty() {
-                    answers.push((none(), Some(ask(changes_of(t, &asked.keys, bounds))?)));
-                }
-            }
-            for (rows, found) in answers {
-                let mut versions = Versions {
-                    table: *number,
-                    rows,
-                    next: None,
-                    standing: HashMap::new(),
-                    shape: Shape::of(t),
-                    found,
-                };
-                let read = versions.advance(t, &mut self.ask);
-                read.map_err(|e| history_lost(t, e))?;
-                self.open.push(versions);
-            }
+            let found = match changes_named(t, asked, &mut ask)? {
+                Some(changes) => Rows(Box::new(changes.into_iter().map(Ok))),
+                None => ask(search_of(t, bounds))?,
+            };
+            let mut versions = Versions {
+                table: *number,
+                rows: Rows(Box::new(std::iter::empty())),
+                next: None,
+                standing: HashMap::new(),
+                shape: Shape::of(t),
+                found,
+            };
+            let read = versions.advance(t, &mut self.ask);
+            read.map_err(|e| history_lost(t, e))?;
+            self.open.push(versions);
         }
         Ok(())
     }
 
-    /// Keep that the transaction `xid`, the one numbered `number` of its commit, touched `touch` of the table `table`.
-    pub(super) fn note(&mut self, table: usize, touch: Touch, (xid, number): (String, u64)) {
-        if let Touch::Row(rowid) = touch {
-            self.group.rows.insert((table, rowid));
-        }
+    /// Keep that the transaction `xid` is the one numbered `number` of its commit.
+    pub(super) fn note(&mut self, xid: String, number: u64) {
         self.group.numbers.entry(xid).or_insert(number);
     }
 
@@ -598,29 +679,11 @@ impl History {
 
     /// Hand `push` the changes the open portion holds of the open commit group, committed at `commit`.
     fn hand(&mut self, commit: u64, push: Push<'_>) -> Result<()> {
-        let mut rows = std::mem::take(&mut self.group.rows);
         for versions in &mut self.open {
-            let number = versions.table;
-            let t = table_at(&self.tables, number)?;
-            let taken = &mut |rowid: &str| {
-                rows.remove(&(number, rowid.to_string()));
-            };
-            let read =
-                versions.take_group(t, &mut self.ask, (commit, &self.group.numbers), taken, push);
+            let t = table_at(&self.tables, versions.table)?;
+            let group = (commit, &self.group.numbers);
+            let read = versions.take_group(t, &mut self.ask, group, push);
             read.map_err(|e| history_lost(t, e))?;
-            let lost = rows
-                .iter()
-                .find(|(table, rowid)| *table == number && versions.standing.contains_key(rowid));
-            if let Some((_, rowid)) = lost {
-                crate::rivet_bail!(
-                    crate::error::codes::SOURCE_CDC_UNDECODABLE,
-                    "oracle cdc: the log names a change of the row {rowid} of `{}.{}` committed at \
-                     SCN {commit}, and the row history holds no version of it. {}",
-                    t.owner,
-                    t.table,
-                    crate::source::cdc::checkpoint_identity::RECOVER
-                );
-            }
         }
         Ok(())
     }
@@ -634,6 +697,42 @@ pub(super) fn table_at(tables: &[Captured], number: usize) -> Result<&Captured> 
             format!("oracle cdc: no captured table number {number}"),
         )
     })
+}
+
+/// The changes of the rows of `t` that `asked` names in the order of their commits, or `None` when the table has to be searched: the log left a row unnamed, or names one the server holds no such change of, as it does by a later piece of a row longer than a block or by the key of a row deleted since.
+fn changes_named(
+    t: &Captured,
+    asked: &Asked,
+    ask: &mut dyn FnMut(Question) -> Result<Rows>,
+) -> Result<Option<Vec<Version>>> {
+    let bounds = (asked.first, asked.last);
+    let mut rowids: BTreeSet<String> = asked.rows.iter().map(|(row, ..)| row.clone()).collect();
+    let keys: BTreeSet<Vec<String>> = asked.keys.iter().map(|(key, ..)| key.clone()).collect();
+    if !asked.unnamed && !keys.is_empty() {
+        for row in ask(standing_of(t, &keys, asked.last))? {
+            rowids.insert(row?.rowid);
+        }
+    }
+    let mut versions: Vec<Version> = match rowids.is_empty() {
+        true => Vec::new(),
+        false => ask(rows_of(t, &rowids, bounds, key_columns(t)))?.collect::<Result<_>>()?,
+    };
+    let answer = asked.answer(t, &versions);
+    if let Answer::Lost(rowid, commit) = answer {
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_CDC_UNDECODABLE,
+            "oracle cdc: the log names a change of the row {rowid} of `{}.{}` committed at SCN \
+             {commit}, and the row history holds no version of it. {}",
+            t.owner,
+            t.table,
+            crate::source::cdc::checkpoint_identity::RECOVER
+        );
+    }
+    if asked.unnamed || answer == Answer::Unheld {
+        return Ok(None);
+    }
+    versions.retain(|v| v.commit.is_some());
+    Ok(Some(versions))
 }
 
 impl Versions {
@@ -652,13 +751,10 @@ impl Versions {
 
     /// Ask for the versions of the next rows found, and tell whether there were any.
     fn ask_for_found(&mut self, t: &Captured, ask: &mut Ask) -> Result<bool> {
-        let Some(found) = &mut self.found else {
-            return Ok(false);
-        };
         let mut rowids = BTreeSet::new();
         let mut commits = BTreeSet::new();
         while rowids.len() < PORTION
-            && let Some(change) = found.next().transpose()?
+            && let Some(change) = self.found.next().transpose()?
         {
             commits.extend(change.commit);
             rowids.insert(change.rowid);
@@ -667,17 +763,16 @@ impl Versions {
             return Ok(false);
         };
         self.standing.clear();
-        self.rows = ask(t, &versions_of(t, &rowids, (*first, *last)))?;
+        self.rows = ask(t, &rows_of(t, &rowids, (*first, *last), t.columns.clone()))?;
         Ok(true)
     }
 
-    /// Hand `push` the versions committed at `commit` by the transactions of `numbers`, past any committed before, and name the row of each to `taken`.
+    /// Hand `push` the versions committed at `commit` by the transactions of `numbers`, past any committed before.
     fn take_group(
         &mut self,
         t: &Captured,
         ask: &mut Ask,
         (commit, numbers): (u64, &HashMap<String, u64>),
-        taken: &mut dyn FnMut(&str),
         push: Push<'_>,
     ) -> Result<()> {
         while let Some(v) = self.next.take_if(|v| v.commit <= Some(commit)) {
@@ -688,7 +783,6 @@ impl Versions {
             }
             let number = numbers.get(&v.xid);
             if let Some(number) = number.filter(|_| v.commit == Some(commit)) {
-                taken(&v.rowid);
                 let op = change_of(before.is_some(), v.deleted);
                 let (turn, name) = place_of(op, &v.rowid)?;
                 push((*number, turn, name), event(t, &self.shape, op, before, v))?;
@@ -809,14 +903,14 @@ mod tests {
     use crate::source::cdc::{ChangeEvent, ChangeOp};
     use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::history::{
-        Ask, History, PORTION, Rows, Touch, Version, changed_sql, history_denied, history_lost,
-        list_of, next_row, place_of, rights_sql, version, versions_sql,
+        Ask, History, PORTION, Question, Rows, Touch, Version, history_denied, history_lost,
+        list_of, next_row, place_of, rights_sql, rows_sql, search_sql, standing_sql, version,
     };
     use crate::source::oracle::cdc::tables::Captured;
     use crate::source::oracle::cdc::test_support::{captured, code_of};
     use crate::source::oracle::cdc::{Change, Mine, Mined};
     use crate::source::oracle::driver_failure;
-    use std::collections::VecDeque;
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     /// The failure the server states as `number`.
@@ -879,16 +973,58 @@ mod tests {
     /// The questions put to the server: each statement with its binds and its fetch size.
     type Asked = Arc<Mutex<Vec<(String, Vec<String>, u32)>>>;
 
-    /// A reader of [`table`] that is answered with `answers` in turn.
-    fn reader(answers: Vec<Vec<Version>>) -> (History, Asked) {
+    /// The query for every column of the versions of `rowids` rows of `t`.
+    fn versions_sql(t: &Captured, rowids: usize) -> String {
+        rows_sql(t, rowids, &t.columns)
+    }
+
+    /// What a server with the history `kept` of a table answers `q`: the rows it names as they stood and changed, the rows of its keys as they stand, or every change.
+    fn answered(kept: &[Version], q: &Question) -> Vec<Version> {
+        let bound = |i: usize| q.binds[i].parse::<u64>().ok();
+        let first = bound(0);
+        let standing = |before: Option<u64>| {
+            let mut rows: BTreeMap<&str, &Version> = BTreeMap::new();
+            for v in kept.iter().filter(|v| v.commit < before) {
+                rows.insert(&v.rowid, v);
+            }
+            rows.into_values().filter(|v| !v.deleted).cloned()
+        };
+        if q.sql.contains(" AS OF SCN ") {
+            let named = |v: &Version| {
+                let is_key =
+                    |key: &String| key.parse().is_ok_and(|id| v.cells[..1] == cells(id)[..1]);
+                q.binds[1..].iter().any(is_key)
+            };
+            return standing(first.map(|at| at + 1)).filter(named).collect();
+        }
+        let named = &q.binds[2..];
+        let is_asked = |v: &Version| named.is_empty() || named.contains(&v.rowid);
+        let stood = standing(first)
+            .filter(|_| !named.is_empty())
+            .map(|v| Version {
+                commit: None,
+                xid: String::new(),
+                ..v
+            });
+        let within = |v: &&Version| (first..=bound(1)).contains(&v.commit);
+        let mut rows: Vec<Version> = stood.chain(kept.iter().filter(within).cloned()).collect();
+        rows.retain(is_asked);
+        rows.sort_by_key(|v| v.commit);
+        for v in &mut rows {
+            v.cells.truncate(q.columns.len());
+        }
+        rows
+    }
+
+    /// A reader of [`table`] over a server that keeps the history `kept`.
+    fn reader(kept: Vec<Version>) -> (History, Asked) {
         let asked = Asked::default();
-        let (kept, mut answers) = (Arc::clone(&asked), VecDeque::from(answers));
+        let put = Arc::clone(&asked);
         let ask: Ask = Box::new(move |_, q| {
-            kept.lock()
+            put.lock()
                 .unwrap()
                 .push((q.sql.clone(), q.binds.clone(), q.fetch));
-            let rows = answers.pop_front().expect("one more answer");
-            let rows: Rows = Box::new(rows.into_iter().map(Ok));
+            let rows = Rows(Box::new(answered(&kept, q).into_iter().map(Ok)));
             Ok(rows)
         });
         (History::over(vec![table()], ask), asked)
@@ -928,10 +1064,7 @@ mod tests {
                 None => 0,
             };
             open = Some((m.commit, m.xid.clone(), number));
-            let Change::Touched(table, touch) = m.change else {
-                panic!("a row of this log touches a table");
-            };
-            history.note(table, touch, (m.xid, number));
+            history.note(m.xid, number);
             history.hand_portion(m.commit, &mut |place, ev| {
                 told(&mut out, m.commit, place, &ev)
             })?;
@@ -971,7 +1104,7 @@ mod tests {
         let row = "AAASMzAAMAAAADXAAB";
         let key = || Some(vec!["7".to_string()]);
         for unnamed in [Some("AAAAAAAAAAAAAAAAAA"), Some("AAASMzAAAAAAAAAAAA"), None] {
-            for op in ["INSERT", "UPDATE", "DIRECT INSERT"] {
+            for op in ["INSERT", "UPDATE", "DIRECT INSERT", "SEL_LOB_LOCATOR"] {
                 let of = |key| Touch::of(&t, op, unnamed, key);
                 assert_eq!(of(key()), Touch::Key(vec!["7".into()]), "{op}");
                 assert_eq!(of(None), Touch::Table, "{op}");
@@ -991,7 +1124,7 @@ mod tests {
     /// Each commit gives what it left: an insert, an update with the old image of every plain column, a delete with the whole row, and a slot used again.
     #[test]
     fn a_change_is_told_by_what_stood_and_what_was_left() {
-        let (mut history, asked) = reader(vec![vec![
+        let (mut history, asked) = reader(vec![
             stood(1, 10),
             stood(3, 30),
             left(1, 11, 5, "A"),
@@ -999,7 +1132,7 @@ mod tests {
             deleted(3, 30, 6, "B"),
             left(3, 31, 7, "C"),
             left(1, 12, 7, "C"),
-        ]]);
+        ]);
         let row = |n: usize| Touch::Row(rowid(n));
         let log = vec![
             (row(1), 5, "A"),
@@ -1020,8 +1153,11 @@ mod tests {
             ]
         );
         let asked = asked.lock().unwrap();
-        let (sql, binds, fetch) = &asked[0];
-        assert_eq!(asked.len(), 1);
+        let [(lives, bounds, many), (sql, binds, fetch)] = &asked[..] else {
+            panic!("two questions, got {}", asked.len());
+        };
+        assert_eq!((lives, *many), (&rows_sql(&table(), 10, &[]), 1_000));
+        assert_eq!(bounds, binds);
         assert_eq!(*sql, versions_sql(&table(), 10));
         assert_eq!(binds[..5], ["5", "7", &rowid(1), &rowid(2), &rowid(3)]);
         assert_eq!((binds.len(), &binds[11]), (12, &rowid(3)));
@@ -1031,10 +1167,11 @@ mod tests {
     /// The old image of an update names the columns it carries.
     #[test]
     fn an_old_image_names_the_columns_it_carries() {
-        let (mut history, _) = reader(vec![vec![stood(1, 10), left(1, 11, 5, "A")]]);
-        let mut read = || logged(Touch::Row(rowid(1)), 5, "A");
+        let (mut history, _) = reader(vec![stood(1, 10), left(1, 11, 5, "A")]);
+        let mut log = Some(logged(Touch::Row(rowid(1)), 5, "A"));
+        let mut read = || log.take().unwrap_or(Ok(None));
         history.next(&mut read).unwrap();
-        history.note(0, Touch::Row(rowid(1)), ("A".into(), 3));
+        history.note("A".into(), 3);
         let mut seen = Vec::new();
         history
             .hand(5, &mut |place, ev| {
@@ -1056,12 +1193,12 @@ mod tests {
     /// Two transactions of one commit keep their numbers, and a version of a transaction the log does not name is passed over.
     #[test]
     fn a_version_belongs_to_its_transaction() {
-        let (mut history, _) = reader(vec![vec![
+        let (mut history, _) = reader(vec![
             left(1, 1, 5, "A"),
             left(2, 2, 5, "B"),
             left(3, 3, 5, "X"),
             left(4, 4, 6, "A"),
-        ]]);
+        ]);
         let log = vec![
             (Touch::Row(rowid(1)), 5, "A"),
             (Touch::Row(rowid(2)), 5, "B"),
@@ -1079,19 +1216,44 @@ mod tests {
     #[test]
     fn a_row_without_a_version_is_refused_only_when_it_stood() {
         let log = || vec![(Touch::Row(rowid(1)), 5, "A")];
-        let (mut history, _) = reader(vec![vec![]]);
-        assert!(delivered(&mut history, log()).unwrap().is_empty());
-        let (mut history, _) = reader(vec![vec![stood(1, 10), stood(2, 20)]]);
-        let err = delivered(&mut history, log()).unwrap_err();
-        assert_eq!(code_of(&err), Some("RIVET_SOURCE_CDC_UNDECODABLE"));
-        assert!(err.to_string().contains(&rowid(1)), "{err}");
+        for (kept, lost) in [
+            (vec![], false),
+            (vec![stood(1, 10), deleted(1, 10, 4, "Z")], false),
+            (vec![left(1, 10, 6, "A")], false),
+            (vec![left(1, 10, 5, "Z")], true),
+            (vec![stood(1, 10), stood(2, 20)], true),
+            (vec![left(1, 10, 4, "Z"), left(1, 11, 6, "A")], true),
+        ] {
+            let (mut history, asked) = reader(kept);
+            let told = delivered(&mut history, log());
+            let asked = asked.lock().unwrap();
+            if lost {
+                let err = told.unwrap_err();
+                assert_eq!(code_of(&err), Some("RIVET_SOURCE_CDC_UNDECODABLE"));
+                assert!(err.to_string().contains(&rowid(1)), "{err}");
+                assert_eq!(asked.len(), 1);
+            } else {
+                assert!(told.unwrap().is_empty());
+                assert_eq!(asked[1].0, search_sql(&table()), "the table is searched");
+            }
+        }
     }
 
-    /// The change of the row `n` committed at `commit`, as the search for changes finds it.
-    fn found(n: usize, commit: u64) -> Version {
-        Version {
-            cells: Vec::new(),
-            ..left(n, 0, commit, "A")
+    /// A row longer than a block is named by a later piece of it, whose ROWID has no version: the table is searched and the change delivered.
+    #[test]
+    fn a_change_named_by_a_piece_of_its_row_is_found_in_the_table() {
+        for row in [1, 2] {
+            let (mut history, asked) = reader(vec![stood(2, 20), left(row, 21, 5, "A")]);
+            let log = vec![(Touch::Next, 5, "A"), (Touch::Row(rowid(9)), 5, "A")];
+            let (op, before) = match row {
+                1 => (ChangeOp::Insert, "0"),
+                _ => (ChangeOp::Update, "20+0"),
+            };
+            assert_eq!(
+                delivered(&mut history, log).unwrap(),
+                [line("5/0", op, before, "21+2", row)]
+            );
+            assert_eq!(asked.lock().unwrap().len(), 3);
         }
     }
 
@@ -1099,13 +1261,10 @@ mod tests {
     #[test]
     fn rows_the_log_does_not_name_are_found_in_the_table() {
         let (mut history, asked) = reader(vec![
-            vec![found(7, 5), found(8, 5), found(7, 6)],
-            vec![
-                stood(8, 80),
-                left(7, 7, 5, "A"),
-                left(8, 8, 5, "A"),
-                left(7, 9, 6, "B"),
-            ],
+            stood(8, 80),
+            left(7, 7, 5, "A"),
+            left(8, 8, 5, "A"),
+            left(7, 9, 6, "B"),
         ]);
         let log = vec![
             (Touch::Table, 5, "A"),
@@ -1122,10 +1281,10 @@ mod tests {
             ]
         );
         let asked = asked.lock().unwrap();
-        let [(search, bounds, many), (versions, binds, _)] = &asked[..] else {
-            panic!("two questions, got {}", asked.len());
+        let [_, (search, bounds, many), (versions, binds, _)] = &asked[..] else {
+            panic!("three questions, got {}", asked.len());
         };
-        assert_eq!((search, *many), (&changed_sql(&table(), 0), 1_000));
+        assert_eq!((search, *many), (&search_sql(&table()), 1_000));
         assert_eq!(bounds[..], ["5", "6"]);
         assert_eq!(*versions, versions_sql(&table(), 10));
         assert_eq!(binds[..4], ["5", "6", &rowid(7), &rowid(8)]);
@@ -1134,8 +1293,7 @@ mod tests {
     /// A transaction with more unnamed changes than a portion holds searches the table once.
     #[test]
     fn a_long_transaction_searches_a_table_once() {
-        let (mut history, asked) =
-            reader(vec![vec![found(7, 5)], vec![left(7, 7, 5, "A")], vec![]]);
+        let (mut history, asked) = reader(vec![left(7, 7, 5, "A")]);
         let mut log = vec![(Touch::Table, 5, "A"); 2 * PORTION];
         log.push((Touch::Table, 6, "B"));
         assert_eq!(
@@ -1150,31 +1308,41 @@ mod tests {
     /// Rows named by their key are found by it beside the ones named by ROWID.
     #[test]
     fn rows_named_by_their_key_are_found_by_it() {
-        let (history, asked) = reader(vec![
-            vec![left(1, 1, 5, "A")],
-            vec![found(2, 5)],
-            vec![left(2, 2, 5, "A")],
-        ]);
         let mut keyed = table();
         keyed.key = vec!["ID".into()];
-        let mut history = history.reading(std::slice::from_ref(&keyed));
         let key = |id: &str| Touch::Key(vec![id.into()]);
-        let log = vec![
-            (key("2"), 5, "A"),
-            (Touch::Row(rowid(1)), 5, "A"),
-            (key("3"), 5, "A"),
-        ];
-        assert_eq!(
-            delivered(&mut history, log).unwrap(),
-            [
-                line("5/0", ChangeOp::Insert, "0", "1+2", 1),
-                line("5/0", ChangeOp::Insert, "0", "2+2", 2),
-            ]
-        );
-        let asked = asked.lock().unwrap();
-        assert_eq!(asked.len(), 3);
-        assert_eq!(asked[1].0, changed_sql(&keyed, 10));
-        assert_eq!(asked[1].1[..5], ["5", "5", "2", "3", "3"]);
+        for (third, searched) in [
+            (vec![left(3, 3, 5, "A")], false),
+            (vec![], true),
+            (vec![left(3, 3, 5, "B")], true),
+            (vec![stood(3, 3)], true),
+            (vec![left(3, 3, 5, "A"), deleted(3, 3, 6, "B")], true),
+            (vec![left(3, 4, 5, "A"), left(3, 3, 6, "B")], true),
+        ] {
+            let later = third.iter().any(|v| v.commit == Some(6));
+            let made = third.iter().filter(|v| v.xid == "A").count() + usize::from(later);
+            let mut kept = vec![left(1, 1, 5, "A"), left(2, 2, 5, "A")];
+            kept.extend(third);
+            let (history, asked) = reader(kept);
+            let mut history = history.reading(std::slice::from_ref(&keyed));
+            let mut log = vec![
+                (key("2"), 5, "A"),
+                (Touch::Row(rowid(1)), 5, "A"),
+                (key("3"), 5, "A"),
+                (key("2"), 5, "A"),
+            ];
+            if later {
+                log.push((key("3"), 6, "B"));
+            }
+            let told = delivered(&mut history, log).unwrap();
+            assert_eq!(told.len(), 2 + made, "{told:?}");
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked[0].0, standing_sql(&keyed, 10));
+            let last = if later { "6" } else { "5" };
+            assert_eq!(asked[0].1[..4], [last, "2", "3", "3"]);
+            let search = search_sql(&keyed);
+            assert_eq!(asked.iter().any(|(sql, _, _)| *sql == search), searched);
+        }
     }
 
     /// An undecoded change names its row in the next one, and is looked for in the table when that one does not come.
@@ -1202,19 +1370,22 @@ mod tests {
                 true,
             ),
         ] {
-            let (mut history, asked) = reader(vec![vec![]]);
+            let xid = log[log.len() - 1].2;
+            let (mut history, asked) = reader(vec![left(1, 1, 5, xid)]);
             let told = format!("{log:?}");
-            assert!(delivered(&mut history, log).unwrap().is_empty());
+            assert_eq!(delivered(&mut history, log).unwrap().len(), 1);
             let asked = asked.lock().unwrap();
-            let is_search = asked[0].0 == changed_sql(&table(), 0);
-            assert_eq!((asked.len(), is_search), (1, searched), "{told}");
+            let search = search_sql(&table());
+            let is_search = asked.iter().any(|(sql, _, _)| *sql == search);
+            assert_eq!(is_search, searched, "{told}");
         }
     }
 
     /// A portion does not end between an undecoded change and the one that names its row.
     #[test]
     fn a_portion_keeps_an_undecoded_change_with_its_row() {
-        let (mut history, asked) = reader(vec![vec![], vec![]]);
+        let kept = (1..=PORTION).map(|n| left(n, 1, 5, "A")).collect();
+        let (mut history, asked) = reader(kept);
         let mut log: Vec<(Touch, u64, &str)> = (1..PORTION)
             .map(|n| (Touch::Row(rowid(n)), 5, "A"))
             .collect();
@@ -1224,17 +1395,15 @@ mod tests {
         delivered(&mut history, log).unwrap();
         let asked = asked.lock().unwrap();
         let sizes: Vec<usize> = asked.iter().map(|(_, binds, _)| binds.len()).collect();
-        assert_eq!(sizes, [PORTION + 2, 3]);
+        assert_eq!(sizes, [PORTION + 2, PORTION + 2, 3, 3]);
     }
 
     /// The rows found are asked for a portion at a time, each between its own commits, and what stood is told across them.
     #[test]
     fn found_rows_are_asked_for_in_portions() {
-        let mut changes: Vec<Version> = (0..PORTION).map(|n| found(n, 5)).collect();
-        changes.push(found(0, 6));
-        let rows: Vec<Version> = (0..PORTION).map(|n| left(n, 1, 5, "A")).collect();
-        let (mut history, asked) =
-            reader(vec![changes, rows, vec![stood(0, 1), left(0, 2, 6, "B")]]);
+        let mut kept: Vec<Version> = (0..PORTION).map(|n| left(n, 1, 5, "A")).collect();
+        kept.push(left(0, 2, 6, "B"));
+        let (mut history, asked) = reader(kept);
         let log = vec![(Touch::Table, 5, "A"), (Touch::Table, 6, "B")];
         let told = delivered(&mut history, log).unwrap();
         assert_eq!(told.len(), PORTION + 1);
@@ -1250,15 +1419,15 @@ mod tests {
     /// A commit group longer than a portion is asked for in parts, each up to its own last commit.
     #[test]
     fn a_long_group_is_asked_for_in_portions() {
-        let rows: Vec<Version> = (0..PORTION).map(|n| left(n, 1, 5, "A")).collect();
-        let (mut history, asked) = reader(vec![rows, vec![left(PORTION, 2, 5, "A")]]);
+        let kept = (0..=PORTION).map(|n| left(n, 1, 5, "A")).collect();
+        let (mut history, asked) = reader(kept);
         let log = (0..=PORTION)
             .map(|n| (Touch::Row(rowid(n)), 5, "A"))
             .collect();
         assert_eq!(delivered(&mut history, log).unwrap().len(), PORTION + 1);
         let asked = asked.lock().unwrap();
         let binds: Vec<usize> = asked.iter().map(|(_, binds, _)| binds.len()).collect();
-        assert_eq!(binds, [PORTION + 2, 3]);
+        assert_eq!(binds, [PORTION + 2, PORTION + 2, 3, 3]);
     }
 
     /// A portion ends at a refusal of the log, which also stands in for the error its own DDL makes of the question.
@@ -1269,7 +1438,7 @@ mod tests {
             rows.push(logged(Touch::Row(rowid(1)), 5, "A"));
             move || rows.pop().expect("nothing is read past the refusal")
         };
-        let (mut history, _) = reader(vec![vec![]]);
+        let (mut history, _) = reader(vec![]);
         let mut read = log();
         assert!(matches!(history.next(&mut read), Ok(Some(Ok(_)))));
         assert!(matches!(history.next(&mut read), Ok(Some(Err(_)))));
@@ -1296,7 +1465,7 @@ mod tests {
     /// A window read again starts with nothing of the old one.
     #[test]
     fn a_restart_forgets_what_was_read() {
-        let (mut history, asked) = reader(vec![vec![left(1, 1, 5, "A")], vec![left(2, 2, 6, "B")]]);
+        let (mut history, asked) = reader(vec![left(1, 1, 5, "A"), left(2, 2, 6, "B")]);
         let mut twice = 0;
         history
             .next(&mut || {
@@ -1308,13 +1477,13 @@ mod tests {
                 }
             })
             .unwrap();
-        history.note(0, Touch::Row(rowid(9)), ("A".into(), 0));
+        history.note("A".into(), 0);
         history.restart();
         assert_eq!(
             delivered(&mut history, vec![(Touch::Row(rowid(2)), 6, "B")]).unwrap(),
             [line("6/0", ChangeOp::Insert, "0", "2+2", 2)]
         );
-        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert_eq!(asked.lock().unwrap().len(), 4);
     }
 
     /// Only a stream with a table to read from its history opens a session for it.
@@ -1354,7 +1523,7 @@ mod tests {
     /// The reader takes over the kinds its tables are read as.
     #[test]
     fn a_reader_reads_its_tables_as_they_are_declared() {
-        let (history, asked) = reader(vec![vec![]]);
+        let (history, asked) = reader(vec![]);
         let mut declared = table();
         declared.table = "DECLARED".into();
         let mut history = history.reading(&[declared]);
@@ -1367,34 +1536,39 @@ mod tests {
         let mut t = table();
         assert_eq!(
             versions_sql(&t, 2),
-            "SELECT ROWIDTOCHAR(ROWID), VERSIONS_OPERATION, TO_CHAR(VERSIONS_STARTSCN), \
-             RAWTOHEX(VERSIONS_XID), TO_CHAR(\"ID\", 'TM9'), \
+            "SELECT /*+ LEADING(R) USE_NL(V) ROWID(V) */ ROWIDTOCHAR(V.ROWID), VERSIONS_OPERATION, \
+             TO_CHAR(VERSIONS_STARTSCN), RAWTOHEX(VERSIONS_XID), TO_CHAR(\"ID\", 'TM9'), \
              CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN \"C\" END, \
              CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN DECODE(DBMS_LOB.GETLENGTH(\"C\"), 0, '0') END, \
              CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN \"B\" END, \
              CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN DECODE(DBMS_LOB.GETLENGTH(\"B\"), 0, '0') END \
-             FROM \"O\".\"T\" VERSIONS BETWEEN SCN TO_NUMBER(:1) - 1 AND TO_NUMBER(:2) \
-             WHERE ROWID IN (CHARTOROWID(:3), CHARTOROWID(:4)) ORDER BY VERSIONS_STARTSCN NULLS FIRST"
+             FROM \"O\".\"T\" VERSIONS BETWEEN SCN TO_NUMBER(:1) - 1 AND TO_NUMBER(:2) V, \
+             (SELECT /*+ NO_MERGE */ RIVET$ROW, \
+             CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'AAA') RIVET$FIRST, \
+             CHARTOROWID(SUBSTR(RIVET$ROW, 1, 15) || 'H//') RIVET$LAST \
+             FROM (SELECT :3 RIVET$ROW FROM DUAL UNION SELECT :4 RIVET$ROW FROM DUAL)) R \
+             WHERE V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST AND ROWIDTOCHAR(V.ROWID) = RIVET$ROW \
+             ORDER BY VERSIONS_STARTSCN NULLS FIRST"
         );
-        let ahead = "SELECT ROWIDTOCHAR(ROWID), VERSIONS_OPERATION, TO_CHAR(VERSIONS_STARTSCN), \
-                     RAWTOHEX(VERSIONS_XID) FROM \"O\".\"T\" \
-                     VERSIONS BETWEEN SCN TO_NUMBER(:1) - 1 AND TO_NUMBER(:2) \
-                     WHERE VERSIONS_STARTSCN IS NOT NULL";
-        let order = "ORDER BY VERSIONS_STARTSCN NULLS FIRST";
-        assert_eq!(changed_sql(&t, 0), format!("{ahead} {order}"));
-        t.key = vec!["ID".into()];
-        assert_eq!(changed_sql(&t, 0), format!("{ahead} {order}"));
         assert_eq!(
-            changed_sql(&t, 2),
-            format!("{ahead} AND (\"ID\") IN ((TO_NUMBER(:3)), (TO_NUMBER(:4))) {order}")
+            search_sql(&t),
+            "SELECT /*+ FULL(V) */ ROWIDTOCHAR(V.ROWID), VERSIONS_OPERATION, \
+             TO_CHAR(VERSIONS_STARTSCN), RAWTOHEX(VERSIONS_XID) FROM \"O\".\"T\" \
+             VERSIONS BETWEEN SCN TO_NUMBER(:1) - 1 AND TO_NUMBER(:2) V \
+             WHERE VERSIONS_STARTSCN IS NOT NULL ORDER BY VERSIONS_STARTSCN NULLS FIRST"
+        );
+        let ahead = "SELECT ROWIDTOCHAR(V.ROWID), NULL, NULL, NULL FROM \"O\".\"T\" \
+                     AS OF SCN TO_NUMBER(:1) V WHERE";
+        t.key = vec!["ID".into()];
+        assert_eq!(
+            standing_sql(&t, 2),
+            format!("{ahead} (\"ID\") IN ((TO_NUMBER(:2)), (TO_NUMBER(:3)))")
         );
         t.columns[2].1 = ColKind::Text;
         t.key.push("B".into());
         assert_eq!(
-            changed_sql(&t, 2),
-            format!(
-                "{ahead} AND (\"ID\", \"B\") IN ((TO_NUMBER(:3), :4), (TO_NUMBER(:5), :6)) {order}"
-            )
+            standing_sql(&t, 2),
+            format!("{ahead} (\"ID\", \"B\") IN ((TO_NUMBER(:2), :3), (TO_NUMBER(:4), :5))")
         );
         assert!(rights_sql(&t).contains("FROM \"O\".\"T\" VERSIONS BETWEEN"));
     }
@@ -1402,7 +1576,7 @@ mod tests {
     /// A table of values kept in the row is fetched by the full portion.
     #[test]
     fn a_table_without_large_values_is_fetched_in_full_portions() {
-        let (history, asked) = reader(vec![vec![]]);
+        let (history, asked) = reader(vec![]);
         let mut small = table();
         small.columns.truncate(1);
         let mut history = history.reading(&[small]);
@@ -1455,7 +1629,7 @@ mod tests {
             (1555, "UNDO_RETENTION"),
             (8180, "UNDO_RETENTION"),
             (8181, "UNDO_RETENTION"),
-            (22924, "UNDO_RETENTION"),
+            (22924, "RETENTION AUTO"),
             (30052, "UNDO_RETENTION"),
             (1466, "before such a DDL"),
         ] {
@@ -1467,6 +1641,9 @@ mod tests {
             );
             assert!(told.to_string().contains(said), "{told}");
         }
+        let both = "ORA-01555: snapshot too old\nORA-22924: snapshot too old".to_string();
+        let told = history_lost(&table(), driver_failure(both, Some(1555)));
+        assert!(told.to_string().contains("RETENTION AUTO"), "{told}");
         for number in [1031, 41900] {
             let told = history_denied(&table(), said_by_the_server(number));
             assert_eq!(

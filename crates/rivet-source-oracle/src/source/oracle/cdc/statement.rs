@@ -45,6 +45,9 @@ pub(super) enum Ask {
     Calls,
 }
 
+/// The operation that opens a large value of a row for the writes after it: the one that names the row when nothing else of it changed.
+pub(super) const LOCATOR: &str = "SEL_LOB_LOCATOR";
+
 /// Select-list index of the flag that says the SQL text goes on in the next row ([`Ask::Text`]).
 pub(super) const GOES_ON: usize = FIXED_COLUMNS.len();
 
@@ -141,7 +144,7 @@ fn slots(tables: &[Captured]) -> usize {
     called.map(|t| t.columns.len()).max().unwrap_or(0)
 }
 
-/// The select expression of a change's SQL text, left out for a table read from its history.
+/// The select expression of a change's SQL text, left out for a table read from its history but where it names a row.
 fn text_of_changes(tables: &[Captured]) -> String {
     let silent: Vec<String> = tables
         .iter()
@@ -152,7 +155,7 @@ fn text_of_changes(tables: &[Captured]) -> String {
         return "SQL_REDO".to_string();
     }
     format!(
-        "CASE WHEN OPERATION = 'DDL' OR NOT ({}) THEN SQL_REDO END",
+        "CASE WHEN OPERATION IN ('DDL', '{LOCATOR}') OR NOT ({}) THEN SQL_REDO END",
         silent.join(" OR ")
     )
 }
@@ -482,7 +485,7 @@ mod tests {
         two[1].from_history = true;
         assert_eq!(
             contents_select(&two, Ask::Text)[8],
-            "CASE WHEN OPERATION = 'DDL' OR NOT ((SEG_OWNER = 'O' AND TABLE_NAME = 'B')) THEN SQL_REDO END"
+            "CASE WHEN OPERATION IN ('DDL', 'SEL_LOB_LOCATOR') OR NOT ((SEG_OWNER = 'O' AND TABLE_NAME = 'B')) THEN SQL_REDO END"
         );
         assert_eq!(
             contents_select(&two, Ask::Calls),

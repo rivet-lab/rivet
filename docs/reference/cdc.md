@@ -808,16 +808,22 @@ Notes:
   Flashback Version Query (`VERSIONS BETWEEN SCN`), one query per table for every 1,000
   log rows. It opens a second session in the pluggable database. What follows from it:
   - LogMiner does not always name the changed row. A row with an empty or a large CLOB or
-    BLOB is then looked up by its primary key. Where the key is missing or is not all numbers
-    and text, where a transaction was rolled back in part, and always for a table with a
-    BOOLEAN column but no CLOB, NCLOB, BLOB or JSON one, rivet reads through the table once
-    for every 1,000 log rows (a transaction counts as one) to find the changed rows. On a
-    large table that is the main cost of the stream: give a table with large
-    columns a primary key.
+    BLOB is then looked up by its primary key, in the table as it stands at the last of
+    those changes. rivet reads through the table once for every 1,000 log rows (a
+    transaction counts as one) when that does not find the row: the key is missing or is
+    not all numbers and text, the row was deleted or its key changed since, the row is
+    longer than a block, or a transaction was rolled back in part. It always does so for a
+    table with a BOOLEAN column but no CLOB, NCLOB, BLOB or JSON one. On a large table that
+    is the main cost of the stream: give a table with large columns a primary key.
   - The values live in the server's undo. Run the export more often than the undo is
     kept (`UNDO_RETENTION`, 900 seconds by default), or raise it and give the undo
     tablespace the room. A change whose undo is gone stops the run with
     `RIVET_SOURCE_CDC_UNDECODABLE`, and the stream has to be re-baselined.
+  - The old values of a large column stored outside the row are not in the undo: the column
+    keeps them by a setting of its own, and by default the server may overwrite them
+    earlier. `ALTER TABLE app.orders MODIFY LOB (note) (RETENTION AUTO)` keeps them as long
+    as the undo. Without it a large value that is rewritten often can stop the run with the
+    same refusal, which then names this statement.
   - A DDL that changes the table (`MODIFY`, `RENAME COLUMN`, `DROP COLUMN`, `MOVE`,
     `TRUNCATE`, `ADD SUPPLEMENTAL LOG DATA`) hides the history before it and for a few
     seconds after it, with the same refusal. Run the export before the DDL, and let the
