@@ -453,6 +453,14 @@ def judge_stop(c: Col, u: Unit, cell: str, stop: Result | None, leg: str = "snap
     return stop
 
 
+def foretold(c: Col, stop: Result | None, check: core.Proc, leg: str) -> Result | None:
+    """A check/run split over a `cdc_delete` column on a stream leg is none when one line of the check's output names both the code and the column: a hard refusal would stop a table nobody deletes from, so check warns."""
+    if stop is None or stop.klass != nsn.SPLIT or leg == "snapshot" or not c.cdc_delete or stop.code != c.cdc_delete:
+        return stop
+    told = any(c.cdc_delete in line and nsn.run_names_column(nsn._proc(0, line), c.name) for line in (check.stderr + "\n" + check.stdout).splitlines())
+    return Result(stop.cell, REFUSED, "", f"check exit 0 warned that a delete stops the stream over `{c.name}` [{stop.code}]", stop.code) if told else stop
+
+
 def agree_on_code(results: list[Result]) -> list[Result]:
     """One value, one verdict: a data leg of an override unit that delivered where its snapshot leg stopped, stopped where it delivered, or stopped with another code, is a CDC_VERDICT_DIFFERS, whatever check noted."""
     def settled(r: Result) -> bool:
@@ -498,6 +506,7 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
             cell = f"{engine}/{c.native}->{u.target}/cdc-{leg}{tag}/{u.fmt}"
             p, check = runs.get(leg_run(leg)), checks.get(leg_run(leg), checks.get("snapshot"))
             stop = nsn.grade_stop(cell, p, check, c.name) if p is not None else Result(cell, REFUSED, NOT_GRADED, "the run of this leg never started")
+            stop = foretold(c, stop, check, leg)
             declared = declared_stop(engine, leg, tag)
             if declared and p is not None:
                 stop = judge_declared_stop(cell, *declared, p, stop)
@@ -1006,7 +1015,14 @@ def self_test() -> None:
     assert all(judge_stop(lob_c, none, "cell", None, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a delete that delivers where the ledger says it refuses"
     assert judge_stop(lob_c, none, "cell", Result("cell", REFUSED, "", "", "RIVET_Y"), "delete").klass == CDC_DIFFERS, "the delete refuses with another code"
     split_x, split_y = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_X"), Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_Y")
-    assert all(judge_stop(lob_c, none, "cell", split_x, leg) is split_x for leg in ("insert", "update", "delete")), "a check/run split with the ledger's code stays the accepted split"
+    assert all(judge_stop(lob_c, none, "cell", split_x, leg) is split_x for leg in ("insert", "update", "delete")), "a check/run split with the ledger's code stays a split until check foretells it"
+    warned = nsn._proc(0, f"WARN the first delete in `dbo.t` stops the stream with RIVET_X: the legacy column(s) a, {lob_c.name}")
+    assert foretold(lob_c, split_x, warned, "delete").klass == "" and foretold(lob_c, split_x, warned, "delete").code == "RIVET_X", "a stop check warned of by code and column is no split"
+    for why, got in {"a silent check": foretold(lob_c, split_x, nsn._proc(0, ""), "delete"), "another column": foretold(lob_c, split_x, nsn._proc(0, "RIVET_X: l001"), "delete"),
+                     "code and column on two lines": foretold(lob_c, split_x, nsn._proc(0, f"RIVET_X\n{lob_c.name}"), "delete"), "the snapshot leg": foretold(lob_c, split_x, warned, "snapshot"),
+                     "a column with no cdc_delete": foretold(exact_c, split_x, warned, "delete")}.items():
+        assert got is split_x, f"{why} keeps the split"
+    assert foretold(lob_c, split_y, warned, "delete") is split_y and foretold(lob_c, None, warned, "delete") is None, "another code, and a leg that did not stop, are left as they are"
     assert all(judge_stop(lob_c, none, "cell", split_y, leg).klass == CDC_DIFFERS for leg in ("insert", "update", "delete")), "a split with another code than the ledger's is no longer absorbed by the split class"
     assert judge_stop(gone_c, none, "cell", split_y).klass == CDC_DIFFERS and judge_stop(exact_c, none, "cell", split_y) is split_y, "an exact column's split is unchanged"
     crash = Result("cell", REFUSED, nsn.CRASH, "", "")

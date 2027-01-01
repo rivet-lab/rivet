@@ -319,6 +319,7 @@ pub fn build_plan_on(
         compression,
         compression_level,
         max_file_size_bytes: export.max_file_size_bytes(),
+        upload_parallelism: export.upload_parallelism,
         skip_empty: export.skip_empty,
         meta_columns: export.meta_columns.clone(),
         destination,
