@@ -184,6 +184,14 @@ impl SourceTuning {
         self
     }
 
+    /// No limit on a statement where `config` names none.
+    pub fn without_a_default_limit(mut self, config: Option<&TuningConfig>) -> Self {
+        if config.is_none_or(|c| c.statement_timeout_s.is_none()) {
+            self.statement_timeout_s = 0;
+        }
+        self
+    }
+
     /// The `batch_size` for `schema` under `batch_size_memory_mb` when it is set, otherwise the configured `batch_size`.
     pub fn effective_batch_size(&self, schema: Option<&SchemaRef>) -> usize {
         if let (Some(mem_mb), Some(schema)) = (self.batch_size_memory_mb, schema) {
@@ -389,6 +397,18 @@ mod tests {
         assert_eq!(batch(only(|c| c.batch_size = Some(700))), (700, None));
         let unset = SourceTuning::from_config(None).with_default_rows(None, 50_000);
         assert_eq!(unset.batch_size, 50_000);
+    }
+
+    #[test]
+    fn only_a_written_limit_holds_where_there_is_no_default_one() {
+        let limit = |cfg: Option<&TuningConfig>| {
+            let tuning = SourceTuning::from_config(cfg).without_a_default_limit(cfg);
+            tuning.statement_timeout_s
+        };
+        assert_eq!(limit(None), 0);
+        assert_eq!(limit(Some(&TuningConfig::default())), 0);
+        let written = only(|c| c.statement_timeout_s = Some(7));
+        assert_eq!(limit(Some(&written)), 7);
     }
 
     #[test]

@@ -16,6 +16,9 @@ pub trait EngineTypes: Sync {
     /// The names of the native types this engine delivers by default, as a mapping reports them; empty for an engine with no typed column.
     fn native_types(&self) -> Vec<String>;
 
+    /// Whether the source declares a type for each column; where it does not, a source type is what the values of the moment tell.
+    fn declares_types(&self) -> bool;
+
     /// The common kinds a column the change stream captures is read as; every kind of the engine unless its stream refuses some column types.
     fn cdc_common_kinds(&self) -> Vec<CommonKind>;
 
@@ -33,6 +36,9 @@ pub trait EngineTypes: Sync {
 
     /// Whether a column read as `t` under `native` is delivered as raw bytes or a bit pattern, never JSON text.
     fn is_never_json_bytes(&self, native: &str, t: &RivetType) -> bool;
+
+    /// Whether `t` is a type of this engine no Rivet mapping covers whose server text is never JSON.
+    fn is_never_json_unmapped(&self, t: &RivetType) -> bool;
 
     /// Whether a column declared `native` is an XML document.
     fn is_xml_document(&self, native: &str) -> bool;
@@ -73,6 +79,10 @@ impl EngineTypes for UnreadTypes {
         Vec::new()
     }
 
+    fn declares_types(&self) -> bool {
+        true
+    }
+
     fn native_types(&self) -> Vec<String> {
         vec![]
     }
@@ -98,6 +108,10 @@ impl EngineTypes for UnreadTypes {
     }
 
     fn is_never_json_bytes(&self, _native: &str, _t: &RivetType) -> bool {
+        false
+    }
+
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
         false
     }
 

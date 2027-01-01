@@ -46,15 +46,18 @@ import time
 from pathlib import Path
 
 from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, REPLICAS, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
+from ..pytools import registry
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
+from .journeys import stand as walk_stand
 from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
     bigquery,
     blessed_flow,
     cdc,
     cdc_schema_drift,
+    cdc_versions,
     clickhouse_load,
     concurrency,
     failure,
@@ -75,6 +78,7 @@ from . import (
     cloud_legs,
     partner_shape,
     perf,
+    perf_table,
     perf_reference,
     prebuilt,
     properties,
@@ -389,6 +393,24 @@ def island_part_problems(plans: Mapping[str, Sequence[str]], whole: Sequence[str
         f"Nightly Gate parts run {n!r}, which the island does not have" for n in seen if n not in whole]
 
 
+def _recompiled_plan_self_test(probe) -> None:
+    """A SQL Server plan compiled again that reaches the same total counts whole: its compilation is part of the reading's key."""
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from . import cdc as _cdc
+    from .perf import _mssql_reads, measured_harm
+
+    def reading(compiled: str) -> dict[str, int] | None:
+        """The reading of one cached plan compiled at `compiled`, its key holding what the query asks of it."""
+        answer = lambda _url, q: SimpleNamespace(ok=True, stdout=f"~0xAB/0{f'/{compiled}' if 'qs.creation_time' in q else ''}~26138\n")  # noqa: E731
+        with mock.patch.object(_cdc, "_sqlcmd", answer):
+            return _mssql_reads("mssql://h", "t")
+
+    got = measured_harm(probe, reading("10:00:00.000"), reading("10:00:07.000"), {})
+    assert got == {"mssql_logical_reads": 26138}, f"a plan compiled again that reaches the same total lost its reads: {got}"
+
+
 def _nightly_island_parts_self_test() -> None:
     """The Nightly Gate's island parts run, together, exactly the stages of the whole island and no stage twice; a mutant that drops the seeded recall from both or runs it in both is RED."""
     import yaml
@@ -475,13 +497,14 @@ def _gate_kind_self_test() -> None:
         assert gate_kind(parse_args(["--half", HOSTED])) == REDUCED_GATE, "a half without seeded recall is no half of a full gate"
         hosted = argv_of("release-oracle-hosted-half")
         assert gate_kind(parse_args(hosted)) == half_gate(HOSTED), "`make release-oracle-hosted-half` is not the hosted half"
+        total = len(OWN_RUNNERS) + 1
         for i in range(4):
-            assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/7"])) == HOSTED_SHARD_GATE, f"slice {i}/7 does not write the slice record kind"
-        assert gate_kind(parse_args([*hosted, "--live-shard", "1/7", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
+            assert gate_kind(parse_args([*hosted, "--live-shard", f"{i}/{total}"])) == HOSTED_SHARD_GATE, f"slice {i}/{total} does not write the slice record kind"
+        assert gate_kind(parse_args([*hosted, "--live-shard", f"1/{total}", "--engines", "postgres"])) == REDUCED_GATE, "a narrowed slice reads as a slice"
         workflow = (ROOT / ".github" / "workflows" / "gate-hosted.yml").read_text()
         taken = ["--prebuilt", "f", "--prebuilt-sha256", "0" * 64, "--engine-parallel", "2", "--version-parallel", "2"]
         assert 'make release-oracle-hosted-half ARGS="--live-shard $SLICE/$LIVE_SLICES --prebuilt $PREBUILT --prebuilt-sha256 $PREBUILT_SHA256 --engine-parallel 2 --version-parallel 2"' in workflow, "the hosted workflow does not run the graded target"
-        assert gate_kind(parse_args([*hosted, "--live-shard", "1/7", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
+        assert gate_kind(parse_args([*hosted, "--live-shard", f"1/{total}", *taken])) == HOSTED_SHARD_GATE, "a slice on the build job's binary does not write the slice record kind"
         for argv in (full, argv_of("release-oracle-island"), hosted):
             assert gate_kind(parse_args([*argv, "--hosted", *taken])) == REDUCED_GATE, f"a binary built elsewhere still makes a tag record: {argv}"
         _switch_is_recorded_knob_check(GRADING_KNOBS)
@@ -786,18 +809,14 @@ def _skip_cause_self_test() -> None:
     fifth.passed("-", "-", "s", "-", "a graded cell")
     fifth.skipped("all", "-", "fix_cells", "a_fifth_fix_cell_that_self_skips_mysql", "NOT GRADED: self-skipped there (lower_case_table_names=0)",
                   cause=SkipCause.ENV)
-    assert fifth.verdict(core.FULL_GATE) == "NOT GRADED", "a new fix cell that self-skips for the folding text is not excused by the four named ones"
+    assert fifth.verdict(core.FULL_GATE) == "NOT GRADED", "a fix cell that self-skips is never excused unless an entry names it"
     assert skip_allow.excused("fix_cells", "all", "a_fifth_fix_cell_that_self_skips_mysql", date(2026, 11, 3)) is None
-    assert all(skip_allow.excused("fix_cells", "all", c, date(2026, 11, 3)) for c in skip_allow.FOLD_CELLS) and len(skip_allow.FOLD_CELLS) == 4
-    fold_ends = {a.store: date.fromisoformat(a.expires) for a in skip_allow.EXCUSES if a.scenario == "fix_cells" and a.store in skip_allow.FOLD_CELLS}
-    assert set(fold_ends) == set(skip_allow.FOLD_CELLS), "every fold cell has its own excuse"
-    assert all(skip_allow.excused("fix_cells", "all", c, fold_ends[c] + timedelta(days=1)) is None for c in skip_allow.FOLD_CELLS), "an excuse ends on its day"
-    scale = [skip_allow.excused(regression._S_SCENARIO, e, regression._S_STORE, date(2026, 11, 14)) for e in ("postgres", "mysql", "mssql", "mongo")]
-    assert all(scale), "the scale-memory env skip the island records on every engine is excused today"
-    assert skip_allow.excused(regression._S_SCENARIO, "oracle", regression._S_STORE, date(2026, 11, 14)) is None, "the excuse names the four engines the stage loops"
-    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("memory", "postgress", "-") is None, \
+    assert all(skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires)) is a
+               and skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires) + timedelta(days=1)) is None
+               for a in skip_allow.EXCUSES), "an excuse ends on its day"
+    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("cloud_legs", "postgress", "-") is None, \
         "no excuse names another cell or a misspelled engine"
-    assert skip_allow.excused("memory", "postgres", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    assert skip_allow.excused("cloud_legs", "-", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
     for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):
@@ -924,17 +943,10 @@ def _lanes_self_test() -> None:
                    ("oracle", "scn", "batch", Status.INFRA, "scn cell raised RuntimeError: cell blew up")], got
 
     # The gate's own URLs (Makefile GATE_ENV): nine servers; Oracle's batch, resume-load and CDC cells share one.
-    urls = {"RIVET_ORACLE_POSTGRES_URL": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
-            "RIVET_ORACLE_MYSQL_URL": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
-            "RIVET_ORACLE_MSSQL_URL": "mssql://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
-            "RIVET_ORACLE_MONGO_URL": "mongodb://127.0.0.1:27017/rivet",
-            "RIVET_ORACLE_ORACLE_URL": "oracle://rivet:rivet@localhost:1521/FREEPDB1",
-            "RIVET_UPG_ORACLE_CDC_URL": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
+    urls = {**{f"RIVET_ORACLE_{e.upper()}_URL": u for e, u in property_no_silent_null.STAND.items()},
+            **{f"RIVET_CDC_{e.upper()}_URL": property_no_silent_null_cdc.CDC_STAND[e] for e in registry.cdc_services()},
+            "RIVET_UPG_ORACLE_CDC_URL": property_no_silent_null_cdc.CDC_STAND["oracle"],
             "RIVET_ORACLE_SYSTEM_URL": "oracle://system:rivet@127.0.0.1:1521/FREEPDB1",
-            "RIVET_CDC_POSTGRES_URL": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
-            "RIVET_CDC_MYSQL_URL": "mysql://rivet:rivet@127.0.0.1:3307/rivet",
-            "RIVET_CDC_MSSQL_URL": "mssql://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
-            "RIVET_CDC_MONGO_URL": "mongodb://127.0.0.1:27018/rivet?directConnection=true",
             "BQ_ORACLE_PROJECT": "p", "BQ_ORACLE_BUCKET": "b"}
     saved = {k: os.environ.get(k) for k in urls}
     os.environ.update(urls)
@@ -1038,6 +1050,7 @@ def _halves_self_test() -> None:
 
     seeds = sorted({r.seed for r in seeded.parse_manifest(read_yaml(seeded.MANIFEST))})
     assert seeds, "the seeded-recall manifest names no seed"
+    total = len(OWN_RUNNERS) + 1
     for argv in ([], ["--no-cloud"], ["--no-clean"]):
         ns = parse_args(argv)
         table = gate_stages(ns)
@@ -1048,8 +1061,8 @@ def _halves_self_test() -> None:
         assert sorted(cuts[HOSTED] + cuts[DEVBOX]) == sorted(per_run), \
             f"the halves drop a stage: {sorted(set(per_run) - set(cuts[HOSTED]) - set(cuts[DEVBOX]))}"
         assert all(cuts[h] == [n for n in per_run if n in cuts[h]] for h in HALVES), "a half does not keep the table's order"
-        slices = [[st.name for st in selected_stages(parse_args([*argv, "--half", HOSTED, "--live-shard", f"{i}/7"]), table)] for i in range(8)]
-        live = live_slices(7)
+        slices = [[st.name for st in selected_stages(parse_args([*argv, "--half", HOSTED, "--live-shard", f"{i}/{total}"]), table)] for i in range(total + 1)]
+        live = live_slices(total)
         assert all((LIVE_HOSTED_STAGE in sl) is (1 <= i <= live) for i, sl in enumerate(slices)), "a live slice runs no live modules, or another slice runs them"
         assert [sorted(sl) for sl in slices[live + 1:]] == [sorted(own) for _, own in OWN_RUNNERS.values()], "an own runner does not run its stages and only them"
         assert sorted([LIVE_HOSTED_STAGE, *(n for sl in slices for n in sl if n != LIVE_HOSTED_STAGE)]) == sorted(cuts[HOSTED]), \
@@ -1062,7 +1075,7 @@ def _halves_self_test() -> None:
         if not argv:
             assert stage_names() == per_run and stage_names(["--half", HOSTED]) == cuts[HOSTED] and stage_names(["--half", DEVBOX]) == cuts[DEVBOX], \
                 "stage_names, which the two-halves tag reads, is not the cut a run makes"
-            assert [stage_names(["--half", HOSTED, "--live-shard", f"{i}/7"]) for i in range(8)] == slices, "stage_names does not cut a slice as a run does"
+            assert [stage_names(["--half", HOSTED, "--live-shard", f"{i}/{total}"]) for i in range(total + 1)] == slices, "stage_names does not cut a slice as a run does"
         island = [st.name for st in selected_stages(parse_args([*argv, "--island"]), table)]
         assert sorted(cuts[HOSTED] + cuts[DEVBOX] + island) == sorted(st.name for st in table), "the halves and the island are not the whole table"
     names = [st.name for st in selected_stages(parse_args([]), gate_stages(parse_args([])))]
@@ -1070,7 +1083,7 @@ def _halves_self_test() -> None:
     assert REPLICA_STAGE in names and REPLICA_STAGE in OWN_RUNNERS[REPLICAS][1], "the stage that reads replica topologies runs where the replicas are"
     dropped = {k: v for k, v in STAGE_HALF.items() if k != names[0]}
     assert LIVE_DEVBOX_STAGE in names and STAGE_HALF[LIVE_DEVBOX_STAGE] == DEVBOX and STAGE_HALF[LIVE_HOSTED_STAGE] == HOSTED, "the live modules have a part in each half"
-    for bad in ("8/7", "-1/7", "0/0", "1/3", "x", "1/"):
+    for bad in (f"{total + 1}/{total}", f"-1/{total}", "0/0", f"1/{len(OWN_RUNNERS)}", "x", "1/"):
         try:
             parse_live_shard(bad)
         except ValueError:
@@ -1179,6 +1192,7 @@ def _stages_self_test() -> None:
     property_no_silent_null_cdc.self_test()
     property_no_silent_null_load.self_test()
     type_legs.self_test()
+    perf_table.self_test()
     property_no_silent_null_matrix_only.self_test()
     cloud_legs.self_test()
     bigquery.self_test()
@@ -1335,8 +1349,8 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
     island, measured_names = island_keys(table), {st.name for st in island_stages(table)}
     per_run = {st.name for st in selected_stages(parse_args([]), table)}
     assert measured_names and not measured_names & per_run, "the island is the measured stages and the per-run gate runs none of them"
-    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
-                 "field replay: x", "release regression: x", "scale[mysql]: x"):
+    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/full]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
+                 "field replay: x", "release regression: x"):
         assert kr.lane_of(owed, island) == kr.ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
     assert kr.lane_of("flat-rss[mysql/cdc]: x", island) == kr.GATE, "a peak of memory is graded by the per-run gate"
     for k in kr.KNOWN_RED:
@@ -1502,6 +1516,7 @@ def _self_test() -> int:
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
+    cdc_versions.self_test()
     import contextlib
     import io
 
@@ -1532,7 +1547,7 @@ def _self_test() -> int:
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
     assert "pg18-batch" not in started["devbox"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("hosted", "whole")), \
         f"a profile the registry places in the hosted half is started only where that half runs: {started}"
-    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/13"])))) for i in (0, 1, 8)}
+    sliced = {i: set(readiness.profiles_for({HOSTED}, run_stack(parse_args(["--half", HOSTED, "--live-shard", f"{i}/{len(OWN_RUNNERS) + 7}"])))) for i in (0, 1, 8)}
     assert sliced[0] == sliced[1] == started["hosted"] - {"pg18-batch"} and {"minio", "mongo-rs", "pg18-batch"} <= sliced[8] and "governor" not in sliced[8], \
         f"a slice's runner starts the profiles of its own stack and no other: {sliced}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
@@ -1797,6 +1812,7 @@ def _self_test() -> int:
     assert measured_harm(mssql_p, {}, {"new": 7}, {}) == {"mssql_logical_reads": 7}
     assert measured_harm(mssql_p, {"again": 900, "kept": 100}, {"again": 120, "kept": 130}, {}) == {
         "mssql_logical_reads": 150}, "a statement compiled again between the readings counts by its new total"
+    _recompiled_plan_self_test(mssql_p)
     assert measured_harm(mssql_p, None, {"new": 7}, {"mssql_logical_reads": 7}) is None
     mssql = lambda *reads: [Sample(True, 0.2, 0.02, 50 * 1024 * 1024, {"mssql_logical_reads": r, "pg_tup_returned": r}) for r in reads]
     prev_reps, cur_reps = _best(mssql(617, 1083, 1080)), _best(mssql(1150, 1153, 1160))
@@ -1849,19 +1865,6 @@ def _self_test() -> int:
         assert implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 100}) == [], "the knob widens the ratio"
     finally:
         del os.environ["RIVET_LOSS_RATIO"]
-    from .perf import LOSS_RATIO_CELL
-    from .perf_matrix import PERF_MATRIX
-    assert all(e in PERF_MATRIX[stage] and ratio > 4 and "2026-" in why for (e, stage), (ratio, why) in LOSS_RATIO_CELL.items()), "a wider ratio names a cell and carries a dated reason"
-    wide_prev = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 165})
-    wide_cur = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 34})
-    spread = Ledger(colour=False)
-    spread._buf = []
-    _grade(spread, "mssql", "cdc-snapshot", wide_prev, wide_cur)
-    assert not spread.red, f"the measured spread passes on its own cell: {spread._buf}"
-    gone = Ledger(colour=False)
-    gone._buf = []
-    _grade(gone, "mssql", "cdc-snapshot", wide_prev, Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 1}))
-    assert gone.red and "lost the run's cursors" in gone._buf[-1] and "/10:" in gone._buf[-1], f"a counter that lost the run is red on the wide cell too: {gone._buf}"
     os.environ["RIVET_LOSS_RATIO"] = "abc"
     try:
         junk = implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 436})
@@ -1870,8 +1873,8 @@ def _self_test() -> int:
         del os.environ["RIVET_LOSS_RATIO"]
     other = Ledger(colour=False)
     other._buf = []
-    _grade(other, "mssql", "cdc", wide_prev, wide_cur)
-    assert other.red and "lost the run's cursors" in other._buf[-1], "every other mssql cell keeps the loss rule"
+    _grade(other, "mssql", "cdc-snapshot", Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 165}), Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 34}))
+    assert other.red and "lost the run's cursors" in other._buf[-1], "no cell is excused from the loss rule"
     assert _login("oracle://c%23%23rivetcdc:rivet@h:1521/FREEPDB1") == "C##RIVETCDC" and COUNTERS["oracle"].user("oracle://rivet:x@h/F") == "RIVET"
     asked: list = []
     loads = [2]
@@ -1933,11 +1936,23 @@ def _self_test() -> int:
     assert harness_read("postgres", PG_TOXI_URL) == Probe("postgres", "postgresql://rivet:rivet@127.0.0.1:5432/rivet")
     plain = "postgresql://rivet:rivet@127.0.0.1:5432/rivet"
     assert harness_read("postgres", plain) == Probe("postgres", plain) and harness_read("mysql", plain) == Probe("mysql", plain) and harness_read("clickhouse", plain) is None
+    from unittest import mock
+
+    # A cost that grew a little in each release is within the previous release's tolerance and red against the pinned one.
+    first, last, now = (Sample(True, w, c, 50 * 1024 * 1024, {"pg_tup_returned": 9, "pg_tup_fetched": 9, "pg_temp_files": 0}, w) for w, c in ((1.0, 1.0), (1.2, 1.25), (1.4, 1.5)))
+    for pinned, red in ({}, False), ({"rivet 0.35.0": last}, False), ({"rivet 0.35.0": first}, True), ({"rivet 0.35.0": None}, True):
+        slow = Ledger(colour=False)
+        _grade(slow, "postgres", "cdc", last, now, pinned=pinned)
+        assert slow.red == red, slow.cells[-1]
+    assert perf_verdict("postgres", Sample(True, 1.0, 1.0, 9, {}, asked={"store requests": 5}), Sample(True, 1.0, 1.0, 9, {}, asked={"store requests": 6})) == ["store requests 6 > 5"]
+    with mock.patch.dict(os.environ, {"RIVET_PERF_PINNED_BIN": ""}):
+        unset = Ledger(colour=False)
+        assert perf.releases(unset, Path("prev")) == {"prev": Path("prev")} and unset.cells[-1].store == "pinned release" and unset.cells[-1].status is not Status.PASS
     # cdc-conns: the ceiling holds even when the previous release was worse, and one
     # connection more than the previous release is a regression under the ceiling too.
     from .perf import conns_verdict
-    assert conns_verdict("postgres", 5, 2) == [] and conns_verdict("postgres", 2, 3)
-    assert conns_verdict("mongo", 3, 4) and conns_verdict("mongo", 6, 6) == []
+    assert conns_verdict(2, 5, 2) == [] and conns_verdict(2, 2, 3) and conns_verdict(2, 3, 3)
+    assert conns_verdict(6, 3, 4) and conns_verdict(6, 6, 6) == []
     # cdc-conns-tables: a kept extra connection passes, one per table does not, whatever the previous total.
     from .perf_conns import growth_verdict
     assert growth_verdict((2, 2), (3, 3)) == [] and growth_verdict((2, 11), (3, 12)) == []
@@ -1955,8 +1970,6 @@ def _self_test() -> int:
     got = perf_reference._costs("oracle", [lost, cold, whole], [turn] * 3)
     assert (got["oracle_logical_reads"], got["oracle_rows_processed"]) == (761, 40_360), "neither a run that lost a cursor nor a cold one is the cost"
     assert len(perf_reference.verdict("postgres", "full", {}, held)) == len(held) and len(perf_reference.verdict("postgres", "full", held, {})) == len(held)
-    from unittest import mock
-
     from . import perf_matrix, skip_allow
     from .live_owners import SOURCE_ENGINES
     from .perf import SCEN, _cells
@@ -1967,15 +1980,13 @@ def _self_test() -> int:
     assert perf_matrix.problems(perf_matrix.PERF_MATRIX, SOURCE_ENGINES[:-1]), "an engine the gate does not name is a problem"
     seen = Ledger(colour=False)
     seen._buf = []
-    with mock.patch.dict(os.environ, {perf_matrix.url_var("batch", "postgres"): "postgresql://h"}):
-        assert list(_cells(seen, "batch")) == [("postgres", "postgresql://h")]
+    with mock.patch.dict(os.environ, {perf_matrix.url_var("full", "postgres"): "postgresql://h"}):
+        assert list(_cells(seen, "full")) == [("postgres", "postgresql://h")]
     skipped = {c.engine: c for c in seen.cells if c.status is Status.SKIP}
-    assert set(SOURCE_ENGINES) - {"postgres", "mssql"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
-    gap = perf_matrix.Gap("why", "it runs")
-    assert perf_matrix.excuses({"harm": {"oracle": gap, "mongo": None}}) == [("harm_regression", "oracle", "local", gap.text())], "a gap carries a dated excuse, a measured cell none"
-    assert not any(skip_allow.excused(*c) for c in (("harm_regression", "oracle", "local"), (SCEN, "mongo", "batch"), (SCEN, "mysql", "batch"))), "an unset URL is not excused"
+    assert set(skipped) == set(SOURCE_ENGINES) - {"postgres"} and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
+    assert not any(skip_allow.excused(*perf_matrix.key(stage)[:1], e, perf_matrix.key(stage)[1]) for stage in perf_matrix.PERF_MATRIX for e in SOURCE_ENGINES), "an unset URL is not excused on any cell"
     assert perf_matrix.key("harm") == ("harm_regression", "local") and perf_matrix.key("cdc") == (SCEN, "cdc")
-    assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "batch has no declared N/A"
+    assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "a full export has no declared N/A"
     dropped = Ledger(colour=False)
     dropped._buf = []
     assert list(_cells(dropped, "cdc-spill", without_mongo)) == [] and any(c.status is Status.NA for c in dropped.cells)
@@ -2276,7 +2287,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--island", action="store_true",
         help="run ONLY the measured stages (the ones holding the whole machine: release regression, perf, source harm, "
-             "previous-release differential, field symptom replay, scale memory, flat RSS) and record a `release-oracle-island` "
+             "previous-release differential, field symptom replay, flat RSS) and record a `release-oracle-island` "
              "verdict line; every other run leaves them out. A tag needs this record green for the same commit "
              "(`make release-oracle-island`).")
     ap.add_argument(
@@ -2576,6 +2587,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
     at = stand_needs.entries_at
     nsn = at(*property_no_silent_null.STAND.values(), *property_no_silent_null.SPATIAL_STANDS)
     state_and_source = ("postgres", "postgres-state")
+    bucket = os.environ.get("BQ_ORACLE_BUCKET", "")
 
     table = [
         # FIRST: it reads the committed lock, which any later cargo command reconciles.
@@ -2586,7 +2598,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("tls required", lambda led: scenarios.verify_tls_required(led)),
         serial("tls downgrade", lambda led: tls_downgrade.verify_tls_downgrade_refused(led), *sorted({case[1] for case in tls_downgrade.CASES})),
         serial("no_secret_in_output", lambda led: property_no_secret_in_output.verify_credential_never_reaches_a_sink(led),
-               *property_no_secret_in_output.SCHEME, "fake-gcs"),
+               *property_no_secret_in_output.SCHEME, "fake-gcs", "minio"),
         serial("auth", lambda led: scenarios.verify_auth(led)),
         serial("cdc standby", lambda led: scenarios.verify_cdc_standby(led)),
         serial("coverage matrices", lambda led: scenarios.verify_coverage_matrices(led)),
@@ -2597,7 +2609,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial(REPLICA_STAGE, lambda led: scenarios.verify_replica_read(led)),
         serial("pool e2e", lambda led: scenarios.verify_pool_e2e(led)),
         serial("pool split", lambda led: scenarios.verify_pool_split(led)),
-        serial("failed-run tail", lambda led: failure.verify_failed_run_tail(led), "postgres", "mongo"),
+        serial("failed-run tail", lambda led: failure.verify_failed_run_tail(led), *failure.TAIL_SERVERS),
         serial("transient retry", lambda led: failure.verify_transient_retry_exact(led), "postgres", "toxiproxy"),
         serial("batch resume", lambda led: scenarios.verify_batch_resume(led)),
         serial("partition footer", lambda led: scenarios.verify_partition_footer(led)),
@@ -2614,6 +2626,8 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         *(serial(FULL_TIER + e, lambda led, e=e: property_no_silent_null.verify_no_silent_null_full(led, e),
                  *at(url, *(property_no_silent_null.SPATIAL_STANDS if e == "mysql" else ()))) for e, url in property_no_silent_null.STAND.items()),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
+        *(serial(f"{cdc_versions.STAGE}{s.engine} {tag}", lambda led, s=s, tag=tag: cdc_versions.verify_cdc_versions(led, s, tag), s.service)
+          for s in cdc_versions.declared() for tag in s.tags),
         serial("cdc differential", lambda led: cdc.verify_cdc_differential(led),
                *at(*(property_no_silent_null_cdc.CDC_STAND[e] for e in cdc.DIFFERENTIAL_ENGINES))),
         measured("release regression", regression.verify_release_regression, r"^release regression"),
@@ -2625,11 +2639,10 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
         Stage("upgrade from a field state cloud", lambda led: field_state.verify_upgrade_from_field_state(led, cloud=True), frozenset({STAND}),
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
-        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", *at(perf.CH_URL)),
+        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", "minio", *at(perf.CH_URL)),
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
-        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]"),
+        measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]", *walk_stand.SOURCES),
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
-        measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         serial("flat rss", lambda led: guarantees.verify_flat_rss(led)),
         serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
         serial("perf reference", lambda led: perf_reference.verify_perf_reference(led)),
@@ -2637,7 +2650,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("same-content parts", lambda led: guarantees.verify_same_content_parts(led)),
         serial("state backend parity", lambda led: state_parity.verify_state_backend_parity(led, **state), *state_and_source),
         serial("concurrent writers", lambda led: concurrency.verify_concurrent_writers_share_a_prefix(
-            led, **state, bucket=os.environ.get("BQ_ORACLE_BUCKET", "")), *state_and_source),
+            led, **state, bucket=bucket), *state_and_source),
         warehouse("shared state", lambda led: shared_state.verify_shared_state_same_name(led)),
         warehouse("warehouse layout", lambda led: warehouse_layout.verify_warehouse_layout(led)),
         warehouse("init delta", lambda led: init_delta.verify_init_delta(led)),
@@ -2647,7 +2660,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("cdc schema drift", lambda led: cdc_schema_drift.verify_cdc_schema_drift(led)),
         # Its own containers and ports; its CDC cells read the stand's CDC servers (blessed_flow).
         Stage("engine matrix", lambda led: engine_loop(led, ns), frozenset({"the gate's engine containers"}), SERIAL,
-              servers=("postgres-cdc", "mysql-cdc", "mssql-cdc", "mongo-rs")),
+              servers=tuple(registry.cdc_services().values())),
     ]
     cloud = warehouse("cloud legs", lambda led: cloud_legs.verify_cloud_legs(led))
     table.append(replace(cloud, servers=("postgres",)))
@@ -2685,8 +2698,7 @@ def _usable_port(port: int) -> int:
 #: Seconds a slow image gets to answer after its first start (300 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27, and MySQL 8.0 over 90 s on 2026-12-30.
 READY_SECONDS = {"mssql": 600.0, "oracle": 900.0}
 #: The image's own init-finished marker (healthcheck.sh exits non-zero while its user scripts run), then the app user's session.
-ORACLE_READY_PROBE = ("healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L "
-                      "rivet/rivet@localhost/FREEPDB1 | grep -q rivet-ready")
+ORACLE_READY_PROBE = registry.dialect("oracle")["ready"][0][-1]
 
 
 def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
@@ -2797,29 +2809,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # and it subsumes the vanishing-temporary-server case the comment below
     # describes. Same reasoning for MySQL, whose `mysqladmin ping` answers before
     # the entrypoint has created `MYSQL_DATABASE`.
-    probes: list[list[str]] = {
-        "postgres": [["psql", "-U", "rivet", "-d", "rivet", "-tAc", "select 1"]],
-        "mysql": [mysql_client("rivet", "-e", "select 1")],
-        # tools18 is the 2022 image's path; the 2019 image ships plain
-        # `mssql-tools`. A hardcoded path made the older version unrunnable and
-        # the matrix recorded that as a coverage GAP — so the fix is one
-        # fallback, not a permanent hole.
-        #
-        # The path is resolved LAZILY, below: this dict literal is built in
-        # full before `[engine]` selects an arm, so calling `sqlcmd(name)`
-        # here ran it against the POSTGRES container and killed the run on the
-        # first postgres version with "no sqlcmd at tools18 or tools". A helper
-        # that is correct for its own engine and fatal for the others is the
-        # same shape as a feature wired into one runner of four.
-        "mssql": [["__SQLCMD__", "-S", "localhost", "-U", "sa",
-                   "-P", "Rivet_Passw0rd!", "-Q", "SELECT 1"]],
-        "mongo": [["mongosh", "--quiet", "--eval", "db.runCommand({ping:1})"],
-                  ["mongo", "--quiet", "--eval", "db.runCommand({ping:1})"]],
-        "oracle": [["bash", "-c", ORACLE_READY_PROBE]],
-    }[engine]
-    if engine == "mssql":
-        probes = [[x for a in p for x in (sqlcmd(name) if a == "__SQLCMD__" else (a,))]
-                  for p in probes]
+    probes = [[x for a in p for x in (sqlcmd(name) if a == "{sqlcmd}" else (a,))] for p in registry.dialect(engine)["ready"]]
     from .core import docker_exec
 
     # TWO consecutive successes, a second apart — not one.

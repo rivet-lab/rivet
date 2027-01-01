@@ -22,6 +22,7 @@ stacks:
   cdc-soak: {wait: false}
   compat: {wait: false}
   mysql-stmt: {wait: true}
+  lakehouse: {wait: true}
   smoke-postgres: {wait: true}
   smoke-mysql: {wait: true}
   smoke-mssql: {wait: true}
@@ -35,6 +36,7 @@ databases: [rivet, rivet_bench]
 # Per engine: the stand service whose changes the CDC tools read, the seeded table the scenario runner exports, and how its own client and SQL spell what the tools write.
 dialects:
   postgres:
+    ready: [[psql, -U, rivet, -d, rivet, -tAc, "select 1"]]
     cdc_service: postgres-cdc
     golden: {table: orders, pk: id, cursor: updated_at}
     scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
@@ -58,6 +60,7 @@ dialects:
     float8: DOUBLE PRECISION|FLOAT8
     harm_graded: [pg_tup_returned, pg_tup_fetched, pg_temp_files]
   mysql:
+    ready: [[mysql, -urivet, -privet, --default-character-set=utf8mb4, rivet, -e, "select 1"]]
     cdc_service: mysql-cdc
     golden: {table: orders, pk: id, cursor: updated_at}
     scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
@@ -81,6 +84,7 @@ dialects:
     float8: 'DOUBLE(\(\d+,\d+\))?( UNSIGNED)?'
     harm_graded: [mysql_innodb_rows_read, mysql_handler_read_rnd_next, mysql_created_tmp_disk_tables]
   mssql:
+    ready: [["{sqlcmd}", -S, localhost, -U, sa, -P, "Rivet_Passw0rd!", -Q, "SELECT 1"]]
     cdc_service: mssql-cdc
     golden: {table: dbo.users, pk: id, cursor: updated_at}
     scenario_table: "IF OBJECT_ID('dbo.{t}','U') IS NOT NULL DROP TABLE dbo.{t}; CREATE TABLE dbo.{t}(id BIGINT PRIMARY KEY, v NVARCHAR(50));"
@@ -104,6 +108,7 @@ dialects:
     float8: 'FLOAT(\(\d+\))?'
     harm_graded: [mssql_logical_reads, mssql_worktables_created, mssql_workfiles_created]
   oracle:
+    ready: [[bash, -c, "healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L rivet/rivet@localhost/FREEPDB1 | grep -q rivet-ready"]]
     default_schema: '@user@'
     maintenance_database: ''
     position_key: "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')"
@@ -118,6 +123,9 @@ dialects:
     float8: BINARY_DOUBLE
     harm_graded: [oracle_logical_reads, oracle_rows_processed]
   mongo:
+    ready:
+      - [mongosh, --quiet, --eval, "db.runCommand({ping:1})"]
+      - [mongo, --quiet, --eval, "db.runCommand({ping:1})"]
     cdc_service: mongo-rs
     golden: {table: orders, pk: _id, cursor: null}
     default_schema: ''

@@ -136,6 +136,8 @@ pub struct Rig {
     census_key: Option<String>,
     /// The collection that holds the documents as they were (see `Rig::documents_were`).
     documents_were: Option<String>,
+    /// Columns whose type changed between the runs (see `Rig::retyped`).
+    retyped: Vec<String>,
     /// Why this rig opted out of the default oracle (see `Rig::no_oracle`).
     /// The binary this rig's invocations run instead of this tree's build.
     bin: Option<PathBuf>,
@@ -233,6 +235,7 @@ impl Rig {
             dest_stdout: false,
             census_key: None,
             documents_were: None,
+            retyped: Vec::new(),
             bin: None,
             open_files: None,
             under: Vec::new(),
@@ -485,6 +488,15 @@ impl Rig {
     pub fn export_line(mut self, line: &str) -> Self {
         self.extra_lines.push(line.to_string());
         self
+    }
+
+    /// Declare the types `types` (`v: text, w: text`) under `columns:` in place of what it declared before; none when empty.
+    pub fn declare_columns(mut self, types: &str) -> Self {
+        self.extra_lines.retain(|l| !l.starts_with("columns:"));
+        match types {
+            "" => self,
+            _ => self.export_line(&format!("columns: {{ {types} }}")),
+        }
     }
 
     /// A top-level config line verbatim, rendered after the exports (`load: {..}`).
@@ -1239,21 +1251,33 @@ impl CdcScenario {
         rows: i64,
         shape: &dyn Fn(Rig, &str) -> Rig,
     ) -> Self {
-        const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
+        Self::seeded_beside(kind, label, rows, "", shape)
+    }
+
+    /// [`Self::seeded_unsettled`] over a SQL table with the column definitions `more` after `(id, v)`.
+    pub fn seeded_beside(
+        kind: rivet::config::SourceType,
+        label: &str,
+        rows: i64,
+        more: &str,
+        shape: &dyn Fn(Rig, &str) -> Rig,
+    ) -> Self {
+        let cols = &format!("id BIGINT PRIMARY KEY, v BIGINT{more}");
         let by_id = |rig: Rig, _: &str| shape(rig, "id");
         let mut scn = match crate::common::LiveSource::of(kind) {
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Pg) => {
-                return Self::pg_seeded_with(label, COLS, 1..=rows, by_id);
+                return Self::pg_seeded_with(label, cols, 1..=rows, by_id);
             }
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Mysql) => {
-                Self::mysql_with(label, COLS, by_id)
+                Self::mysql_with(label, cols, by_id)
             }
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Mssql) => {
-                Self::mssql_with(label, COLS, by_id)
+                Self::mssql_with(label, cols, by_id)
             }
             #[cfg(feature = "oracle")]
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Oracle) => {
-                Self::oracle_with(label, |rig, _| shape(rig, "ID"))
+                let cols = format!("{ORACLE_ID_V}{more}");
+                Self::oracle_cols_with(label, &cols, |rig, _| shape(rig, "ID"))
             }
             crate::common::LiveSource::Mongo => {
                 let collection = unique_name(label);
@@ -1298,6 +1322,16 @@ impl CdcScenario {
         s
     }
 
+    /// [`Self::pg`] in a database of its own, whose slot reads no other cell's transactions: PostgreSQL 14 sends those through `pgoutput` too, each one empty.
+    pub fn pg_in_its_own_database(label: &str, cols: &str) -> Self {
+        let db = pg::CdcDb::new(label);
+        #[expect(clippy::reversed_empty_ranges, reason = "no row before the slot")]
+        let mut s = Self::pg_seeded_on(db.url(), label, cols, 1..=0, |r, _| r);
+        s._guards.push(Box::new(db));
+        s.rig.run_ok();
+        s
+    }
+
     /// [`Self::pg`] shaped before the first run, unpinned — see [`Self::mysql_with`].
     pub fn pg_with(label: &str, cols: &str, shape: impl FnOnce(Rig, &str) -> Rig) -> Self {
         #[expect(clippy::reversed_empty_ranges, reason = "no row before the slot")]
@@ -1311,12 +1345,23 @@ impl CdcScenario {
         ids: std::ops::RangeInclusive<i64>,
         shape: impl FnOnce(Rig, &str) -> Rig,
     ) -> Self {
+        Self::pg_seeded_on(env::postgres_cdc_url(), label, cols, ids, shape)
+    }
+
+    /// [`Self::pg_seeded_with`] in the database at `url`.
+    fn pg_seeded_on(
+        url: &str,
+        label: &str,
+        cols: &str,
+        ids: std::ops::RangeInclusive<i64>,
+        shape: impl FnOnce(Rig, &str) -> Rig,
+    ) -> Self {
         let table = unique_name(label);
         let slot = unique_name(&format!("{label}_slot"));
         let sguard = pg::Slot::new(slot.clone());
-        let mut client = postgres::Client::connect(env::postgres_cdc_url(), postgres::NoTls)
-            .expect("connect postgres-cdc");
-        let tguard = pg::pg_table_on(env::postgres_cdc_url(), &table, cols);
+        let mut client =
+            postgres::Client::connect(url, postgres::NoTls).expect("connect postgres-cdc");
+        let tguard = pg::pg_table_on(url, &table, cols);
         let rows: Vec<String> = ids.map(|i| format!("({i}, {i})")).collect();
         if !rows.is_empty() {
             let values = rows.join(", ");
@@ -1326,7 +1371,7 @@ impl CdcScenario {
         }
         pg::anchor_slot(&mut client, &slot, &[&table]);
         Self {
-            rig: shape(Rig::pg_cdc(&table, &slot), &table),
+            rig: shape(Rig::pg_cdc(&table, &slot).source_url(url), &table),
             table,
             exec: ScnExec::Pg(Box::new(client)),
             _guards: vec![Box::new(tguard), Box::new(sguard)],

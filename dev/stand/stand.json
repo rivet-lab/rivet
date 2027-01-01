@@ -34,7 +34,8 @@
         "files": [
           "seeds/postgres.sql",
           "seeds/generated/postgres.sql",
-          "seeds/wide_rows/postgres.sql"
+          "seeds/wide_rows/postgres.sql",
+          "seeds/perf/postgres.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -199,7 +200,8 @@
         "files": [
           "seeds/mysql.sql",
           "seeds/generated/mysql.sql",
-          "seeds/wide_rows/mysql.sql"
+          "seeds/wide_rows/mysql.sql",
+          "seeds/perf/mysql.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -241,7 +243,8 @@
         "files": [
           "seeds/mssql.sql",
           "seeds/generated/mssql.sql",
-          "seeds/wide_rows/mssql.sql"
+          "seeds/wide_rows/mssql.sql",
+          "seeds/perf/mssql.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -282,7 +285,8 @@
       "seed": {
         "files": [
           "seeds/oracle.sql",
-          "seeds/generated/oracle.sql"
+          "seeds/generated/oracle.sql",
+          "seeds/perf/oracle.sql"
         ],
         "read_back": "rows",
         "loaded_by": "init",
@@ -316,7 +320,8 @@
         "cdc-scout",
         "smoke-postgres",
         "engines",
-        "replica-seeds"
+        "replica-seeds",
+        "lakehouse"
       ],
       "half": null,
       "seed_sql": null,
@@ -666,7 +671,8 @@
         "replicas",
         "engines",
         "offline",
-        "object-stores"
+        "object-stores",
+        "lakehouse"
       ],
       "half": null,
       "seed_sql": null,
@@ -944,6 +950,58 @@
       ],
       "version": "3.12.13"
     },
+    "trino": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-trino-1",
+      "profile": "lakehouse",
+      "role": "validator",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "lakehouse"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": [],
+      "version": null
+    },
+    "spark": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-spark-1",
+      "profile": "lakehouse",
+      "role": "validator",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "lakehouse"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": [],
+      "version": "4.1.4"
+    },
     "clickhouse": {
       "project": "rivet",
       "file": "docker-compose.yaml",
@@ -1069,7 +1127,8 @@
       "seed": {
         "files": [
           "seeds/mongo.js",
-          "seeds/wide_rows/mongo.js"
+          "seeds/wide_rows/mongo.js",
+          "seeds/perf/mongo.js"
         ],
         "read_back": "rows",
         "loaded_by": "init",

@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .core import Ledger, rivet_bin, run_lanes
-from .journeys.stand import ENGINES, GCS
+from .journeys.stand import GCS, SOURCES
 from .journeys.table import JOURNEYS
 from .journeys.walk import STOPPED, Step, keyed, walk
 from .regression import _require_prev_binary
@@ -24,7 +24,7 @@ from .regression import _require_prev_binary
 __all__ = ["SERVERS", "verify_operator_walk"]
 
 SCEN = "operator_walk"
-SERVERS = (*dict.fromkeys(s for e in ENGINES.values() for s in (e.batch, e.stream)), "postgres-state", "clickhouse", "fake-gcs")
+SERVERS = (*SOURCES, "postgres-state", "clickhouse", "fake-gcs")
 #: The release whose state schema is older than the previous release's: the state J13 migrates.
 OLDER_RELEASE = "RIVET_LEASE_CARRIER_BIN"
 LOGS = Path("target/operator-walk")

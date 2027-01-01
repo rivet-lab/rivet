@@ -67,8 +67,12 @@ impl ResumePlan {
 }
 
 /// Apply ADR-0012 M8's decision matrix.
-pub fn build_resume_plan(manifest: &RunManifest, listing: &[ObjectMeta]) -> ResumePlan {
-    let rec = reconcile_manifest_against_listing(manifest, listing, "");
+pub fn build_resume_plan(
+    warehouses: crate::load::target::Warehouses,
+    manifest: &RunManifest,
+    listing: &[ObjectMeta],
+) -> ResumePlan {
+    let rec = reconcile_manifest_against_listing(warehouses, manifest, listing, "");
 
     let mut plan = ResumePlan::default();
     for check in rec.per_part {
@@ -104,6 +108,7 @@ mod tests {
         ManifestStatus, PartStatus, RunManifest, SUCCESS_FILENAME,
     };
     use crate::pipeline::resume_decisions::{QuarantineReason, ResumeDecision, build_resume_plan};
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use std::collections::BTreeSet;
 
     fn part(part_id: u32, path: &str, size: u64) -> ManifestPart {
@@ -180,7 +185,7 @@ mod tests {
     fn part_present_with_matching_size_is_skipped() {
         let m = manifest(vec![part(1, "part-000001.parquet", 4096)]);
         let listing = vec![obj("part-000001.parquet", 4096)];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert_eq!(plan.skipped(), 1);
         assert_eq!(plan.rewrites(), 0);
         assert_eq!(plan.quarantines(), 0);
@@ -195,7 +200,7 @@ mod tests {
     fn part_present_with_size_drift_is_quarantined() {
         let m = manifest(vec![part(1, "part-000001.parquet", 4096)]);
         let listing = vec![obj("part-000001.parquet", 9999)];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert_eq!(plan.quarantines(), 1);
         assert_eq!(
             plan.per_part["part-000001.parquet"].decision,
@@ -213,7 +218,7 @@ mod tests {
             part(2, "part-000002.parquet", 8192),
         ]);
         let listing = vec![obj("part-000001.parquet", 4096)];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert_eq!(plan.skipped(), 1);
         assert_eq!(plan.rewrites(), 1);
         assert_eq!(plan.quarantines(), 0);
@@ -228,7 +233,7 @@ mod tests {
     fn untracked_object_is_quarantined() {
         let m = manifest(vec![part(1, "part-000001.parquet", 4096)]);
         let listing = vec![obj("part-000001.parquet", 4096), obj("rogue.parquet", 99)];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert_eq!(plan.skipped(), 1);
         assert_eq!(
             plan.untracked,
@@ -245,7 +250,11 @@ mod tests {
             obj("earlier.parquet", 99),
             obj("metadata/v1.metadata.json", 9),
         ];
-        assert!(build_resume_plan(&m, &listing).untracked.is_empty());
+        assert!(
+            build_resume_plan(TEST_WAREHOUSES, &m, &listing)
+                .untracked
+                .is_empty()
+        );
     }
 
     /// Row: manifest no + obj no → new (write).
@@ -253,7 +262,7 @@ mod tests {
     fn new_part_not_yet_committed_has_no_decision_entry() {
         let m = manifest(vec![]);
         let listing: Vec<ObjectMeta> = vec![];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert!(plan.per_part.is_empty());
         assert!(plan.untracked.is_empty());
     }
@@ -266,7 +275,7 @@ mod tests {
             obj(MANIFEST_FILENAME, 600),
             obj(SUCCESS_FILENAME, 22),
         ];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert!(
             plan.untracked.is_empty(),
             "trust-contract files must not be 'untracked'"
@@ -280,7 +289,7 @@ mod tests {
             obj("part-000001.parquet", 4096),
             obj("_quarantine/r0/old.parquet", 1234),
         ];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert!(plan.untracked.is_empty());
     }
 
@@ -290,7 +299,7 @@ mod tests {
         quarantined_part.status = PartStatus::Quarantined;
         let m = manifest(vec![part(1, "part-000001.parquet", 4096), quarantined_part]);
         let listing = vec![obj("part-000001.parquet", 4096)];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert_eq!(
             plan.per_part.len(),
             1,
@@ -313,7 +322,7 @@ mod tests {
             obj("p4.parquet", 400),
             obj("rogue.parquet", 50),
         ];
-        let plan = build_resume_plan(&m, &listing);
+        let plan = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert_eq!(plan.skipped(), 2);
         assert_eq!(plan.rewrites(), 1);
         assert_eq!(plan.quarantines(), 1);
@@ -334,8 +343,8 @@ mod tests {
     fn build_resume_plan_is_deterministic_for_same_inputs() {
         let m = manifest(vec![part(1, "p1.parquet", 100), part(2, "p2.parquet", 200)]);
         let listing = vec![obj("p1.parquet", 100), obj("p2.parquet", 9999)];
-        let plan1 = build_resume_plan(&m, &listing);
-        let plan2 = build_resume_plan(&m, &listing);
+        let plan1 = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
+        let plan2 = build_resume_plan(TEST_WAREHOUSES, &m, &listing);
         assert_eq!(plan1, plan2);
     }
 
@@ -344,8 +353,8 @@ mod tests {
         let m = manifest(vec![part(1, "p1.parquet", 100), part(2, "p2.parquet", 200)]);
         let listing_a = vec![obj("p1.parquet", 100), obj("p2.parquet", 200)];
         let listing_b = vec![obj("p2.parquet", 200), obj("p1.parquet", 100)];
-        let plan_a = build_resume_plan(&m, &listing_a);
-        let plan_b = build_resume_plan(&m, &listing_b);
+        let plan_a = build_resume_plan(TEST_WAREHOUSES, &m, &listing_a);
+        let plan_b = build_resume_plan(TEST_WAREHOUSES, &m, &listing_b);
         assert_eq!(plan_a, plan_b);
     }
 }

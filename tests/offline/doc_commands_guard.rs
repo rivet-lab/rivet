@@ -288,6 +288,14 @@ fn every_command_of_a_user_page_parses() {
     );
 }
 
+/// The pages at the root of the repository (`README.md`, `SECURITY.md`, ...), repo-relative.
+fn root_pages() -> Vec<String> {
+    let root = std::fs::read_dir(env!("CARGO_MANIFEST_DIR")).expect("repository root");
+    root.filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".md"))
+        .collect()
+}
+
 /// The YAML blocks of `page` that hold a whole config (`source:` and `exports:`), each with its line.
 fn configs_on(page: &str) -> Vec<(usize, String)> {
     YAML_BLOCK
@@ -327,7 +335,7 @@ fn config_problems(rel: &str, page: &str) -> Vec<String> {
 fn every_whole_config_of_a_user_page_is_accepted() {
     let mut bad = Vec::new();
     let mut seen = 0;
-    for rel in user_pages() {
+    for rel in user_pages().into_iter().chain(root_pages()) {
         let page = read(&rel);
         seen += configs_on(&page).len();
         bad.extend(config_problems(&rel, &page));
