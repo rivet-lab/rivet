@@ -1242,3 +1242,57 @@ fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| mongo_churn(&m, t, op),
     );
 }
+
+/// A captured document with a text that is not UTF-8 stops the stream by code, by its field and by its `_id`, and the document corrected at the source alone does not lift it, because the oplog keeps the old one; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    use mongodb::bson::doc;
+    let db = unique_name("cdc_badtext");
+    let _guard = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    let mongo = MongoTest::connect(mongo_rs_port(), &db);
+    mongo.append_one("t", 1_i64, "a");
+    let mut rig = Rig::mongo_cdc("t")
+        .source_url(&MongoTest::url(mongo_rs_port(), &db))
+        .cdc("initial: snapshot");
+    rig.run_ok();
+    let ids = |rig: &Rig| walkdir_parquet_ids(&rig.out_dir(), "");
+    mongo.store_broken("t", doc! { "_id": 7_i64, "v": "ZZ" });
+    mongo.delete_one("t", 7);
+    mongo.append_one("t", 7_i64, "x");
+    let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        same,
+        vec![
+            Remedy::wrong(
+                "corrects the document and runs again",
+                Then::Refuses(same),
+                |_| {},
+            ),
+            Remedy::new(
+                "Re-baseline the stream in one run",
+                Then::DeliversTheSource,
+                |r| apply_rebaseline_remedy(r, true),
+            ),
+        ],
+    );
+    assert!(
+        said.contains("document _id=7 of collection `t`: field `v` holds"),
+        "{said}"
+    );
+    assert_eq!(ids(&rig), ["1", "7"].map(String::from).into());
+    mongo.store_broken("t", doc! { "_id": "ZZ" });
+    let deleted =
+        doc! { "delete": "t", "deletes": [{ "q": { "_id": { "$type": "string" } }, "limit": 1 }] };
+    mongo.run_command_on(&db, deleted).expect("the delete");
+    let out = rig.run();
+    assert_refused(&out, same);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("collection `t`: field `_id` holds"), "{said}");
+}

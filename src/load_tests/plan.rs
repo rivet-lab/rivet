@@ -509,6 +509,7 @@ load: {{ target: bigquery, project: p, dataset: d, pk: [id], cluster_by: none }}
         };
         let column = |name: &str| LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: name.into(),
             source_type: "int8".into(),
             rivet_type: RivetType::Int64,
@@ -630,6 +631,7 @@ load:
             );
             let column = |name: &str| LoadSpecColumn {
                 finer_than_microsecond: false,
+                in_read_key: false,
                 name: name.into(),
                 source_type: "int8".into(),
                 rivet_type: RivetType::Int64,
@@ -1258,6 +1260,7 @@ load:
             ));
             let col = |name: &str, native: &str| crate::state::LoadSpecColumn {
                 finer_than_microsecond: false,
+                in_read_key: false,
                 name: name.into(),
                 source_type: native.into(),
                 rivet_type: RivetType::String,
@@ -1299,6 +1302,7 @@ load:
             "format: parquet, destination: { type: gcs, bucket: b, prefix: \"p/{export}/\" }";
         let id = crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: "id".into(),
             source_type: "bigint".into(),
             rivet_type: RivetType::Int64,
@@ -1388,6 +1392,7 @@ load:
         let (_dir, path) = orders_on_a_closed_source();
         let col = |name: &str, rivet_type| crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: name.into(),
             source_type: "native".into(),
             rivet_type,
@@ -1449,6 +1454,7 @@ load:
         ));
         let col = crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: "id".into(),
             source_type: "native".into(),
             rivet_type: RivetType::Int64,
