@@ -45,6 +45,7 @@ pub(super) fn column(label: &str, list: bool, text: bool) -> Option<ColumnNow> {
         list,
         text,
         text_elems: false,
+        settled: false,
     })
 }
 

@@ -29,7 +29,7 @@ use crate::source::postgres::cdc::checkpoint::{
 };
 use crate::source::postgres::cdc::decode::decode_line;
 use crate::source::postgres::cdc::label::{
-    names_in_doubt, read_written_names, written_as, written_label,
+    names_in_doubt, read_by_settled_columns, read_written_names, written_as, written_label,
 };
 use crate::source::postgres::cdc::old_image::{
     OldImage, no_old_key_warning, old_image, row_image_verdict,
@@ -658,6 +658,7 @@ impl PgChangeStream {
         };
         self.learn_types(&line)?;
         self.learn_current_columns(&line)?;
+        read_by_settled_columns(&self.cells.types.domains, &mut line);
         self.prove_names(&line)?;
         let refused = self.bring_up(&mut line, ahead)?;
         let projected = self
@@ -774,7 +775,7 @@ impl PgChangeStream {
         );
         if wanted {
             let (schema, table) = split_qualified_ident(line.relations);
-            let now = read_column_types(&mut self.client, &schema, &table)?;
+            let now = read_column_types(&mut self.client, &self.slot.name, &schema, &table)?;
             self.cells
                 .types
                 .domains
@@ -840,6 +841,7 @@ impl PgChangeStream {
                 |s: &str, t: &str, c: &td_line::RawColumn| written_label(domains, s, t, c);
             let change = match td_line::tokenize(&data) {
                 Some(mut line) => {
+                    read_by_settled_columns(domains, &mut line);
                     let refused = retyped.apply(&mut line, &written);
                     refused.on(decode_line(&lsn, line, domains, None)?)
                 }
@@ -1675,21 +1677,30 @@ mod tests {
         use postgres::types::Type;
         let (mut stream, _queries) = scripted_stream(vec![Script {
             statement: "WITH RECURSIVE col",
-            params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
-            columns: [Type::TEXT, Type::TEXT, Type::OID, Type::TEXT, Type::TEXT]
-                .map(|t| t.oid())
-                .to_vec(),
+            params: vec![Type::TEXT.oid(); 3],
+            columns: [
+                Type::TEXT,
+                Type::TEXT,
+                Type::OID,
+                Type::TEXT,
+                Type::TEXT,
+                Type::BOOL,
+            ]
+            .map(|t| t.oid())
+            .to_vec(),
             rows: vec![vec![
                 Some(b"b".to_vec()),
                 Some(b"d".to_vec()),
                 Some(Type::DATE.oid().to_be_bytes().to_vec()),
                 None,
                 Some(b"date".to_vec()),
+                None,
             ]],
         }]);
-        let now = read_column_types(&mut stream.client, "public", "t").unwrap();
+        let now = read_column_types(&mut stream.client, "s", "public", "t").unwrap();
         let b = &now["b"];
         assert_eq!((b.label.as_str(), b.base.as_str()), ("d", "date"));
+        assert!(!b.settled, "a slot that is gone settles nothing");
     }
 
     /// The scripted answer of the reached-types statement.
@@ -1731,16 +1742,24 @@ mod tests {
             ]]),
             Script {
                 statement: "WITH RECURSIVE col",
-                params: vec![Type::TEXT.oid(), Type::TEXT.oid()],
-                columns: [Type::TEXT, Type::TEXT, Type::OID, Type::TEXT, Type::TEXT]
-                    .map(|t| t.oid())
-                    .to_vec(),
+                params: vec![Type::TEXT.oid(); 3],
+                columns: [
+                    Type::TEXT,
+                    Type::TEXT,
+                    Type::OID,
+                    Type::TEXT,
+                    Type::TEXT,
+                    Type::BOOL,
+                ]
+                .map(|t| t.oid())
+                .to_vec(),
                 rows: vec![vec![
                     text("b"),
                     text("d"),
                     oid(Type::DATE.oid()),
                     None,
                     text("date"),
+                    Some(vec![1]),
                 ]],
             },
         ]);
@@ -1753,6 +1772,7 @@ mod tests {
         let domains = &stream.cells.types.domains;
         assert_eq!(domains.get("d").map(String::as_str), Some("date"));
         assert_eq!(domains.current("public", "t").unwrap()["b"].base, "date");
+        assert!(domains.current("public", "t").unwrap()["b"].settled);
         drop(stream);
         let sent = sent(queries);
         for part in ["reached(oid) AS", "WITH RECURSIVE col"] {

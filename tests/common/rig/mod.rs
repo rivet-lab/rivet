@@ -136,6 +136,8 @@ pub struct Rig {
     census_key: Option<String>,
     /// The collection that holds the documents as they were (see `Rig::documents_were`).
     documents_were: Option<String>,
+    /// Columns whose type changed between the runs (see `Rig::retyped`).
+    retyped: Vec<String>,
     /// Why this rig opted out of the default oracle (see `Rig::no_oracle`).
     /// The binary this rig's invocations run instead of this tree's build.
     bin: Option<PathBuf>,
@@ -233,6 +235,7 @@ impl Rig {
             dest_stdout: false,
             census_key: None,
             documents_were: None,
+            retyped: Vec::new(),
             bin: None,
             open_files: None,
             under: Vec::new(),
@@ -485,6 +488,15 @@ impl Rig {
     pub fn export_line(mut self, line: &str) -> Self {
         self.extra_lines.push(line.to_string());
         self
+    }
+
+    /// Declare the types `types` (`v: text, w: text`) under `columns:` in place of what it declared before; none when empty.
+    pub fn declare_columns(mut self, types: &str) -> Self {
+        self.extra_lines.retain(|l| !l.starts_with("columns:"));
+        match types {
+            "" => self,
+            _ => self.export_line(&format!("columns: {{ {types} }}")),
+        }
     }
 
     /// A top-level config line verbatim, rendered after the exports (`load: {..}`).
@@ -1237,21 +1249,33 @@ impl CdcScenario {
         rows: i64,
         shape: &dyn Fn(Rig, &str) -> Rig,
     ) -> Self {
-        const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
+        Self::seeded_beside(kind, label, rows, "", shape)
+    }
+
+    /// [`Self::seeded_unsettled`] over a SQL table with the column definitions `more` after `(id, v)`.
+    pub fn seeded_beside(
+        kind: rivet::config::SourceType,
+        label: &str,
+        rows: i64,
+        more: &str,
+        shape: &dyn Fn(Rig, &str) -> Rig,
+    ) -> Self {
+        let cols = &format!("id BIGINT PRIMARY KEY, v BIGINT{more}");
         let by_id = |rig: Rig, _: &str| shape(rig, "id");
         let mut scn = match crate::common::LiveSource::of(kind) {
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Pg) => {
-                return Self::pg_seeded_with(label, COLS, 1..=rows, by_id);
+                return Self::pg_seeded_with(label, cols, 1..=rows, by_id);
             }
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Mysql) => {
-                Self::mysql_with(label, COLS, by_id)
+                Self::mysql_with(label, cols, by_id)
             }
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Mssql) => {
-                Self::mssql_with(label, COLS, by_id)
+                Self::mssql_with(label, cols, by_id)
             }
             #[cfg(feature = "oracle")]
             crate::common::LiveSource::Sql(crate::common::SqlEngine::Oracle) => {
-                Self::oracle_with(label, |rig, _| shape(rig, "ID"))
+                let cols = format!("{ORACLE_ID_V}{more}");
+                Self::oracle_cols_with(label, &cols, |rig, _| shape(rig, "ID"))
             }
             crate::common::LiveSource::Mongo => {
                 let collection = unique_name(label);

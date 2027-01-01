@@ -240,6 +240,35 @@ impl Warehouse {
         rig.rebuilt(|r| r.dest_gcs_live(&bucket, &prefix));
     }
 
+    /// What is dropped and staged anew to deliver the whole `table` again: its table and change log, and a prefix `rig` has not used yet.
+    pub fn start_over(&self, rig: &mut Rig, table: &str) {
+        let changes = format!("{table}__changes");
+        match self.kind {
+            WarehouseKind::DuckDb => panic!("the local destination has no load"),
+            WarehouseKind::Iceberg => {
+                let fresh = rig.out_dir().with_file_name(unique_name("again"));
+                return rig.rebuilt(|r| r.dest_path(fresh));
+            }
+            WarehouseKind::ClickHouse => {
+                for name in [table, &changes] {
+                    clickhouse_drop(&format!("{}.{name}", self.database()));
+                }
+            }
+            WarehouseKind::BigQuery => {
+                drop(
+                    self.bq
+                        .as_ref()
+                        .expect("BigQuery")
+                        .cleanup(&[table, &changes]),
+                );
+            }
+            WarehouseKind::Snowflake => {
+                drop(self.sf.as_ref().expect("Snowflake").cleanup(&[table]));
+            }
+        }
+        self.restage(rig);
+    }
+
     /// TRUNCATE the change log of `table`, through the second client.
     pub fn empty_log(&self, table: &str) {
         let changes = format!("{table}__changes");
@@ -389,8 +418,10 @@ impl Warehouse {
         let changes = format!("{table}__changes");
         match self.kind {
             WarehouseKind::DuckDb | WarehouseKind::Iceberg => {
+                let metadata = rig.out_dir().join("metadata");
                 let listed = match self.kind == WarehouseKind::Iceberg {
-                    true => files_under(&rig.out_dir().join("metadata")),
+                    true if metadata.is_dir() => files_under(&metadata),
+                    true => Vec::new(),
                     false => files_with_extension(&rig.out_dir(), "parquet"),
                 };
                 let mut parts: Vec<String> = listed
@@ -511,6 +542,23 @@ impl Warehouse {
         };
         rows.sort_unstable();
         rows
+    }
+
+    /// [`Warehouse::texts`] of `table` wherever `rig` landed it. Not for the local destination.
+    pub fn landed_texts(
+        &self,
+        rig: &Rig,
+        table: &str,
+        key: &str,
+        value: &str,
+    ) -> Vec<(i64, Option<String>)> {
+        match self.kind {
+            WarehouseKind::Iceberg => verify::table_texts(&rig.out_dir(), key, value),
+            WarehouseKind::DuckDb
+            | WarehouseKind::ClickHouse
+            | WarehouseKind::BigQuery
+            | WarehouseKind::Snowflake => self.texts(table, key, value),
+        }
     }
 
     /// `(key, text)` of every row of `table` through the second client, sorted by key; a NULL reads as `None`. Not for the local destination.

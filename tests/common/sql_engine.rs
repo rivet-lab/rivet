@@ -347,6 +347,44 @@ impl SqlEngine {
         }
     }
 
+    /// A column type of bytes, and `AB` as its literal.
+    pub fn bytes(self) -> (&'static str, &'static str) {
+        match self {
+            SqlEngine::Pg => ("BYTEA", "'AB'"),
+            SqlEngine::Mysql => ("VARBINARY(9)", "'AB'"),
+            SqlEngine::Mssql => ("VARBINARY(9)", "0x4142"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => ("RAW(9)", "HEXTORAW('4142')"),
+        }
+    }
+
+    /// Column types whose values a warehouse holds otherwise than as the source's text: each with one value as a literal, and that value as the text an application would store.
+    pub fn told_as_text(self) -> Vec<(&'static str, &'static str, &'static str)> {
+        const ID: (&str, &str) = (
+            "'12345678-1234-1234-1234-123456789012'",
+            "12345678-1234-1234-1234-123456789012",
+        );
+        let (bytes, ab) = self.bytes();
+        let more = match self {
+            SqlEngine::Pg => vec![
+                ("UUID", ID.0, ID.1),
+                ("INTERVAL", "'1 day 02:00'", "1 day 02:00"),
+            ],
+            SqlEngine::Mysql => vec![("TIME(6)", "'13:14:15.5'", "13:14:15.5")],
+            SqlEngine::Mssql => vec![
+                ("TIME(6)", "'13:14:15.5'", "13:14:15.5"),
+                ("UNIQUEIDENTIFIER", ID.0, ID.1),
+            ],
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => vec![(
+                "INTERVAL DAY TO SECOND",
+                "INTERVAL '1 02:00:00' DAY TO SECOND",
+                "1 day 02:00",
+            )],
+        };
+        [vec![(bytes, ab, "AB")], more].concat()
+    }
+
     /// The 64-bit integer column type.
     pub fn int64(self) -> &'static str {
         match self {
@@ -659,25 +697,37 @@ impl SqlEngine {
 
     /// [`SqlEngine::scratch_database`] with `options` after the name in its `CREATE DATABASE`.
     pub fn scratch_database_with(self, tag: &str, options: &str) -> SecondDatabase {
-        self.drove();
-        let name = unique_name(tag);
-        match self {
-            SqlEngine::Mysql => mysql_root_connect()
-                .query_drop(format!(
-                    "CREATE DATABASE {name} {options}; GRANT ALL ON {name}.* TO 'rivet'@'%'"
-                ))
-                .expect("mysql create database as root"),
-            SqlEngine::Pg | SqlEngine::Mssql => {
-                self.exec(&format!("CREATE DATABASE {name} {options}"))
-            }
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => self.exec(&format!("CREATE DATABASE {name} {options}")),
+        self.scratch_database_named(unique_name(tag), options)
+    }
+
+    /// Two scratch databases whose names differ only in letter case; `None` where the server holds such names for one.
+    pub fn databases_apart_by_case(self, tag: &str) -> Option<[SecondDatabase; 2]> {
+        if !matches!(self, SqlEngine::Pg | SqlEngine::Mysql) {
+            return None;
         }
-        SecondDatabase {
+        let name = unique_name(tag);
+        Some([name.to_uppercase(), name].map(|n| self.scratch_database_named(n, "")))
+    }
+
+    /// Create the scratch database `name` with `options` after the name.
+    fn scratch_database_named(self, name: String, options: &str) -> SecondDatabase {
+        self.drove();
+        let database = SecondDatabase {
             engine: self,
             name,
             tables: Default::default(),
+        };
+        let name = database.sql_name();
+        let create = format!("CREATE DATABASE {name} {options}");
+        match self {
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("{create}; GRANT ALL ON {name}.* TO 'rivet'@'%'"))
+                .expect("mysql create database as root"),
+            SqlEngine::Pg | SqlEngine::Mssql => self.exec(&create),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.exec(&create),
         }
+        database
     }
 
     /// A fresh table with the given column definitions and its drop guard.
@@ -1236,6 +1286,17 @@ impl SecondDatabase {
         format!("{server}/{}", self.name)
     }
 
+    /// The database's name as SQL spells it, its letter case kept where the server keeps it.
+    fn sql_name(&self) -> String {
+        match self.engine {
+            SqlEngine::Pg => format!("\"{}\"", self.name),
+            SqlEngine::Mysql => format!("`{}`", self.name),
+            SqlEngine::Mssql => self.name.clone(),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.name.clone(),
+        }
+    }
+
     /// Run setup SQL where `table` resolves inside this database.
     fn exec(&self, sql: &str) {
         match self.engine {
@@ -1256,7 +1317,7 @@ impl SecondDatabase {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => table.to_string(),
             SqlEngine::Mssql => format!("{}.dbo.{table}", self.name),
-            _ => format!("{}.{table}", self.name),
+            _ => format!("{}.{table}", self.sql_name()),
         }
     }
 
@@ -1269,6 +1330,22 @@ impl SecondDatabase {
         ));
         self.tables.borrow_mut().push(t.clone());
         self.exec(&e.insert_sql(&t, ids, 180, Some(10)));
+    }
+
+    /// Create the view `view` over `id` and `ext_id` of a table of its own here that holds `ids`.
+    pub fn view_with(&self, view: &str, ids: std::ops::RangeInclusive<i64>) {
+        let rows = format!("{view}_rows");
+        self.table_with(&rows, ids);
+        let (view, rows) = (self.qualified(view), self.qualified(&rows));
+        self.exec(&format!(
+            "CREATE OR REPLACE VIEW {view} AS SELECT id, ext_id FROM {rows}"
+        ));
+    }
+
+    /// Insert `ids` under the view of [`SecondDatabase::view_with`].
+    pub fn insert(&self, view: &str, ids: std::ops::RangeInclusive<i64>) {
+        let rows = self.qualified(&format!("{view}_rows"));
+        self.exec(&self.engine.insert_sql(&rows, ids, 180, Some(10)));
     }
 }
 
@@ -1286,13 +1363,13 @@ impl Drop for SecondDatabase {
             return;
         }
         let drop = match self.engine {
-            SqlEngine::Pg => format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
+            SqlEngine::Pg => format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.sql_name()),
             SqlEngine::Mssql => format!(
                 "ALTER DATABASE {0} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {0}",
                 self.name
             ),
             SqlEngine::Mysql => {
-                format!("DROP DATABASE IF EXISTS {}", self.name)
+                format!("DROP DATABASE IF EXISTS {}", self.sql_name())
             }
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => {

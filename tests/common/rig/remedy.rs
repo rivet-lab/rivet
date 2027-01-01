@@ -360,6 +360,7 @@ impl Rig {
             dest_stdout: self.dest_stdout,
             census_key: self.census_key.clone(),
             documents_were: self.documents_were.clone(),
+            retyped: self.retyped.clone(),
             bin: self.bin.clone(),
             open_files: self.open_files,
             under: self.under.clone(),
@@ -462,6 +463,25 @@ impl Rig {
             .refused_by_every_command(envs, want);
     }
 
+    /// Run `argv`, which `want` must refuse: where it ends with success and the grade of what it left fails, the failure names the missing refusal first.
+    fn expected_refused(
+        &self,
+        argv: &[&str],
+        envs: &[(&str, &str)],
+        want: Refused<'_>,
+    ) -> std::process::Output {
+        let ran = std::panic::AssertUnwindSafe(|| self.cli_env(argv, envs));
+        std::panic::catch_unwind(ran).unwrap_or_else(|panic| {
+            match panic.downcast_ref::<String>() {
+                Some(grade) if grade.contains("rivet's own verdict was: exit Some(0)") => panic!(
+                    "refuse-then-remedy: {argv:?} ended with success (exit 0), expected {}, and the grade of what it left failed\n{grade}",
+                    want.named()
+                ),
+                _ => std::panic::resume_unwind(panic),
+            }
+        })
+    }
+
     /// Refuse `argv` (`run`, `load`, ...) twice with the same exit, code and error line; then, for each remedy, put the refused state back, apply it and require the outcome it declares. Returns the refusal text and whether every remedy was applied.
     pub fn refuses_twice_then(
         &mut self,
@@ -470,8 +490,8 @@ impl Rig {
         want: Refused<'_>,
         remedies: Vec<Remedy<'_>>,
     ) -> Walk {
-        let first = said(&self.cli_env(argv, envs));
-        let second = said(&self.cli_env(argv, envs));
+        let first = said(&self.expected_refused(argv, envs, want));
+        let second = said(&self.expected_refused(argv, envs, want));
         if let Some(why) = not_the_refusal(&[&first, &second], want) {
             panic!(
                 "refuse-then-remedy: {why}\n--- cycle 1:\n{}\n--- cycle 2:\n{}",

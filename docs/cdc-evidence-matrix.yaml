@@ -613,6 +613,14 @@ defects:
     oracle: { na: "capture instances exist only in SQL Server" }
     mongo: { na: "capture instances exist only in SQL Server" }
 
+  - id: pg-cdc-settled-column-read-by-the-printed-name
+    what: "the PostgreSQL CDC reader of a test_decoding slot reads a value by the type name the log printed although its column has held one type since before every unread change, so a domain renamed or moved after the write stops the stream with exit 5"
+    postgres: { caught_by: ["lib:a_settled_column_says_what_its_cells_were_written_as", "lib:live_a_value_under_a_type_the_catalog_no_longer_bears_is_refused_not_read_as_text"] }
+    mysql: { na: "MySQL binlog rows carry no type labels, so no label outlives its type" }
+    mssql: { na: "SQL Server CDC rows carry no type labels, so no label outlives its type" }
+    oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }
+    mongo: { na: "a MongoDB change stream carries no column types to resolve" }
+
   - id: dropped-source-table-uncoded
     what: "a verdict every engine types (the relation the export reads does not exist) is recognised by no path, so each path ends with the raw driver error or a generic query-failed code instead of the one refusal"
     postgres: { caught_by: ["a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_postgres"] }
@@ -1347,7 +1355,7 @@ defects:
 
   - id: cdc-label-shift-stop-prints-the-generic-text
     what: "the PostgreSQL CDC stop for a boolean or bytea cell that is not that type's text prints the generic undecodable remedy (map the value in the source), which the slot keeps refusing, where it prints the re-baseline order that delivers the source"
-    postgres: { caught_by: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"] }
+    postgres: { caught_by: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"] }
     mysql: { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
     mssql: { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
     oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }
@@ -1363,7 +1371,7 @@ defects:
 
   - id: pg-cdc-taken-domain-name-decoded-by-name
     what: "the PostgreSQL CDC reader decodes a value by the domain that bears its type name now though the column holds another type, so a name another domain took after the write delivers the text 007 as 7 and bytes as the bytes of their hex spelling, exit 0"
-    postgres: { caught_by: ["lib:a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"] }
+    postgres: { caught_by: ["lib:a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"] }
     mysql: { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
     mssql: { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
     oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }
@@ -1435,7 +1443,7 @@ defects:
 
   - id: pg-cdc-refusal-remedy-omits-the-slot-drop
     what: "the refusal for a value under a type label no catalog type bears prints a remedy that leaves the slot in place, so the re-baseline it names reads the same log from the same position and refuses again"
-    postgres: { caught_by: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"] }
+    postgres: { caught_by: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"] }
     mysql: { na: "MySQL binlog rows carry no type labels, so no label outlives its type" }
     mssql: { na: "SQL Server CDC rows carry no type labels, so no label outlives its type" }
     oracle: { na: "an Oracle mining row carries no type labels, so no label outlives its type" }
@@ -1729,6 +1737,22 @@ defects:
     mysql: { caught_by: ["a_stream_value_is_the_batch_value_mysql", "lib:a_text_cell_that_is_not_utf8_is_refused_by_value"] }
     mssql: { na: "the batch export refuses `text` over a binary column by its type" }
     oracle: { na: "a RAW under `text` is the server's own hex text on both exports" }
+    mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
+
+  - id: mysql-cdc-json-opaque-leaf-refused
+    what: "a MySQL JSON document that holds a DECIMAL, a date, a time or bytes stops the change stream, where the batch export delivers MySQL's own text of the document"
+    postgres: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mysql: { caught_by: ["a_stream_value_is_the_batch_value_mysql", "a_json_document_of_every_leaf_is_delivered_as_the_server_prints_it", "lib:a_json_value_of_each_kind_prints_as_mysql_prints_it"] }
+    mssql: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    oracle: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
+
+  - id: mysql-cdc-partial-json-not-applied
+    what: "an UPDATE logged as a partial JSON change (binlog_row_value_options = PARTIAL_JSON) is delivered with the document as it was before the change, exit 0"
+    postgres: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    mysql: { caught_by: ["mysql_cdc_delivers_a_partial_json_update_as_the_whole_document", "lib:a_partial_update_changes_the_document_as_mysql_does"] }
+    mssql: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
+    oracle: { na: "the MySQL binlog holds a JSON document in a binary form the stream prints itself; this engine's stream reads the server's own text of it or has no JSON type" }
     mongo: { na: "a MongoDB change row is its extended-JSON document in both exports; no `columns:` override retypes a field of it on the stream" }
 
   - id: mysql-cdc-json-double-respelled
