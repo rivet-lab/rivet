@@ -1720,8 +1720,10 @@ fn oracle_cdc_a_change_the_log_names_by_a_lost_or_partial_row_is_delivered() {
         let t = s.table.clone();
         ora_await_history(&t);
         s.rig.run_ok();
-        let put =
-            |id: i64| format!("INSERT INTO {t} VALUES ({id}, 1, RPAD('p', {width}, 'p'), {value})");
+        let put = |id: i64| {
+            let values = format!("{id}, 1, RPAD('p', {width}, 'p'), {value}");
+            insert_into(&t, "id, v, p, x", &values)
+        };
         if op != "insert" {
             for sql in each(1..=30, &put) {
                 ora_exec(&sql);
