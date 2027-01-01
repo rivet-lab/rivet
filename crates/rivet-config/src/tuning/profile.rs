@@ -258,7 +258,9 @@ pub fn retry_backoff_ms(base_ms: u64, attempt: u32, extra_ms: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
-    use crate::tuning::profile::{OlderProfile, SourceTuning, TuningConfig, merge_tuning_config};
+    use crate::tuning::profile::{
+        DEFAULT_BUDGET_MB, OlderProfile, SourceTuning, TuningConfig, merge_tuning_config,
+    };
     use arrow::datatypes::SchemaRef;
 
     /// A tuning that names one setting.
@@ -266,6 +268,14 @@ mod tests {
         let mut cfg = TuningConfig::default();
         set(&mut cfg);
         cfg
+    }
+
+    #[test]
+    fn the_gate_reads_the_default_batch_budget() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/batch_memory.json"))
+                .unwrap();
+        assert_eq!(fixture["default_budget_mb"], DEFAULT_BUDGET_MB);
     }
 
     #[test]

@@ -388,16 +388,37 @@ def _ora_query(container: str, user: str):
     return lambda sql: shell.docker_exec(container, "sqlplus", "-s", "-L", who, stdin=f"{head}{sql}\nexit\n", timeout=300)
 
 
-def _pg_server_cruft(source: str, container: str) -> None:
-    """Orphaned databases of one PostgreSQL cluster, then its roles with what they own or were granted in the persistent databases."""
-    ident = lambda name: '"' + name.replace('"', '""') + '"'  # noqa: E731
-    q = _as_admin("postgres", container)
-    _drop_gone(q, source, "databases", "SELECT datname FROM pg_database", lambda n: f"DROP DATABASE IF EXISTS {ident(n)}")
-    roles = "SELECT rolname FROM pg_roles"
-    for role in filter(_orphaned, _lines(q(roles))):
+def _spelled(row: dict, form: str, name: str) -> str:
+    """`form` with `{}` filled by `name`, the closing quote of the row's name form doubled inside it."""
+    close = row["name"].partition("{}")[2][:1]
+    return form.replace("{}", name.replace(close, close * 2))
+
+
+def _sweep_objects(engine: str, source: str, q, *scopes: str, disown=lambda sql: None) -> None:
+    """Drop the objects of gone tests that the registry's `server_objects` rows of `engine` in `scopes` list."""
+    for row in registry.load()["server_objects"][engine]:
+        if row.get("scope", "server") not in scopes:
+            continue
+        stem = lambda n, row=row: n.removesuffix(row.get("suffix", ""))  # noqa: E731
+        gone = lambda n, row=row, stem=stem: (_orphaned_here if row.get("scope") == "here" else _orphaned)(stem(n))  # noqa: E731
+
+        def drop(name: str, row: dict = row) -> str:
+            """The statement that drops `name`, once what it owns is gone."""
+            if "disown" in row:
+                disown(_spelled(row, row["disown"], name))
+            return f"DROP {row['kind']} {_spelled(row, row['name'], name)}{row.get('dropped', '')}"
+
+        _drop_gone(q, source, f"{row['kind'].lower()}s", row["listing"], drop, gone=gone)
+
+
+def _server_cruft(engine: str, source: str, container: str) -> None:
+    """The server-wide objects gone tests left on one server, as its administrator."""
+    def disown(sql: str) -> None:
+        """Run `sql` in each persistent PostgreSQL database."""
         for db in registry.load()["databases"]:
-            shell.docker_exec(container, *cdc_stand.psql_argv(f"DROP OWNED BY {ident(role)} CASCADE", db=db), timeout=300)
-    _drop_gone(q, source, "roles", roles, lambda n: f"DROP ROLE IF EXISTS {ident(n)}")
+            shell.docker_exec(container, *cdc_stand.psql_argv(sql, db=db), timeout=300)
+
+    _sweep_objects(engine, source, _as_admin(engine, container), "server", "here", disown=disown)
 
 
 def _pg_cruft(source: str, container: str, db: str) -> None:
@@ -413,8 +434,7 @@ def _pg_cruft(source: str, container: str, db: str) -> None:
             ident = '"' + schema.replace('"', '""') + '"."' + name.replace('"', '""') + '"'
             (dropped if q(f"DROP TABLE IF EXISTS {ident} CASCADE").ok else failed).append(fq)
     _report(f"{source}/{db}", "tables", dropped, failed)
-    _drop_gone(q, f"{source}/{db}", "publications", "SELECT pubname FROM pg_publication",
-               lambda n: 'DROP PUBLICATION IF EXISTS "' + n.replace('"', '""') + '"')
+    _sweep_objects("postgres", f"{source}/{db}", q, "database")
     _pg_slots(source, container, db)
 
 
@@ -431,15 +451,8 @@ def _my_cruft(source: str, container: str, db: str) -> None:
     _report(f"{source}/{db}", "tables", dropped, failed)
 
 
-def _my_server_cruft(source: str, container: str) -> None:
-    """Orphaned databases and accounts of one MySQL server, as root."""
-    q = _as_admin("mysql", container)
-    _drop_gone(q, source, "databases", "SHOW DATABASES", lambda n: f"DROP DATABASE IF EXISTS {_my_quote(n)}")
-    _drop_gone(q, source, "accounts", "SELECT user FROM mysql.user WHERE host = '%'", lambda n: f"DROP USER IF EXISTS {_my_quote(n)}@'%'")
-
-
 def _ora_cruft(source: str, container: str) -> None:
-    """Orphaned tables in the Oracle stand's app schema, dropped with PURGE, then the logon triggers and users of gone tests."""
+    """Orphaned tables in the Oracle stand's app schema, dropped with PURGE."""
     q = _ora_query(container, "rivet")
     listed = q("SELECT table_name FROM user_tables;")
     if not listed.ok:
@@ -450,10 +463,6 @@ def _ora_cruft(source: str, container: str) -> None:
             ident = '"' + name.replace('"', '""') + '"'
             (dropped if q(f"DROP TABLE {ident} PURGE;").ok else failed).append(name)
     _report(source, "tables", dropped, failed)
-    system = _as_admin("oracle", container)
-    _drop_gone(system, source, "logon triggers", "SELECT trigger_name FROM user_triggers WHERE base_object_type LIKE 'SCHEMA%';",
-               lambda n: f'DROP TRIGGER "{n}";', gone=lambda n: _orphaned(n.removesuffix("_LOGON")))
-    _drop_gone(system, source, "users", "SELECT username FROM all_users;", lambda n: f'DROP USER "{n}" CASCADE;')
 
 
 def _ms_query(container: str, db: str):
@@ -487,23 +496,7 @@ def _ms_cruft(source: str, container: str, db: str) -> None:
 
 def _ms_orphans(q, source: str, what: str, listing: str, drop: str) -> None:
     """Drop each name `listing` returns that this machine's dead process created with `drop <name>`."""
-    on_server = " ON SERVER" if drop.startswith("DROP EVENT SESSION") else ""
-    _drop_gone(q, source, what, listing, lambda n: f"{drop} [{n.replace(']', ']]')}]{on_server}", gone=_orphaned_here)
-
-
-def _ms_server_cruft(source: str, container: str) -> None:
-    """Orphaned databases, Extended Events sessions and logins of one SQL Server instance, after its users are dropped."""
-    q = _as_admin("mssql", container)
-    _drop_gone(q, source, "databases", "SELECT name FROM sys.databases", lambda n: f"DROP DATABASE [{n.replace(']', ']]')}]")
-    _ms_orphans(q, source, "event sessions", "SELECT name FROM sys.server_event_sessions", "DROP EVENT SESSION")
-    _ms_orphans(q, source, "logins", "SELECT name FROM sys.server_principals WHERE type = 'S'", "DROP LOGIN")
-
-
-def _clickhouse_cruft(source: str, container: str) -> None:
-    """Orphaned databases and users of one ClickHouse server."""
-    q = _as_admin("clickhouse", container)
-    for what, listing, drop in (("databases", "SHOW DATABASES", "DROP DATABASE"), ("users", "SHOW USERS", "DROP USER")):
-        _drop_gone(q, source, what, listing, lambda n, drop=drop: f"{drop} IF EXISTS {_my_quote(n)}")
+    _drop_gone(q, source, what, listing, lambda n: f"{drop} [{n.replace(']', ']]')}]", gone=_orphaned_here)
 
 
 _MONGO_SWEEP_JS = """
@@ -702,17 +695,17 @@ def _cruft_arms(engine: str, source: str) -> tuple:
     """(per-database sweep, per-server sweep) of an engine; a source of an engine with no arm is refused."""
     match engine:
         case "postgres":
-            return _pg_cruft, _pg_server_cruft
+            return _pg_cruft, None
         case "mysql":
-            return _my_cruft, _my_server_cruft
+            return _my_cruft, None
         case "mssql":
-            return _ms_cruft, _ms_server_cruft
+            return _ms_cruft, None
         case "mongo":
             return None, _mongo_cruft
         case "oracle":
             return None, _ora_cruft
         case "clickhouse":
-            return None, _clickhouse_cruft
+            return None, None
     raise ValueError(f"stand source `{source}` runs engine `{engine}`, which has no sweep arm in _cruft_arms")
 
 
@@ -729,6 +722,8 @@ def _sweep_server(engine: str, source: str, container: str) -> None:
         per_db(source, container, db)
     if per_server:
         per_server(source, container)
+    if engine in registry.load()["server_objects"]:
+        _server_cruft(engine, source, container)
 
 
 def test_cruft(cloud: bool = False, gate: bool = False) -> int:
@@ -800,35 +795,25 @@ def _sweep_live_tmp(max_age_days: float = 2.0) -> None:
         print(f"  live-tmp: pruned {removed} entries older than {max_age_days:g} days")
 
 
-#: Engine -> the server objects a test makes outside its tables: (kind, the statement that makes `{}`, the query that lists them).
-_SERVER_OBJECTS: dict[str, tuple[tuple[str, str, str], ...]] = {
-    "postgres": (("database", 'CREATE DATABASE "{}"', "SELECT datname FROM pg_database"),
-                 ("role", 'CREATE ROLE "{0}" LOGIN; GRANT CONNECT ON DATABASE rivet TO "{0}"', "SELECT rolname FROM pg_roles"),
-                 ("publication", 'CREATE PUBLICATION "{}"', "SELECT pubname FROM pg_publication")),
-    "mysql": (("database", "CREATE DATABASE `{}`", "SHOW DATABASES"), ("account", "CREATE USER '{}'@'%'", "SELECT user FROM mysql.user")),
-    "mssql": (("database", "CREATE DATABASE [{}]", "SELECT name FROM sys.databases"),),
-    "oracle": (("user", 'CREATE USER "{}" IDENTIFIED BY "x1";', "SELECT username FROM all_users;"),
-               ("logon trigger", 'CREATE TRIGGER "{}_LOGON" AFTER LOGON ON rivet.SCHEMA BEGIN NULL; END;\n/', "SELECT trigger_name FROM user_triggers;")),
-    "clickhouse": (("database", "CREATE DATABASE `{}`", "SHOW DATABASES"), ("user", "CREATE USER `{}`", "SHOW USERS")),
-}
-
-
 def _server_objects_live() -> tuple[list[str], list[str]]:
     """Plant one object of a dead process and one of this process per kind on every server that is up, sweep, and return what was graded and what the sweep got wrong."""
     graded, wrong = [], []
     for engine, source, container in _servers():
-        if engine not in _SERVER_OBJECTS or not _container_up(container):
+        rows = [r for r in registry.load()["server_objects"].get(engine, []) if r.get("scope") != "here"]
+        if not rows or not _container_up(container):
             continue
         q = _as_admin(engine, container)
         gone, mine = f"SWEEP_{2**22 + 12345}R1", f"SWEEP_{os.getpid()}R1"
-        for kind, make, _ in _SERVER_OBJECTS[engine]:
-            wrong += [f"{source}: could not make a {kind}: {p.out[-200:]}" for p in map(q, (make.format(gone), make.format(mine))) if not p.ok]
+        for row in rows:
+            for name in (gone + row.get("suffix", ""), mine + row.get("suffix", "")):
+                made = q(f"CREATE {row['kind']} {_spelled(row, row['name'] + row.get('made', ''), name)}")
+                wrong += [] if made.ok else [f"{source}: could not make a {row['kind']}: {made.out[-200:]}"]
         _sweep_server(engine, source, container)
-        for kind, _, listing in _SERVER_OBJECTS[engine]:
-            left = " ".join(_lines(q(listing)))
-            graded.append(f"{source} {kind}")
-            wrong += [f"{source}: the {kind} of a gone process is still there"] if gone in left else []
-            wrong += [] if mine in left else [f"{source}: the {kind} of a live process was dropped"]
+        for row in rows:
+            left = " ".join(_lines(q(row["listing"])))
+            graded.append(f"{source} {row['kind'].lower()}")
+            wrong += [f"{source}: the {row['kind']} of a gone process is still there"] if gone in left else []
+            wrong += [] if mine in left else [f"{source}: the {row['kind']} of a live process was dropped"]
         with mock.patch.object(registry, "_gone", lambda pid: pid == os.getpid()):
             _sweep_server(engine, source, container)
     return graded, wrong
@@ -916,7 +901,7 @@ def _ms_sweep_through_entry() -> str:
     import io
     from unittest import mock
 
-    narrow = {"databases": ["rivet"], **{k: registry.load()[k] for k in ("object_name", "legacy_object_names")}}
+    narrow = {"databases": ["rivet"], **{k: registry.load()[k] for k in ("object_name", "legacy_object_names", "server_objects")}}
     out = io.StringIO()
     with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "sources", lambda: ["mssql"]), \
             mock.patch.object(registry, "stand_source", lambda _name: {"container": "fake-container"}), \

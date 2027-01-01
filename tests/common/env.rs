@@ -459,7 +459,9 @@ pub fn make_shared_world_readable() {
 
 /// Stop the test unless the stand entry `service` is ready where `url` points.
 pub fn require_url_reachable(url: &str, service: &str) {
-    let entry = stand::stand().entry(service).ok();
+    let entry = stand::stand()
+        .entry(service)
+        .unwrap_or_else(|e| panic!("{service}: {e}"));
     let target = url.rsplit_once('@').map_or(url, |(_, t)| t);
     let hostport = target.split(['/', '?']).next().unwrap_or_default();
     let Some((host, port)) = hostport
@@ -468,11 +470,7 @@ pub fn require_url_reachable(url: &str, service: &str) {
     else {
         panic!("{url} names no host:port for the `{service}` stand entry");
     };
-    let readiness = match entry {
-        Some(entry) => entry.readiness_at(host, port),
-        None => stand::readiness::outside_registry(service, host, port),
-    };
-    if let stand::readiness::Readiness::Down(down) = readiness {
+    if let stand::readiness::Readiness::Down(down) = entry.readiness_at(host, port) {
         let text = format!(
             "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );

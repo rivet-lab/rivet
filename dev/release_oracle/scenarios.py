@@ -2014,7 +2014,7 @@ _topology(
     ("postgres-failover-follow-known-defect", "pg_cdc_follows_a_failover_to_the_standby"),
 )
 _topology(
-    "docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary && dev/mssql-ag/setup.sh",
+    "docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary && dev/mssql-ag/setup.py",
     (1440, 1441),
     ("mssql-secondary", "mssql_cdc_reads_changes_from_a_readable_secondary"),
     ("mssql-failover-checkpoint", "mssql_checkpoint_follows_a_failover_to_the_secondary"),
@@ -2027,7 +2027,7 @@ _topology(
     ("mongo-failover-follows", "mongo_cdc_follows_a_failover_to_another_replica_set_member"),
 )
 _topology(
-    "docker compose --profile cdc --profile replica up -d mssql-cdc mssql-ag-primary && dev/mssql-ag/setup.sh",
+    "docker compose --profile cdc --profile replica up -d mssql-cdc mssql-ag-primary && dev/mssql-ag/setup.py",
     (1434, 1440),
     # SQL Server's checkpoint carries the database identity: refused on another server's
     # database or after a restore, followed across an availability-group failover.

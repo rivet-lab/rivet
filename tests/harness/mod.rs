@@ -998,7 +998,7 @@ impl Verification {
         // Seed N rows at ver=1 (the preexisting data; `ver` is the cursor).
         self.source_raw(&format!(
             "DROP TABLE IF EXISTS {t}; \
-             CREATE TABLE {t} (id INT PRIMARY KEY, v VARCHAR(16), ver INT); \
+             CREATE TABLE {t} (id INT PRIMARY KEY, v VARCHAR(16), ver INT NOT NULL); \
              SET SESSION cte_max_recursion_depth = {depth}; \
              INSERT INTO {t} (id, v, ver) WITH RECURSIVE seq(n) AS \
              (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < {n}) \

@@ -11,17 +11,16 @@ import re
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from .core import ROOT, Proc
-from .red_axes import SourceEngine
+from dev.pytools import registry
 
-MAINTENANCE_DATABASE = {"mssql": "master"}
+from .core import Proc
+from .red_axes import SourceEngine
 
 
 def in_maintenance_database(engine: str, url: str, statement: str) -> Proc | None:
     """Run `statement` in the database the engine's first boot runs its non-seed init files in, before the seeded database exists; None when the engine has none."""
-    if engine not in MAINTENANCE_DATABASE:
-        return None
-    return sql(engine, urlsplit(url)._replace(path=f"/{MAINTENANCE_DATABASE[engine]}").geturl(), statement)
+    database = registry.dialect(engine)["maintenance_database"]
+    return sql(engine, urlsplit(url)._replace(path=f"/{database}").geturl(), statement) if database else None
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:

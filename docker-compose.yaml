@@ -109,14 +109,14 @@ x-stand:
       stacks: [lean, full, smoke-mssql, replicas, engines, replica-seeds]
     mssql-ag-primary:
       role: cdc
-      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
+      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.py}
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       stacks: [replicas]
     mssql-ag-secondary:
       role: cdc
-      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
+      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.py}
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
@@ -786,7 +786,7 @@ services:
       - "127.0.0.1:${RIVET_MSSQL_CDC_PORT:-1434}:1433"
 
   # A read-scale Always On availability group (no cluster) whose readable SECONDARY rivet
-  # reads CDC from. dev/mssql-ag/setup.sh builds the group, the database and its capture.
+  # reads CDC from. dev/mssql-ag/setup.py builds the group, the database and its capture.
   mssql-ag-primary:
     restart: unless-stopped
     image: *img-mssql2022

@@ -1,4 +1,7 @@
-"""The whole-function claims of `.cargo/mutants.toml` `exclude_re`: the one reader the purity gate and live_only_cov.py share."""
+"""The whole-function claims of `.cargo/mutants.toml` `exclude_re`: the one reader the purity gate and live_only_cov.py share.
+
+`--stdin` reads the patterns from stdin instead.
+"""
 from __future__ import annotations
 
 import re

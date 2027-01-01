@@ -79,13 +79,12 @@ import os
 import shutil
 import sqlite3
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..pytools import registry
 from .core import (Ledger, SkipCause, cell_gate, cell_parallel, container_for_port, docker_exec,
-                   have, port_of, run, rivet)
+                   have, port_of, run, run_retried, rivet)
 from . import readiness, scenarios
 
 # The gate's own bucket — the SAME derivation blessed_flow uses, because this
@@ -509,18 +508,13 @@ def sc_blessed_path(
 
     # ── doctor / check ────────────────────────────────────────────────────────
     for stage in ("doctor", "check"):
-        r = rivet(stage, "-c", str(cfg), env=env, timeout=scenarios.NO_TIMEOUT)
         # doctor/check are READ-ONLY source probes. Under the parallel matrix a
         # transient connection blip (many cells hitting one source at once) is a
         # false alarm, not a config error — retry like seed_engine does ("a source
         # under load can drop the connection; crying wolf is worse than a retry"). A
         # real failure fails every attempt. Capture the last error line so an
         # exhausted retry is diagnosable (it was `exit=1` and nothing else before).
-        for _ in range(2):
-            if r.ok:
-                break
-            time.sleep(1.5)
-            r = rivet(stage, "-c", str(cfg), env=env, timeout=scenarios.NO_TIMEOUT)
+        r = run_retried(lambda stage=stage: rivet(stage, "-c", str(cfg), env=env, timeout=scenarios.NO_TIMEOUT), 3, 1.5, f"{engine}/{scenario} {stage}")
         why = "" if r.ok else " " + ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1][:160]
         if not _stage(led, engine, tag, store, stage, r.ok, f"exit={r.returncode}{why}"):
             _downstream_unreached(led, engine, tag, store, stage)

@@ -540,7 +540,7 @@
         ],
         "read_back": "rows",
         "loaded_by": "setup_script",
-        "script": "dev/mssql-ag/setup.sh"
+        "script": "dev/mssql-ag/setup.py"
       },
       "live": [],
       "version": null
@@ -573,7 +573,7 @@
         ],
         "read_back": "rows",
         "loaded_by": "setup_script",
-        "script": "dev/mssql-ag/setup.sh"
+        "script": "dev/mssql-ag/setup.py"
       },
       "live": [],
       "version": null

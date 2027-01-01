@@ -28,9 +28,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
-import sys
-import time
 from pathlib import Path
 
 if __package__:
@@ -49,7 +48,9 @@ STATE_URL = os.environ.get(
 BQ_PROJECT, BUCKET = os.environ.get("BQ_ORACLE_PROJECT", ""), os.environ.get("BQ_ORACLE_BUCKET", "")
 BQ_DATASET = os.environ.get("BQ_ORACLE_DATASET") or registry.load()["bigquery"]["e2e"]
 
-TABLE = "same_name_probe"
+#: This machine and process, in the sweep's own grammar.
+OWN = f"h{registry.host_tag_of(socket.gethostname().encode())}_{os.getpid()}r0"
+TABLE = f"same_name_probe_{OWN}"
 #: One export NAME for both sources — the whole point.
 EXPORT = "orders"
 N = 300
@@ -172,8 +173,7 @@ def bigquery_leg(work: Path) -> tuple[str, list[str], list[str]]:
     notes: list[str] = []
     if not shutil.which("gsutil") or not shutil.which("bq"):
         return label, [], ["gsutil/bq absent — skipped"]
-    pfx = f"same-name-{time.strftime('%H%M%S')}"
-    table = f"{EXPORT}_{time.strftime('%H%M%S')}"
+    pfx, table = f"same-name-{OWN}", f"{EXPORT}_{OWN}"
     cfgs = []
     for engine, _c, url, _b in SOURCES:
         p = work / f"bq_{engine}.yaml"

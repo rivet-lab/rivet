@@ -14,6 +14,7 @@ One stage alone: `python -m dev.release_oracle.memory_within_budget`; `--self-te
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -54,18 +55,9 @@ LEGS = (Leg("defaults", ""), Leg("budget", f"batch_size_memory_mb: {BUDGET_MB}")
 
 
 @lru_cache(maxsize=1)
-def held_bytes() -> int:
-    """`MAX_HELD_BYTES` as the product declares it in crates/rivet-source/src/source/batch_controller.rs."""
-    product = (ROOT / "crates/rivet-source/src/source/batch_controller.rs").read_text()
-    if not re.search(r"const MAX_HELD_BYTES: usize = BYTES_PER_MB;", product):
-        raise RuntimeError("crates/rivet-source/src/source/batch_controller.rs declares no MAX_HELD_BYTES of one megabyte")
-    return MIB
-
-
-def default_budget() -> int:
-    """The batch budget rivet takes when a config names none, read from crates/rivet-config/src/tuning/profile.rs."""
-    product = (ROOT / "crates/rivet-config/src/tuning/profile.rs").read_text()
-    return int(re.findall(r"const DEFAULT_BUDGET_MB: usize = (\d+);", product)[0])
+def batch_memory() -> dict[str, int]:
+    """The product's batch memory constants, in the one file its unit tests hold them to."""
+    return json.loads((ROOT / "tests/fixtures/batch_memory.json").read_text())
 
 
 def row_bytes() -> int:
@@ -74,8 +66,8 @@ def row_bytes() -> int:
 
 
 def batch_rows() -> int:
-    """The seeded rows one batch is built from: those that fill `held_bytes`."""
-    return -(-held_bytes() // row_bytes())
+    """The seeded rows one batch is built from: those that fill `max_held_bytes`."""
+    return -(-batch_memory()["max_held_bytes"] // row_bytes())
 
 
 def bound_mib(engine: str) -> int:
@@ -260,7 +252,7 @@ def self_test() -> None:
         plain, budget = (config(engine, leg, Path("/o")) for leg in LEGS)
         assert f"type: {engine}" in plain and "tuning:" not in plain
         assert budget.count("tuning:") == 1 and f"    batch_size_memory_mb: {BUDGET_MB}\n" in budget
-    assert BUDGET_MB > default_budget(), "the budget is past rivet's own default, so a batch held up to it is seen"
+    assert BUDGET_MB > batch_memory()["default_budget_mb"], "the budget is past rivet's own default, so a batch held up to it is seen"
     assert message("mysql", "budget", "x") == "memory_within_budget[mysql/budget]: x"
     assert delivery_sql("postgres") == "SELECT CAST(id AS BIGINT), octet_length(CAST(payload AS BLOB)), md5(payload) FROM {parts}"
     assert delivery_sql("mongo").count("document") == 2 and "_id" in delivery_sql("mongo")

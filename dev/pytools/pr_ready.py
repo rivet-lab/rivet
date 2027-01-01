@@ -1153,6 +1153,12 @@ def lint_ast() -> tuple[str, str]:
     return ("PASS", "make lint-ast exit 0") if rc == 0 else ("FAIL", f"make lint-ast exit {rc}: run it to see the matches")
 
 
+def hooks_verdict(hooks: str, root: Path = ROOT) -> tuple[str, str]:
+    """(verdict, line) of the directory git runs this clone's hooks from, `hooks` as `git rev-parse --git-path hooks` prints it."""
+    want, got = (root / ".githooks").resolve(), (root / hooks).resolve()
+    return ("PASS", ".githooks of this checkout") if got == want else ("FAIL", f"git runs the hooks of {got}, not of this checkout: git config core.hooksPath .githooks")
+
+
 def run_local(args: argparse.Namespace) -> int:
     """`make pr-ready`: every check, then one summary block."""
     out = Path(tempfile.mkdtemp(prefix="pr-ready-"))
@@ -1174,6 +1180,7 @@ def run_local(args: argparse.Namespace) -> int:
         print("pr-ready: mutants in-diff ...", file=sys.stderr, flush=True)
         rows.append(("mutants in-diff", *mutants(out, args.base, args.jobs)))
     rows += [(name, *lint_tools.run(name)) for name in lint_tools.tools("pr")]
+    rows.append(("git hooks", *hooks_verdict(git("rev-parse", "--git-path", "hooks").strip())))
     rows.append(("secrets scan", *secrets_tree()))
     rows.append(("dev reachability", *dev_reach_verdict()))
     rows.append(("named cells", *named_cells_verdict()))
@@ -1185,6 +1192,9 @@ def run_local(args: argparse.Namespace) -> int:
 
 def run_ci(args: argparse.Namespace) -> int:
     """The PR-rules CI job: every branch rule, graded against the PR's own title and body."""
+    if not Path(args.body or args.event or "").is_file():
+        print(f"pr_ready ci: no PR text: --body or --event names no file: {args.body or args.event}", file=sys.stderr)
+        return 2
     title = None
     if args.body:
         body = Path(args.body).read_text()
@@ -1241,6 +1251,10 @@ def self_test() -> int:
     finally:
         globals()["git"] = real_git
     assert refused == ["commit abc1234567:3: closing keyword `fixes #413` (write `see #N`): This fixes #413."], f"a commit with a closing keyword must fail: {refused}"
+    here = Path("/w/here")
+    assert hooks_verdict(".githooks", here)[0] == hooks_verdict("/w/here/.githooks", here)[0] == "PASS", "the hooks of this checkout pass"
+    for stale in ("/w/old/.githooks", ".git/hooks"):
+        assert hooks_verdict(stale, here)[0] == "FAIL", f"hooks run from {stale} must fail (#1099 S14)"
     assert text_violations(f"feat: x\n\n{cyr}\n", "m"), "Cyrillic in a message must fail"
     assert text_violations("feat: x\n\nThis fixes #413.\n", "m"), "closing keyword must fail"
     assert text_violations("x\n\nResolved: #9\n", "m"), "closing keyword with a colon must fail"

@@ -39,6 +39,7 @@ dialects:
     golden: {table: orders, pk: id, cursor: updated_at}
     scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
     default_schema: public
+    maintenance_database: ''
     set_knob: "\\set {} {}\n"
     raw_client: [-At, -F, "|"]
     fixtures: [users, orders, events, page_views, content_items, orders_sparse, orders_coalesce]
@@ -61,6 +62,7 @@ dialects:
     golden: {table: orders, pk: id, cursor: updated_at}
     scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
     default_schema: ''
+    maintenance_database: ''
     set_knob: "SET @{} = {};\n"
     raw_client: [-N, -B]
     fixtures: [users, orders, events, page_views, content_items, orders_sparse, orders_coalesce]
@@ -83,6 +85,7 @@ dialects:
     golden: {table: dbo.users, pk: id, cursor: updated_at}
     scenario_table: "IF OBJECT_ID('dbo.{t}','U') IS NOT NULL DROP TABLE dbo.{t}; CREATE TABLE dbo.{t}(id BIGINT PRIMARY KEY, v NVARCHAR(50));"
     default_schema: dbo
+    maintenance_database: master
     set_knob: ":setvar {} {}\n"
     raw_client: [-h, "-1", -W, -s, "|"]
     fixtures: [users, orders, events, page_views, content_items]
@@ -102,6 +105,7 @@ dialects:
     harm_graded: [mssql_logical_reads, mssql_worktables_created, mssql_workfiles_created]
   oracle:
     default_schema: '@user@'
+    maintenance_database: ''
     position_key: "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')"
     decimal18_4: NUMBER(18,4)
     bytes: RAW(200)
@@ -117,6 +121,7 @@ dialects:
     cdc_service: mongo-rs
     golden: {table: orders, pk: _id, cursor: null}
     default_schema: ''
+    maintenance_database: ''
     position_key: "__pos::VARCHAR"
     retention: oplog_window_s
     harm_graded: [mongo_docs_scanned, mongo_keys_scanned]
@@ -205,6 +210,28 @@ seed_read:
   oracle: {client: 'printf ''%s\n'' "$1" | sqlplus -s -L "${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1"', marker: "SELECT COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';", reached: "SELECT COUNT(*) FROM user_tables WHERE table_name = 'RIVET_SEED_CELL_REACHED';"}
   mongo: {client: 'cli=$(command -v mongosh || command -v mongo); $cli --quiet @auth@--eval "$1"', marker: 'print(db.getSiblingDB("rivet_seeded").done.findOne() ? 1 : 0)', reached: 'print(db.getSiblingDB("rivet_seed_cell").reached.findOne() ? 1 : 0)'}
   mssql: {client: 'sqlcmd=$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd); $sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -h -1 -Q "SET NOCOUNT ON; $1"', reached: "SELECT COUNT(*) FROM rivet.sys.tables WHERE name = 'rivet_seed_cell_reached'"}
+
+# What a test makes on a server outside its tables: `{}` is the object's name, `made` and `dropped` end its CREATE and DROP,
+# `scope: database` is listed in each persistent database, `scope: here` carries the machine's tag, `disown` runs in each
+# persistent database first, `suffix` follows the test's own name.
+server_objects:
+  postgres:
+    - {kind: PUBLICATION, name: '"{}"', listing: SELECT pubname FROM pg_publication, scope: database}
+    - {kind: DATABASE, name: '"{}"', listing: SELECT datname FROM pg_database}
+    - {kind: ROLE, name: '"{}"', listing: SELECT rolname FROM pg_roles, made: ' LOGIN; GRANT CONNECT ON DATABASE rivet TO "{}"', disown: 'DROP OWNED BY "{}" CASCADE'}
+  mysql:
+    - {kind: DATABASE, name: '`{}`', listing: SHOW DATABASES}
+    - {kind: USER, name: "'{}'@'%'", listing: "SELECT user FROM mysql.user WHERE host = '%'"}
+  mssql:
+    - {kind: DATABASE, name: '[{}]', listing: SELECT name FROM sys.databases}
+    - {kind: EVENT SESSION, name: '[{}]', listing: SELECT name FROM sys.server_event_sessions, dropped: ' ON SERVER', scope: here}
+    - {kind: LOGIN, name: '[{}]', listing: "SELECT name FROM sys.server_principals WHERE type = 'S'", scope: here}
+  oracle:
+    - {kind: TRIGGER, name: '"{}"', listing: "SELECT trigger_name FROM user_triggers WHERE base_object_type LIKE 'SCHEMA%';", made: " AFTER LOGON ON rivet.SCHEMA BEGIN NULL; END;\n/", dropped: ';', suffix: _LOGON}
+    - {kind: USER, name: '"{}"', listing: SELECT username FROM all_users;, made: ' IDENTIFIED BY "x1";', dropped: ' CASCADE;'}
+  clickhouse:
+    - {kind: DATABASE, name: '`{}`', listing: SHOW DATABASES}
+    - {kind: USER, name: '`{}`', listing: SHOW USERS}
 
 slot_hosts: [rivet-pg-cdc-primary-1, rivet-pg-cdc-standby-1]
 

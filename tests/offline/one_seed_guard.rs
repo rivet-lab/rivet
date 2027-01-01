@@ -750,17 +750,17 @@ fn setup_line(marker: &Marker) -> Option<String> {
     marker
         .file
         .as_ref()
-        .map(|file| format!(r#"for c in "$P" "$S"; do docker exec "$c" touch {file}; done"#))
+        .map(|file| format!(r#"on_each((PRIMARY, SECONDARY), "touch", "{file}")"#))
 }
 
-/// The container names a setup script's last line touches the marker in: each `"$VAR"` of the line resolved by its `VAR=value` assignment in the script.
+/// The container names a setup script's last line touches the marker in: each constant of the line resolved by its `NAME = f"..."` assignment in the script.
 fn touched_containers(text: &str) -> Vec<String> {
     static VAR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#""\$([A-Za-z_]+)""#).expect("variable regex"));
+        LazyLock::new(|| Regex::new(r"\b([A-Z]+)\b").expect("variable regex"));
     let last = last_line(text);
     let assigned = |var: &str| {
         text.lines()
-            .find_map(|l| l.strip_prefix(&format!("{var}=")))
+            .find_map(|l| l.strip_prefix(&format!("{var} = f\""))?.strip_suffix('"'))
             .map(str::to_string)
     };
     VAR.captures_iter(last)
@@ -793,7 +793,7 @@ fn setup_gap(
         .container
         .strip_prefix(&format!("{}-", entry.project))
         .unwrap_or(&entry.container);
-    if !touched_containers(&text).contains(&format!("$PROJECT-{name}")) {
+    if !touched_containers(&text).contains(&format!("{{PROJECT}}-{name}")) {
         return Some(format!(
             "its script {script} does not touch the marker in the container {name} of project {}",
             entry.project
@@ -1542,9 +1542,9 @@ fn a_setup_script_ends_with_the_marker_step() {
     let marker = &markers()["mssql"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let (entry, svc) = entry_and_service("mssql-ag-primary");
-    let script = "dev/mssql-ag/setup.sh";
+    let script = "dev/mssql-ag/setup.py";
     assert_eq!(setup_gap(root, entry, &svc, script, marker), None);
-    for other in ["dev/mssql/stand-init.sql", "dev/mssql-ag/absent.sh"] {
+    for other in ["dev/mssql/stand-init.sql", "dev/mssql-ag/absent.py"] {
         assert!(setup_gap(root, entry, &svc, other, marker).is_some());
     }
     assert!(setup_gap(root, entry, &svc, script, &markers()["postgres"]).is_some());
@@ -1556,10 +1556,13 @@ fn a_setup_script_ends_with_the_marker_step() {
     let decoy = std::env::temp_dir().join(format!("rivet_r5_{}", std::process::id()));
     std::fs::create_dir_all(decoy.join("dev/mssql-ag")).expect("a temp dir");
     let text = std::fs::read_to_string(root.join(script)).expect("the script");
-    let swapped = text.replace("P=$PROJECT-mssql-ag-primary-1", "P=$PROJECT-mssql-decoy-1");
+    let swapped = text.replace(
+        "PRIMARY = f\"{PROJECT}-mssql-ag-primary-1",
+        "PRIMARY = f\"{PROJECT}-mssql-decoy-1",
+    );
     std::fs::write(
         decoy.join(script),
-        format!("echo $PROJECT-mssql-ag-primary-1\n{swapped}"),
+        format!("NAMED = \"{{PROJECT}}-mssql-ag-primary-1\"\n{swapped}"),
     )
     .expect("write the decoy");
     assert!(

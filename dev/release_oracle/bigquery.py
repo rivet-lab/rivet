@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import time
 from pathlib import Path
 from typing import Callable
 
@@ -24,6 +23,7 @@ from .core import (
     Ledger, SkipCause,
     docker,
     docker_exec,
+    run_retried,
     engine_container,
     have,
     rivet,
@@ -462,12 +462,7 @@ def verify_gc_survival(led: Ledger, *, bucket: str, pfx: str, cfg_text: str,
         is an infra blip, not a gc-logic failure — retry like seed_engine/doctor.
         A real gc failure fails every attempt (and the text below says which).
         """
-        p = rivet("load", "-c", str(gc_cfg), env=child, timeout=None)
-        for _ in range(tries - 1):
-            if p.ok:
-                break
-            time.sleep(2.0)
-            p = rivet("load", "-c", str(gc_cfg), env=child, timeout=None)
+        p = run_retried(lambda: rivet("load", "-c", str(gc_cfg), env=child, timeout=None), tries, 2.0, f"{engine} gc load")
         if p.ok:
             return ""
         why = (p.stderr or p.stdout or "").strip()

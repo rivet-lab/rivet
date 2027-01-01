@@ -30,6 +30,7 @@ by comparing transcripts rather than by trust.
 from __future__ import annotations
 
 import functools
+import io
 import os
 import platform
 import re
@@ -37,7 +38,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -843,6 +844,19 @@ def nextest_retries(out: str) -> list[str]:
     return [m.strip() for m in _NEXTEST_RETRY.findall(out)]
 
 
+def run_retried(call: Callable[[], Proc], tries: int, pause: float, what: str) -> Proc:
+    """The first passing result of `call` in `tries`, else the last; each failure that is tried again is printed, so a later pass leaves its trace."""
+    got = call()
+    for n in range(1, tries):
+        if got.ok:
+            break
+        said = ((got.stderr or got.stdout or "").strip().splitlines() or [""])[-1][:200]
+        print(f"  RETRIED {what}: attempt {n} of {tries} exited {got.returncode}: {said}", flush=True)
+        time.sleep(pause)
+        got = call()
+    return got
+
+
 def run(
     argv: Sequence[str],
     *,
@@ -1288,6 +1302,11 @@ def nextest_grading_error() -> str | None:
         return f"graded green {sorted(passed)}, want {sorted(want)} (a FAIL + LEAK and a FLAKY must stay red)"
     if nextest_retries(_NEXTEST_SAMPLE) != ["TRY 1 FAIL", "FLAKY 2/2"]:
         return f"retries read as {nextest_retries(_NEXTEST_SAMPLE)} (a test tried twice is red)"
+    said, answers = io.StringIO(), iter([Proc(("x",), 1, "", "blip"), Proc(("x",), 0, "", "")])
+    with redirect_stdout(said):
+        last = run_retried(lambda: next(answers), 3, 0, "cell")
+    if not last.ok or "RETRIED cell: attempt 1 of 3 exited 1: blip" not in said.getvalue():
+        return f"a failed attempt before a pass leaves no trace: {said.getvalue()!r}"
     panics = nextest_panics(_NEXTEST_PANIC_SAMPLE)
     want_panics = {"m::plain_fail": "P-00: delivered 6 of 10", "m::oracle_fail": "rig oracle: COUNT(*): source 10, delivered 6",
                    "m::oracle_crash": "oracle error: dev/release_oracle/rig_oracle.py grade exited exit status: 1 (an oracle bug, never a verdict)",
