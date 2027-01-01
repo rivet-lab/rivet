@@ -34,6 +34,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "source",
     "schema_drift_policy",
     "shape_drift_warn_factor",
+    "upload_parallelism",
 ];
 
 /// Plan fields that shape the bytes a run writes, recorded even when the plan omits them.
@@ -266,6 +267,7 @@ mod tests {
         quiet.reconcile = true;
         quiet.tuning.throttle_ms = 7;
         quiet.shape_drift_warn_factor = 2.0;
+        quiet.upload_parallelism = Some(4);
         quiet.export_name = "other".into();
         assert!(quiet.run_shape().changed_from(&base.run_shape()).is_empty());
     }

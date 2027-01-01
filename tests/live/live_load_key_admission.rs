@@ -62,18 +62,6 @@ fn a_bare_number_cursor_is_refused(e: SqlEngine, bare: &str, kind: WarehouseKind
         &w.load_envs(),
         INEXACT,
         vec![
-            Remedy::new(
-                &format!("Declare `{ver}` under the export's `columns:` as a `decimal(p,s)` that holds its values (`decimal(20,0)` for whole numbers)"),
-                Then::DeliversTheSource,
-                |rig| {
-                    rebaseline(rig);
-                    rig.amend_export_lines(&[&declared]);
-                    e.exec(&format!(
-                        "UPDATE {table} SET ver = 100, v = 'new2' WHERE id = 2"
-                    ));
-                    rig.run_ok();
-                },
-            ),
             Remedy::wrong(
                 "declared the column and reloaded without running the export again",
                 Then::Refuses(INEXACT),
@@ -81,8 +69,21 @@ fn a_bare_number_cursor_is_refused(e: SqlEngine, bare: &str, kind: WarehouseKind
                     rig.amend_export_lines(&[&declared]);
                 },
             ),
+            Remedy::new(
+                &format!("Declare `{ver}` under the export's `columns:` as a `decimal(p,s)` that holds its values (`decimal(20,0)` for whole numbers)"),
+                Then::DeliversTheSource,
+                |rig| {
+                    rebaseline(rig);
+                    e.exec(&format!(
+                        "UPDATE {table} SET ver = 100, v = 'new2' WHERE id = 2"
+                    ));
+                    rig.run_ok();
+                },
+            )
+            .in_place(),
         ],
     );
+    assert!(text.every_remedy_applied(), "a remedy was not walked");
     assert!(
         text.contains("orders `99` after `100`")
             && text.contains("in the source that lands as text"),

@@ -670,6 +670,7 @@ test(=gremlin_cdc::gremlin_cdc_binlog_cut_mid_drain_fails_loud_then_recovers) or
 test(=gremlin_cdc::gremlin_cdc_gcs_upload_cut_fails_loud_then_recovers_without_clobber) or
 test(=live_chaos::chunked_export_recovers_after_mid_stream_connection_reset) or
 test(=live_chaos::high_latency_does_not_cause_false_positive_transient_classification) or
+test(=live_config_fields::several_files_of_one_read_are_uploaded_at_once) or
 test(=live_harness_canary::mysql_via_toxiproxy_is_reachable_after_proxy_registration) or
 test(=live_harness_canary::postgres_via_toxiproxy_is_reachable_after_proxy_registration) or
 test(=live_pool_ledger::a_ledger_cut_mid_load_fails_loudly_and_the_next_run_finishes_the_job) or

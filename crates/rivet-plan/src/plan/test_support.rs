@@ -29,6 +29,7 @@ pub fn test_plan() -> ResolvedRunPlan {
         compression: CompressionType::None,
         compression_level: None,
         max_file_size_bytes: None,
+        upload_parallelism: None,
         skip_empty: false,
         meta_columns: Default::default(),
         destination: DestinationConfig {

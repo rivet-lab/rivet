@@ -140,6 +140,9 @@ pub struct ResolvedRunPlan {
     pub compression: CompressionType,
     pub compression_level: Option<u32>,
     pub max_file_size_bytes: Option<u64>,
+    /// How many finished files of one read are uploaded at once; one when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_parallelism: Option<usize>,
     pub skip_empty: bool,
     pub meta_columns: MetaColumns,
     pub destination: DestinationConfig,
