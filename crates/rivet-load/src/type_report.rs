@@ -472,7 +472,9 @@ pub fn load_type_reports(
                 Ok(_) => failures.push(format!(
                     "export '{}'{}: no column types recorded in the state DB; \
                      `rivet run` records them. Run it for this export first, and when it stops, \
-                     do what its message says (it names the way on when the state DB was lost)",
+                     do what its message says (it names the way on when the state DB was lost). \
+                     If `rivet apply --pool --split` wrote the files under its destination prefix, \
+                     empty that prefix before the run",
                     export.name,
                     unit.as_deref()
                         .map(|t| format!(" table '{t}'"))
