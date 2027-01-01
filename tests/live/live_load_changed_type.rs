@@ -38,7 +38,7 @@ impl Again {
     fn deliver(&self, rig: &mut Rig) {
         for object in objects_of(&self.db) {
             let name = object["name"].as_str().expect("a name");
-            clickhouse_run_sql_json(&format!("DROP TABLE {}.{name}", self.db));
+            clickhouse_drop(&format!("{}.{name}", self.db));
         }
         self.files.borrow_mut().clear();
         into_a_new_prefix(rig);
