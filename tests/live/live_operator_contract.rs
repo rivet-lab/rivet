@@ -8026,10 +8026,11 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
         let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
         root.path().join(day.format("%Y-%m-%d").to_string())
     };
-    let held = || -> usize {
+    let held = || -> i64 {
         let days = [day(0), day(1)];
         let there = days.iter().filter(|d| d.exists());
-        there.map(|d| total_parquet_rows(d)).sum()
+        let rows: usize = there.map(|d| total_parquet_rows(d)).sum();
+        i64::try_from(rows).expect("a row count")
     };
     let mut rig = rig.dest_path(day(1));
     let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
@@ -8040,11 +8041,7 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
     );
     rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
     rig.run_ok();
-    assert_eq!(
-        held(),
-        ROWS as usize,
-        "{point}: every row is delivered once"
-    );
+    assert_eq!(held(), ROWS, "{point}: every row is delivered once");
     let out = rig.run_args(&["--resume"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(
@@ -8052,7 +8049,7 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig, point: &str) {
         "no file is missing: {}",
         text(&out)
     );
-    assert_eq!(held(), ROWS as usize, "{point}: the rows are read once");
+    assert_eq!(held(), ROWS, "{point}: the rows are read once");
 }
 
 /// Where a keyset run dies the day before: with no page delivered, and with its first one.
