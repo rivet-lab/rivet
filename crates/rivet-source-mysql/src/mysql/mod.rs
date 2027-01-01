@@ -416,11 +416,13 @@ fn single_int_key(
 
 /// Whether the table bound to the last `?` of the schema `in` is a MERGE table: each of the tables it reads holds its keys alone. MySQL 5.7 opens every table of the server for a name that is not a constant of the question.
 macro_rules! key_of_each_part {
-    ($in:literal) => {
+    ($in:literal, $name:literal) => {
         concat!(
             "EXISTS (SELECT 1 FROM information_schema.TABLES m WHERE m.TABLE_SCHEMA = ",
             $in,
-            " AND m.TABLE_NAME = ? AND m.ENGINE = 'MRG_MYISAM')"
+            " AND m.TABLE_NAME = ",
+            $name,
+            " AND m.ENGINE = 'MRG_MYISAM')"
         )
     };
 }
@@ -477,7 +479,7 @@ fn introspect_mysql_on(
              WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME \
                AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2) \
            AND NOT ",
-                key_of_each_part!("?")
+                key_of_each_part!("?", "?")
             ),
             (&schema, &table, &schema, &table),
         )
@@ -1138,22 +1140,29 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
-        let sql = concat!(
-            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
-             AND TABLE_NAME = ? AND NOT ",
-            key_of_each_part!("COALESCE(?, DATABASE())"),
-            " ORDER BY ORDINAL_POSITION"
-        );
-        let sql = &seeded!(
-            "unheld-key-told-as-a-key",
-            sql.replace("MRG_MYISAM", "-"),
-            sql.to_string()
-        );
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-            guard.conn().exec(sql, (schema, name, schema, name)).my()
+            let verbatim = guard.conn().no_backslash_escape();
+            let written = |name: Option<&str>| mysql::Value::from(name).as_sql(verbatim);
+            let sql = format!(
+                concat!(
+                    "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                     WHERE CONSTRAINT_NAME = 'PRIMARY' \
+                     AND TABLE_SCHEMA = COALESCE({schema}, DATABASE()) \
+                     AND TABLE_NAME = {name} AND NOT ",
+                    key_of_each_part!("COALESCE({schema}, DATABASE())", "{name}"),
+                    " ORDER BY ORDINAL_POSITION"
+                ),
+                schema = written(schema),
+                name = written(Some(name))
+            );
+            let sql = seeded!(
+                "unheld-key-told-as-a-key",
+                sql.replace("MRG_MYISAM", "-"),
+                sql
+            );
+            guard.conn().query(sql).my()
         })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }

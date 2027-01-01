@@ -20,7 +20,7 @@ const TABLE_STATS_SQL: &str = "SELECT TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH FROM
 
 const COLUMNS_SQL: &str = concat!(
     "SELECT COLUMN_NAME, DATA_TYPE, IF(",
-    crate::mysql::key_of_each_part!("DATABASE()"),
+    crate::mysql::key_of_each_part!("DATABASE()", "?"),
     ", '', COLUMN_KEY), IS_NULLABLE, NUMERIC_PRECISION, NUMERIC_SCALE \
      FROM information_schema.COLUMNS \
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
