@@ -697,3 +697,9 @@ Deliberately **N/A** (not gaps):
   `load:` is refused, see [Merging a heterogeneous-`_id` collection](#heterogeneous-id)), and
   [Consuming in the warehouse](#consuming-in-the-warehouse) shows the type-exact
   merge key.
+- **One `_id` in several documents.** A view with `$unwind` or `$unionWith` and a time
+  series collection can give one `_id` more than once. With `page_size` a page that ends
+  on such an `_id` stops the run with `RIVET_SOURCE_KEYSET_KEY_UNORDERED`, because the
+  next page seeks past the whole group; omit `page_size` to read every document, or give
+  each document of the view its own `_id`. A view whose `_id` values do not repeat pages as
+  a collection does, with one more read by `_id` after each full page.

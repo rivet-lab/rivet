@@ -466,6 +466,11 @@ scenarios:
     varies: none
     cell: { test: mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works }
 
+  - id: guard_keyset_non_usable_key_bail__mongo_repeated_id
+    what: "MongoDB: paging over a view or a time series collection that gives one `_id` more than once is refused, the full scan reads every document, and a view whose `_id`s do not repeat still pages."
+    varies: none
+    cell: { test: mongo_pages_over_a_repeated_id_stop_and_a_healthy_view_still_pages }
+
   - id: keyset_unsigned_key_completeness
     what: "MySQL: a multi-page keyset over a BIGINT UNSIGNED key with ids past i64::MAX delivers every row (field bug, 0.21.2)."
     varies: none

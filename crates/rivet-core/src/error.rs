@@ -1906,7 +1906,7 @@ pub(crate) mod codes {
             "RIVET_INTERNAL_SOURCE_INVARIANT",
             "a source reader invariant did not hold — a bug; report it with the message",
         );
-        /// A MongoDB `_id` set a type-bracketed `$gt` seek cannot page over (NaN, or more than one BSON type).
+        /// A MongoDB `_id` set a type-bracketed `$gt` seek cannot page over (NaN, more than one BSON type, or one value in two documents).
         pub const SOURCE_KEYSET_KEY_UNORDERED: Code = refusal(
             "RIVET_SOURCE_KEYSET_KEY_UNORDERED",
             "remove `page_size`, `resume` and `parallel` so the collection is read in one ordered scan, or fix the `_id` values the message names",

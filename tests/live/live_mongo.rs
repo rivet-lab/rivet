@@ -425,6 +425,56 @@ fn mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works() {
     );
 }
 
+/// Pages over a view or a time series collection deliver every document, or stop where an `_id` repeats and deliver every document without pages.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_pages_over_a_repeated_id_stop_and_a_healthy_view_still_pages() {
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
+    use mongodb::bson::{Document, doc};
+    let db = unique_name("mrepeat");
+    let _guard = MongoDbGuard {
+        port: PORT,
+        db: db.clone(),
+    };
+    let m = MongoTest::connect(PORT, &db);
+    m.seed_int_id("t", 7);
+    let view = |name: &str, on: &str, stages: Vec<Document>| {
+        let view = doc! { "create": name, "viewOn": on, "pipeline": stages };
+        m.run_command_on(&db, view).expect("create a view");
+    };
+    let tripled = doc! { "$set": { "xs": [1, 2, 3], "at": { "$toDate": { "$toLong": "$_id" } } } };
+    view("unwound", "t", vec![tripled, doc! { "$unwind": "$xs" }]);
+    view("one_each", "unwound", vec![doc! { "$match": { "xs": 2 } }]);
+    view(
+        "filtered",
+        "t",
+        vec![doc! { "$match": { "_id": { "$lt": 9 } } }],
+    );
+    view("doubled", "filtered", vec![doc! { "$unionWith": "t" }]);
+    let timed = doc! { "db": &db, "coll": "timed", "timeseries": { "timeField": "at" } };
+    let copy = doc! { "aggregate": "unwound", "pipeline": [{ "$out": timed }], "cursor": {} };
+    m.run_command_on(&db, copy)
+        .expect("fill a time series collection");
+
+    for (name, repeats) in [
+        ("unwound", true),
+        ("doubled", true),
+        ("timed", true),
+        ("one_each", false),
+        ("filtered", false),
+    ] {
+        let paged = batch(&db, name).mongo("page_size: 4");
+        if repeats {
+            let said = paged.run_expect_fail();
+            assert!(said.contains("RIVET_SOURCE_KEYSET_KEY_UNORDERED"), "{said}");
+            assert!(said.contains("the same `_id`"), "{name}: {said}");
+        } else {
+            paged.run_ok();
+        }
+        batch(&db, name).run_ok();
+    }
+}
+
 /// `check` and `run` warn that a resumed export skips a document written late, and a whole re-read does not.
 #[test]
 #[ignore = "live: requires docker compose stand"]

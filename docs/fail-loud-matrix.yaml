@@ -530,7 +530,7 @@ scenarios:
     cell: { test: a_missing_or_invalid_report_and_a_prefix_without_a_manifest_are_refused_by_code }
 
   - id: refusal_source_keyset_key_unordered
-    what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`"
+    what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket), or one value in two documents of a view or a time series collection, under `page_size` or `parallel`"
     code: [RIVET_SOURCE_KEYSET_KEY_UNORDERED]
     varies: none
     cell: { test: an_unseekable_id_span_and_an_undecodable_cursor_token_are_refused_by_code }
