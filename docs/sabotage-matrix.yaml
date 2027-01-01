@@ -876,8 +876,8 @@ scenarios:
     oracle: { test: an_incremental_load_over_a_dropped_table_oracle }
 
   - id: state_put_back_from_an_older_copy__incremental
-    what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
-    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_incremental]
     postgres: { test: an_incremental_load_after_an_older_state_postgres }
     mysql: { test: an_incremental_load_after_an_older_state_mysql }
@@ -885,8 +885,8 @@ scenarios:
     oracle: { test: an_incremental_load_after_an_older_state_oracle }
 
   - id: state_put_back_from_an_older_copy__keyset_incremental
-    what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
-    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_chunked]
     postgres: { test: a_keyset_incremental_load_after_an_older_state_postgres }
     mysql: { test: a_keyset_incremental_load_after_an_older_state_mysql }
@@ -894,8 +894,8 @@ scenarios:
     oracle: { test: a_keyset_incremental_load_after_an_older_state_oracle }
 
   - id: state_put_back_from_an_older_copy__resume
-    what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
-    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_RUN_NOT_LOADABLE]
     varies: none
     cell: { test: a_resume_load_after_an_older_state }
 
@@ -1484,6 +1484,11 @@ scenarios:
     what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"
     varies: none
     cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
+
+  - id: takeaway_postgres_state_of_a_load
+    what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows"
+    varies: none
+    cell: { test: a_load_that_loses_its_state_writes_nothing }
 
   - id: hostile_key_with_a_nul_in_the_state
     what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state"

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::error::Result;
+use crate::state::cursor::split_giant;
 use crate::state::run_status_store::{is_at, own_runs};
 use crate::state::{FileRecord, RunScope, StateStore};
 
@@ -146,6 +147,22 @@ fn standing(newest_first: Vec<Recorded>) -> Vec<Recorded> {
     chain
 }
 
+/// The newest run of each of the `units` of a split export, each newest first, without those an earlier split left behind: a unit that ran again began the newest split.
+fn newest_split(units: Vec<Vec<Recorded>>) -> Vec<Recorded> {
+    let again = units.iter().filter(|runs| runs.len() > 1);
+    let began = again
+        .filter_map(|runs| runs.first())
+        .map(|unit| unit.run.started_at.clone())
+        .min();
+    let mut split: Vec<Recorded> = units
+        .into_iter()
+        .filter_map(|runs| runs.into_iter().next())
+        .filter(|unit| began.as_ref().is_none_or(|at| unit.run.finished_at >= *at))
+        .collect();
+    split.sort_by(|a, b| b.run.started_at.cmp(&a.run.started_at));
+    split
+}
+
 impl DueRun {
     /// Whether the run delivered to `uri` itself.
     pub fn is_at(&self, uri: &str) -> bool {
@@ -158,17 +175,23 @@ impl DueRun {
     }
 }
 
-/// What the runs of one export on one source delivered.
+/// The run history of one export, as `due_runs` reads it.
 pub struct History<'a> {
     pub(super) store: &'a StateStore,
     pub(super) scope: RunScope<'a>,
 }
 
 impl History<'_> {
-    /// The runs whose parts have to be at the destination still, oldest first, wherever each delivered: not those `rivet load` recorded as loaded, nor those a later read from the first key or a later baseline superseded.
+    /// The runs of the export whose parts have to be at the destination still, oldest first, wherever each delivered: not those `rivet load` recorded as loaded, nor those a later read from the first key or a later baseline superseded. The units of a split are one such read.
     pub fn due_runs(&self) -> Result<Vec<DueRun>> {
         let baselines = self.baselines()?;
-        let due: Vec<DueRun> = standing(self.delivered()?)
+        let (whole, split) = (self.delivered(self.scope)?, newest_split(self.units()?));
+        let began = |runs: &[Recorded]| runs.first().map(|r| r.run.started_at.clone());
+        let last = match began(&split) > began(&whole) {
+            true => split,
+            false => standing(whole),
+        };
+        let due: Vec<DueRun> = last
             .into_iter()
             .filter(|r| !r.loaded && !r.read_again())
             .filter_map(|mut r| {
@@ -206,6 +229,17 @@ impl History<'_> {
         Ok(())
     }
 
+    /// The names the newest baselines of the change stream were exported under.
+    pub fn baseline_exports(&self) -> Result<Vec<String>> {
+        self.store.db.query(
+            "SELECT DISTINCT r.export_name FROM cdc_snapshot s \
+             JOIN run_status r ON r.run_id = s.run_id \
+             WHERE s.export_name = ?1 AND r.export_name <> ?1",
+            &[self.scope.export.into()],
+            |r| r.text(0),
+        )
+    }
+
     /// The baselines of the change stream.
     fn baselines(&self) -> Result<Vec<Baseline>> {
         self.store.db.query(
@@ -220,8 +254,23 @@ impl History<'_> {
         )
     }
 
-    /// Every successful run that logged a part, newest first.
-    fn delivered(&self) -> Result<Vec<Recorded>> {
+    /// The runs [`History::delivered`] finds of each `--split` unit of the export.
+    fn units(&self) -> Result<Vec<Vec<Recorded>>> {
+        let names = self.store.db.query(
+            "SELECT DISTINCT export_name FROM run_status WHERE export_name LIKE ?1 || '#%'",
+            &[self.scope.export.into()],
+            |r| r.text(0),
+        )?;
+        let units = names
+            .iter()
+            .filter(|n| split_giant(n) == Some(self.scope.export));
+        units
+            .map(|unit| self.delivered(RunScope::new(unit, self.scope.source)))
+            .collect()
+    }
+
+    /// Every successful run of `scope` that logged a part, newest first.
+    fn delivered(&self, scope: RunScope<'_>) -> Result<Vec<Recorded>> {
         let own = own_runs();
         let of_run = |column: &str| {
             format!(
@@ -230,7 +279,7 @@ impl History<'_> {
                  THEN 1 ELSE 2 END, m.id DESC LIMIT 1)"
             )
         };
-        let params = [self.scope.export.into(), self.scope.source.into()];
+        let params = [scope.export.into(), scope.source.into()];
         let mut files: HashMap<String, (Vec<FileRecord>, Vec<String>)> = HashMap::new();
         for (file, high) in self.store.parts().files_of_runs(
             &format!("SELECT run_id FROM run_status WHERE {own} AND status = 'success'"),
@@ -299,18 +348,20 @@ mod tests {
 
     /// Record `ran` as successful at `URI`.
     fn record(s: &StateStore, ran: &Ran<'_>) {
-        let (run, at) = (
-            format!("r{}", ran.n),
-            format!("2027-01-0{}T00:00:00Z", ran.n),
-        );
-        s.runs().begin_run(&run, "orders", URI, &at).unwrap();
-        s.runs().record_run_source(&run, SOURCE).unwrap();
-        s.runs().finish_run(&run, "success", &at).unwrap();
+        record_as(s, "orders", &format!("r{}", ran.n), ran);
+    }
+
+    /// [`record`] under the name `export`, as the run `run`.
+    fn record_as(s: &StateStore, export: &str, run: &str, ran: &Ran<'_>) {
+        let at = format!("2027-01-0{}T00:00:00Z", ran.n);
+        s.runs().begin_run(run, export, URI, &at).unwrap();
+        s.runs().record_run_source(run, SOURCE).unwrap();
+        s.runs().finish_run(run, "success", &at).unwrap();
         for (file_name, cursor_high) in ran.parts {
             s.parts()
                 .record_file(FilePart {
-                    run_id: &run,
-                    export_name: "orders",
+                    run_id: run,
+                    export_name: export,
                     file_name,
                     rows: 1,
                     bytes: 1,
@@ -325,8 +376,8 @@ mod tests {
         let [low, high] = ran.range.map(|v| v.map(str::to_string));
         s.metrics()
             .record_metric_full(&MetricRow {
-                export_name: "orders".into(),
-                run_id: run,
+                export_name: export.into(),
+                run_id: run.into(),
                 status: "success".into(),
                 mode: Some(ran.mode.into()),
                 cursor_min: low,
@@ -577,6 +628,37 @@ mod tests {
         taken("a", "2027-01-01T00:00:00Z", "b1", "file:///out/a/snapshot");
         taken("b", "2027-01-04T00:00:00Z", "b2", "file:///out/b/snapshot");
         assert_eq!(files(&s), ["r1:a", "r2:a", "r3:a", "r4:a", "r4:b"]);
+        let legs = |export| s.history(RunScope::new(export, SOURCE)).baseline_exports();
+        assert_eq!(legs("orders").unwrap(), ["leg"]);
+        assert_eq!(legs("leg").unwrap(), Vec::<String>::new());
+    }
+
+    /// The units of a split are one read of the whole: they replace the run before them and the units of an earlier split, and a later whole run replaces them.
+    #[test]
+    fn the_units_of_the_newest_split_are_due_instead_of_what_they_replaced() {
+        let s = StateStore::open_in_memory().unwrap();
+        let whole = |n| Ran {
+            mode: "chunked",
+            range: [None, None],
+            ..inc(n, None, "")
+        };
+        let ids = || -> Vec<String> { due(&s).into_iter().map(|(run, _)| run).collect() };
+        record(&s, &whole(1));
+        for (n, unit) in [
+            (2, "orders#0"),
+            (3, "orders#1"),
+            (4, "orders#2"),
+            (4, "orders#x"),
+        ] {
+            record_as(&s, unit, &format!("{unit}-{n}"), &whole(n));
+        }
+        assert_eq!(ids(), ["orders#0-2", "orders#1-3", "orders#2-4"]);
+        for (n, unit) in [(5, "orders#1"), (6, "orders#0")] {
+            record_as(&s, unit, &format!("{unit}-{n}"), &whole(n));
+        }
+        assert_eq!(ids(), ["orders#1-5", "orders#0-6"]);
+        record(&s, &whole(7));
+        assert_eq!(ids(), ["r7"]);
     }
 
     /// A run `rivet load` took is not due, and the runs before it still are.

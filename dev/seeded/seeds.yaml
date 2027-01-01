@@ -8283,7 +8283,6 @@ seeds:
         cells:
           - "lib:a_run_committed_during_the_jobs_keeps_its_canonical_markers_through_cleanup"
           - "lib:every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs"
-          - "lib:a_stateless_cleanup_keeps_a_pair_committed_after_the_plan"
           - "lib:a_canonical_unreadable_at_delete_time_stays_with_its_marker"
 
   - name: cdc-no-policy-name-compare-ignores-the-fold
@@ -13504,6 +13503,25 @@ seeds:
       iceberg:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
+
+  - name: load-passes-over-a-lost-run
+    class: "`rivet load` reads which runs to load from the bucket alone, so a finished run whose files and manifest were deleted before its load is not missed: \"up to date\", exit 0, and the position has passed its rows, so they never arrive"
+    history: "2027-01-01 - walk of the transitions (storage_emptied, manifests_deleted): incremental, keyset_incremental, MongoDB resume and CDC on five engines; in 0.35.0 too"
+    scope: target
+    switch: load-passes-over-a-lost-run
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_vanished_run_the_state_holds_stops_the_load"
+      snowflake:
+        cells:
+          - "lib:a_vanished_run_the_state_holds_stops_the_load"
+      clickhouse:
+        cells:
+          - "lib:a_vanished_run_the_state_holds_stops_the_load"
+      iceberg:
+        cells:
+          - "lib:a_vanished_run_the_state_holds_stops_the_load"
 
   - name: load-takes-the-prefix-listing
     class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"

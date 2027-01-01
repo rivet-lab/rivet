@@ -2578,7 +2578,10 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none, pk: [id] }
         for op in ["load", "compact"] {
             assert_eq!(
                 code_of(crate::load::pin::pin_plan_to_its_run(
-                    &reserved, None, &cfg, op
+                    &reserved,
+                    &crate::state::StateStore::open_in_memory().unwrap(),
+                    &cfg,
+                    op
                 )),
                 Some("RIVET_LOAD_RESERVED_COLUMN"),
                 "{op} refuses before any pin"

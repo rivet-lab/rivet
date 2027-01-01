@@ -9,6 +9,7 @@ pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod key_change;
 pub(crate) mod ledger;
+pub(crate) mod lost_runs;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
 pub(crate) mod move_target;
@@ -635,9 +636,7 @@ pub enum Ownership {
     },
     /// No load into it is on record as landed, and one is on record as started: stopped, failed, or its last ledger write lost.
     Unfinished,
-    /// No ledger to ask (a stateless load) — absent BY DESIGN, so proceed with a note.
-    Unknown,
-    /// A ledger exists and could NOT ANSWER.
+    /// The ledger could not answer.
     Unreadable,
 }
 
@@ -656,7 +655,7 @@ pub(crate) fn elsewhere_reason(known: &[String], here: &str) -> String {
     )
 }
 
-/// Refuse to touch a table rivet did not load; without a ledger, proceed with a note.
+/// Refuse to touch a table rivet did not load.
 fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -> Result<()> {
     let way_on = match kind {
         ObjectKind::View => format!(
@@ -695,18 +694,10 @@ fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -
         Ownership::Unreadable => crate::rivet_bail!(
             crate::error::codes::LOAD_LEDGER_UNREADABLE,
             "refusing to {verb} `{fqtn}`: it exists, and the load ledger could not be read to \
-             confirm rivet loaded it. This is NOT the stateless case — a ledger is configured \
-             and the query failed, so the table may hold someone else's data and the record \
+             confirm rivet loaded it, so the table may hold someone else's data and the record \
              that would prove otherwise is unavailable. Fix the state backend and re-run; \
              nothing was written"
         ),
-        Ownership::Unknown => {
-            eprintln!(
-                "  note: `{fqtn}` exists and there is no load ledger to confirm rivet loaded it — \
-                 proceeding on its shape alone"
-            );
-            Ok(())
-        }
     }
 }
 
@@ -726,7 +717,7 @@ pub fn ensure_target_own(
     ownership: Ownership,
 ) -> Result<()> {
     let ownership = vouched(loader, ownership)?;
-    if matches!(ownership, Ownership::Own | Ownership::Unknown) {
+    if ownership == Ownership::Own {
         return Ok(());
     }
     let (at_table, log) = match appends {

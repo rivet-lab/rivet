@@ -1,4 +1,4 @@
-//! `rivet load` over a run whose parts are not the ones its manifest declares: a lost part is refused before any write, a part holding fewer rows fails before the table is replaced, the remedy delivers the source, and equal parts all land.
+//! `rivet load` over a run whose parts are not the ones its manifest declares: a vanished run or a lost part is refused before any write, a part holding fewer rows fails before the table is replaced, the remedy delivers the source, and equal parts all land.
 
 use crate::common::need::*;
 use crate::common::*;
@@ -150,14 +150,6 @@ fn run_in_parts(rig: &Rig) -> Vec<String> {
     wrote
 }
 
-/// Run `rig` and delete one middle part that run wrote; the deleted object's name.
-fn run_and_lose_a_part(rig: &Rig) -> String {
-    let wrote = run_in_parts(rig);
-    let lost = wrote[wrote.len() / 2].clone();
-    lose(rig, &lost);
-    lost
-}
-
 /// Delete the staged object `part` of `rig`.
 fn lose(rig: &Rig, part: &str) {
     let (bucket, _) = rig.fake_gcs_destination();
@@ -221,7 +213,40 @@ fn refused_twice(w: &Warehouse, rig: &Rig, table: &str, lost: &str) {
     }
 }
 
-/// Load a whole run, lose one part of the next: the load refuses twice with the table unchanged, also after one more run of an export that reads only the rows past the last one, and the printed remedy of `pipeline` delivers the source, once more after an idle load.
+/// Every object `rig` staged, by name, with its bytes.
+fn staged(rig: &Rig) -> Vec<(String, Vec<u8>)> {
+    let (bucket, _) = rig.fake_gcs_destination();
+    rig.fake_gcs_destination_names()
+        .into_iter()
+        .map(|name| (name.clone(), fake_gcs_bytes(bucket, &name)))
+        .collect()
+}
+
+/// Make the prefix of `rig` hold `objects` and nothing else.
+fn leave_only(rig: &Rig, objects: &[(String, Vec<u8>)]) {
+    let (bucket, prefix) = rig.fake_gcs_destination();
+    assert!(fake_gcs_delete_prefix(bucket, &prefix) > 0);
+    put_back(rig, objects);
+}
+
+/// Write `objects` under their names into the bucket of `rig`.
+fn put_back(rig: &Rig, objects: &[(String, Vec<u8>)]) {
+    let (bucket, _) = rig.fake_gcs_destination();
+    for (name, bytes) in objects {
+        fake_gcs_put(bucket, name, bytes);
+    }
+}
+
+/// A run nothing loaded yet loses every file and its manifest: two loads refuse with the table unchanged, and the files are put back.
+fn a_vanished_run_stops_the_load(w: &Warehouse, rig: &Rig, table: &str) {
+    let held = staged(rig);
+    leave_only(rig, &[]);
+    let (_, prefix) = rig.fake_gcs_destination();
+    refused_twice(w, rig, table, prefix.trim_end_matches('/'));
+    put_back(rig, &held);
+}
+
+/// Load a whole run, lose the next one whole, then one part of it: each time the load refuses twice with the table unchanged, also after one more run of an export that reads only the rows past the last one, and the printed remedy of `pipeline` delivers the source, once more after an idle load.
 fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pipeline) {
     let Some(mut d) = Delivery::of(kind, state, pipeline) else {
         return;
@@ -233,6 +258,7 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
 
     (d.insert)(ROWS + 1..=2 * ROWS);
     let wrote = run_in_parts(&d.rig);
+    a_vanished_run_stops_the_load(&d.w, &d.rig, &d.table);
     let lost = wrote[wrote.len() / 2].clone();
     let bytes = fake_gcs_bytes(BUCKET, &lost);
     lose(&d.rig, &lost);
@@ -269,6 +295,41 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
     );
     d.w.load(&d.rig);
     assert_eq!(d.served(), d.source(last), "a load after it adds none");
+
+    let mut loaded = staged(&d.rig);
+    loaded.retain(|(name, _)| !name.ends_with("/manifest.json") && !name.ends_with("/_SUCCESS"));
+    (d.insert)(last + 1..=last + ROWS);
+    d.rig.run_ok();
+    let whole = staged(&d.rig);
+    leave_only(&d.rig, &loaded);
+    let (_, prefix) = d.rig.fake_gcs_destination();
+    refused_twice(&d.w, &d.rig, &d.table, prefix.trim_end_matches('/'));
+    last += ROWS;
+    if pipeline.continues() {
+        (d.insert)(last + 1..=last + ROWS);
+        last += ROWS;
+        put_back(&d.rig, &whole);
+        d.rig.run_ok();
+        let named = |of: &[(String, Vec<u8>)], name: &str| of.iter().any(|(n, _)| n == name);
+        let mut later = staged(&d.rig);
+        later.retain(|(n, _)| named(&loaded, n) || !named(&whole, n));
+        leave_only(&d.rig, &later);
+        refused_twice(&d.w, &d.rig, &d.table, prefix.trim_end_matches('/'));
+    }
+    match pipeline.continues() {
+        true => {
+            let resume = ["--export", d.rig.export_name(), "--resume"];
+            let out = d.rig.run_args(&resume);
+            assert!(out.status.success(), "--resume: {out:?}");
+        }
+        false => d.rig.run_ok(),
+    }
+    d.w.load(&d.rig);
+    assert_eq!(
+        d.served(),
+        d.source(last),
+        "the printed way delivers the vanished run"
+    );
 }
 
 /// The `_id` texts ClickHouse serves from `coll`, sorted.
@@ -314,6 +375,7 @@ fn a_resume_export_that_lost_a_part_is_refused_and_walked_out(state: &StateCell)
 
     m.append_objectid(&coll, ROWS);
     let wrote = run_in_parts(&rig);
+    a_vanished_run_stops_the_load(&w, &rig, &coll);
     let lost = wrote[wrote.len() / 2].clone();
     let bytes = fake_gcs_bytes(BUCKET, &lost);
     lose(&rig, &lost);
@@ -456,7 +518,10 @@ pub(crate) fn a_stream_that_lost_a_part_waits_for_a_fresh_snapshot(
         scn.insert(id);
     }
     scn.settle();
-    let lost = run_and_lose_a_part(&scn.rig);
+    let wrote = run_in_parts(&scn.rig);
+    a_vanished_run_stops_the_load(w, &scn.rig, &table);
+    let lost = wrote[wrote.len() / 2].clone();
+    lose(&scn.rig, &lost);
     refused_twice(w, &scn.rig, &table, &lost);
     assert_eq!(served(&scn.rig), first, "the view keeps what it served");
 

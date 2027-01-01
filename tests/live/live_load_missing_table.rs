@@ -13,6 +13,7 @@ const BUCKET: &str = "rivet-qa-load-tables";
 const REBASELINE: Refused<'_> = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
 const CONFLICT: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 const MISSING: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
+const NOT_LOADABLE: Refused<'_> = Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5);
 const NOT_RIVETS: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
 /// Rows each round finds new at the source.
 const ROUND: i64 = 20;
@@ -335,6 +336,11 @@ impl Served {
         }
     }
 
+    /// The database `db` serves every key the source holds, once.
+    fn assert_serves_the_source(&mut self, db: &str, when: &str) {
+        assert_eq!(self.served_by(db), self.source_keys(), "{when}");
+    }
+
     /// A load into `db`, which lacks the table: refused, and nothing is created.
     fn a_load_is_refused(&self, db: &str) {
         let out = self.export_rig().load_args_env(&[], &self.w.load_envs());
@@ -493,8 +499,32 @@ fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
     for verb in ["DROP", "CREATE"] {
         clickhouse_run_sql_json(&format!("{verb} DATABASE {db}"));
     }
-    s.a_load_is_refused(&db);
-    s.a_new_round_is_refused_and_walked_out(&db);
+    let (envs, nothing) = (s.w.load_envs(), Vec::<String>::new());
+    let files = Rc::clone(&s.files);
+    s.export_rig_mut().refuses_twice_and_walks_out(
+        &["load"],
+        &envs,
+        NOT_LOADABLE,
+        vec![
+            Remedy::wrong("runs the export again", Then::Refuses(NOT_LOADABLE), |r| {
+                run_beside(&files, r, false);
+            }),
+            Remedy::new(
+                "--resume`, which reads the lost rows",
+                Then::DeliversTheSource,
+                |r| {
+                    assert_eq!(tables_of(&db), nothing, "no refused load creates a table");
+                    let out = r.run_args(&["--export", r.export_name(), "--resume"]);
+                    assert!(out.status.success(), "the resume: {out:?}");
+                },
+            )
+            .in_place(),
+        ],
+    );
+    s.assert_serves_the_source(&db, "the lost run read again");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    s.assert_serves_the_source(&db, "the round after it");
 }
 
 /// `load.database` names another database: the loads there are refused, and with the first one put back the load delivers the source.
