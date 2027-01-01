@@ -974,11 +974,38 @@ fn a_login_that_cannot_tell_a_new_table_is_warned(e: SqlEngine) {
     }
 }
 
+/// A MySQL table made in one second with another of its columns: runs go on while it stays, and the run after the two swap names is refused, though the catalog shows one time for both.
+fn a_table_swapped_with_its_twin_is_refused(e: SqlEngine) {
+    let (table, _guard) = e.range_table("mode_transition");
+    let twin = e.twin_made_at_once(&table);
+    let _twin = MysqlTable::adopt(twin.clone());
+    e.insert(&table, 1..=10, 180, Some(10));
+    let dest = Stages::fresh();
+    let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+    let rig = staged_for(e, read, &INCREMENTAL_ID, dest.path());
+    rig.run_ok();
+    dest.added();
+    e.insert(&table, 11..=12, 170, Some(10));
+    let out = rig.run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && !said.contains("does not tell"),
+        "{said}"
+    );
+    assert_eq!(delivered_ids(e, dest.added().path()), [11, 12]);
+    e.insert(&twin, 5..=13, 170, Some(10));
+    e.exec(&format!(
+        "RENAME TABLE {table} TO {table}_x, {twin} TO {table}, {table}_x TO {twin}"
+    ));
+    crate::common::assert_refused(&rig.run(), STREAM_REFUSED);
+}
+
 /// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor; an `ALTER` before it stops nothing. A MySQL login that may not read the log is warned and the run continues.
 fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     e.alive();
     if !e.numbers_a_new_table() {
         a_login_that_cannot_tell_a_new_table_is_warned(e);
+        a_table_swapped_with_its_twin_is_refused(e);
     }
     let (table, _guard) = e.range_table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));

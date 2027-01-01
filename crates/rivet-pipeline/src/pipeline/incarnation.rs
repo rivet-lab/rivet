@@ -77,7 +77,8 @@ pub(crate) fn bound_to_schemas(
         let was = read.iter().find(|t| t.is_namesake(&now));
         found_tables.push(match was {
             Some(was) if is_same(plan, src, name, (was, &now))? => now.kept_as(was),
-            _ => now,
+            Some(was) => now.in_place_of(was),
+            None => now,
         });
     }
     Ok(Some(ResolvedRunPlan {
@@ -105,10 +106,19 @@ fn is_same(
             Why::NotLogged | Why::NotSaid | Why::NotListed(_) | Why::LeftToTheRun,
         )) => "its log holds no statement that did it".to_string(),
     };
+    let what = match before.number == seen.number {
+        true => {
+            "was made in the same second as another table with its columns, and may have been \
+             swapped with it since its stored progress was written; the server does not tell"
+        }
+        false => {
+            "was altered or created again since its stored progress was written, and the server \
+             does not tell which"
+        }
+    };
     log::warn!(
-        "export '{}': table `{}` was altered or created again since its stored progress was \
-         written, and the server does not tell which ({untold}). This run goes on from the stored \
-         progress. If the table was dropped and created again, the rows of the new one below that \
+        "export '{}': table `{}` {what} ({untold}). This run goes on from the stored \
+         progress. If another table took its name, the rows of the new one below that \
          progress are not delivered: `rivet state reset -c <config> --export {}` reads them all",
         plan.export_name,
         now.name(),
@@ -515,12 +525,39 @@ mod tests {
             let number = if kept { "1" } else { "2" };
             assert_eq!(table.number.as_deref(), Some(number), "{what}");
             assert_eq!(table.sighting().unwrap().number, "2", "{what}");
+            let stored = || {
+                let tables = state.progress().tables_read(&bound.progress_key());
+                tables.unwrap()[0].sighting().unwrap().number
+            };
             let claimed = state.progress().claim(bound.progress_key());
             assert_eq!(claimed.is_ok(), kept, "{what}");
-            drop(claimed);
-            let stored = state.progress().tables_read(&bound.progress_key()).unwrap();
-            let last = if kept { "2" } else { "1" };
-            assert_eq!(stored[0].sighting().unwrap().number, last, "{what}");
+            assert_eq!(
+                stored(),
+                "1",
+                "{what}: a run that only began records nothing"
+            );
+            if let Ok(claimed) = claimed {
+                claimed.keep_last_look().unwrap();
+                assert_eq!(stored(), "2", "{what}: the run that ended records its look");
+            }
+        }
+    }
+
+    /// A table its source takes for another stops the run though both have one number, and so does the next one after it was accepted.
+    #[test]
+    fn another_table_of_the_same_number_is_another_table() {
+        let mut plan = sql_plan(crate::config::SourceType::Mysql, keyset(true, true));
+        plan.base_query = "SELECT * FROM t".into();
+        let state = after_a_run_over(&plan, "shop\u{1e}1");
+        for _ in 0..3 {
+            let swapped = ScriptedCatalog::default()
+                .schemas(&["shop\u{1e}1"])
+                .same(Answer::refuted(Replaced::Logged));
+            let mut src = ScriptedSource::over(swapped);
+            let bound = bound_to_schemas(&plan, &mut src, &state).unwrap().unwrap();
+            let key = bound.progress_key();
+            assert!(state.progress().claim(key.clone()).is_err());
+            state.cursors().update_with_column(&key, "7").unwrap();
         }
     }
 

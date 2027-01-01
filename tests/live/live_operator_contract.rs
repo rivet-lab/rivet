@@ -5307,6 +5307,12 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
                     s.sql("SET sql_log_bin = 1");
                 };
                 rows_gone_unlogged_are_refused_by_code(of(), past_the_log, |_| {});
+                let behind_an_alter = |s: &mut CdcScenario| {
+                    s.sql(&format!("ALTER TABLE {} ENGINE = InnoDB", s.table));
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
+                    past_the_log(s);
+                };
+                rows_gone_unlogged_are_refused_by_code(of(), behind_an_alter, |_| {});
                 a_table_altered_past_the_log_is_read_on_after_state_accept(of());
             }
             LiveSource::Sql(SqlEngine::Mssql) => {

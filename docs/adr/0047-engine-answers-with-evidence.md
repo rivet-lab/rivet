@@ -42,12 +42,12 @@ Under `incremental_cursor_mode: coalesce` the question is put to the fallback co
 
 ### `Catalog::same_table`
 
-Progress belongs to a table, not to its name. The question is put when the number the catalog gives the table is not the one the last run was told; on MySQL that is the time the table was last altered, which an `ALTER` moves too.
+Progress belongs to a table, not to its name. The question is put when the number the catalog gives the table is not the one the last run was told; on MySQL that is the time the table was last altered, which an `ALTER` moves too and which two tables made in one second share.
 
 | Engine | Proven | Refuted | Not known |
 |---|---|---|---|
 | PostgreSQL, SQL Server, Oracle, MongoDB | the number is the same | it is another one | |
-| MySQL | the time is the same, or the binary log holds the statement that altered the table | the log holds a statement that took the table away from the name | the log cannot be read from where it stood then (`LogUnread`), or holds nothing about the table (`NotLogged`) |
+| MySQL | the time is the same and no other table with its columns had it, or the binary log holds the statement that altered the table in that second, or at the same time none that took it away | the log holds a statement that took the table away from the name | the log cannot be read from where it stood then (`LogUnread`), or holds nothing about the table (`NotLogged`) |
 
 An incremental or chunked run goes on with a warning where it is not known, since a stop there would stop every healthy export after an `ALTER`. A CDC stream reads the log itself, so it leaves a statement to the stream, goes on with a warning at `LogUnread`, and refuses `NotLogged`: the table was changed with the log turned off. `rivet state accept` takes it.
 

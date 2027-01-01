@@ -295,7 +295,7 @@ pub(crate) fn dumping_quiet_files(
             let asks = |what: &[u8]| command.windows(what.len()).any(|w| w == what);
             if command.first() == Some(&0x12) {
                 break;
-            } else if asks(b"SHOW BINARY LOG STATUS") {
+            } else if asks(b"SHOW BINARY LOG STATUS") || asks(b"SHOW MASTER STATUS") {
                 try_write_row(&mut s, &[Some(end.0), Some(end.1)]).expect("the end of the log");
             } else if asks(b"lower_case_table_names") {
                 try_write_row(&mut s, &[Some("0")]).expect("the case rule");

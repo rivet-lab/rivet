@@ -131,10 +131,18 @@ pub(super) fn settle_incremental_cursor(
 /// Store the schema baselines a run held, only when it ended Ok as a success or a skip, or delivered with its `_SUCCESS` missing.
 pub(super) fn commit_baselines_of_a_clean_run(
     state: &StateStore,
+    progress: &ProgressClaim<'_>,
     summary: &mut RunSummary,
     result: &crate::error::Result<()>,
 ) {
     let clean = result.is_ok() && matches!(summary.status.as_str(), "success" | "skipped");
+    if clean && let Err(e) = progress.keep_last_look() {
+        log::warn!(target: "rivet_pipeline::pipeline::job",
+            "export '{}': the state database did not take how its tables were seen by this run; \
+             the next one compares them with an earlier look: {e:#}",
+            progress.key().export_name
+        );
+    }
     if clean
         || result
             .as_ref()
@@ -655,7 +663,8 @@ mod tests {
             } else {
                 Err(test_anyhow!("refused"))
             };
-            commit_baselines_of_a_clean_run(&st, &mut summary, &result);
+            let claim = st.progress().claim(cursor_plan().progress_key()).unwrap();
+            commit_baselines_of_a_clean_run(&st, &claim, &mut summary, &result);
             st.schemas().get_stored_schema("orders").unwrap()
         };
         assert_eq!(outcome("success", true), Some(held.clone()));

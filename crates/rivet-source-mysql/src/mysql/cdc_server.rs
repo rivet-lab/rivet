@@ -231,15 +231,17 @@ pub(crate) fn event_at(
 }
 
 pub(crate) fn current_coordinates(c: &mut mysql::Conn) -> Result<(String, u64)> {
-    let row: mysql::Row = match c.query_first("SHOW BINARY LOG STATUS") {
-        Ok(Some(row)) => row,
-        Ok(None) => return Err(binlog_disabled("binlog status empty")),
-        Err(e) if server_error_code(&e) == Some(UNKNOWN_STATEMENT) => c
-            .query_first("SHOW MASTER STATUS")
-            .map_err(log_refusal)?
-            .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
-        Err(e) => return Err(log_refusal(e)),
+    let (first, second) = match c.server_version() >= (8, 2, 0) {
+        true => ("SHOW BINARY LOG STATUS", "SHOW MASTER STATUS"),
+        false => ("SHOW MASTER STATUS", "SHOW BINARY LOG STATUS"),
     };
+    let row: Option<mysql::Row> = match c.query_first(first) {
+        Err(e) if server_error_code(&e) == Some(UNKNOWN_STATEMENT) => {
+            c.query_first(second).map_err(log_refusal)?
+        }
+        told => told.map_err(log_refusal)?,
+    };
+    let row = row.ok_or_else(|| binlog_disabled("the binary log status is empty"))?;
     binlog_coordinates(&row)
 }
 

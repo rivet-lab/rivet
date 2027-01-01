@@ -1431,7 +1431,7 @@ pub(crate) mod codes {
             "RIVET_LOAD_EMPTY_RUN_UNSUPPORTED",
             "TRUNCATE the warehouse table by hand, or keep its previous rows knowingly; nothing was written",
         );
-        /// The runs to load are not complete under the prefix: no Success manifest, or parts gone.
+        /// The runs to load are not complete under the prefix: no Success manifest, or parts gone or changed since the run.
         pub const LOAD_RUN_NOT_LOADABLE: Code = refusal(
             "RIVET_LOAD_RUN_NOT_LOADABLE",
             "follow the remedy the message prints for the export's mode, so that a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
