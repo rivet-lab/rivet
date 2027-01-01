@@ -607,7 +607,7 @@ The batch read path carries the same reliability surface as the SQL engines
 | **crash-recovery** | a crash mid-export (any commit window) + a clean re-run loses **nothing** — every `_id` is present — at **at-least-once**: a keyset full export keeps no mid-run checkpoint, so the re-run removes the dead run's pages and rescans. With `resume: true` the re-run adopts what the dead run finished and reads the rest, each `_id` once. |
 | **reconcile** | `rivet run --reconcile` — source `count_documents` vs destination rows, reports `MATCH`. |
 | **resume** | `source.mongo.resume: true` — the export persists the keyset cursor; the next run reads only `_id` greater than last time (incremental append-by-`_id`, no rescan), on `parallel` workers too; a document written late is skipped ([Documents written late](#late-documents)). As with `mode: incremental`, `manifest.json` counts the rows of the latest run only (`from_first_key: false`); each earlier run keeps its own `manifest-<run_id>.json`, and `rivet load` takes the parts of every run. |
-| **harm metrics** | source-impact counters come from `serverStatus` (needs the `clusterMonitor` role / `serverStatus` action). A read-only login without it degrades gracefully — the counters are simply absent, the export is unaffected. |
+| **harm metrics** | source-impact counters come from `serverStatus` (needs the `clusterMonitor` role / `serverStatus` action). A read-only login without it degrades gracefully — the counters are simply absent, `rivet doctor` says so, the export is unaffected. |
 
 Deliberately **N/A** (not gaps):
 

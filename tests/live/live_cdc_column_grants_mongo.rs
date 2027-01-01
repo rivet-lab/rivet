@@ -22,7 +22,7 @@ pub(crate) struct ViewAccount {
 }
 
 impl ViewAccount {
-    fn admin_url(db: &str) -> String {
+    pub(crate) fn admin_url(db: &str) -> String {
         mongo_auth_rs_url(ROOT.0, ROOT.1, db)
     }
 
@@ -158,7 +158,7 @@ fn said_by(out: &std::process::Output) -> String {
     )
 }
 
-fn seed_people(account: &ViewAccount) {
+pub(crate) fn seed_people(account: &ViewAccount) {
     account.admin.insert_many(
         &account.base,
         vec![

@@ -231,7 +231,9 @@ so same-named columns needing different treatments never collide:
 ```
 
 A qualified key naming a table the export does not capture is a **config
-error** (a typo must fail at load, never silently miss its target).
+error** (a typo must fail at load, never silently miss its target), and a key that
+names no column of any captured table it applies to stops the run before it writes
+(`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN`).
 
 **Whole-database CDC across engines — and why the config shape differs.**
 `tables:` multiplexing is for **PostgreSQL, MySQL and Oracle**, and that is a property of the

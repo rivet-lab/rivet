@@ -123,6 +123,9 @@ pub mod for_tests {
     pub use crate::plan::build_time_window_query;
 }
 
+#[cfg(test)]
+pub(crate) mod connecting_engine;
+
 /// What the bin assembles and hands to the pipeline as a value (ADR-0044 rule 7): who answers for each source and for each warehouse.
 #[derive(Debug, Clone, Copy)]
 pub struct Assembly {

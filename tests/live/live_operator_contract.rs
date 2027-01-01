@@ -2476,7 +2476,7 @@ fn a_source_dropped_since_the_last_run_is_refused_by_every_command(kind: SourceT
     }
 }
 
-/// A `columns:` key spelled in another case than its column: check, doctor, plan and run give one refusal, and no part is written.
+/// A `columns:` key spelled in another case than its column, or naming no column, over a batch export and a change stream: check, doctor, plan and run give one refusal, and no part is written.
 fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType) {
     needs_source::<()>(kind);
     let other_case = |name: &str| {
@@ -2487,15 +2487,32 @@ fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType)
             upper
         }
     };
-    let refused = |rig: &Rig| {
-        let miss = Refused::by_code("RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
-        every_command_refuses(rig, true, miss);
+    const NO_COLUMN: &str = "columns: { no_such_column: string }";
+    let refused = |rig: &Rig, batch: bool, code: &str| {
+        every_command_refuses(rig, batch, Refused::by_code(code, 1));
         assert!(files_with_extension(&rig.out_dir(), "parquet").is_empty());
     };
+    let another_case = "RIVET_CONFIG_COLUMN_OVERRIDE_CASE";
+    let no_column = "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN";
+    for baseline in [false, true] {
+        let shape = |rig: Rig| match baseline {
+            true => rig.cdc("initial: snapshot").export_line(NO_COLUMN),
+            false => rig.export_line(NO_COLUMN),
+        };
+        let s = stream_with_column(kind, "oc_case", None, shape);
+        refused(&s.rig, false, no_column);
+    }
     let LiveSource::Sql(engine) = LiveSource::of(kind) else {
-        let (rig, key, _guard) = full_rig(kind, "oc_case", 3);
-        let line = format!("columns: {{ {}: string }}", other_case(&key));
-        return refused(&rig.export_line(&line));
+        for (key, code) in [(None, no_column), (Some(()), another_case)] {
+            let (rig, id, _guard) = full_rig(kind, "oc_case", 3);
+            let line = key.map(|()| format!("columns: {{ {}: string }}", other_case(&id)));
+            refused(
+                &rig.export_line(line.as_deref().unwrap_or(NO_COLUMN)),
+                true,
+                code,
+            );
+        }
+        return;
     };
     let modes: [(&str, &[&str]); 3] = [
         ("full", &[]),
@@ -2506,8 +2523,10 @@ fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType)
     let delivered = if engine.folds_upper() { "V" } else { "v" };
     let line = format!("columns: {{ {}: int64 }}", other_case(delivered));
     for (mode, lines) in modes {
-        let rig = engine.staged(engine.rig(&table), mode, lines);
-        refused(&rig.export_line(&line));
+        for (columns, code) in [(line.as_str(), another_case), (NO_COLUMN, no_column)] {
+            let rig = engine.staged(engine.rig(&table), mode, lines);
+            refused(&rig.export_line(columns), true, code);
+        }
     }
 }
 
