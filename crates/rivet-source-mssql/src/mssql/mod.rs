@@ -11,6 +11,7 @@ mod engine_types;
 mod errors;
 mod init;
 mod instance_catalog;
+mod instances;
 mod interface;
 mod partition_switch;
 mod preflight;

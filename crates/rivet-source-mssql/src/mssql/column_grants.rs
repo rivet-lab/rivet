@@ -121,6 +121,16 @@ pub(crate) fn readable_relation(
     Ok(read)
 }
 
+/// The columns of `table` this login may not `SELECT`; none when it may read none at all, which the read of them tells.
+pub(super) fn unreadable(
+    rt: &tokio::runtime::Runtime,
+    client: &mut MssqlClient,
+    table: &str,
+) -> Result<Vec<String>> {
+    let read = read_columns(rt, client, table)?;
+    Ok(read.map_or_else(Vec::new, |(_, _, columns)| columns.unreadable))
+}
+
 /// The readable columns of every configured table as they are now; a table the account may read nothing of is absent.
 pub(crate) fn readable_now(
     rt: &tokio::runtime::Runtime,
@@ -224,8 +234,12 @@ fn missing_from(a: &[String], b: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The refusal of a capture instance whose columns are not exactly the columns the account may `SELECT`; `None` when they are.
-pub(crate) fn capture_refusal(capture: &Capture, readable: &[String]) -> Option<String> {
+/// The refusal of a capture instance whose columns are not exactly the columns the account may `SELECT`, with `remedy` in place of the general way out; `None` when they are.
+pub(crate) fn capture_refusal(
+    capture: &Capture,
+    readable: &[String],
+    remedy: Option<String>,
+) -> Option<String> {
     let forbidden = missing_from(&capture.columns, readable);
     let left_out = missing_from(readable, &capture.columns);
     let list = |cols: &[String]| {
@@ -258,13 +272,18 @@ pub(crate) fn capture_refusal(capture: &Capture, readable: &[String]) -> Option<
     } else {
         return None;
     };
-    let remedy = enable_statement(schema, table, &format!("{instance}_grants"), readable);
+    let way_out = remedy.unwrap_or_else(|| {
+        let create = enable_statement(schema, table, &format!("{instance}_grants"), readable);
+        format!(
+            "Create an instance over exactly the readable columns and point \
+             `cdc.capture_instance` at it: {create}. A checkpoint taken before the new instance \
+             existed cannot resume on it (it is refused as a log gap): re-baseline with \
+             `cdc.initial: snapshot` and a fresh checkpoint"
+        )
+    });
     Some(format!(
         "sqlserver cdc: under `columns_from: grants` {fault}; nothing was read or written. \
-         Create an instance over exactly the readable columns and point `cdc.capture_instance` \
-         at it: {remedy}. A checkpoint taken before the new instance existed cannot resume on \
-         it (it is refused as a log gap): re-baseline with `cdc.initial: snapshot` and a fresh \
-         checkpoint"
+         {way_out}"
     ))
 }
 
@@ -350,14 +369,34 @@ pub(crate) fn resolve_grants(
         }) else {
             continue;
         };
-        if seeded!("cdc-capture-wider-than-grants-accepted", false, true)
-            && let Some(why) = capture_refusal(c, readable_columns_of(&readable, cfg)?)
-        {
-            crate::rivet_bail!(crate::error::codes::SOURCE_CDC_PREREQUISITE, "{why}");
+        if seeded!("cdc-capture-wider-than-grants-accepted", false, true) {
+            refuse_unequal_capture(&mut src, c, readable_columns_of(&readable, cfg)?)?;
         }
     }
     src.leave(source);
     Ok(Arc::new(readable))
+}
+
+/// Refuse a stream configured with the instance of `named` when the instance it ends up on holds other columns than the `readable` ones.
+fn refuse_unequal_capture(
+    src: &mut MssqlSource,
+    named: &Capture,
+    readable: &[String],
+) -> Result<()> {
+    let instances = src.instances(&named.instance)?;
+    let last = instances.route(&named.instance, None).map(|way| way.last);
+    let followed = match last {
+        Some(last) if last != named.instance => captured_columns(src, &last)?,
+        _ => None,
+    };
+    let remedy = instances.remedy(&named.instance, None, Some(readable));
+    match capture_refusal(followed.as_ref().unwrap_or(named), readable, remedy) {
+        Some(why) => Err(crate::error::coded(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            why,
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The columns this login may read of the configured table `cfg`.
@@ -410,13 +449,13 @@ mod tests {
 
     #[test]
     fn a_capture_equal_to_the_readable_columns_is_accepted_in_any_case_or_order() {
-        assert!(capture_refusal(&capture(&["id", "name"]), &s(&["id", "name"])).is_none());
-        assert!(capture_refusal(&capture(&["NAME", "Id"]), &s(&["id", "name"])).is_none());
+        assert!(capture_refusal(&capture(&["id", "name"]), &s(&["id", "name"]), None).is_none());
+        assert!(capture_refusal(&capture(&["NAME", "Id"]), &s(&["id", "name"]), None).is_none());
     }
 
     #[test]
     fn a_capture_holding_a_forbidden_column_is_refused_with_the_statement_that_fixes_it() {
-        let said = capture_refusal(&capture(&["id", "name", "pass"]), &s(&["id", "name"]))
+        let said = capture_refusal(&capture(&["id", "name", "pass"]), &s(&["id", "name"]), None)
             .expect("refused");
         assert_eq!(
             said,
@@ -435,7 +474,7 @@ mod tests {
 
     #[test]
     fn a_capture_leaving_out_a_readable_column_is_refused_with_the_same_remedy() {
-        let said = capture_refusal(&capture(&["id"]), &s(&["id", "name"])).expect("refused");
+        let said = capture_refusal(&capture(&["id"]), &s(&["id", "name"]), None).expect("refused");
         assert!(
             said.contains("leaves out `name` that this account may SELECT")
                 && said.contains("@captured_column_list = N'[id], [name]'"),

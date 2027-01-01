@@ -18,6 +18,7 @@ use crate::mssql::computed_columns::{self, Captured};
 use crate::mssql::instance_catalog::{
     all_changes, all_rows, captured_names, each_row, first_rows, literal,
 };
+use crate::mssql::instances::{From, Instances, Route, Turn, catalog_sql, names_sql};
 use crate::mssql::partition_switch::{
     RecordedDdl, first_switch, history_sql, is_denied, refusal, unread_warning,
 };
@@ -98,11 +99,12 @@ pub(super) fn lossy_columns_sql(capture_instance: &str) -> String {
     )
 }
 
-/// Pure verdict half of [`row_image`]: `rows` are `name:got/all` column counts, `lossy` the columns the capture job stores in the database codepage, `grants` judges against the readable columns.
+/// Pure verdict half of [`row_image`]: `rows` are `name:got/all` column counts, `lossy` the columns the capture job stores in the database codepage, `grants` judges against the readable columns, `remedy` replaces the general way out.
 pub(crate) fn row_image_verdict(
     rows: &[String],
     lossy: &[String],
     grants: bool,
+    remedy: Option<&str>,
 ) -> crate::source::cdc::RowImage {
     use crate::source::cdc::RowImage;
     let short: Vec<String> = rows
@@ -136,9 +138,12 @@ pub(crate) fn row_image_verdict(
         return RowImage::Partial {
             why: format!(
                 "the capture instance(s) for {} do not carry exactly the columns this account \
-                 may SELECT under `columns_from: grants`. Create an instance over exactly the \
-                 readable columns (sys.sp_cdc_enable_table @captured_column_list) and re-run",
-                short.join(", ")
+                 may SELECT under `columns_from: grants`. {}",
+                short.join(", "),
+                remedy.unwrap_or(
+                    "Create an instance over exactly the readable columns \
+                     (sys.sp_cdc_enable_table @captured_column_list) and re-run"
+                )
             ),
         };
     }
@@ -148,9 +153,12 @@ pub(crate) fn row_image_verdict(
              added after the instance was created, a column dropped and added again under its \
              name, or a PARTIAL @captured_column_list), so every \
              change event is missing those columns — the rows would be recorded as NULL rather \
-             than as absent. Re-enable the table with the full column \
-             list (omit @captured_column_list) and re-run",
-            short.join(", ")
+             than as absent. {}",
+            short.join(", "),
+            remedy.unwrap_or(
+                "Re-enable the table with the full column list (omit @captured_column_list) and \
+                 re-run"
+            )
         ),
     }
 }
@@ -161,6 +169,7 @@ fn row_image_with(
     capture_instance: &str,
     readable: Option<usize>,
     count_columns: bool,
+    remedy: Option<&str>,
 ) -> Result<crate::source::cdc::RowImage> {
     let mut answer = |sql: String| {
         let read = ask(sql);
@@ -176,7 +185,12 @@ fn row_image_with(
         Vec::new()
     };
     let lossy = answer(lossy_columns_sql(capture_instance))?;
-    Ok(row_image_verdict(&named, &lossy, readable.is_some()))
+    Ok(row_image_verdict(
+        &named,
+        &lossy,
+        readable.is_some(),
+        remedy,
+    ))
 }
 
 /// The refusal of a partial row image from the answers of `ask`; the column count is asked unless `columns_from: grants` judges the readable columns instead.
@@ -184,10 +198,11 @@ fn refuse_partial_with(
     ask: &mut dyn FnMut(String) -> Result<Vec<String>>,
     capture_instance: &str,
     columns_from_grants: bool,
+    remedy: Option<&str>,
 ) -> Result<()> {
     crate::source::cdc::refuse_a_partial_image(
         crate::config::SourceType::Mssql,
-        row_image_with(ask, capture_instance, None, !columns_from_grants)?,
+        row_image_with(ask, capture_instance, None, !columns_from_grants, remedy)?,
     )
 }
 
@@ -261,17 +276,22 @@ pub(crate) fn refuse_unmet_prerequisites(
     let mut session = MssqlSource::lent(source)?;
     let relation = captured_relation(&mut session, capture_instance, tables)?;
     refuse_an_absent_table(&mut session, tables)?;
+    let instances = session.instances(capture_instance)?;
+    let way = instances
+        .route(capture_instance, None)
+        .unwrap_or_else(|| Route::only(capture_instance, None));
     refuse_partial_with(
         &mut |sql| session.first_column(&sql),
-        capture_instance,
+        &way.last,
         columns_from_grants,
+        instances.remedy(capture_instance, None, None).as_deref(),
     )?;
     seeded!(
         "check-skips-the-right-to-read-the-log",
         Ok(()),
-        refuse_an_unreadable_log(&mut session, capture_instance)
+        refuse_an_unreadable_log(&mut session, &way.last)
     )?;
-    refuse_uncomputable(&mut session, &relation)?;
+    refuse_uncomputable(&mut session, &relation.read_from(&way.last))?;
     session.leave(source);
     Ok(())
 }
@@ -459,7 +479,12 @@ pub(crate) struct Resume {
     pub from_lsn: Option<String>,
     /// The database identity the checkpoint recorded, when it recorded one.
     pub(crate) identity: Option<DbIdentity>,
+    /// The highest column number the checkpoint says was delivered.
+    pub(crate) columns_through: Option<i32>,
 }
+
+/// The checkpoint key of the highest column number whose values were delivered.
+const COLUMNS_THROUGH: &str = "columns_through";
 
 /// A database's log lineage: `family_guid` names the database, `recovery_fork_guid` the history since its last restore.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -548,6 +573,15 @@ fn with_identity(
     crate::source::cdc::Position::new(v)
 }
 
+/// A checkpoint at `lsn` whose delivered columns end at the number `columns_through`.
+fn position_through(lsn: &str, columns_through: Option<i32>) -> Position {
+    let mut at = json!({ "lsn": lsn });
+    if let (Some(through), Some(o)) = (columns_through, at.as_object_mut()) {
+        o.insert(COLUMNS_THROUGH.into(), through.into());
+    }
+    Position::new(at)
+}
+
 /// Read a resume position out of a checkpoint that has already PARSED.
 pub(crate) fn resume_from_checkpoint(
     pos: Option<&crate::source::cdc::Position>,
@@ -562,6 +596,7 @@ pub(crate) fn resume_from_checkpoint(
         return Ok(Resume {
             from_lsn: None,
             identity: None,
+            columns_through: None,
         });
     };
     let from_lsn = pos
@@ -583,6 +618,9 @@ pub(crate) fn resume_from_checkpoint(
     Ok(Resume {
         from_lsn: Some(from_lsn),
         identity: DbIdentity::from_checkpoint(pos),
+        columns_through: (pos.0.get(COLUMNS_THROUGH))
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok()),
     })
 }
 
@@ -593,6 +631,8 @@ pub(crate) struct MssqlCdcConfig {
     pub from_lsn: Option<String>,
     /// The identity the checkpoint recorded; checked against the server at open.
     pub checkpoint_identity: Option<DbIdentity>,
+    /// The highest column number the checkpoint says was delivered.
+    pub(crate) columns_through: Option<i32>,
 }
 
 impl MssqlCdcConfig {
@@ -600,9 +640,21 @@ impl MssqlCdcConfig {
     fn of(capture_instance: &str, resume: Resume) -> Self {
         Self {
             capture_instance: capture_instance.to_string(),
-            from_lsn: resume.from_lsn,
+            from_lsn: resume.from_lsn.map(|lsn| lsn.to_ascii_lowercase()),
             checkpoint_identity: resume.identity,
+            columns_through: resume.columns_through,
         }
+    }
+
+    /// The way this stream takes through `instances`.
+    fn way(&self, instances: &Instances) -> Route {
+        let from = self.from_lsn.as_deref().map(|lsn| From {
+            lsn,
+            columns_through: self.columns_through,
+        });
+        instances
+            .route(&self.capture_instance, from)
+            .unwrap_or_else(|| Route::only(&self.capture_instance, self.columns_through))
     }
 }
 
@@ -650,10 +702,22 @@ pub(crate) fn capture_instance_reads(
 }
 
 /// The refusal of a stream whose capture instance the database no longer has.
-fn capture_instance_absent(ci: &str, tables: &[String]) -> anyhow::Error {
+fn capture_instance_absent(ci: &str, tables: &[String], others: &[String]) -> anyhow::Error {
     let of = tables
         .first()
         .map_or_else(String::new, |t| format!(" of table `{t}`"));
+    if !others.is_empty() {
+        return crate::error::coded(
+            crate::error::codes::SOURCE_CDC_PREREQUISITE,
+            format!(
+                "sqlserver cdc: capture instance '{ci}'{of} is not in `cdc.change_tables`, and \
+                 the table has [{}]. Set `cdc.capture_instance:` in the export to the one that is \
+                 there and run again: the stream goes on from its checkpoint while that instance \
+                 holds the changes after it, and says so when it does not.",
+                others.join(", ")
+            ),
+        );
+    }
     crate::error::coded(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
         format!(
@@ -833,7 +897,14 @@ pub(super) fn emitted_relation(
 
 pub(crate) struct MssqlChangeStream {
     session: MssqlSource,
+    /// The capture instance the config names.
+    named: String,
+    /// The table and the instance read now.
     relation: Relation,
+    /// The way from the checkpoint to the instance that carries every column.
+    way: Route,
+    /// Whether the turn of the way is still ahead.
+    turn_ahead: bool,
     window: Window,
     /// The database's identity at open, recorded into every checkpoint.
     identity: Option<DbIdentity>,
@@ -879,6 +950,24 @@ impl MssqlSource {
         all_rows(rt, client, sql)
     }
 
+    /// The capture instances of the table of `capture_instance`, for what this login may read; none when it may not read the catalog.
+    pub(super) fn instances(&mut self, capture_instance: &str) -> Result<Instances> {
+        let asked = self.sets(&catalog_sql(capture_instance));
+        let Some(sets) = unless_denied(asked, tiberius::error::Error::code)? else {
+            return Ok(Instances::default());
+        };
+        let rows: Vec<Row> = sets.into_iter().flatten().collect();
+        let instances = Instances::of(&rows);
+        let Some((schema, table)) = &instances.relation else {
+            return Ok(instances);
+        };
+        let quoted = |name| crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, name);
+        let named = format!("{}.{}", quoted(schema), quoted(table));
+        let (rt, client) = self.session()?;
+        let unreadable = crate::mssql::column_grants::unreadable(rt, client, &named)?;
+        Ok(instances.without(&unreadable))
+    }
+
     /// The first column of the rows of `sql` as text; none when the login may not read what it names, an error when the server did not answer.
     fn first_column(&mut self, sql: &str) -> Result<Vec<String>> {
         let rows = unless_denied(self.rows(sql), tiberius::error::Error::code)?.unwrap_or_default();
@@ -897,6 +986,15 @@ struct Relation {
 }
 
 impl Relation {
+    /// The same table read from another of its capture instances.
+    fn read_from(&self, capture_instance: &str) -> Self {
+        Self {
+            capture_instance: capture_instance.to_string(),
+            schema: self.schema.clone(),
+            table: self.table.clone(),
+        }
+    }
+
     /// Whether the config's `configured` table is the captured one.
     fn is(&self, configured: &str) -> bool {
         crate::source::cdc::sink::table_matches(
@@ -942,6 +1040,8 @@ struct Window {
     bound: Option<String>,
     /// The log end (bare hex) the last poll of an unbounded run read up to.
     head: Option<String>,
+    /// The position (bare hex) the instance read now is left at.
+    leave_at: Option<String>,
     /// Max changes to pull per poll — bounds drain memory to O(batch) instead of O(total change-table window).
     batch_limit: i64,
     /// A poll that returns no rows has drained the window up to the current max LSN.
@@ -960,8 +1060,22 @@ impl Window {
             columns,
             from_expr: &from_expr,
             batch: self.batch_limit,
-            bound: self.bound.as_deref().or(self.head.as_deref()),
+            bound: self.end().map(|end| match self.leave_at.as_deref() {
+                Some(leave) => end.min(leave),
+                None => end,
+            }),
         })
+    }
+
+    /// The end of the log this run, or this poll of an unbounded one, reads up to.
+    fn end(&self) -> Option<&str> {
+        self.bound.as_deref().or(self.head.as_deref())
+    }
+
+    /// Whether the instance read now was read to where it is left.
+    fn left(&self) -> bool {
+        let reached = (self.end().zip(self.leave_at.as_deref())).is_some_and(|(e, at)| e >= at);
+        self.exhausted && reached
     }
 
     /// Move past a batch that ended at `last`; a batch without rows drained the window.
@@ -1036,14 +1150,48 @@ pub(crate) fn refuse_a_lost_position(
     };
     let cfg = MssqlCdcConfig::of(capture_instance, resume);
     let (mut session, _) = connect_to_resume(source, &cfg)?;
+    let instances = session.instances(capture_instance)?;
+    let way = cfg.way(&instances);
     let ask = format!(
         "{} {}",
-        poll_floor(capture_instance, &after(&lsn)),
+        poll_floor(&way.first, &after(&lsn)),
         refuse_below_floor()
     );
     session.sets(&ask).map_err(poll_failure)?;
+    if let (Some(turn), Some(relation)) = (&way.turn, &instances.relation)
+        && !turn.added.is_empty()
+    {
+        let (schema, table) = relation;
+        let asked = session.sets(&turn.rows_sql((schema, table), "TOP (0)"));
+        asked.map_err(|e| turn_failure(e, (schema, table), turn))?;
+    }
     session.leave(source);
     Ok(())
+}
+
+/// Why the rows of `schema.table` could not be read again at `turn`.
+fn turn_failure(
+    e: tiberius::error::Error,
+    (schema, table): (&str, &str),
+    turn: &Turn,
+) -> anyhow::Error {
+    if !is_denied(e.code()) {
+        return poll_failure(e);
+    }
+    let quoted = |name| crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Mssql, name);
+    crate::error::coded(
+        codes::SOURCE_CDC_PREREQUISITE,
+        format!(
+            "sqlserver cdc: `{schema}.{table}`: column(s) [{}] were added after the capture \
+             instance the stream has read so far, and an update of such a column alone is in none \
+             of its changes, so their values are read from the table once, which this login may \
+             not do ({e}). Run `GRANT SELECT ON {}.{} TO <this login's user>`, then run again. \
+             No change is lost: the checkpoint did not move.",
+            turn.added.join(", "),
+            quoted(schema),
+            quoted(table),
+        ),
+    )
 }
 
 /// The error of a read the server failed for a reason of its own, with what change data capture needs set up.
@@ -1102,7 +1250,11 @@ fn captured_relation(session: &mut MssqlSource, ci: &str, tables: &[String]) -> 
         Ok(None) if seeded!("cdc-table-not-checked-at-open", true, false) => None,
         Ok(None) => {
             refuse_an_absent_table(session, tables)?;
-            return Err(capture_instance_absent(ci, tables));
+            let others = match tables.first() {
+                Some(table) => session.first_column(&names_sql(table))?,
+                None => Vec::new(),
+            };
+            return Err(capture_instance_absent(ci, tables, &others));
         }
         Ok(Some(row)) => row
             .get::<&str, _>(0)
@@ -1333,23 +1485,33 @@ impl MssqlChangeStream {
         configured_tables: &[String],
     ) -> Result<Self> {
         let (mut session, identity) = connect_to_resume(source, cfg)?;
-        let relation = captured_relation(&mut session, &cfg.capture_instance, configured_tables)?;
-        refuse_an_unreadable_log(&mut session, &cfg.capture_instance)?;
+        let named = captured_relation(&mut session, &cfg.capture_instance, configured_tables)?;
+        let way = cfg.way(&session.instances(&cfg.capture_instance)?);
+        refuse_an_unreadable_log(&mut session, &way.first)?;
+        if way.last != way.first {
+            refuse_an_unreadable_log(&mut session, &way.last)?;
+        }
+        say_the_way(&named, &way);
         let bound = match mode.is_bounded() {
             true => log_end(&mut session)?,
             false => None,
         };
+        let leaves = way.turn.as_ref().filter(|turn| turn.to != way.first);
         Ok(Self {
             session,
-            relation,
+            named: cfg.capture_instance.clone(),
+            relation: named.read_from(&way.first),
+            turn_ahead: way.turn.is_some(),
             window: Window {
                 from_lsn: cfg.from_lsn.clone(),
                 bound,
                 head: None,
+                leave_at: leaves.map(|turn| turn.resumes.clone()),
                 batch_limit: i64::try_from(peek.rows_capped())
                     .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
                 exhausted: false,
             },
+            way,
             identity,
             spill_dir: None,
             held: Committed::default(),
@@ -1536,6 +1698,59 @@ impl MssqlChangeStream {
         }
         let polled = self.read_settled()?;
         self.refuse_a_partition_switch()?;
+        let last = self.hold(polled)?;
+        self.window.advance(last);
+        Ok(())
+    }
+
+    /// The position of a turn taken after which the new instance holds nothing: it keeps the columns from being read again.
+    fn turned_without_a_change(&self) -> Option<String> {
+        let turn = self.way.turn.as_ref()?;
+        let quiet = self.window.exhausted && self.window.from_lsn.as_deref() == Some(&turn.resumes);
+        (quiet && !self.turn_ahead).then(|| turn.at.clone())
+    }
+
+    /// Whether the rows of the turn are what comes next.
+    fn turn_is_due(&self) -> bool {
+        let stays = |turn: &Turn| turn.to == self.relation.capture_instance;
+        self.turn_ahead && (self.way.turn.as_ref().is_some_and(stays) || self.window.left())
+    }
+
+    /// Go over to the instance of the turn: its added columns are read from the table into `held`, and the next poll reads the new instance.
+    fn take_turn(&mut self) -> Result<()> {
+        self.turn_ahead = false;
+        let Some(turn) = self.way.turn.clone() else {
+            return Ok(());
+        };
+        self.refuse_grants_moved()?;
+        self.relation = self.relation.read_from(&turn.to);
+        self.types = TypeWatch::default();
+        self.window.from_lsn = Some(turn.resumes.clone());
+        self.window.leave_at = None;
+        self.window.exhausted = false;
+        if turn.added.is_empty() || seeded!("mssql-added-column-not-read-again", true, false) {
+            return Ok(());
+        }
+        let Relation { schema, table, .. } = &self.relation;
+        let images = Images {
+            relation: &self.relation,
+            declared_text: self.declared_text.columns(table),
+            typed: self.window.bound.is_none(),
+        };
+        let mut read = Polled::new(None);
+        let sql = turn.rows_sql((schema, table), "");
+        self.session
+            .stream(&sql, |row| match row {
+                None => read = Polled::new(self.spill_dir.clone()),
+                Some(row) => read.take(row, &images),
+            })
+            .map_err(|e| turn_failure(e, (schema, table), &turn))?;
+        self.hold(read)?;
+        Ok(())
+    }
+
+    /// Hand the changes of `polled` to `held`; the highest LSN among them.
+    fn hold(&mut self, polled: Polled) -> Result<Option<String>> {
         let (mut batch, max_lsn) = polled.accepted()?;
         let (evs, spooled) = batch.close_groups(
             crate::source::cdc::spill::decode_event,
@@ -1552,17 +1767,21 @@ impl MssqlChangeStream {
             evs
         );
         self.held.hold(evs, spooled);
-        self.window.advance(max_lsn);
-        Ok(())
+        Ok(max_lsn)
     }
 
     /// The number of columns the run may deliver of this stream's table; `None` without `columns_from: grants`.
     fn readable_count(&self) -> Option<usize> {
+        self.readable_list().map(|columns| columns.len())
+    }
+
+    /// The columns the run may deliver of this stream's table; `None` without `columns_from: grants`.
+    fn readable_list(&self) -> Option<Vec<String>> {
         self.readable
             .as_ref()?
             .iter()
             .find(|(configured, _)| self.relation.is(configured))
-            .map(|(_, r)| r.columns.len())
+            .map(|(_, r)| r.columns.clone())
     }
 }
 
@@ -1573,12 +1792,20 @@ impl ChangeStream for MssqlChangeStream {
             return Ok(RowImage::Whole);
         }
         let readable = self.readable_count();
+        let list = self.readable_list();
         let session = &mut self.session;
+        let now = session.instances(&self.named)?;
+        let remedy = now.remedy(
+            &self.named,
+            self.window.from_lsn.as_deref(),
+            list.as_deref(),
+        );
         row_image_with(
             &mut |sql| session.first_column(&sql),
-            &self.relation.capture_instance,
+            &self.way.last,
             readable,
             true,
+            remedy.as_deref(),
         )
     }
 
@@ -1610,7 +1837,15 @@ impl ChangeStream for MssqlChangeStream {
         &self,
         position: &crate::source::cdc::Position,
     ) -> crate::source::cdc::Position {
-        with_identity(position, self.identity.as_ref())
+        let lsn = position.0.get("lsn").and_then(|v| v.as_str());
+        let told = lsn.map_or_else(
+            || position.clone(),
+            |lsn| {
+                let (resumes, through) = self.way.resumes(lsn);
+                position_through(&resumes, through)
+            },
+        );
+        with_identity(&told, self.identity.as_ref())
     }
 
     fn drained_frontier(&self) -> Option<crate::source::cdc::Position> {
@@ -1621,12 +1856,16 @@ impl ChangeStream for MssqlChangeStream {
             from_lsn,
             ..
         } = &self.window;
+        if self.turn_is_due() {
+            return None;
+        }
         let quiet = seeded!(
             "continuous-cdc-quiet-table-leaves-the-checkpoint-behind",
             None,
             head.as_deref()
         );
         drained_frontier(*exhausted, bound.as_deref().or(quiet), from_lsn.as_deref())
+            .or_else(|| self.turned_without_a_change())
             .map(|lsn| Position::new(json!({ "lsn": lsn })))
     }
 
@@ -1654,6 +1893,11 @@ impl ChangeStream for MssqlChangeStream {
             }
             match next {
                 Some(handed) => return Some(handed),
+                None if self.turn_is_due() => {
+                    if let Err(e) = self.take_turn() {
+                        return Some(Err(e));
+                    }
+                }
                 None if self.window.exhausted => return None,
                 None => {
                     if let Err(e) = self.fill() {
@@ -1670,6 +1914,21 @@ impl ChangeStream for MssqlChangeStream {
 
     fn ack(&mut self, _position: &Position) -> Result<()> {
         Ok(())
+    }
+}
+
+/// Tell which capture instances the stream reads when that is not the one the config names alone.
+fn say_the_way(named: &Relation, way: &Route) {
+    let Relation {
+        capture_instance,
+        schema,
+        table,
+    } = named;
+    let Route { first, last, .. } = way;
+    if first != last {
+        log::info!(target: "rivet::source::mssql::cdc", "sqlserver cdc: {schema}.{table}: reading capture instance '{first}' up to the start of '{last}', then '{last}'; keep '{first}' until a run has ended after that");
+    } else if last != capture_instance {
+        log::info!(target: "rivet::source::mssql::cdc", "sqlserver cdc: {schema}.{table}: reading capture instance '{last}', which carries columns '{capture_instance}' does not; '{capture_instance}' is not read any more and can be disabled once the export names '{last}'");
     }
 }
 
@@ -1841,11 +2100,15 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
     let mut src = MssqlSource::lent(source)?;
     let probe = src.cdc_health(None)?;
     refuse_cdc_off(probe.cdc_enabled)?;
+    let way = src
+        .instances(capture_instance)?
+        .route(capture_instance, None)
+        .unwrap_or_else(|| Route::only(capture_instance, None));
     let (rt, client) = src.session()?;
     let (identity, anchor) = rt.block_on(async {
         let identity = db_identity(client).await?;
         let anchor = client
-            .query(ANCHOR_SQL, &[&capture_instance])
+            .query(ANCHOR_SQL, &[&way.last.as_str()])
             .await
             .ms()?
             .into_row()
@@ -1866,14 +2129,14 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
         )
     })?;
     with_identity(
-        &Position::new(serde_json::json!({ "lsn": anchor })),
+        &position_through(&anchor, way.through_after),
         identity.as_ref(),
     )
     .save(ckpt)
 }
 
 /// A server-rendered LSN (`0x…`) as the bare lowercase hex a checkpoint stores.
-fn bare_lsn(s: &str) -> String {
+pub(super) fn bare_lsn(s: &str) -> String {
     s.trim_start_matches("0x")
         .trim_start_matches("0X")
         .to_ascii_lowercase()
@@ -1902,7 +2165,7 @@ mod tests {
 
     #[test]
     fn an_absent_capture_instance_is_refused_by_code_with_what_to_do() {
-        let err = cdc::capture_instance_absent("dbo_orders", &["dbo.orders".to_string()]);
+        let err = cdc::capture_instance_absent("dbo_orders", &["dbo.orders".to_string()], &[]);
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_PREREQUISITE", 1);
         assert_eq!(
             err.to_string(),
@@ -1914,7 +2177,7 @@ mod tests {
              stay in the destination until you delete them there; if it is still there, enable CDC \
              again, and the next run says how to re-baseline the stream."
         );
-        let bare = cdc::capture_instance_absent("dbo_orders", &[]).to_string();
+        let bare = cdc::capture_instance_absent("dbo_orders", &[], &[]).to_string();
         assert!(
             bare.starts_with("sqlserver cdc: capture instance 'dbo_orders' is not in"),
             "{bare}"
@@ -2308,6 +2571,7 @@ mod tests {
             let resume = Resume {
                 from_lsn: Some(lsn.to_string()),
                 identity: None,
+                columns_through: None,
             };
             let source = SourceLink::alone("sqlserver://u:p@127.0.0.1:1/db", None);
             let cfg = MssqlCdcConfig::of("dbo_t", resume);
@@ -2401,6 +2665,7 @@ mod tests {
             capture_instance: capture_instance.into(),
             from_lsn: None,
             checkpoint_identity: None,
+            columns_through: None,
         }
     }
 
@@ -2518,11 +2783,11 @@ mod tests {
     fn the_grants_verdict_accepts_a_subset_capture_and_refuses_any_other_count() {
         use crate::source::cdc::RowImage;
         assert!(matches!(
-            row_image_verdict(&["t:2/2".into()], &[], true),
+            row_image_verdict(&["t:2/2".into()], &[], true, None),
             RowImage::Whole
         ));
         for bad in ["t:3/2", "t:1/2"] {
-            match row_image_verdict(&[bad.into()], &[], true) {
+            match row_image_verdict(&[bad.into()], &[], true, None) {
                 RowImage::Partial { why } => assert!(
                     why.contains("do not carry exactly the columns this account may SELECT")
                         && why.contains("@captured_column_list"),
@@ -2535,7 +2800,7 @@ mod tests {
         }
         assert!(
             matches!(
-                row_image_verdict(&["t:2/3".into()], &[], false),
+                row_image_verdict(&["t:2/3".into()], &[], false, None),
                 RowImage::Partial { .. }
             ),
             "without the policy a subset capture is still partial"
@@ -2547,20 +2812,30 @@ mod tests {
     fn row_image_verdict_both_directions() {
         use crate::source::cdc::RowImage;
         assert!(matches!(
-            row_image_verdict(&["orders_ci:5/5".into(), "garbage".into()], &[], false),
+            row_image_verdict(
+                &["orders_ci:5/5".into(), "garbage".into()],
+                &[],
+                false,
+                None
+            ),
             RowImage::Whole
         ));
         assert!(matches!(
-            row_image_verdict(&[], &[], false),
+            row_image_verdict(&[], &[], false, None),
             RowImage::Whole
         ));
-        match row_image_verdict(&["t:2/2".into()], &["dbo.t.v".into()], false) {
+        match row_image_verdict(&["t:2/2".into()], &["dbo.t.v".into()], false, None) {
             RowImage::Partial { why } => assert!(why.contains("dbo.t.v") && why.contains('?')),
             other @ (RowImage::Whole | RowImage::KeyOnlyDeletes { .. }) => {
                 panic!("a column in another codepage must refuse, got {other:?}")
             }
         }
-        match row_image_verdict(&["orders_ci:3/5".into(), "items_ci:4/4".into()], &[], false) {
+        match row_image_verdict(
+            &["orders_ci:3/5".into(), "items_ci:4/4".into()],
+            &[],
+            false,
+            None,
+        ) {
             RowImage::Partial { why } => {
                 assert!(why.contains("orders_ci (3 of 5 columns)"), "{why}");
                 assert!(
@@ -2595,6 +2870,7 @@ mod tests {
                 },
                 "dbo_t",
                 grants,
+                None,
             );
             (out, asked)
         };
@@ -2615,7 +2891,7 @@ mod tests {
         }
         for grants in [false, true] {
             let mut deadlocked = |_: String| Err(test_anyhow!("deadlock victim"));
-            let why = refuse_partial_with(&mut deadlocked, "dbo_t", grants)
+            let why = refuse_partial_with(&mut deadlocked, "dbo_t", grants, None)
                 .expect_err("a question the server did not answer is not a no");
             assert_eq!(why.to_string(), "deadlock victim");
         }
@@ -2733,6 +3009,7 @@ mod window_tests {
         let mut window = Window {
             from_lsn: None,
             bound: Some("0f".into()),
+            leave_at: None,
             head: Some("0d".into()),
             batch_limit: 7,
             exhausted: false,
