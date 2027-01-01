@@ -215,6 +215,18 @@ impl StatementDurationTimeout {
         }
     }
 
+    /// MongoDB server-side `maxTimeMS` (error 50) on a read rivet bounded by `tuning.statement_timeout_s`.
+    pub fn mongo(seconds: u64) -> Self {
+        Self {
+            message: format!(
+                "mongodb: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
+                 the server worked on this read longer than that; read the collection in pages \
+                 with `source.mongo.page_size` (each page is a read of its own) or raise \
+                 `tuning.statement_timeout_s`"
+            ),
+        }
+    }
+
     /// Oracle statement-duration timeout: the driver call timeout plus a check between rows.
     #[cfg(feature = "oracle")]
     pub fn oracle(seconds: u64) -> Self {

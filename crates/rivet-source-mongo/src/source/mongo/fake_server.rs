@@ -33,6 +33,8 @@ pub(super) struct Shelf {
     pub tokenless: bool,
     /// The last aggregate that drew a sample.
     pub sampled: Option<Document>,
+    /// How long the server works on a command, against the limit the command carries.
+    pub works_ms: i64,
 }
 
 /// A server on a loopback port, answering from a [`Shelf`].
@@ -76,6 +78,14 @@ fn reply_message(to: i32, body: &Document) -> Vec<u8> {
 
 /// The reply the shelf gives `command`.
 fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
+    let limit = command
+        .get("maxTimeMS")
+        .and_then(|v| v.as_i64().or(v.as_i32().map(i64::from)));
+    if limit.is_some_and(|ms| ms < shelf.works_ms) {
+        return doc! {
+            "ok": 0.0, "errmsg": "operation exceeded time limit", "code": 50, "codeName": "MaxTimeMSExpired",
+        };
+    }
     let first = command.keys().next().map(String::as_str).unwrap_or("");
     match first.to_ascii_lowercase().as_str() {
         "ismaster" | "hello" => doc! {

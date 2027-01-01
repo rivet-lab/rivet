@@ -125,7 +125,8 @@ const CREATE_USER_PIN: usize = 61; // ratchet-pin: statement-create-user (review
 // 67 -> 64 (2026-12-17): ADR-0043 H14 step 2, the SQL Server seed, the AG setup and the batch stand no longer spell CREATE DATABASE.
 // 64 -> 61 (2026-12-31): ADR-0043 H14 step 4, the GIF fixtures make their schema in one place.
 // 61 -> 60 (2027-01-01): ADR-0043 H15, a schema of a login and a schema beside a walk are created by one statement.
-const CREATE_DATABASE_PIN: usize = 60; // ratchet-pin: statement-create-database (review 2027-02-01)
+// 60 -> 58 (2027-01-01): every scratch database of the SQL harness is created by one statement.
+const CREATE_DATABASE_PIN: usize = 58; // ratchet-pin: statement-create-database (review 2027-02-01)
 
 // 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo.js into every Mongo container and step 4 clones its collections.
 // 95 -> 92 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.

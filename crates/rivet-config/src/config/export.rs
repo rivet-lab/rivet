@@ -295,6 +295,16 @@ pub struct ExportConfig {
     #[serde(default = "default_parallel")]
     pub parallel: usize,
 
+    /// How many finished files of one read are uploaded at once (default 1, at most 16).
+    /// A read whose rows make several files (`max_file_size`) writes all of them on this
+    /// machine's disk first and then uploads them one after another; `4` uploads four at a time,
+    /// which shortens the run when the store answers slowly. With `parallel` above 1 every
+    /// worker uploads its own files this way, so up to `parallel` x `upload_parallelism`
+    /// uploads are on their way. A read that makes one file is not changed. A change
+    /// stream (`mode: cdc`) does not read it; its `initial: snapshot` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_parallelism: Option<usize>,
+
     /// Advisory execution wave (1 = highest priority, run first). Written by
     /// `rivet plan` from the source-aware prioritization score (see ADR-0006)
     /// and consumed by `rivet apply`, which runs exports wave-by-wave in
@@ -990,6 +1000,7 @@ pub fn sample_export(name: &str) -> ExportConfig {
         format: FormatType::Parquet,
         compression: CompressionType::None,
         compression_level: None,
+        upload_parallelism: None,
         compression_profile: None,
         skip_empty: false,
         destination: crate::config::DestinationConfig {

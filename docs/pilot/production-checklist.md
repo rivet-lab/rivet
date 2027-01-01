@@ -23,7 +23,7 @@ Complete this checklist before running Rivet against a production database.
 - [ ] **`rivet check`** passes for all exports
 - [ ] **`parallel`**: 1 or 2 on a production database, more on a read replica ([measured](../reference/tuning.md#what-relieves-a-busy-source))
 - [ ] **`batch_size`**: start conservative (1,000-5,000) for wide tables; increase after monitoring memory
-- [ ] **`statement_timeout_s`**: set to prevent runaway queries (recommended: 60-300s)
+- [ ] **`statement_timeout_s`**: set to prevent runaway queries (recommended: 60-300s). On MongoDB it bounds the server's work on the whole read: set it with `source.mongo.page_size`, where each page is a read of its own, or set it higher
 - [ ] **`lock_timeout_s`**: set to prevent lock contention (recommended: 10-30s)
 - [ ] **`throttle_ms`**: a pause between the chunks of a `mode: chunked` export. Fewer `parallel` workers relieve a busy database more
 
