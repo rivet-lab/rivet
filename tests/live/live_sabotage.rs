@@ -2617,6 +2617,31 @@ fn cursor_destination_mismatch(kind: SourceType, edit: ConfigEdit) {
     walks_out_of_a_cursor_destination_mismatch(&mut rig, edit, first.path());
 }
 
+/// The parts `rig` has delivered so far.
+fn parts_so_far(rig: &Rig) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(rig.out_dir())
+        .expect("the destination")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "parquet"))
+        .collect()
+}
+
+/// `parts`, delivered before `rivet state accept` and lost after the run that followed it, are missed by `validate` and read again by `--resume`.
+fn parts_lost_after_the_acceptance_are_read_again(
+    rig: &Rig,
+    parts: &[std::path::PathBuf],
+    env: &[(&str, &str)],
+) {
+    ok(rig.run_args_env(&[], env));
+    assert!(!parts.is_empty(), "fixture: a part delivered before");
+    for part in parts {
+        std::fs::remove_file(part).expect("lose the part");
+    }
+    let checked = rig.cli_env(&["validate"], env);
+    assert_eq!(checked.status.code(), Some(3), "validate misses the part");
+    ok(rig.run_args_env(&["--resume"], env));
+}
+
 /// Refuse `rig`'s run twice with RIVET_STATE_CURSOR_SOURCE_RESPELLED, then walk out: `state accept` continues from the moved progress, `state accept` then `state reset` over an emptied destination delivers the source whole, a destination of its own delivers it whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
 fn walks_out_of_a_respelled_source(rig: &mut Rig) {
     let export = rig.export_name().to_string();
@@ -2628,7 +2653,9 @@ fn walks_out_of_a_respelled_source(rig: &mut Rig) {
         refused,
         vec![
             Remedy::new("moves the progress from", Then::DeliversTheSource, |r| {
-                state(r, "accept", &export)
+                let delivered = parts_so_far(r);
+                state(r, "accept", &export);
+                parts_lost_after_the_acceptance_are_read_again(r, &delivered, &[]);
             }),
             Remedy::new(
                 &format!(
@@ -5036,6 +5063,7 @@ fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted
     ok(rig.plan_json_env(&plan, &[], &env));
     let rig = rig.export_named(&old);
     ok(rig.run_args_env(&[], &env));
+    let delivered = parts_so_far(&rig);
     engine.insert(&table, N + 1..=N + 3, 170, Some(10));
     let rig = rig.export_named(&renamed);
     let parts = std::fs::read_dir(rig.out_dir()).unwrap().count();
@@ -5052,7 +5080,7 @@ fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted
     ok(rig.cli_env(&["state", "accept", "--export", &renamed], &env));
     ok(rig.plan_json_env(&late, &[], &env));
     ok(rig.apply_env(&late, &[], &env));
-    ok(rig.run_args_env(&[], &env));
+    parts_lost_after_the_acceptance_are_read_again(&rig, &delivered, &env);
 }
 
 /// Upgrade: a cursor the previous release wrote under `127.0.0.1` is refused by this build under another loopback port of the same server, and `state accept` continues it; the cell skips without `RIVET_PREV_RELEASE_BIN`.

@@ -6,3 +6,7 @@
   new run removes what a dead run left in the folder that run wrote to, and a keyset run is finished
   in the folder it began in; the run after it writes to the folder of its own day. **What to do:**
   nothing.
+- **`rivet state accept` moves the runs on record together with the progress**, so files lost from
+  runs made under the server's or the export's earlier name are missed by `rivet validate` and read
+  again by `run --resume` too. **What to do:** nothing. After a move accepted by an earlier release,
+  the runs before it are not looked at.
