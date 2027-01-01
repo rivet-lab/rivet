@@ -23,6 +23,7 @@ pub(crate) mod reconcile;
 pub(crate) mod renamed;
 pub(crate) mod result;
 pub(crate) mod staging;
+pub(crate) mod status;
 pub(crate) mod target;
 pub(crate) mod target_range;
 pub(crate) mod type_change;

@@ -2182,6 +2182,7 @@ mod tests {
                     key: k.to_string(),
                     size_bytes: SUCCESS_MARKER_MAX_BYTES * 4,
                     content_md5: None,
+                    modified: None,
                 }));
             }
             self.0.head(k)

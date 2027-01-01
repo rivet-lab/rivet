@@ -11,6 +11,7 @@ mod partition;
 mod partition_budget;
 mod plan;
 mod renamed;
+mod status;
 mod target_range;
 mod warehouses;
 

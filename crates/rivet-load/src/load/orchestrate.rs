@@ -931,6 +931,16 @@ pub(crate) struct Staged {
     marker_active: std::collections::HashSet<String>,
 }
 
+impl Staged {
+    /// How many runs may still write under the prefix.
+    pub(crate) fn writers(&self) -> usize {
+        self.active_at_fetch
+            .as_ref()
+            .unwrap_or(&self.marker_active)
+            .len()
+    }
+}
+
 /// List the export's own manifests, asking who writes under the prefix before and after the listing.
 pub(crate) fn staged_runs(
     store: &crate::destination::gcs::GcsStore,

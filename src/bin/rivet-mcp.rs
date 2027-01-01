@@ -53,7 +53,7 @@
 )]
 
 use clap::Parser;
-use rivet::mcp::Database;
+use rivet::mcp::{Database, Served};
 use rivet_env::facade::host_env;
 
 #[derive(Parser)]
@@ -99,7 +99,10 @@ fn main() -> anyhow::Result<()> {
             databases.push(database);
         }
     }
-    rivet::mcp::run_stdio(&databases)
+    rivet::mcp::run_stdio(&Served {
+        databases,
+        config: args.config,
+    })
 }
 
 #[cfg(test)]

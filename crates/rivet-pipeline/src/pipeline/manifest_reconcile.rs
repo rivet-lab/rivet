@@ -222,6 +222,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: None,
+            modified: None,
         }
     }
 
@@ -230,6 +231,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: Some(md5.into()),
+            modified: None,
         }
     }
 

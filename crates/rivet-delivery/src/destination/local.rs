@@ -321,6 +321,7 @@ impl crate::destination::Destination for LocalDestination {
                     key: rel,
                     size_bytes: meta.len(),
                     content_md5: None,
+                    modified: meta.modified().ok(),
                 });
                 continue;
             }
@@ -343,6 +344,7 @@ impl crate::destination::Destination for LocalDestination {
                         key: rel,
                         size_bytes: m.len(),
                         content_md5: None,
+                        modified: m.modified().ok(),
                     });
                 }
             }
@@ -362,6 +364,7 @@ impl crate::destination::Destination for LocalDestination {
                 key: key.to_string(),
                 size_bytes: m.len(),
                 content_md5: None,
+                modified: m.modified().ok(),
             })),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
