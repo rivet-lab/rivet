@@ -2092,6 +2092,29 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
+    /// An incremental export hands over whole rows, so a `load.pk` its runs were not read by is the config's own choice.
+    #[test]
+    fn an_incremental_load_takes_a_key_its_runs_were_not_read_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+        plan.mode = load::plan::LoadMode::Incremental;
+        plan.table = "rechosen".into();
+        plan.pk = vec!["id".into(), "code".into()];
+        plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+        delivered_before(&state, &plan, "db.rechosen", "r-0", "incremental", 6);
+        read_by(&state, &plan, "r-0", &["id"]);
+        stage_ended(&dir, "r-1", "incremental", 1, None);
+        read_by(&state, &plan, "r-1", &["id"]);
+        let fake = crate::load_tests::fake_loader(1)
+            .with_kind("rechosen", load::ObjectKind::View)
+            .with_kind("rechosen__changes", load::ObjectKind::Table)
+            .holding("rechosen__changes", 3);
+        let seen = cycle(&dir, &state, &plan, "L1", fake);
+        assert_eq!(seen.refusal, None, "{seen:?}");
+        assert!(!seen.writes.is_empty(), "{seen:?}");
+    }
+
     /// A renamed column of the read key is the same column, and runs with no column in common name no key to go back to.
     #[test]
     fn a_read_key_follows_a_rename_and_names_only_a_key_all_runs_share() {
@@ -3992,6 +4015,10 @@ mod live_only_decisions {
         assert_eq!(named(&folds("b"), "parts"), "db.Parts");
         ctx_for(&state, "L3", "db.Cut").record_writing().unwrap();
         assert_eq!(named(&folds("a"), "cut"), "db.cut", "nothing landed");
+        for (id, table) in [("L4", "db.BOTH"), ("L5", "db.both")] {
+            ctx_for(&state, id, table).record_success(&["r1".into()], 1);
+        }
+        assert_eq!(named(&folds("a"), "both"), "db.both", "its own history");
 
         let lease = |loader: &crate::load_tests::FakeLoader, table: &str| {
             let filed = loader.warehouse().table_identity(table);

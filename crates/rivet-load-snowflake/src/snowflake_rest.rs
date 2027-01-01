@@ -346,7 +346,7 @@ impl SnowflakeApi {
     fn poll(&self, first: Reply, budget: Duration) -> Result<Polled> {
         let started = std::time::Instant::now();
         let mut reply = first;
-        let mut attempt = 0_u32;
+        let mut attempts = 0_u32..;
         while reply.status == 202 {
             let handle = parse_json(&reply.body)?
                 .get("statementHandle")
@@ -356,8 +356,7 @@ impl SnowflakeApi {
             if started.elapsed() >= budget {
                 return Ok(Polled::Running(handle));
             }
-            wait_before(attempt);
-            attempt += 1;
+            wait_before(attempts.next().unwrap_or(u32::MAX));
             reply = self.get_statement(&handle, None)?;
         }
         Ok(Polled::Ended(reply))

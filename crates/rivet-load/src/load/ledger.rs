@@ -40,8 +40,7 @@ fn recorded_spelling(
     }
     let filed = |table: &str| loader.warehouse().table_identity(table);
     for known in loads.targets()? {
-        let here = known.server.is_empty() || known.server == written.server;
-        if !here || known.table == written.table || filed(&known.table) != filed(&written.table) {
+        if filed(&known.table) != filed(&written.table) {
             continue;
         }
         let respelled = TargetTable::new(written.server.as_str(), known.table);
