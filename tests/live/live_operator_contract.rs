@@ -1363,7 +1363,7 @@ fn validate_on_a_recorded_delivery_that_is_gone(
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
         said.contains("[RIVET_VERIFY_DELIVERY_ABSENT]")
-            && said.contains("rivet run --export")
+            && said.contains("way back: `rivet run -c ")
             && !said.contains("legacy_run"),
         "the verdict names the gone delivery under its verify code and the remedy\n{said}"
     );
@@ -4455,7 +4455,7 @@ fn a_continued_run_is_graded_on_every_part(kind: SourceType) {
     }
 }
 
-/// `apply --pool --split` grades the whole export, not each unit: its row count passes, and a value repeated in two units fails it and every unit of it, again under `--resume`.
+/// `apply --pool --split` grades the whole export, not each unit: its row count passes, and a value repeated in two units fails it and every unit of it, again under `--resume`; `validate` answers for a unit that is not the last one, and a whole run brings its rows back.
 fn a_split_export_is_graded_as_one(kind: SourceType) {
     let e = sql(kind);
     let (table, _guard) = range_table(e, "oc_quality_split", 40);
@@ -4494,6 +4494,17 @@ fn a_split_export_is_graded_as_one(kind: SourceType) {
         "{}",
         text(&whole)
     );
+
+    let again = "way back:  `rivet run -c ";
+    rig.validate_answers_for(again, |_| {
+        for argv in [&["run", "--export", rig.export_name()][..], &["validate"]] {
+            let out = rig.cli(argv);
+            assert!(out.status.success(), "{argv:?}:\n{}", text(&out));
+        }
+        std::fs::remove_dir_all(rig.out_dir()).expect("empty the destination");
+        let out = apply(&["--split"]);
+        assert!(out.status.success(), "{}", text(&out));
+    });
 
     e.exec(&format!("UPDATE {table} SET {v} = 5 WHERE {id} = 40"));
     let repeated = "column 'v': 1 duplicate values out of 40 rows";

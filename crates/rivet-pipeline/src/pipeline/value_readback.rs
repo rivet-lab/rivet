@@ -51,7 +51,8 @@ pub(crate) fn validate_recorded_checksums(
 /// What a destination-side re-read of a delivery found.
 #[derive(Debug)]
 pub(crate) struct Readback {
-    pub(crate) fault: Option<ReadbackFault>,
+    /// The first thing wrong with each run that has something wrong.
+    pub(crate) faults: Vec<ReadbackFault>,
     /// Committed parts whose manifest records no fingerprint to compare their bytes with.
     pub(crate) uncompared: usize,
     pub(crate) parts: usize,
@@ -169,10 +170,11 @@ fn part_row_count_mismatch(
     Ok(None)
 }
 
-/// Form B at the destination: read the manifest + every part via `dest`, materialise each part to a temp file (a part may be remote), and verify the re-read per-column checksums against the manifest's `column_checksums`.
+/// Form B at the destination, for the run `manifest.json` names and every `due` one: read the manifest + every part via `dest`, materialise each part to a temp file (a part may be remote), and verify the re-read per-column checksums against the manifest's `column_checksums`.
 pub(crate) fn validate_manifest_checksums(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
+    due: &[crate::state::DueRun],
 ) -> Result<Readback> {
     use crate::manifest::{MANIFEST_FILENAME, PartStatus, RunManifest, join_key};
 
@@ -180,46 +182,68 @@ pub(crate) fn validate_manifest_checksums(
     let manifest: RunManifest = serde_json::from_slice(&dest.read(&manifest_key)?)
         .or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)?;
 
-    let units = split_unit_manifests(dest, prefix, manifest)?;
+    let units = manifests_to_read(dest, prefix, manifest, due)?;
     let committed = || {
         let parts = units.iter().flat_map(|unit| &unit.parts);
         parts.filter(|part| part.status == PartStatus::Committed)
     };
     let mut found = Readback {
-        fault: None,
+        faults: Vec::new(),
         uncompared: committed()
             .filter(|part| part.recorded_fingerprint().is_none())
             .count(),
         parts: committed().count(),
     };
     for unit in &units {
-        found.fault = validate_one_manifest_checksums(dest, prefix, unit)?;
-        if found.fault.is_some() {
-            break;
-        }
+        found
+            .faults
+            .extend(validate_one_manifest_checksums(dest, prefix, unit)?);
     }
     Ok(found)
 }
 
-/// The unit manifests whose value-integrity [`validate_manifest_checksums`] must check.
+/// The manifests of the units of a split run, `canonical` alone for any other.
 pub(crate) fn split_unit_manifests(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
     canonical: crate::manifest::RunManifest,
 ) -> Result<Vec<crate::manifest::RunManifest>> {
-    use crate::manifest::census::ManifestCensus;
+    manifests_to_read(dest, prefix, canonical, &[])
+}
+
+/// The manifests whose value-integrity [`validate_manifest_checksums`] must check: `canonical`, its split units, and the copies of the `due` runs whose parts the store does not prove unchanged.
+fn manifests_to_read(
+    dest: &dyn crate::destination::Destination,
+    prefix: &str,
+    canonical: crate::manifest::RunManifest,
+    due: &[crate::state::DueRun],
+) -> Result<Vec<crate::manifest::RunManifest>> {
+    use crate::manifest::census::{CensusRun, ManifestCensus};
+    use crate::pipeline::due_delivery::stands_as_logged;
     use crate::pipeline::validate_manifest::read_run_copies;
-    if canonical.export_family.is_empty() {
+    if canonical.export_family.is_empty() && due.is_empty() {
         return Ok(vec![canonical]);
     }
-    let copies = read_run_copies(dest, &dest.list_prefix(prefix)?);
+    let listing = dest.list_prefix(prefix)?;
+    let copies = read_run_copies(dest, &listing);
     if let Some((key, e)) = copies.unread.into_iter().next() {
         return Err(e.context(format!("run manifest '{key}' was not read")));
     }
     let mut seen = std::collections::BTreeSet::from([canonical.run_id.clone()]);
     let family = canonical.export_family.clone();
     let mut out = vec![canonical];
-    for unit in ManifestCensus::new(&copies.read).completed_split_units(&family) {
+    let census = ManifestCensus::new(&copies.read);
+    let is_due = |run: &&CensusRun<'_>| {
+        due.iter()
+            .filter(|d| d.run_id == run.manifest.run_id)
+            .any(|d| !stands_as_logged(run.manifest, d, &listing, prefix))
+    };
+    let due_copies = census.succeeded().into_iter().filter(is_due);
+    for unit in census
+        .standing_split_units(&family)
+        .into_iter()
+        .chain(due_copies)
+    {
         if seen.insert(unit.manifest.run_id.clone()) {
             out.push(unit.manifest.clone());
         }
@@ -277,8 +301,9 @@ fn validate_one_manifest_checksums(
     };
     let paths: Vec<std::path::PathBuf> = tmps.iter().map(|t| t.path().to_path_buf()).collect();
 
+    let of_run = |detail: String| format!("run '{}': {detail}", manifest.run_id);
     if let Some(detail) = part_row_count_mismatch(manifest, &paths)? {
-        return Ok(Some(ReadbackFault::PartRowCount(detail)));
+        return Ok(Some(ReadbackFault::PartRowCount(of_run(detail))));
     }
 
     let Some(recorded) = manifest.column_checksums.as_deref() else {
@@ -295,7 +320,7 @@ fn validate_one_manifest_checksums(
         manifest.checksum_key_column.as_deref(),
         fold,
     )?
-    .map(ReadbackFault::ValueChecksum))
+    .map(|detail| ReadbackFault::ValueChecksum(of_run(detail))))
 }
 
 #[cfg(test)]
@@ -768,8 +793,8 @@ mod tests {
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        let found = validate_manifest_checksums(&local_prefix(dir.path()), "").unwrap();
-        assert!(found.fault.is_none(), "{found:?}");
+        let found = validate_manifest_checksums(&local_prefix(dir.path()), "", &[]).unwrap();
+        assert!(found.faults.is_empty(), "{found:?}");
         assert_eq!((found.uncompared, found.parts), (1, 2));
     }
 
@@ -802,16 +827,63 @@ mod tests {
             .unwrap();
         };
         manifest_at(&batch3(2));
-        let fault = validate_manifest_checksums(&local_prefix(dir.path()), "")
+        let faults = validate_manifest_checksums(&local_prefix(dir.path()), "", &[])
             .unwrap()
-            .fault;
+            .faults;
         assert!(
-            matches!(fault, Some(ReadbackFault::ValueChecksum(_))),
-            "{fault:?}"
+            matches!(&faults[..], [ReadbackFault::ValueChecksum(_)]),
+            "{faults:?}"
         );
         manifest_at(&batch3(9));
-        let clean = validate_manifest_checksums(&local_prefix(dir.path()), "").unwrap();
-        assert!(clean.fault.is_none(), "{clean:?}");
+        let clean = validate_manifest_checksums(&local_prefix(dir.path()), "", &[]).unwrap();
+        assert!(clean.faults.is_empty(), "{clean:?}");
+    }
+
+    /// The values of a due run that is not the last are read too, each run with a fault is named, and a run no one is due is left alone.
+    #[test]
+    fn the_values_of_every_due_run_are_read_and_each_fault_names_its_run() {
+        use crate::manifest::PartStatus::Committed;
+        let dir = tempfile::tempdir().unwrap();
+        let mut due = Vec::new();
+        for run in ["r1", "r2", "r3"] {
+            let part = format!("{run}.parquet");
+            write_parquet(&batch3(9), &dir.path().join(&part));
+            let mut m = split_unit(run, "orders", "");
+            m.parts = vec![csv_part(&part, 3, Committed)];
+            m.column_checksums = Some(recorded_of(&batch3(2)));
+            m.checksum_render = Some(crate::source::value_checksum::CHECKSUM_RENDER_ID.to_string());
+            write_copy(dir.path(), &m);
+            std::fs::write(
+                dir.path().join(crate::manifest::MANIFEST_FILENAME),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+            due.push(crate::state::DueRun {
+                run_id: run.into(),
+                prefix: String::new(),
+                started_at: String::new(),
+                finished_at: String::new(),
+                strategy: None,
+                cursor_low: None,
+                cursor_high: None,
+                schema_fingerprint: None,
+                files: Vec::new(),
+            });
+        }
+        let named = |due: &[crate::state::DueRun]| -> Vec<String> {
+            let found = validate_manifest_checksums(&local_prefix(dir.path()), "", due).unwrap();
+            assert_eq!(found.parts, found.faults.len());
+            let runs = found.faults.into_iter().map(|fault| match fault {
+                ReadbackFault::ValueChecksum(told) => told[..8].to_string(),
+                other @ (ReadbackFault::PartRowCount(_) | ReadbackFault::AlteredPart(_)) => {
+                    panic!("{other:?}")
+                }
+            });
+            runs.collect()
+        };
+        assert_eq!(named(&[]), ["run 'r3'"]);
+        assert_eq!(named(&due[1..]), ["run 'r3'", "run 'r2'"]);
+        assert_eq!(named(&due), ["run 'r3'", "run 'r2'", "run 'r1'"]);
     }
 }
 

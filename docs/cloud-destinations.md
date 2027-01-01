@@ -151,8 +151,9 @@ the formal invariants:
   `legacy_run: true`; `rivet validate` returns success without certifying. When
   the state records a successful run of the export at that destination the
   prefix is not legacy: `rivet validate` exits 3 with
-  `RIVET_VERIFY_DELIVERY_ABSENT`. When the newest run it records there did not
-  finish, `rivet validate` exits 3 with `RIVET_VERIFY_DELIVERY_UNFINISHED`.
+  `RIVET_VERIFY_DELIVERY_ABSENT`. The same holds for an earlier run that `rivet load`
+  has not loaded and no later read replaced. When the newest run it records there
+  did not finish, `rivet validate` exits 3 with `RIVET_VERIFY_DELIVERY_UNFINISHED`.
   A bucket or container that does not exist is not a legacy prefix: `rivet validate`
   exits 1 with `RIVET_VERIFY_MANIFEST_READ_ERROR` naming it.
 - **M8**: `--resume` against a `_SUCCESS`-marked prefix of a snapshot or

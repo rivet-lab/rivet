@@ -17,6 +17,7 @@ mod column_moves;
 mod column_replay;
 pub(crate) mod commit;
 mod dead_parts;
+mod due_delivery;
 mod finalize;
 pub(crate) use sink::batch_partition_buckets;
 mod fan_in;

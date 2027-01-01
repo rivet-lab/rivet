@@ -1416,10 +1416,10 @@ mod tests {
         );
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         assert!(
-            crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "")
+            crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "", &[])
                 .unwrap()
-                .fault
-                .is_none()
+                .faults
+                .is_empty()
         );
     }
 

@@ -333,7 +333,7 @@ fn state_view(
     (view, last_success, error)
 }
 
-/// The verdict of a prefix read to hold no manifest and no `_SUCCESS`, by the newest run of the export, or an unfinished `--split` unit of it, that `state` records at exactly that destination.
+/// The verdict of a prefix read to hold no manifest and no `_SUCCESS`, by the newest run of the export, or an unfinished `--split` unit of it, that `state` records at exactly that destination; a newest run `rivet load` took is no lost one, since `cleanup_source` may have removed its files.
 pub(crate) fn unmanifested_verdict(
     dest: &DestinationConfig,
     state: &StateStore,
@@ -349,6 +349,10 @@ pub(crate) fn unmanifested_verdict(
             .map(|(run, _)| run.clone())
     };
     let open = ended(&["running", "interrupted"]);
+    let loaded = match ended(&["success"]) {
+        Some(run) => state.loads().is_loaded(&run)?,
+        None => false,
+    };
     let view = StateView {
         unfinished_run: match open {
             Some(run) => Some(run),
@@ -356,7 +360,7 @@ pub(crate) fn unmanifested_verdict(
         },
         last_run_failed: ended(&["failed"]).is_some(),
         last_run_id: ended(&["failed"]),
-        recorded_success: state.runs().has_recorded_success(scope, &uri)?,
+        recorded_success: state.runs().has_recorded_success(scope, &uri)? && !loaded,
     };
     let listed = crate::destination::create_destination(dest).and_then(|d| d.list_prefix(""));
     Ok(match listed {

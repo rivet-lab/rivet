@@ -8,11 +8,13 @@ use crate::error::Result;
 use crate::manifest::census::{ManifestCensus, is_copy_key};
 use crate::manifest::{
     MANIFEST_FILENAME, PartStatus, RunManifest, SUCCESS_FILENAME, join_key, parse_success_marker,
-    success_marker_body,
+    run_unique_manifest_name, success_marker_body,
 };
+use crate::pipeline::due_delivery::add_due_parts;
 use crate::pipeline::manifest_reconcile::{
     PartPresence, Reconciliation, reconcile_manifest_against_listing,
 };
+use crate::state::DueRun;
 
 pub(crate) use crate::manifest::MANIFEST_MAX_BYTES;
 
@@ -133,6 +135,16 @@ fn default_depth_level() -> String {
     ValidateDepth::Full.label().to_string()
 }
 
+/// Runs gone from a prefix together with their manifests, the oldest by its manifest's name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoneRuns {
+    pub runs: usize,
+    pub oldest: String,
+    pub parts: usize,
+    pub parts_gone: usize,
+    pub rows: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Failure {
@@ -183,6 +195,8 @@ pub enum Failure {
     PartitionNotDelivered { prefix: String, export: String },
     /// The state records a successful run of `export` at this prefix and the destination holds no manifest and no `_SUCCESS` there.
     RecordedDeliveryAbsent { prefix: String, export: String },
+    /// Runs the state records as delivered here, and neither loaded nor superseded since, have no readable manifest at the prefix.
+    RecordedRunsGone(GoneRuns),
     /// The newest run of `export` the state records at this prefix did not finish, and the destination holds no `_SUCCESS` there.
     DeliveryUnfinished {
         prefix: String,
@@ -214,6 +228,32 @@ impl Failure {
                 | Failure::ValueCheckNotAvailable { .. }
                 | Failure::ChecksumNotRecorded { .. }
                 | Failure::CellsWrittenAsNull { .. }
+        )
+    }
+
+    /// Whether this failure says rows that were delivered are gone or not as the run wrote them.
+    pub(crate) fn costs_rows(&self) -> bool {
+        matches!(
+            self,
+            Failure::PartMissing { .. }
+                | Failure::PartSizeMismatch { .. }
+                | Failure::PartChecksumMismatch { .. }
+                | Failure::ValueChecksumMismatch { .. }
+                | Failure::PartRowCountMismatch { .. }
+                | Failure::RecordedDeliveryAbsent { .. }
+                | Failure::RecordedRunsGone(_)
+                | Failure::PartitionNotDelivered { .. }
+                | Failure::ManifestMissingUnderMarker { .. }
+        )
+    }
+
+    /// Whether this failure names a part that stands at its recorded size and is not the one the run wrote.
+    pub(crate) fn names_altered_part(&self) -> bool {
+        matches!(
+            self,
+            Failure::PartChecksumMismatch { .. }
+                | Failure::ValueChecksumMismatch { .. }
+                | Failure::PartRowCountMismatch { .. }
         )
     }
 
@@ -266,7 +306,9 @@ impl Failure {
             Failure::ContentVerificationUnmet { .. } => findings::CONTENT_UNMET,
             Failure::ManifestRequiredButAbsent { .. } => findings::MANIFEST_REQUIRED,
             Failure::PartitionNotDelivered { .. } => findings::PARTITION_NOT_DELIVERED,
-            Failure::RecordedDeliveryAbsent { .. } => findings::DELIVERY_ABSENT,
+            Failure::RecordedDeliveryAbsent { .. } | Failure::RecordedRunsGone(_) => {
+                findings::DELIVERY_ABSENT
+            }
             Failure::DeliveryUnfinished { .. } => findings::DELIVERY_UNFINISHED,
             Failure::ManifestMissingUnderMarker { .. } => findings::MANIFEST_MISSING,
             Failure::RunNotSuccessful { .. } => findings::RUN_NOT_SUCCESSFUL,
@@ -327,8 +369,7 @@ fn manifest_required(prefix: &str) -> String {
 fn partition_absent(prefix: &str, export: &str) -> String {
     format!(
         "no manifest at {prefix}: the source holds this partition of `{export}` but the \
-         destination holds none of it — it was never delivered or its directory was \
-         removed. Re-deliver it with `rivet run --export {export}`"
+         destination holds none of it — it was never delivered or its directory was removed"
     )
 }
 
@@ -337,11 +378,27 @@ fn delivery_absent(prefix: &str, export: &str) -> String {
     format!(
         "no manifest at {prefix}: the state records a successful run of `{export}` here and \
          the destination holds none of it — the delivery was removed or the destination \
-         moved. Restore the prefix from a backup, or deliver it again with `rivet run \
-         --export {export}` (for an incremental or chunked export run `rivet state reset \
-         --export {export}` first, so the run starts over instead of continuing from its \
-         stored progress)"
+         moved. Restore the prefix from a backup, or deliver the rows again"
     )
+}
+
+impl std::fmt::Display for GoneRuns {
+    /// How many runs, parts and rows are gone.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            runs,
+            oldest,
+            parts,
+            parts_gone,
+            rows,
+        } = self;
+        write!(
+            f,
+            "the state records {runs} run(s) here that no later run replaced and `rivet load` has \
+             not loaded, and their manifests are gone (the oldest: {oldest}): {parts_gone} of \
+             their {parts} part(s) are missing too, {rows} row(s) in all that no load will read"
+        )
+    }
 }
 
 /// A run that began at the prefix and did not end.
@@ -385,8 +442,7 @@ impl std::fmt::Display for Failure {
             Failure::ValueChecksumMismatch { detail } => {
                 write!(
                     f,
-                    "value checksum mismatch (post-write corruption): {}",
-                    detail
+                    "value checksum mismatch (post-write corruption): {detail}"
                 )
             }
             Failure::CdcPositionViolation { detail } => {
@@ -443,6 +499,7 @@ impl std::fmt::Display for Failure {
             Failure::RecordedDeliveryAbsent { prefix, export } => {
                 f.write_str(&delivery_absent(prefix, export))
             }
+            Failure::RecordedRunsGone(gone) => write!(f, "{gone}"),
             Failure::DeliveryUnfinished {
                 prefix,
                 export,
@@ -645,11 +702,12 @@ pub(crate) fn read_run_copies(dest: &dyn Destination, listing: &[ObjectMeta]) ->
     copies
 }
 
-/// Check the parts of `manifest` and of the runs it stands for against the prefix listing; a listing or a run copy the store does not return goes to `failures`.
+/// Check the parts of `manifest`, of the runs it stands for and of the `due` runs against the prefix listing; a listing or a run copy the store does not return goes to `failures`.
 fn reconcile_with_run_copies(
     dest: &dyn Destination,
     manifest: &RunManifest,
     manifest_dir: &str,
+    due: &[DueRun],
     failures: &mut Vec<Failure>,
 ) -> Option<Reconciliation> {
     let listing = match dest.list_prefix(manifest_dir) {
@@ -661,7 +719,7 @@ fn reconcile_with_run_copies(
             return None;
         }
     };
-    if manifest.export_family.is_empty() {
+    if manifest.export_family.is_empty() && due.is_empty() {
         return Some(reconcile_manifest_against_listing(
             manifest,
             &listing,
@@ -678,7 +736,19 @@ fn reconcile_with_run_copies(
             }),
     );
     let census = ManifestCensus::new(&copies.read);
-    let target = merge_split_unit_parts(manifest, &census, manifest_dir);
+    let mut target = merge_split_unit_parts(manifest, &census, manifest_dir);
+    let unread = |run: &DueRun| {
+        let copy = join_key(manifest_dir, &run_unique_manifest_name(&run.run_id));
+        copies.unread.iter().any(|(key, _)| *key == copy)
+    };
+    let due: Vec<DueRun> = due.iter().filter(|run| !unread(run)).cloned().collect();
+    failures.extend(add_due_parts(
+        &mut target,
+        &census,
+        &due,
+        &listing,
+        manifest_dir,
+    ));
     let mut rec = reconcile_manifest_against_listing(&target, &listing, manifest_dir);
     let claimed = census.claimed_parts(&manifest.export_family, manifest_dir);
     rec.untracked.retain(|o| !claimed.contains(&o.key));
@@ -694,7 +764,7 @@ fn merge_split_unit_parts(
     let mut merged = canonical.clone();
     let mut seen: std::collections::BTreeSet<String> =
         merged.parts.iter().map(|p| p.path.clone()).collect();
-    for unit in census.completed_split_units(&canonical.export_family) {
+    for unit in census.standing_split_units(&canonical.export_family) {
         for p in &unit.manifest.parts {
             if p.status == PartStatus::Committed && seen.insert(p.path.clone()) {
                 merged.parts.push(p.clone());
@@ -733,7 +803,17 @@ pub fn verify_at_destination(
     manifest_dir: &str,
     depth: ValidateDepth,
 ) -> Result<ManifestVerification> {
-    let mut verdict = verify_unredacted(dest, manifest_dir, depth)?;
+    verify_with_due(dest, manifest_dir, depth, &[])
+}
+
+/// The verdict at `manifest_dir` that also answers for every `due` run.
+pub(crate) fn verify_with_due(
+    dest: &dyn Destination,
+    manifest_dir: &str,
+    depth: ValidateDepth,
+    due: &[DueRun],
+) -> Result<ManifestVerification> {
+    let mut verdict = verify_unredacted(dest, manifest_dir, depth, due)?;
     for failure in &mut verdict.failures {
         if seeded!("store-error-detail-unmasked", false, true) {
             failure.redact_store_text();
@@ -912,6 +992,7 @@ fn verify_unredacted(
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
+    due: &[DueRun],
 ) -> Result<ManifestVerification> {
     let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
     let (manifest_bytes, manifest) = match read_manifest(dest, manifest_dir, &success_key) {
@@ -937,7 +1018,7 @@ fn verify_unredacted(
     }
 
     let reconciliation = if depth.runs_part_reconcile() {
-        reconcile_with_run_copies(dest, &manifest, manifest_dir, &mut out.failures)
+        reconcile_with_run_copies(dest, &manifest, manifest_dir, due, &mut out.failures)
     } else {
         None
     };
@@ -2317,7 +2398,7 @@ mod tests {
             v.failures[0].to_string(),
             "no manifest at out/created_at=2026-03-02: the source holds this partition of \
              `events` but the destination holds none of it — it was never delivered or its \
-             directory was removed. Re-deliver it with `rivet run --export events`"
+             directory was removed"
         );
         assert!(v.has_verified_wrong_failure());
     }
@@ -2339,10 +2420,7 @@ mod tests {
             v.failures[0].to_string(),
             "no manifest at /data/out: the state records a successful run of `orders` here and \
              the destination holds none of it — the delivery was removed or the destination \
-             moved. Restore the prefix from a backup, or deliver it again with `rivet run \
-             --export orders` (for an incremental or chunked export run `rivet state reset \
-             --export orders` first, so the run starts over instead of continuing from its \
-             stored progress)"
+             moved. Restore the prefix from a backup, or deliver the rows again"
         );
         assert!(v.has_verified_wrong_failure());
     }
@@ -2627,6 +2705,16 @@ mod tests {
                 "RIVET_VERIFY_DELIVERY_ABSENT",
             ),
             (
+                Failure::RecordedRunsGone(crate::pipeline::validate_manifest::GoneRuns {
+                    runs: 2,
+                    oldest: "manifest-r1.json".into(),
+                    parts: 3,
+                    parts_gone: 1,
+                    rows: 9,
+                }),
+                "RIVET_VERIFY_DELIVERY_ABSENT",
+            ),
+            (
                 Failure::DeliveryUnfinished {
                     prefix: "p".into(),
                     export: "e".into(),
@@ -2736,6 +2824,7 @@ mod tests {
                 Failure::ManifestRequiredButAbsent { .. } => "ManifestRequiredButAbsent",
                 Failure::PartitionNotDelivered { .. } => "PartitionNotDelivered",
                 Failure::RecordedDeliveryAbsent { .. } => "RecordedDeliveryAbsent",
+                Failure::RecordedRunsGone(_) => "RecordedRunsGone",
                 Failure::DeliveryUnfinished { .. } => "DeliveryUnfinished",
                 Failure::ManifestMissingUnderMarker { .. } => "ManifestMissingUnderMarker",
                 Failure::RunNotSuccessful { .. } => "RunNotSuccessful",

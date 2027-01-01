@@ -9,10 +9,12 @@ use chrono::NaiveDate;
 use crate::config::{Config, ExportConfig};
 use crate::destination::placeholder::PlaceholderContext;
 use crate::error::Result;
+use crate::pipeline::due_delivery::{DueLedger, Told, WayBack};
 use crate::pipeline::prefix_verdict::PrefixVerdict;
 use crate::pipeline::run_set::RunSet;
 use crate::pipeline::validate_manifest::ManifestVerification;
-use crate::pipeline::validate_manifest::{ValidateDepth, verify_at_destination};
+use crate::pipeline::validate_manifest::{Failure, ValidateDepth, verify_with_due};
+use crate::state::DueRun;
 
 /// Output format mirroring the `rivet reconcile` / `rivet repair` pattern.
 pub enum ValidateOutputFormat {
@@ -77,26 +79,91 @@ fn exports_to_validate(
         })
 }
 
+/// One export as `validate` was asked to grade it.
+struct Asked<'a> {
+    export: &'a ExportConfig,
+    target: &'a ValidateTarget,
+    ledger: &'a DueLedger,
+    /// How rows this export lost come back, `None` under a pinned `--prefix`.
+    way_back: Option<WayBack>,
+}
+
+impl<'a> Asked<'a> {
+    /// `export` of the config at `config_path`, graded at `target` against `ledger`.
+    fn new(
+        config: &Config,
+        config_path: &str,
+        export: &'a ExportConfig,
+        target: &'a ValidateTarget,
+        ledger: &'a DueLedger,
+    ) -> Self {
+        Self {
+            export,
+            target,
+            ledger,
+            way_back: target
+                .prefix_override
+                .is_none()
+                .then(|| WayBack::of(config, config_path, export)),
+        }
+    }
+
+    /// The due runs `read` finds; a state that does not say them is a finding where the last run is not the whole export.
+    fn due(
+        &self,
+        read: impl FnOnce(&DueLedger) -> Told<Vec<DueRun>>,
+        hard_failures: &mut Vec<String>,
+    ) -> Vec<DueRun> {
+        read(self.ledger).unwrap_or_else(|e| {
+            let told = format!(
+                "export '{}': only the last run was verified: the state that records the earlier \
+                 ones could not be read: {e}",
+                self.export.name
+            );
+            let whole = self.way_back.as_ref().is_some_and(WayBack::is_any_run);
+            if !whole && !hard_failures.contains(&told) {
+                hard_failures.push(told);
+            }
+            Vec::new()
+        })
+    }
+}
+
+/// The ledger the exports are graded against: none for a pinned prefix and for a depth that reads no part.
+fn ledger_of(config_path: &str, config: &Config, target: &ValidateTarget) -> DueLedger {
+    if seeded!("validate-answers-for-the-last-run-alone", true, false)
+        || target.prefix_override.is_some()
+        || !target.depth.runs_part_reconcile()
+    {
+        return DueLedger::empty();
+    }
+    DueLedger::open(config_path, &config.source)
+}
+
 /// Verify every prefix one export delivers to.
 fn verify_export(
-    export: &ExportConfig,
-    target: &ValidateTarget,
+    asked: &Asked<'_>,
     all_results: &mut Vec<ExportVerdict>,
     hard_failures: &mut Vec<String>,
 ) {
-    let expanded_dest = expanded_destination(export, target);
+    let export = asked.export;
+    let expanded_dest = expanded_destination(export, asked.target);
     let multiplex = export.multiplex_tables();
     let has_snapshot = export.mode == crate::config::ExportMode::Cdc
         && export.cdc.as_ref().is_some_and(|c| c.has_baseline());
     match multiplex {
         Some(tables) => {
             for table in tables {
+                let due = asked.due(
+                    |l| l.changes(&export.name, &expanded_dest, table),
+                    hard_failures,
+                );
                 verify_cdc_table(
                     crate::pipeline::cdc_job::dest_for_table(&expanded_dest, table),
                     format!("{}/{}", export.name, table),
                     table,
-                    export,
-                    target,
+                    asked,
+                    &due,
                     has_snapshot,
                     all_results,
                     hard_failures,
@@ -104,24 +171,30 @@ fn verify_export(
             }
         }
         None if export.mode == crate::config::ExportMode::Cdc => {
+            let table = export.table.as_deref().unwrap_or_default();
+            let due = asked.due(
+                |l| l.changes(&export.name, &expanded_dest, table),
+                hard_failures,
+            );
             verify_cdc_table(
                 expanded_dest,
                 export.name.clone(),
-                export.table.as_deref().unwrap_or_default(),
-                export,
-                target,
+                table,
+                asked,
+                &due,
                 has_snapshot,
                 all_results,
                 hard_failures,
             );
         }
         None => {
+            let due = asked.due(|l| l.at(&export.name, &expanded_dest), hard_failures);
             verify_one_prefix(
                 expanded_dest,
                 export.name.clone(),
                 Some(export.name.clone()),
-                export,
-                target,
+                asked,
+                &due,
                 false,
                 false,
                 all_results,
@@ -201,8 +274,10 @@ pub fn run_validate_command(
     let mut all_results: Vec<ExportVerdict> = Vec::with_capacity(exports.len());
     let mut hard_failures: Vec<String> = Vec::new();
 
+    let ledger = ledger_of(config_path, &config, &target);
     for export in &exports {
-        verify_export(export, &target, &mut all_results, &mut hard_failures);
+        let asked = Asked::new(&config, config_path, export, &target, &ledger);
+        verify_export(&asked, &mut all_results, &mut hard_failures);
     }
 
     if target.depth.reads_source() {
@@ -430,6 +505,18 @@ pub struct ExportVerdict {
     pub resolved_prefix: String,
     pub verification: ManifestVerification,
     pub recorded_as: Option<(String, crate::config::DestinationConfig)>,
+    /// How lost rows of this export come back.
+    pub way_back: Option<WayBack>,
+}
+
+impl ExportVerdict {
+    /// The way back, when the verdict names rows that are gone or damaged.
+    fn way_back(&self) -> Option<String> {
+        let found = &self.verification.failures;
+        let lost = found.iter().any(Failure::costs_rows);
+        let way = self.way_back.as_ref().filter(|_| lost)?;
+        Some(way.told(found.iter().any(Failure::names_altered_part)))
+    }
 }
 
 /// Render the destination's resolved prefix for human/JSON output.
@@ -446,20 +533,22 @@ fn verify_cdc_table(
     table_dest: crate::config::DestinationConfig,
     display_name: String,
     table: &str,
-    export: &crate::config::ExportConfig,
-    target: &ValidateTarget,
+    asked: &Asked<'_>,
+    due: &[DueRun],
     has_snapshot: bool,
     all_results: &mut Vec<ExportVerdict>,
     hard_failures: &mut Vec<String>,
 ) {
     if has_snapshot {
         let snap = crate::pipeline::cdc_job::dest_for_table(&table_dest, "snapshot");
+        let leg = crate::manifest::snapshot_leg_name(&asked.export.name, table);
+        let baseline = asked.due(|l| l.at(&leg, &snap), hard_failures);
         verify_one_prefix(
             snap,
             format!("{display_name}/snapshot"),
-            Some(crate::manifest::snapshot_leg_name(&export.name, table)),
-            export,
-            target,
+            Some(leg),
+            asked,
+            &baseline,
             false,
             false,
             all_results,
@@ -470,8 +559,8 @@ fn verify_cdc_table(
         table_dest,
         display_name,
         None,
-        export,
-        target,
+        asked,
+        due,
         true,
         has_snapshot,
         all_results,
@@ -522,6 +611,7 @@ fn grade_part_values(
     dest: &dyn crate::destination::Destination,
     export: &ExportConfig,
     display_name: &str,
+    due: &[DueRun],
     all_results: &mut [ExportVerdict],
     hard_failures: &mut Vec<String>,
 ) {
@@ -534,7 +624,7 @@ fn grade_part_values(
             },
         );
     }
-    match crate::pipeline::value_readback::validate_manifest_checksums(dest, "") {
+    match crate::pipeline::value_readback::validate_manifest_checksums(dest, "", due) {
         Ok(found) => {
             use crate::pipeline::validate_manifest::Failure;
             use crate::pipeline::value_readback::ReadbackFault;
@@ -546,9 +636,10 @@ fn grade_part_values(
                     total: found.parts,
                 });
             }
-            if let Some(fault) = found.fault
-                && let Some(ev) = all_results.last_mut()
-            {
+            for fault in found.faults {
+                let Some(ev) = all_results.last_mut() else {
+                    break;
+                };
                 ev.verification.passed = false;
                 let failure = match fault {
                     ReadbackFault::AlteredPart(p) => p.into(),
@@ -577,13 +668,14 @@ fn verify_one_prefix(
     expanded_dest: crate::config::DestinationConfig,
     display_name: String,
     ran_as: Option<String>,
-    export: &crate::config::ExportConfig,
-    target: &ValidateTarget,
+    asked: &Asked<'_>,
+    due: &[DueRun],
     run_cdc_pos_check: bool,
     drop_snapshot_untracked: bool,
     all_results: &mut Vec<ExportVerdict>,
     hard_failures: &mut Vec<String>,
 ) {
+    let (export, target) = (asked.export, asked.target);
     let resolved_prefix = resolved_prefix_for_display(&expanded_dest);
     let recorded_as = ran_as
         .filter(|_| target.prefix_override.is_none())
@@ -605,7 +697,7 @@ fn verify_one_prefix(
         );
         return;
     }
-    match verify_at_destination(&*dest, "", target.depth) {
+    match verify_with_due(&*dest, "", target.depth, due) {
         Ok(mut v) => {
             v.enforce_content_policy(export.verify.requires_content());
             if drop_snapshot_untracked {
@@ -621,13 +713,21 @@ fn verify_one_prefix(
                 v.require_manifest_present(&resolved_prefix);
             } else if let Some(window) = &export.partition_window {
                 v.require_partition_delivered(&resolved_prefix, &window.parent);
+            } else if !due.is_empty() {
+                v.require_recorded_delivery(&resolved_prefix, &export.name);
             }
+            let delivered = v.manifest_found || !due.is_empty();
+            let way_back = asked.way_back.clone().map(|way| match delivered {
+                true => way,
+                false => way.of_an_undelivered(),
+            });
             let manifest_verified = v.manifest_found && v.passed;
             all_results.push(ExportVerdict {
                 name: display_name.clone(),
                 resolved_prefix,
                 verification: v,
                 recorded_as,
+                way_back,
             });
             if target.depth.runs_part_download()
                 && run_cdc_pos_check
@@ -636,7 +736,14 @@ fn verify_one_prefix(
                 grade_positions(&*dest, &display_name, all_results, hard_failures);
             }
             if target.depth.runs_part_download() && manifest_verified {
-                grade_part_values(&*dest, export, &display_name, all_results, hard_failures);
+                grade_part_values(
+                    &*dest,
+                    export,
+                    &display_name,
+                    due,
+                    all_results,
+                    hard_failures,
+                );
             }
         }
         Err(e) => {
@@ -675,6 +782,9 @@ fn render_pretty(
             writeln!(h, "  status:    NO MANIFEST")?;
             for failure in &v.failures {
                 writeln!(h, "  failure:   [{}] {}", failure.error_code(), failure)?;
+            }
+            if let Some(way) = r.way_back() {
+                writeln!(h, "  way back:  {way}")?;
             }
             continue;
         }
@@ -723,6 +833,9 @@ fn render_pretty(
                 "warning:"
             };
             writeln!(h, "  {}   [{}] {}", label, failure.error_code(), failure)?;
+        }
+        if let Some(way) = r.way_back() {
+            writeln!(h, "  way back:  {way}")?;
         }
     }
 
@@ -786,6 +899,7 @@ fn render_json(
                 serde_json::json!({
                     "export_name": r.name,
                     "resolved_prefix": r.resolved_prefix,
+                    "way_back": r.way_back(),
                     "verification": verification_json(&r.verification),
                 })
             })
@@ -885,6 +999,7 @@ pub mod test_support {
                 };
                 (export.to_string(), dest)
             }),
+            way_back: None,
         }
     }
 }
@@ -892,9 +1007,10 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use crate::config::{Config, ExportConfig};
+    use crate::pipeline::due_delivery::DueLedger;
     use crate::pipeline::validate_cmd::test_support::*;
     use crate::pipeline::validate_cmd::{
-        ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
+        Asked, ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
         nothing_to_validate, render_pretty, report_unexpanded_partitions,
         resolved_prefix_for_display, run_validate_command, settle_recorded_deliveries,
         verdict_fails_exit, verify_export,
@@ -1003,6 +1119,7 @@ mod tests {
             resolved_prefix: "./output/orders/".into(),
             verification: ManifestVerification::legacy(),
             recorded_as: None,
+            way_back: None,
         };
         let mut out: Vec<u8> = Vec::new();
         render_pretty(&mut out, std::slice::from_ref(&verdict), &[]).unwrap();
@@ -1030,6 +1147,7 @@ mod tests {
                     ..read_error_verdict()
                 },
                 recorded_as: None,
+                way_back: None,
             };
             let mut out: Vec<u8> = Vec::new();
             render_pretty(&mut out, &[verdict], errors).unwrap();
@@ -2043,16 +2161,16 @@ mod tests {
         let batch = write_cfg(dir.path(), &dir.path().join("out"));
         let cdc = write_single_cdc_cfg(dir.path(), &dir.path().join("cdc-out"));
         let recorded = |cfg: &Path, prefix: Option<&str>| {
-            let export = Config::load_with_params(cfg.to_str().unwrap(), None)
-                .unwrap()
-                .exports
-                .remove(0);
+            let path = cfg.to_str().unwrap();
+            let config = Config::load_with_params(path, None).unwrap();
             let target = ValidateTarget {
                 prefix_override: prefix.map(str::to_string),
                 ..ValidateTarget::default()
             };
             let (mut results, mut hard) = (Vec::new(), Vec::new());
-            verify_export(&export, &target, &mut results, &mut hard);
+            let ledger = DueLedger::empty();
+            let asked = Asked::new(&config, path, &config.exports[0], &target, &ledger);
+            verify_export(&asked, &mut results, &mut hard);
             assert!(hard.is_empty(), "{hard:?}");
             results
                 .into_iter()

@@ -2060,6 +2060,23 @@ seeds:
         cells:
           - "lib:a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write"
 
+  - name: validate-answers-for-the-last-run-alone
+    class: "a command that verifies a delivery reads the newest manifest alone, so the files of an earlier run that no later run replaced can be gone or damaged while it prints PASSED and exits 0"
+    history: "2027-01-01 - the walk of rivet's hints (source, CDC, validate), on main cb0863d: 50 of 50 cases of lost or damaged earlier runs were green, five engines, cursor exports and CDC"
+    scope: source
+    switch: validate-answers-for-the-last-run-alone
+    engines:
+      postgres:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_postgres, postgres_cdc_resume_captures_only_new_changes]
+      mysql:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mysql, mysql_cdc_resume_captures_only_new_changes]
+      mssql:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mssql, mssql_cdc_resume_captures_only_new_changes]
+      oracle:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_oracle, oracle_cdc_resume_captures_only_new_changes]
+      mongo:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mongo, mongo_cdc_resume_captures_only_new_changes]
+
   - name: validate-reads-literal-partition-prefix
     class: "a command that verifies a delivered tree takes the declared export list instead of the run set, so a `partition_by` export is read at the literal `{partition}` prefix, finds no manifest, and exits 0 as a legacy run with a partition deleted"
     history: "found 2026-10-31 by the roast duplication lens and confirmed on the binary: `rivet validate` of a `partition_by` export exited 0 (legacy_run) with a partition directory removed; closed 2026-11-01 by routing validate through RunSet::in_process and failing a partition with no manifest"

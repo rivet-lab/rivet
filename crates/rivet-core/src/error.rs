@@ -2162,23 +2162,23 @@ pub mod findings {
 
     pub const PART_MISSING: Finding = Finding::new(
         "RIVET_VERIFY_PART_MISSING",
-        "restore the part from a copy, or run the export again and load the new run",
+        "restore the part from a copy, or bring its rows back the way `validate` prints as `way back`",
     );
     pub const PART_SIZE_MISMATCH: Finding = Finding::new(
         "RIVET_VERIFY_PART_SIZE_MISMATCH",
-        "the part was cut or replaced after the run: restore it, or run the export again",
+        "the part was cut or replaced after the run: restore it, or bring its rows back the way `validate` prints as `way back`",
     );
     pub const PART_CHECKSUM_MISMATCH: Finding = Finding::new(
         "RIVET_VERIFY_PART_CHECKSUM_MISMATCH",
-        "the part's bytes changed after the run: restore it, or run the export again",
+        "the part's bytes changed after the run: restore it, or bring its rows back the way `validate` prints as `way back`",
     );
     pub const VALUE_CHECKSUM: Finding = Finding::new(
         "RIVET_VERIFY_VALUE_CHECKSUM",
-        "do not load the part: its values are not the ones the run wrote; run the export again",
+        "do not load the part: its values are not the ones the run wrote; bring its rows back the way `validate` prints as `way back`",
     );
     pub const PART_ROW_COUNT: Finding = Finding::new(
         "RIVET_VERIFY_PART_ROW_COUNT",
-        "do not load the part: it holds another number of rows than the manifest says; run the export again",
+        "do not load the part: it holds another number of rows than the manifest says; bring its rows back the way `validate` prints as `way back`",
     );
     pub const SOURCE_READBACK: Finding = Finding::new(
         "RIVET_VERIFY_SOURCE_READBACK",
@@ -2230,11 +2230,11 @@ pub mod findings {
     );
     pub const PARTITION_NOT_DELIVERED: Finding = Finding::new(
         "RIVET_VERIFY_PARTITION_NOT_DELIVERED",
-        "run the export: the source holds rows for this partition",
+        "the source holds rows for this partition: bring them the way `validate` prints as `way back`",
     );
     pub const DELIVERY_ABSENT: Finding = Finding::new(
         "RIVET_VERIFY_DELIVERY_ABSENT",
-        "the files of a recorded run are gone: restore them, or run the export again",
+        "the files of a recorded run are gone: restore them, or bring their rows back the way `validate` prints as `way back`",
     );
     pub const DELIVERY_UNFINISHED: Finding = Finding::new(
         "RIVET_VERIFY_DELIVERY_UNFINISHED",

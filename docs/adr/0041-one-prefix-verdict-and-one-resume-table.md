@@ -139,6 +139,8 @@ The price, accepted with the rule: a consumer that takes the files of a cursor e
 
 Before it is published, a restored delivery is graded as the run that delivered it was: the `quality:` rules, and `--reconcile` where the run ends with the restore. One that does not pass keeps nothing that was read again.
 
+`validate` asks the same `due_runs()` at `--depth sample` and above (`due_delivery.rs`), for batch exports, for each table of a change stream and for its baselines: a gone or altered file of any due run fails, and the way back it prints is the Restore above, a plain run, or a new baseline. So a consumer that takes files away by itself is told of it by `validate` too, unless `rivet load` loaded them.
+
 ---
 
 ## State on main (2026-12-26, `5ad186a9`)
