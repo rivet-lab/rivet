@@ -460,10 +460,10 @@ exports:
 
 ```
 peak_rss ≈ (1 MB of rows + 64 MB of row group) × parallel_workers
-         + Σ distinct destination.oneshot_budget_mb   (64 MB when unset; cloud only)
+         + 1.5 × Σ distinct destination.oneshot_budget_mb   (64 MB when unset; cloud only)
 ```
 
-The one-shot term is per rivet process: under `parallel_export_processes` each
+The half on top holds the pieces of parts over the budget, which are sent several at once. The one-shot term is per rivet process: under `parallel_export_processes` each
 child adds its own. Add ~50–150 MB overhead for the Tokio runtime, the source connection pool, jemalloc bookkeeping, and the OS page cache on the temp file.
 
 The row width does not enter the formula: a batch ends at 1 MB of rows ([why](#wide-rows-and-the-memory-budget)).
