@@ -992,7 +992,7 @@ mod tests {
     /// A fraction the batch export refuses stops the stream by the same code; one it keeps does not.
     #[test]
     fn a_sub_microsecond_interval_is_refused_by_the_batch_code() {
-        let cell = |kind, mined: &str| mined_cell(Some(mined.into()), kind, ("O", "T", "D"));
+        let cell = |kind, mined: &str| mined_cell(Some(mined), kind, ("O", "T", "D"));
         let refused = cell(ColKind::IntervalDs, "-1 02:03:04.000000005").unwrap_err();
         assert_eq!(
             crate::error::code_of(&refused),
