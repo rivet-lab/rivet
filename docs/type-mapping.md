@@ -203,6 +203,21 @@ A `text` override is one text on a batch export, on the baseline leg and on the 
 
 A `bool` override over an integer column is a flag only for 0 and 1. PostgreSQL, SQL Server and Oracle refuse it for a batch export at plan time; MySQL, which checks each value, refuses a value outside 0 and 1 at the cell. A CDC stream reads every engine the way MySQL does: 0, 1 and NULL are delivered as `false`, `true` and NULL, and any other integer (2, 5, -1) is refused `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column, the value and its row, before a part is written and before the checkpoint moves. Declare the column `int64` in `columns:` to carry the number.
 
+**A type that changes between two runs.** `rivet load` reads every staged file as the newest run typed the
+column, so it compares the types first, whether the source column was altered or `columns:` was edited. Runs
+load together when every older value is the same value under the new type: an integer as a wider integer,
+`float8`, text or a `decimal` with room for its digits, `float4` as `float8`, a `decimal` as one with as many
+digits on both sides of the point, text and JSON as each other, and lists of these. Any other change (a date
+as a timestamp, a number as a narrower one, bytes, dates, times, decimals, booleans, UUIDs or intervals as
+text, and back) stops the load with `RIVET_LOAD_COLUMN_TYPE_CHANGED` (exit 5) before anything is written. So
+does a loaded table whose rows are of the older type: bytes beside text, a date beside a timestamp. There a number
+of another width is no stop, since each loaded value stays what the source held. Converting the column in the
+warehouse by hand does not lift the stop. A column that was dropped and added again is compared with the last load
+that had it, while the warehouse still has the column. A run that wrote no row is not compared, and neither is the
+BSON type of a MongoDB `_id`, which is read from the documents of the moment.
+The message names the run, the column, both types and how to deliver the whole table again. Runs written by a
+release that recorded no column types are not compared.
+
 The override path is safe: a `uid: uuid` declaration tries to parse each
 cell — either 16 raw bytes (BINARY(16) layout) or a 36-char canonical text
 form. **Text that does not parse emits `NULL`, never silent garbage.** Same
@@ -489,7 +504,7 @@ and scale.
 | `JSON` | `json` | `Utf8` + Parquet `LogicalType::Json` (via `arrow.json` extension) | JSON string | labelled `logical_string` | type table |
 | `XMLTYPE` | `string` | `Utf8` | the document as the server serializes it | batch only: a CDC run of a table holding one stops with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` on the snapshot and the stream leg, whatever `columns:` declares (`a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle`); under `columns: {c: json}` a batch export is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` and "its text is never JSON", and `declare V: text` delivers the document (`a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle`); `check` of a `mode: cdc` export stops with the same code and names the column, as the run does | type table, live `live_oracle` |
 | `RAW` / `LONG RAW` / `BLOB` | `binary` | `Binary` | hex in CSV | | type table |
-| `ROWID` / `UROWID` / `XMLTYPE` / `VECTOR` | `string` | `Utf8` | escaped UTF-8 | read as the server prints it: the rowid text, the XML document pretty-printed, the vector as a bracketed list; a `CDC` run refuses a table holding one with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | type ledger |
+| `ROWID` / `UROWID` / `XMLTYPE` / `VECTOR` | `string` | `Utf8` | escaped UTF-8 | read as the server prints it: the rowid text, the XML document pretty-printed, the vector as a bracketed list; a `CDC` run delivers a `ROWID` as the batch export does and refuses a table holding one of the others with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | type ledger |
 
 Any other Oracle type (`BFILE`, ...) resolves to `Unsupported` and is named by
 `rivet check`; select a convertible expression of it in a `query:`, or drop it.

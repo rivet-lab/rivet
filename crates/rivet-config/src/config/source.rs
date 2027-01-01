@@ -438,14 +438,22 @@ impl SourceConfig {
         Ok((now, was))
     }
 
+    /// The database this source's URL names, as it is spelled there; a state key folds its case.
+    pub fn database_as_spelled(&self) -> Option<String> {
+        self.read_in_url(url_database).flatten()
+    }
+
+    /// What `read` finds in the resolved URL; `None` where the config names none.
+    fn read_in_url<T>(&self, read: fn(&str) -> T) -> Option<T> {
+        self.resolve_url().ok().map(|url| read(url.expose()))
+    }
+
     /// The `search_path` this source's URL sets, which decides the schema an unqualified name is read from.
     pub fn search_path(&self) -> String {
         if !url_form(self.source_type).sets_search_path {
             return String::new();
         }
-        self.resolve_url()
-            .map(|u| url_search_path(u.expose()))
-            .unwrap_or_default()
+        self.read_in_url(url_search_path).unwrap_or_default()
     }
 
     /// Refuse a URL whose scheme names another engine than `source.type`.
@@ -643,6 +651,16 @@ pub fn canonical_source_key(key: &str) -> String {
     format!("{engine}://{}{path}", hosts.join(","))
 }
 
+/// The database a URL names, percent-decoded; `None` when its path is empty.
+fn url_database(url: &str) -> Option<String> {
+    let server = crate::url_text::server_and_path(url);
+    let path = server.split(['?', '#']).next()?.split_once('/')?.1;
+    let name = percent_encoding::percent_decode_str(path.trim_end_matches('/'))
+        .decode_utf8_lossy()
+        .into_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 /// The value a URL (or keyword/value string) gives `search_path` through its `options`, lower-cased.
 fn url_search_path(url: &str) -> String {
     let decoded = percent_encoding::percent_decode_str(url).decode_utf8_lossy();
@@ -810,6 +828,24 @@ mod tests {
             source_state_key(Mssql, "Server=tcp:h,1433;Database=app"),
             "mssql://server=tcp:h,1433;database=app"
         );
+    }
+
+    #[test]
+    fn the_database_of_the_url_keeps_its_letter_case() {
+        let named = |url: &str| {
+            let src: SourceConfig =
+                serde_yaml_ng::from_str(&format!("{{type: mysql, url: '{url}'}}")).unwrap();
+            src.database_as_spelled()
+        };
+        for (url, want) in [
+            ("mysql://u:p@h:3306/Shop", Some("Shop")),
+            ("mysql://u:p@h/shop/?ssl=true", Some("shop")),
+            ("mysql://u:p@h/my%20Shop#x", Some("my Shop")),
+            ("mysql://u:p@h:3306/", None),
+            ("mysql://u:p@h:3306", None),
+        ] {
+            assert_eq!(named(url).as_deref(), want, "{url}");
+        }
     }
 
     #[test]

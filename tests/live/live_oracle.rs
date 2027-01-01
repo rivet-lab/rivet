@@ -1066,43 +1066,24 @@ fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
         .mode("full")
         .export_line("tuning:")
         .export_line("  batch_size: 50")
-        // 800 batches x 20 ms keeps the export's session alive well past the 2 s detection.
-        .export_line("  throttle_ms: 20")
         .export_line("  max_retries: 3")
         .dest_path(out.path().to_path_buf());
 
-    let table = t.name().to_string();
-    let killer = std::thread::spawn(move || {
+    let (rig, front) = rig.behind_a_forward();
+    front.hold_answers_after(256 * 1024);
+    let kill = |_: &Rig| {
         let sys = ora_system_conn();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        // Once the export has fetched rows, kill every rivet session on the table that has
-        // lived 2 s: the export's, and any idle probe connection (rivet must survive both).
-        let mut seen: Option<(Vec<String>, std::time::Instant)> = None;
-        while std::time::Instant::now() < deadline {
-            let now = rivet_sessions_on(&sys, &table);
-            match &seen {
-                Some((prev, since)) if !now.is_empty() && *prev == now => {
-                    if since.elapsed() >= std::time::Duration::from_secs(2) {
-                        for sid in &now {
-                            let kill = format!("ALTER SYSTEM KILL SESSION '{sid}' IMMEDIATE");
-                            // ORA-00031: mid-call, the session dies when the call returns.
-                            let _ = sys.execute(&kill, &[]);
-                        }
-                        return true;
-                    }
-                }
-                _ if now.is_empty() => seen = None,
-                _ => seen = Some((now, std::time::Instant::now())),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        let killed = rivet_sessions_on(&sys, t.name());
+        for sid in &killed {
+            // ORA-00031: mid-call, the session dies when the call returns.
+            let _ = sys.execute(&format!("ALTER SYSTEM KILL SESSION '{sid}' IMMEDIATE"), &[]);
         }
-        false
-    });
-    let run = rig.run_args(&["--export", &export]);
-    assert!(
-        killer.join().unwrap(),
-        "the export's session was never seen to kill"
-    );
+        front.let_answers_through();
+        killed.len()
+    };
+    let met = rig.beside_a_live_run(&[], |_| front.holds_an_answer(), kill);
+    assert!(met.acted > 0, "the export's session was never seen to kill");
+    let run = met.run;
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "stderr:\n{stderr}");
 

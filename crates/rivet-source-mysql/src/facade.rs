@@ -2,6 +2,7 @@
 
 pub mod mysql {
     pub use crate::mysql::added_columns::read_any_time;
+    pub use crate::mysql::cdc::json_text::read_any_json;
     pub use crate::mysql::{
         MysqlEngine, MysqlProxyKind, MysqlSource, connect_pool, connect_session, type_mappings_on,
     };
