@@ -345,8 +345,11 @@ pub(super) fn transporter(
 #[cfg(test)]
 mod tests {
     use crate::config::{DestinationConfig, DestinationType};
-    use crate::destination::transport::{answered, longest_answer, silence_of, store_at};
+    use crate::destination::transport::{
+        answered, asking_context, longest_answer, silence_of, store_at,
+    };
     use crate::silence::Server;
+    use crate::test_stub::http::Stand;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -386,6 +389,22 @@ mod tests {
             let met = outcome(silence, longest, std::future::pending()).expect_err("given up");
             assert!(met.is_temporary(), "{met}");
         }
+    }
+
+    /// A credential provider can run its process and ask its token endpoint.
+    #[test]
+    fn a_credential_provider_reaches_a_process_and_an_endpoint() {
+        let stand = Stand::start(|_, _| (200, "a token".into()));
+        let asked = http::Request::get(stand.endpoint()).body(Default::default());
+        let (ran, answer) = runtime().block_on(async {
+            let context = asking_context().unwrap();
+            (
+                context.command_execute("echo", &["a key"]).await,
+                context.http_send_as_string(asked.unwrap()).await,
+            )
+        });
+        assert_eq!(ran.unwrap().stdout, b"a key\n");
+        assert_eq!(answer.unwrap().into_body(), "a token");
     }
 
     /// A large body gets the time a slow line needs for it.
