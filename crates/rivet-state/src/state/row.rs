@@ -369,6 +369,30 @@ impl Db {
         Ok(out)
     }
 
+    /// [`Db::transaction`] of a `work` that leaves the same rows however often it runs: begun once more when its session ended under it.
+    pub(super) fn repeatable<T>(&self, work: impl Fn() -> Result<T>) -> Result<T> {
+        let done = self.transaction(&work);
+        let cut = done.is_err()
+            && !self.in_tx.get()
+            && seeded!(
+                "ledger-row-lost-with-its-session",
+                false,
+                self.session_ended()
+            );
+        match cut {
+            true => self.transaction(&work),
+            false => done,
+        }
+    }
+
+    /// Whether the session with a state server is gone.
+    fn session_ended(&self) -> bool {
+        match &self.conn {
+            StateConn::Sqlite(_) => false,
+            StateConn::Postgres(session) => !session.is_open().unwrap_or(false),
+        }
+    }
+
     /// Run `work` inside a unit of work that is always rolled back, so what it decides is read and nothing it would write stays.
     pub(super) fn rehearsal<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
         if self.in_tx.get() {
