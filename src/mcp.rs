@@ -45,6 +45,18 @@ pub fn run_stdio(pg_url: Option<&str>, mysql_url: Option<&str>) -> anyhow::Resul
             }
         };
 
+        if !msg.is_object() {
+            reply(
+                &mut stdout,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32_600, "message": "a request is one JSON object" }
+                }),
+            )?;
+            continue;
+        }
+
         // Notifications have no `id` and require no response.
         let id = msg.get("id").cloned();
         let Some(id) = id else { continue };
@@ -225,19 +237,19 @@ fn tools_list() -> Value {
     TOOLS
         .iter()
         .map(|tool| {
-            let properties = match tool.schema {
-                Some(about) => json!({ "schema": { "type": "string", "description": about } }),
-                None => json!({}),
+            let input = match tool.schema {
+                Some(about) => json!({
+                    "type": "object",
+                    "properties": { "schema": { "type": "string", "description": about } },
+                    "required": [],
+                    "additionalProperties": false
+                }),
+                None => json!({ "type": "object", "properties": {}, "required": [] }),
             };
             json!({
                 "name": tool.name,
                 "description": tool.description,
-                "inputSchema": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": [],
-                    "additionalProperties": false
-                }
+                "inputSchema": input
             })
         })
         .collect()
@@ -252,7 +264,7 @@ fn call_tool(name: &str, args: &Value, on: Servers<'_>) -> anyhow::Result<Value>
         .find(|tool| tool.name == name)
         .ok_or_else(|| refused(format!("unknown tool: {name}")))?;
     let schema = schema_argument(tool, args)?;
-    let body = crate::redact::redact_secrets(&(tool.answer)(on, schema)?);
+    let body = (tool.answer)(on, schema)?;
     Ok(json!({ "content": [{ "type": "text", "text": body }] }))
 }
 
@@ -261,8 +273,11 @@ fn refused(why: String) -> anyhow::Error {
     crate::error::coded(crate::error::codes::MCP_REQUEST_INVALID, why)
 }
 
-/// The `schema` argument of a call; an argument the tool does not take is refused, not ignored.
+/// The `schema` argument of a call; beside it nothing is accepted, and a tool without arguments ignores the placeholder some clients send.
 fn schema_argument<'a>(tool: &Tool, args: &'a Value) -> anyhow::Result<Option<&'a str>> {
+    if tool.schema.is_none() {
+        return Ok(None);
+    }
     if args.is_null() {
         return Ok(None);
     }
@@ -271,7 +286,7 @@ fn schema_argument<'a>(tool: &Tool, args: &'a Value) -> anyhow::Result<Option<&'
         .ok_or_else(|| refused("arguments must be an object".into()))?;
     let mut schema = None;
     for (key, value) in given {
-        if key != "schema" || tool.schema.is_none() {
+        if key != "schema" {
             return Err(refused(format!("{} takes no argument `{key}`", tool.name)));
         }
         schema = value.as_str();
@@ -311,7 +326,7 @@ fn table(found: &ServerRows) -> String {
         .rows
         .iter()
         .take(SHOWN_ROWS)
-        .map(|row| row.iter().map(|cell| one_line(cell)).collect())
+        .map(|row| row.iter().map(|cell| shown_cell(cell)).collect())
         .collect();
     let mut out = if shown.is_empty() {
         "(no rows)".into()
@@ -331,9 +346,17 @@ fn table(found: &ServerRows) -> String {
     out
 }
 
-/// `cell` with each run of white space as one space, so a statement of several lines stays in its row.
-fn one_line(cell: &str) -> String {
-    cell.split_whitespace().collect::<Vec<_>>().join(" ")
+/// The most characters one cell shows.
+const SHOWN_CHARS: usize = 100;
+
+/// `cell` on one line: its credentials masked first, each run of white space one space, then cut at [`SHOWN_CHARS`].
+fn shown_cell(cell: &str) -> String {
+    let masked = crate::redact::redact_secrets(cell);
+    let line = masked.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(SHOWN_CHARS) {
+        Some((end, _)) => format!("{}...", line.get(..end).unwrap_or(&line)),
+        None => line,
+    }
 }
 
 fn pg_active_sessions(url: &str) -> anyhow::Result<String> {
@@ -505,7 +528,30 @@ mod tests {
 
     // ── V11: MCP error emission must pass through the redaction chokepoint ─────
 
-    /// A statement another session runs may hold a password, and may span lines.
+    /// A password is masked in its own cell before the cut, so it neither shows nor takes the rows after it.
+    #[test]
+    fn a_password_cut_short_takes_no_other_row_with_it() {
+        use crate::source::ServerRows;
+        let filler = "x".repeat(80);
+        let rows = [
+            format!(
+                "SELECT '{filler}', password = 'hunter2 and a long tail that runs past the cut"
+            ),
+            format!("/* {filler} */ CALL f('postgresql://u:topsecret@h/db')"),
+            "SELECT 'later'".to_string(),
+        ];
+        let found = ServerRows {
+            headers: vec!["q".into()],
+            rows: rows.map(|q| vec![q]).to_vec(),
+            note: None,
+        };
+        let out = table(&found);
+        assert_eq!(out.lines().count(), 5, "{out}");
+        assert!(out.contains("SELECT 'later'"), "{out}");
+        assert!(!out.contains("hunter") && !out.contains("topsec"), "{out}");
+    }
+
+    /// A statement of several lines stays on its row.
     #[test]
     fn a_cell_stays_on_its_row_and_a_long_answer_says_what_it_leaves_out() {
         use crate::source::ServerRows;
@@ -617,14 +663,21 @@ mod error_code_tests {
         mysql: None,
     };
 
-    /// An argument a tool does not take, or of another type, is refused by every tool before it dials.
+    /// A tool that takes an argument refuses one it would ignore; a tool without one ignores a client's placeholder.
     #[test]
-    fn every_tool_refuses_an_argument_it_would_ignore() {
+    fn an_argument_a_tool_would_misread_is_refused() {
         use serde_json::json;
         for tool in crate::mcp::TOOLS {
             for args in [json!({"table": "x"}), json!({"schema": 7}), json!([1])] {
-                let err = crate::mcp::call_tool(tool.name, &args, NONE).unwrap_err();
-                crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
+                let read = crate::mcp::schema_argument(tool, &args);
+                match tool.schema {
+                    Some(_) => crate::error::assert_coded(
+                        &read.unwrap_err(),
+                        "RIVET_MCP_REQUEST_INVALID",
+                        1,
+                    ),
+                    None => assert_eq!(read.unwrap(), None),
+                }
             }
         }
     }

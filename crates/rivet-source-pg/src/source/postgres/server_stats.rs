@@ -6,10 +6,24 @@ use postgres::{Client, Row, SimpleQueryMessage};
 use crate::connect::postgres::{connect_client, read_pinned};
 use crate::error::Result;
 use crate::source::ServerRows;
+use crate::sql::dialect::SqlEngine;
 
 /// Dial `url` through the TLS-aware seam; the URL's `sslmode` is the only policy signal.
 fn connect(url: &str) -> Result<Client> {
     connect_client(url, crate::source::url_tls(url).1.as_ref())
+}
+
+/// Run `ask` on the server at `url` in one read-only transaction, so nothing a statement reaches can write.
+fn read<T>(
+    url: &str,
+    ask: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
+) -> Result<T> {
+    let mut client = connect(url)?;
+    read_pinned(&mut client, |client| {
+        client.batch_execute("SET TRANSACTION READ ONLY")?;
+        ask(client)
+    })
+    .pg()
 }
 
 /// The text of one cell of a statistics row, "?" for a type none of them has.
@@ -63,8 +77,8 @@ fn server_rows(rows: &[Row]) -> ServerRows {
 
 /// Every client session that is not idle but this one, the longest running first, with its age and who blocks it.
 pub fn active_sessions(url: &str) -> Result<ServerRows> {
-    let rows = connect(url)?
-        .query(
+    let rows = read(url, |c| {
+        c.query(
             "SELECT pid::pg_catalog.text, state,
                 CASE WHEN state = 'active'
                      THEN EXTRACT(EPOCH FROM clock_timestamp() - query_start)::bigint END AS query_s,
@@ -73,7 +87,7 @@ pub fn active_sessions(url: &str) -> Result<ServerRows> {
                      THEN array_to_string(pg_blocking_pids(pid), ',') ELSE '' END AS blocked_by,
                 COALESCE(wait_event_type,'') AS wait_type,
                 COALESCE(wait_event,'') AS wait_event,
-                LEFT(COALESCE(query,''),100) AS query_snippet,
+                LEFT(COALESCE(query,''),4096) AS query_snippet,
                 usename::pg_catalog.text, application_name
          FROM pg_stat_activity
          WHERE pid <> pg_backend_pid()
@@ -81,7 +95,7 @@ pub fn active_sessions(url: &str) -> Result<ServerRows> {
          ORDER BY state IS NULL, xact_start, pid",
             &[],
         )
-        .pg()?;
+    })?;
     let hidden = rows
         .iter()
         .filter(|row| matches!(row.try_get::<_, Option<String>>(1), Ok(None)))
@@ -118,16 +132,15 @@ fn checkpoint_sql(has_checkpointer: bool) -> &'static str {
 
 /// The checkpoint counters since the statistics were last reset.
 pub fn checkpoint_pressure(url: &str) -> Result<ServerRows> {
-    let mut client = connect(url)?;
-    let has_checkpointer: bool = client
-        .query_one(
-            "SELECT to_regclass('pg_catalog.pg_stat_checkpointer') IS NOT NULL",
-            &[],
-        )
-        .pg()?
-        .try_get(0)
-        .pg()?;
-    let rows = client.query(checkpoint_sql(has_checkpointer), &[]).pg()?;
+    let rows = read(url, |c| {
+        let has_checkpointer: bool = c
+            .query_one(
+                "SELECT to_regclass('pg_catalog.pg_stat_checkpointer') IS NOT NULL",
+                &[],
+            )?
+            .try_get(0)?;
+        c.query(checkpoint_sql(has_checkpointer), &[])
+    })?;
     Ok(server_rows(&rows))
 }
 
@@ -159,20 +172,18 @@ fn table_stats_sql(schema: Option<&str>) -> &'static str {
 
 /// The 20 user tables with most live rows, of `schema` or of every user schema.
 pub fn table_stats(url: &str, schema: Option<&str>) -> Result<ServerRows> {
-    let mut client = connect(url)?;
     let sql = table_stats_sql(schema);
-    let rows = match schema {
-        Some(s) => read_pinned(&mut client, |c| c.query(sql, &[&s])),
-        None => read_pinned(&mut client, |c| c.query(sql, &[])),
-    }
-    .pg()?;
+    let rows = read(url, |c| match schema {
+        Some(s) => c.query(sql, &[&s]),
+        None => c.query(sql, &[]),
+    })?;
     Ok(server_rows(&rows))
 }
 
 /// The relation-level locks other sessions hold or wait for, the waiting ones first.
 pub fn relation_locks(url: &str) -> Result<ServerRows> {
-    let rows = connect(url)?
-        .query(
+    let rows = read(url, |c| {
+        c.query(
             "SELECT l.pid::pg_catalog.text,
                 COALESCE(d.datname::pg_catalog.text, '(shared)') AS database,
                 CASE WHEN l.database IN (0, own.oid) THEN c.relname::pg_catalog.text
@@ -186,12 +197,12 @@ pub fn relation_locks(url: &str) -> Result<ServerRows> {
          ORDER BY l.granted, l.pid, l.relation",
             &[],
         )
-        .pg()?;
+    })?;
     Ok(server_rows(&rows))
 }
 
-/// The `pg_stat_statements` statement for an extension whose view has `columns`; its names changed in 1.8 and 1.11.
-fn top_queries_sql(columns: &[String]) -> String {
+/// The statement over the view of the extension installed in `schema` with `columns`; its names changed in 1.8 and 1.11.
+fn top_queries_sql(schema: &str, columns: &[String]) -> String {
     let has = |name: &str| columns.iter().any(|c| c == name);
     let (read, write) = if has("shared_blk_read_time") {
         ("shared_blk_read_time", "shared_blk_write_time")
@@ -203,38 +214,46 @@ fn top_queries_sql(columns: &[String]) -> String {
     } else {
         "total_time"
     };
+    let schema = crate::sql::quote_ident(SqlEngine::Postgres, schema);
     format!(
-        "SELECT LEFT(query, 80) AS query, calls,
+        "SELECT LEFT(query, 4096) AS query, calls,
                 ROUND({read} + {write}) AS io_ms,
                 ROUND({exec}) AS total_exec_ms
-         FROM pg_stat_statements
+         FROM {schema}.pg_stat_statements
          ORDER BY {read} + {write} DESC, {exec} DESC
          LIMIT 10"
     )
 }
 
+/// The schema the extension is installed in and the columns of its view; a view of that name elsewhere is another user's.
+const STATEMENTS_VIEW_SQL: &str = "SELECT n.nspname::pg_catalog.text, a.attname::pg_catalog.text
+     FROM pg_catalog.pg_extension e
+     JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+     JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = 'pg_stat_statements'
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0
+     WHERE e.extname = 'pg_stat_statements'";
+
 /// The ten statements with most I/O time, or `None` where `pg_stat_statements` is not installed.
 pub fn top_queries_by_io(url: &str) -> Result<Option<ServerRows>> {
-    let mut client = connect(url)?;
-    let columns: Vec<String> = client
-        .query(
-            "SELECT attname::pg_catalog.text FROM pg_attribute
-             WHERE attrelid = to_regclass('pg_stat_statements') AND attnum > 0",
-            &[],
-        )
-        .pg()?
-        .iter()
-        .map(|row| row.try_get(0).pg())
-        .collect::<Result<_>>()?;
-    if columns.is_empty() {
+    let found = read(url, |c| {
+        let view = c.query(STATEMENTS_VIEW_SQL, &[])?;
+        let Some(first) = view.first() else {
+            return Ok(None);
+        };
+        let schema: String = first.try_get(0)?;
+        let columns = view
+            .iter()
+            .map(|row| row.try_get(1))
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        let rows = c.query(top_queries_sql(&schema, &columns).as_str(), &[])?;
+        let timed: String = c
+            .query_one("SELECT current_setting('track_io_timing')", &[])?
+            .try_get(0)?;
+        Ok(Some((rows, timed)))
+    })?;
+    let Some((rows, timed)) = found else {
         return Ok(None);
-    }
-    let rows = client.query(top_queries_sql(&columns).as_str(), &[]).pg()?;
-    let timed: String = client
-        .query_one("SELECT current_setting('track_io_timing')", &[])
-        .pg()?
-        .try_get(0)
-        .pg()?;
+    };
     let note = (timed == "off").then(|| {
         "track_io_timing is off, so the server measures no I/O time: io_ms is 0 and the order is by total_exec_ms"
             .to_string()
@@ -291,8 +310,8 @@ fn console_rows(url: &str, sql: &str) -> Result<ServerRows> {
 mod tests {
     use crate::source::ServerRows;
     use crate::source::postgres::server_stats::{
-        active_sessions, checkpoint_sql, table_stats, table_stats_sql, top_queries_by_io,
-        top_queries_sql,
+        active_sessions, checkpoint_pressure, checkpoint_sql, relation_locks, table_stats,
+        table_stats_sql, top_queries_by_io, top_queries_sql,
     };
 
     /// A `schema` an MCP client could supply that stays inside one SELECT.
@@ -366,7 +385,12 @@ mod tests {
         );
         assert_eq!(
             sent(queries),
-            [BEGIN_PINNED, table_stats_sql(None), "COMMIT"]
+            [
+                BEGIN_PINNED,
+                "SET TRANSACTION READ ONLY",
+                table_stats_sql(None),
+                "COMMIT"
+            ]
         );
     }
 
@@ -374,28 +398,28 @@ mod tests {
     #[test]
     fn the_top_queries_are_read_only_with_the_extension() {
         use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
-        let text = |statement: &'static str, rows: &[&str]| Script {
+        let text = |statement: &'static str, rows: &[&[&str]]| Script {
             statement,
             params: Vec::new(),
-            columns: vec![25],
+            columns: vec![25; rows.first().map_or(2, |row| row.len())],
             rows: rows
                 .iter()
-                .map(|cell| vec![Some(cell.as_bytes().to_vec())])
+                .map(|row| row.iter().map(|c| Some(c.as_bytes().to_vec())).collect())
                 .collect(),
         };
-        let answer = |columns: &[&str], timing: &str| {
+        let answer = |view: &[&[&str]], timing: &str| {
             let (url, _queries) = answering_server(Answer::Scripted(vec![
-                text("FROM pg_attribute", columns),
-                text("FROM pg_stat_statements", &["SELECT 1"]),
-                text("track_io_timing", &[timing]),
+                text("pg_catalog.pg_extension", view),
+                text("FROM \"mon\".pg_stat_statements", &[&["SELECT 1"]]),
+                text("track_io_timing", &[&[timing]]),
             ]));
             top_queries_by_io(&url).unwrap()
         };
         assert_eq!(answer(&[], "on"), None);
-        let found = answer(&["query"], "on").unwrap();
+        let found = answer(&[&["mon", "query"]], "on").unwrap();
         assert_eq!(found.rows, [["SELECT 1"]]);
         assert_eq!(found.note, None);
-        let untimed = answer(&["query"], "off").unwrap().note.unwrap();
+        let untimed = answer(&[&["mon", "query"]], "off").unwrap().note.unwrap();
         assert!(untimed.contains("track_io_timing is off"), "{untimed}");
     }
 
@@ -403,7 +427,10 @@ mod tests {
     #[test]
     fn the_top_queries_name_the_columns_of_the_installed_version() {
         let sql = |columns: &[&str]| {
-            top_queries_sql(&columns.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+            top_queries_sql(
+                "public",
+                &columns.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+            )
         };
         let old = sql(&["total_time", "blk_read_time"]);
         assert!(
@@ -420,6 +447,25 @@ mod tests {
             new.contains("ROUND(shared_blk_read_time + shared_blk_write_time)"),
             "{new}"
         );
+    }
+
+    /// Every statistics read runs in a read-only transaction.
+    #[test]
+    fn every_read_is_in_a_read_only_transaction() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server, sent};
+        let reads: [fn(&str); 4] = [
+            |url| drop(active_sessions(url)),
+            |url| drop(checkpoint_pressure(url)),
+            |url| drop(relation_locks(url)),
+            |url| drop(top_queries_by_io(url)),
+        ];
+        for read in reads {
+            let (url, queries) = answering_server(Answer::Rows(2, Vec::new()));
+            read(&url);
+            let sent = sent(queries);
+            assert!(sent[0].starts_with("BEGIN"), "{sent:?}");
+            assert_eq!(sent[1], "SET TRANSACTION READ ONLY", "{sent:?}");
+        }
     }
 
     /// The checkpoint counters are read where the server keeps them.

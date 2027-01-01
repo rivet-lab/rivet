@@ -360,7 +360,10 @@ fn postgres_tool_agrees(tool: &str, url: &str) {
             let lock = "LOCK TABLE public.users IN SHARE UPDATE EXCLUSIVE MODE";
             let (mut holder, mut waiter) = (connect(), connect());
             let (held, waits) = (pid(&mut holder), pid(&mut waiter));
-            holder.batch_execute(&format!("BEGIN; {lock}")).unwrap();
+            let secret = format!("password = 'hunter2 {}'", "and a long tail ".repeat(10));
+            holder
+                .batch_execute(&format!("BEGIN; {lock} /* {secret} */"))
+                .unwrap();
             let sql = format!("BEGIN; {lock}\n/* password=hunter2 */; ROLLBACK");
             let waiting = std::thread::spawn(move || waiter.batch_execute(&sql).unwrap());
             wait_until("the second session waits for the lock", || {

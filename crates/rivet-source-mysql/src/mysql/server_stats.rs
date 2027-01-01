@@ -56,11 +56,11 @@ fn hidden_sessions(shown: usize, connected: Option<&str>) -> Option<String> {
     })
 }
 
-/// The rows of `SHOW PROCESSLIST` but the one of this question, and how many sessions the login may not see.
+/// The rows of `SHOW FULL PROCESSLIST` but the one of this question, and how many sessions the login may not see.
 pub fn processlist(url: &str) -> Result<ServerRows> {
     let mut conn = connect(url)?;
     let own = conn.connection_id().to_string();
-    let mut found = server_rows(conn.exec_iter("SHOW PROCESSLIST", ()).my()?)?;
+    let mut found = server_rows(conn.exec_iter("SHOW FULL PROCESSLIST", ()).my()?)?;
     let status: Option<(String, String)> = conn
         .query_first("SHOW GLOBAL STATUS LIKE 'Threads_connected'")
         .my()?;

@@ -17,7 +17,7 @@ It reads PostgreSQL 12 to 18, MySQL 5.7 to 8.4 and pgBouncer. SQL Server, Oracle
 | `pgbouncer_pools` | `SHOW POOLS`: clients waiting and for how long | `PGBOUNCER_ADMIN_URL` of a login in `admin_users` or `stats_users` |
 | `pgbouncer_stats` | `SHOW STATS` | the same |
 
-An answer holds at most 200 rows and says when it leaves rows out or when the login may not see some sessions. `password=` pairs and credentials in URLs are masked in statements and errors; a password written another way, as in `CREATE ROLE ... PASSWORD '...'`, is not. A call that fails is marked `isError`.
+A statement is shown up to 100 characters. An answer holds at most 200 rows and says when it leaves rows out or when the login may not see some sessions. `password=` pairs and credentials in URLs are masked in statements and errors; a password written another way, as in `CREATE ROLE ... PASSWORD '...'`, is not. A call that fails is marked `isError`.
 
 Works with [Claude Desktop](https://claude.ai/), [Claude Code](https://claude.ai/code), and any MCP-compatible client. It runs as a separate binary and never needs write access to the source database.
 
