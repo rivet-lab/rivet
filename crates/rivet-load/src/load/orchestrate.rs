@@ -1160,22 +1160,30 @@ pub fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
 impl LoadCtx<'_> {
     /// Best-effort ledger write (a state-DB failure warns but never fails a load), returning the runs the ledger does not hold as consumed by it.
     pub fn record(&self, source_run_ids: &[String], rows_loaded: u64, status: &str) -> Vec<String> {
-        self.try_record(source_run_ids, rows_loaded, status)
-            .unwrap_or_else(|e| {
-                eprintln!(
-                    "  warning: load ledger write failed (load itself proceeded): {}",
-                    crate::redact::redact_secrets(&format!("{e:#}"))
-                );
-                source_run_ids.to_vec()
-            })
+        Self::or_warn(
+            self.try_record(source_run_ids, rows_loaded, status, false),
+            source_run_ids,
+        )
     }
 
-    /// One ledger row, returning the given runs it left out as still writing; the error is the caller's to judge.
+    /// The runs a ledger write left out; all of `source_run_ids`, warned, when it failed.
+    fn or_warn(written: Result<Vec<String>>, source_run_ids: &[String]) -> Vec<String> {
+        written.unwrap_or_else(|e| {
+            eprintln!(
+                "  warning: load ledger write failed (load itself proceeded): {}",
+                crate::redact::redact_secrets(&format!("{e:#}"))
+            );
+            source_run_ids.to_vec()
+        })
+    }
+
+    /// One ledger row, returning the given runs it left out as still writing; a load that `wrote` its table names them too. The error is the caller's to judge.
     fn try_record(
         &self,
         source_run_ids: &[String],
         rows_loaded: u64,
         status: &str,
+        wrote: bool,
     ) -> Result<Vec<String>> {
         let Some(s) = self.state else {
             return Ok(Vec::new());
@@ -1213,7 +1221,11 @@ impl LoadCtx<'_> {
             status: status.to_string(),
             finished_at: chrono::Utc::now().to_rfc3339(),
         };
-        s.loads().store_load(&rec)?;
+        let writing = match seeded!("load-of-a-writing-run-owns-nothing", false, wrote) {
+            true => &left_out[..],
+            false => &[],
+        };
+        s.loads().store_load_beside(&rec, writing)?;
         Ok(left_out)
     }
     /// Nothing new to load — the ledger already covers every run.
@@ -1227,7 +1239,7 @@ impl LoadCtx<'_> {
 
     /// About to touch the warehouse.
     pub fn record_writing(&self) -> Result<()> {
-        self.try_record(&[], 0, LoadStatus::Writing.as_str())
+        self.try_record(&[], 0, LoadStatus::Writing.as_str(), true)
             .context("load: the ledger cannot record that this load is about to write, so it does not write — a table written without that record reads as foreign to the next load")?;
         Ok(())
     }
@@ -1238,7 +1250,10 @@ impl LoadCtx<'_> {
     }
     /// The load appended/loaded `rows` from `run_ids`; returns the runs the ledger does not hold as consumed.
     pub fn record_success(&self, run_ids: &[String], rows: u64) -> Vec<String> {
-        self.record(run_ids, rows, LoadStatus::Success.as_str())
+        Self::or_warn(
+            self.try_record(run_ids, rows, LoadStatus::Success.as_str(), true),
+            run_ids,
+        )
     }
 }
 

@@ -7881,6 +7881,25 @@ seeds:
           - "lib:a_retry_after_a_failed_first_load_refuses_a_table_that_appeared_since"
           - "lib:a_table_is_rivets_own_only_after_its_first_successful_load"
 
+  - name: load-of-a-writing-run-owns-nothing
+    class: "the first load of a table reads only a run that has not ended, and its ledger row names no run: the table it made reads as someone else's, and every later load is refused RIVET_LOAD_TARGET_NOT_RIVETS"
+    history: "found 2027-01-01 by the bug hunt for 0.36 (finding D), ClickHouse, five engines; RED on 0.35.0"
+    scope: source
+    switch: load-of-a-writing-run-owns-nothing
+    engines:
+      postgres:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_postgres]
+      mysql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mysql]
+      mssql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mssql]
+      mongo:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mongo]
+      oracle:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_oracle]
+      lib:
+        cells: ["lib:a_first_load_beside_an_ending_run_owns_its_table"]
+
   - name: clickhouse-paren-sorting-key
     class: "an existing ClickHouse change log's key is read from `system.tables.sorting_key` text without its tuple parentheses taken off, so ClickHouse 26's `(id)` reads as another key than `load.pk` and every CDC load into an existing log is refused RIVET_LOAD_TARGET_OBJECT_CONFLICT"
     history: "found 2026-10-31 by the ClickHouse version matrix (dev/clickhouse/version_matrix.py): every change-log cell red on 26.8 and 26.10, green on 24.8-26.3"

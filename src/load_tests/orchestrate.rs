@@ -3978,6 +3978,22 @@ mod live_only_decisions {
         assert!(state.loads().has_landed_load(&target.into()).unwrap());
     }
 
+    /// A load that wrote its table from a run still writing makes the table rivet's own and leaves the run to be read again; one that wrote nothing owns nothing.
+    #[test]
+    fn a_first_load_beside_an_ending_run_owns_its_table() {
+        let state = StateStore::open_in_memory().unwrap();
+        let target = "p.d.orders";
+        let mut ctx = ctx_for(&state, "load-early", target);
+        ctx.active_at_fetch = Some(["r1".to_string()].into());
+
+        ctx.record_empty_runs(&["r1".to_string()]);
+        assert!(!state.loads().has_landed_load(&target.into()).unwrap());
+
+        assert_eq!(ctx.record_success(&["r1".to_string()], 0), ["r1"]);
+        assert!(state.loads().has_landed_load(&target.into()).unwrap());
+        assert!(!state.loads().is_loaded("r1").unwrap());
+    }
+
     /// Neither a refused nor a failed first load makes a foreign table rivet's own; a success does.
     #[test]
     fn a_refused_load_does_not_make_a_foreign_table_rivets_own() {

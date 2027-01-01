@@ -103,7 +103,9 @@ impl Served {
         };
         let rig = Rig::mongo_batch(&coll).source_url(&url).mongo(options);
         let rig = w.shape(rig, "_id");
-        let feed = Feed::Resume(MongoTest::connect_url(&url, &db), rig);
+        let documents = MongoTest::connect_url(&url, &db);
+        documents.create_empty_collection(&coll);
+        let feed = Feed::Resume(documents, rig);
         Some(Served::of_feed(w, feed, coll, Some(Box::new(source))))
     }
 
@@ -508,7 +510,7 @@ fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
     s.a_new_round_is_refused_and_walked_out(&db);
 }
 
-/// Two runs not loaded yet do not record where they began, as rivet 0.34 wrote them: without the first run's files the second is refused, and with them both are loaded, then the next round too. Fix cell of #PRNUM.
+/// Two runs not loaded yet do not record where they began, as rivet 0.34 wrote them: without the first run's files the second is refused, and with them both are loaded, then the next round too. Fix cell of #2215.
 fn unrecorded_starts_are_told_apart(served: Option<Served>) {
     let Some(mut s) = served else { return };
     s.export_a_round();
