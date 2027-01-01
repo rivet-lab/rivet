@@ -43,7 +43,8 @@ const SIBLING_FAMILY_CEILING: u64 = 5; // ratchet-pin: harness-sibling-families 
 // 2863 -> 2769 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
 // 2769 -> 2757 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 2757 -> 1720 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
-const COPIED_LINE_CEILING: u64 = 1720; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 1720 -> 1696 (2027-01-01): ADR-0043 H15, the old chain tests that repeated an operator journey are gone.
+const COPIED_LINE_CEILING: u64 = 1696; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
