@@ -47,6 +47,10 @@ impl EngineTypes for OracleEngine {
         *t == RivetType::Binary
     }
 
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
+        false
+    }
+
     fn is_xml_document(&self, native: &str) -> bool {
         is_xml_native(native) || native.eq_ignore_ascii_case("object")
     }
