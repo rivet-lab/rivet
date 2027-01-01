@@ -613,24 +613,25 @@ fn check_plan_and_run_give_one_answer_to_a_statement_no_derived_table_takes() {
     let table = seed_mssql_numeric_table(3);
     let t = table.name();
     let answers = |sql: &str, lines: &[&str], exit: i32, rows: usize, says: &str| {
-        let out = tempfile::tempdir().unwrap();
-        let mut rig = Rig::mssql_batch(t)
-            .query(sql)
-            .mode(if lines.is_empty() { "full" } else { "chunked" })
-            .no_oracle("the oracle reads the query as a derived table, which SQL Server refuses for these statements; the cell counts the delivered rows itself")
-            .dest_path(out.path().to_path_buf());
-        for line in lines {
-            rig = rig.export_line(line);
-        }
-        for command in ["check", "plan", "run"] {
-            let o = rig.cli(&[command, "--export", t]);
-            let said = String::from_utf8_lossy(&o.stderr);
-            assert_eq!(o.status.code(), Some(exit), "{command} `{sql}`: {said}");
-            if command != "run" || exit != 0 {
-                assert!(said.contains(says), "{command} `{sql}`: {said}");
+        for command in ["check", "plan"] {
+            let out = tempfile::tempdir().unwrap();
+            let mut rig = Rig::mssql_batch(t)
+                .query(sql)
+                .mode(if lines.is_empty() { "full" } else { "chunked" })
+                .no_oracle("the oracle reads the query as a derived table, which SQL Server refuses for these statements; the cell counts the delivered rows itself")
+                .dest_path(out.path().to_path_buf());
+            for line in lines {
+                rig = rig.export_line(line);
             }
+            let both = rig.run_after(&[command, "--export", t], &[], Pairing::SameRefusal);
+            let said = String::from_utf8_lossy(&both.preflight.stderr);
+            let code = both.preflight.status.code();
+            assert_eq!(code, Some(exit), "{command} `{sql}`: {said}");
+            assert!(said.contains(says), "{command} `{sql}`: {said}");
+            let ran = String::from_utf8_lossy(&both.run.stderr);
+            assert_eq!(both.run.status.code(), Some(exit), "`{sql}`: {ran}");
+            assert_eq!(total_parquet_rows(out.path()), rows, "`{sql}`");
         }
-        assert_eq!(total_parquet_rows(out.path()), rows, "`{sql}`");
     };
     let procedure = format!("EXEC sp_executesql N'SELECT id, amount FROM {t}'");
     answers(&procedure, &[], 0, 3, "");

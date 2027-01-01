@@ -950,7 +950,7 @@ impl MssqlSource {
                 .await
                 .map_err(query_failed)?;
             let rows = answer.into_first_result().await.map_err(query_failed)?;
-            Ok(StatementTold::of(&rows))
+            StatementTold::of(&rows)
         })
     }
 
@@ -1557,27 +1557,28 @@ pub(crate) enum StatementTold {
 
 impl StatementTold {
     /// The answer in the `rows` of a description: columns, or the errors that took their place.
-    fn of(rows: &[tiberius::Row]) -> Self {
+    fn of(rows: &[tiberius::Row]) -> Result<Self> {
         let text = |row: &tiberius::Row, at: usize| {
-            let held = row.try_get::<&str, _>(at).ok().flatten();
-            held.unwrap_or_default().to_string()
+            let held = row.try_get::<&str, _>(at).map_err(query_failed)?;
+            Ok::<_, anyhow::Error>(held.unwrap_or_default().to_string())
         };
-        let errors: Vec<(i32, String)> = rows
-            .iter()
-            .filter_map(|row| Some((row.try_get(3).ok()??, text(row, 4))))
-            .collect();
-        if !errors.is_empty() {
-            return Self::of_errors(&errors);
+        let (mut errors, mut columns) = (Vec::new(), Vec::new());
+        for row in rows {
+            if let Some(code) = row.try_get(3).map_err(query_failed)? {
+                errors.push((code, text(row, 4)?));
+                continue;
+            }
+            columns.push(StatementColumn {
+                name: text(row, 0)?,
+                held: text(row, 1)?,
+                nullable: row.try_get(2).map_err(query_failed)?.unwrap_or(true),
+            });
         }
-        if rows.is_empty() {
-            return Self::NoResultSet;
-        }
-        let column = |row| StatementColumn {
-            name: text(row, 0),
-            held: text(row, 1),
-            nullable: row.try_get(2).ok().flatten().unwrap_or(true),
-        };
-        Self::Columns(rows.iter().map(column).collect())
+        Ok(match (errors.is_empty(), columns.is_empty()) {
+            (false, _) => Self::of_errors(&errors),
+            (true, true) => Self::NoResultSet,
+            (true, false) => Self::Columns(columns),
+        })
     }
 
     /// The answer in the `errors` of a description: one that is no more than a limit of the analysis leaves the statement to the run.
