@@ -159,8 +159,7 @@ pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<
             tiberius::error::Error::code,
         ))
         .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
+            crate::source::cdc::step_failed(
                 &MSSQL,
                 &format!(
                     "sqlserver cdc: reading cdc.captured_columns for capture instance \

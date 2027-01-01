@@ -51,6 +51,26 @@ pub enum FailedAfterDelivery {
     Gate,
 }
 
+/// Why a `skip_empty` run wrote nothing; its text is what the summary card and the metrics hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipReason {
+    /// The source holds nothing past this cursor column.
+    NothingPastCursor(String),
+    /// The query returned no row.
+    NoRows,
+}
+
+impl std::fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SkipReason::NothingPastCursor(column) => {
+                write!(f, "no new rows since cursor '{column}'")
+            }
+            SkipReason::NoRows => f.write_str("source returned 0 rows"),
+        }
+    }
+}
+
 /// Accumulates operational data during a pipeline run for summary and metrics.
 #[derive(Debug, Clone, Default)]
 pub struct RunSummary {
@@ -130,7 +150,7 @@ pub struct RunSummary {
     /// Postgres `pg_stat_database.temp_bytes` delta around the run.
     pub pg_temp_bytes_delta: Option<i64>,
     /// Human-readable parenthetical attached to `status.
-    pub skip_reason: Option<String>,
+    pub skip_reason: Option<SkipReason>,
     /// Source COUNT(*) result for reconciliation (None = not requested or not applicable).
     pub source_count: Option<i64>,
     /// Whether reconciliation passed (Some(true) = match, Some(false) = mismatch, None = skipped).
@@ -562,10 +582,10 @@ impl RunSummary {
 
     /// `cursor` (incremental) xor `window` (time_window): the position line for a 0-row run.
     fn position_row(&self) -> Option<Row> {
-        if let Some(pos) = incremental_position_line(self.skip_reason.as_deref()) {
+        if let Some(pos) = incremental_position_line(self.skip_reason.as_ref()) {
             Some(("cursor", pos))
         } else {
-            time_window_skip_line(&self.mode, self.skip_reason.as_deref()).map(|w| ("window", w))
+            time_window_skip_line(&self.mode, self.skip_reason.as_ref()).map(|w| ("window", w))
         }
     }
 
@@ -806,15 +826,17 @@ fn compact_error(raw: &str) -> String {
 }
 
 /// Derive the summary block's `cursor:` line from a `skip_reason`.
-fn incremental_position_line(skip_reason: Option<&str>) -> Option<String> {
-    let col = skip_reason?
-        .strip_prefix("no new rows since cursor '")?
-        .strip_suffix('\'')?;
-    Some(format!("'{col}' unchanged (no new rows this run)"))
+fn incremental_position_line(skip_reason: Option<&SkipReason>) -> Option<String> {
+    match skip_reason? {
+        SkipReason::NothingPastCursor(column) => {
+            Some(format!("'{column}' unchanged (no new rows this run)"))
+        }
+        SkipReason::NoRows => None,
+    }
 }
 
 /// Derive the summary block's `window:` line for a time_window run that returned nothing.
-fn time_window_skip_line(mode: &str, skip_reason: Option<&str>) -> Option<String> {
+fn time_window_skip_line(mode: &str, skip_reason: Option<&SkipReason>) -> Option<String> {
     skip_reason?;
     if mode != "timewindow" {
         return None;
@@ -938,8 +960,8 @@ fn fmt_thousands(n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use crate::pipeline::summary::{
-        RunSummary, compact_error, fmt_duration_ms, fmt_thousands, format_block, fresh_run_id,
-        incremental_position_line, run_scoped_stamp, run_scoped_tag, sanitize_run_id,
+        RunSummary, SkipReason, compact_error, fmt_duration_ms, fmt_thousands, format_block,
+        fresh_run_id, incremental_position_line, run_scoped_stamp, run_scoped_tag, sanitize_run_id,
         time_window_skip_line,
     };
     use crate::plan::test_support::test_plan;
@@ -1663,7 +1685,7 @@ mod tests {
     fn render_surfaces_cursor_position_on_zero_new_incremental() {
         let mut s = RunSummary::new(&plan_for("orders"));
         s.status = "skipped".into();
-        s.skip_reason = Some("no new rows since cursor 'updated_at'".into());
+        s.skip_reason = Some(SkipReason::NothingPastCursor("updated_at".into()));
 
         let block = s.render();
         let cursor_line = block
@@ -1700,13 +1722,10 @@ mod tests {
     #[test]
     fn incremental_position_line_only_for_cursor_skips() {
         assert_eq!(
-            incremental_position_line(Some("no new rows since cursor 'ts'")),
+            incremental_position_line(Some(&SkipReason::NothingPastCursor("ts".into()))),
             Some("'ts' unchanged (no new rows this run)".into())
         );
-        assert_eq!(
-            incremental_position_line(Some("source returned 0 rows")),
-            None
-        );
+        assert_eq!(incremental_position_line(Some(&SkipReason::NoRows)), None);
         assert_eq!(incremental_position_line(None), None);
     }
 
@@ -1715,7 +1734,7 @@ mod tests {
         let mut s = RunSummary::new(&plan_for("events"));
         s.status = "skipped".into();
         s.mode = "timewindow".into();
-        s.skip_reason = Some("source returned 0 rows".into());
+        s.skip_reason = Some(SkipReason::NoRows);
 
         let block = s.render();
         let window_line = block
@@ -1739,15 +1758,15 @@ mod tests {
     #[test]
     fn time_window_skip_line_only_for_skipped_time_window() {
         assert_eq!(
-            time_window_skip_line("timewindow", Some("source returned 0 rows")),
+            time_window_skip_line("timewindow", Some(&SkipReason::NoRows)),
             Some("rolling time window matched no rows — check `time_column`/`days_window`".into())
         );
         assert_eq!(
-            time_window_skip_line("incremental", Some("source returned 0 rows")),
+            time_window_skip_line("incremental", Some(&SkipReason::NoRows)),
             None
         );
         assert_eq!(
-            time_window_skip_line("full", Some("source returned 0 rows")),
+            time_window_skip_line("full", Some(&SkipReason::NoRows)),
             None
         );
         assert_eq!(time_window_skip_line("timewindow", None), None);

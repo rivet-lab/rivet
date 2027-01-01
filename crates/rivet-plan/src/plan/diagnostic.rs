@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 /// Serializes lowercase ("efficient"/"acceptable"/"degraded"/"unsafe") so `rivet check --json` consumers (CI gates, orchestrators) match on a stable, case-insensitive token rather than the SHOUTING `Display` form used in the human-readable table.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthVerdict {
     Efficient,
@@ -23,6 +23,32 @@ impl std::fmt::Display for HealthVerdict {
     }
 }
 
+/// Where the row figure of a diagnostic comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowSource {
+    /// The catalog of the source.
+    Catalog,
+    /// A successful run of this date.
+    Measured(chrono::NaiveDate),
+    /// The catalog, over a run of this date that is too old and too far from it.
+    CatalogOverStale(chrono::NaiveDate),
+}
+
+impl std::fmt::Display for RowSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Catalog => f.write_str("catalog estimate"),
+            Self::Measured(on) => write!(f, "measured {on}"),
+            Self::CatalogOverStale(on) => write!(
+                f,
+                "catalog estimate — a measured figure from {on} was set aside as stale \
+                 (>{}d old) and >2× divergent",
+                crate::plan::analysis::ACTUALS_STALE_DAYS
+            ),
+        }
+    }
+}
+
 /// What `check` measured and recommends for one export.
 pub struct ExportDiagnostic {
     pub export_name: String,
@@ -30,8 +56,8 @@ pub struct ExportDiagnostic {
     pub mode: String,
     pub cursor_column: Option<String>,
     pub row_estimate: Option<i64>,
-    /// WHERE the row figure came from (#149): `measured YYYY-MM-DD` when the state store's freshest successful actual replaced the catalog, else `catalog estimate` (with the set-aside said when a stale divergent actual was skipped).
-    pub row_source: Option<String>,
+    /// WHERE the row figure came from (#149), once the overlay of measured rows has run.
+    pub row_source: Option<RowSource>,
     /// Average bytes per row from catalog/plan stats (PG EXPLAIN `width`, MSSQL `dm_db_partition_stats` pages/row).
     pub avg_row_bytes: Option<i64>,
     pub cursor_min: Option<String>,
@@ -77,7 +103,7 @@ impl Serialize for ExportDiagnostic {
         if let Some(v) = &self.row_estimate {
             map.serialize_entry("row_estimate", v)?;
             if let Some(src) = &self.row_source {
-                map.serialize_entry("row_source", src)?;
+                map.serialize_entry("row_source", &src.to_string())?;
             }
         }
         if let Some(v) = &self.avg_row_bytes {
@@ -137,16 +163,48 @@ impl Severity {
     }
 }
 
+/// The preflight check a warning comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarnedBy {
+    ConnectionLimit,
+    SparseRange,
+    OversizedChunk,
+    DenseSurrogate,
+    ParallelMemory,
+    MissingCheckpoint,
+}
+
+impl WarnedBy {
+    /// How serious a warning of this check is.
+    fn severity(self) -> Severity {
+        match self {
+            WarnedBy::ConnectionLimit | WarnedBy::ParallelMemory => Severity::High,
+            WarnedBy::SparseRange | WarnedBy::OversizedChunk | WarnedBy::MissingCheckpoint => {
+                Severity::Medium
+            }
+            WarnedBy::DenseSurrogate => Severity::Low,
+        }
+    }
+}
+
 /// A preflight `check` warning with its severity.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Warning {
+    /// The check that raised it, for a reader that decides by it; the reports print the other two.
+    #[serde(skip)]
+    pub by: WarnedBy,
     pub severity: Severity,
     pub message: String,
 }
 
 impl Warning {
-    pub fn new(severity: Severity, message: String) -> Self {
-        Self { severity, message }
+    /// The warning `message` of the check `by`.
+    pub fn new(by: WarnedBy, message: String) -> Self {
+        Self {
+            by,
+            severity: by.severity(),
+            message,
+        }
     }
 }
 

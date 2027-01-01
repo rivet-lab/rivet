@@ -3,7 +3,7 @@
 use crate::error::Result;
 use crate::pipeline::job::error_class::connect_class;
 use crate::pipeline::manifest_writer::Delivery;
-use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
+use crate::pipeline::summary::{FailedAfterDelivery, RunSummary, SkipReason};
 use crate::pipeline::{manifest_writer, summary};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 
@@ -157,7 +157,7 @@ fn ok_outcome(
     total_rows: i64,
     parts: usize,
     strategy: &ExtractionStrategy,
-) -> (&'static str, Option<String>) {
+) -> (&'static str, Option<SkipReason>) {
     let status = ok_status(skip_empty, total_rows, parts);
     let reason = (status == "skipped").then(|| skip_reason(awaited_column(strategy)));
     (status, reason)
@@ -174,12 +174,11 @@ fn awaited_column(strategy: &ExtractionStrategy) -> Option<&str> {
     }
 }
 
-/// Why a `skip_empty` run wrote nothing, for the summary card and metrics.
-fn skip_reason(cursor_column: Option<&str>) -> String {
-    match cursor_column {
-        Some(col) => format!("no new rows since cursor '{col}'"),
-        None => "source returned 0 rows".into(),
-    }
+/// Why a `skip_empty` run wrote nothing.
+fn skip_reason(cursor_column: Option<&str>) -> SkipReason {
+    cursor_column.map_or(SkipReason::NoRows, |column| {
+        SkipReason::NothingPastCursor(column.to_string())
+    })
 }
 
 /// Promote an Ok run's status to its success outcome, or mark the summary failed.
@@ -285,7 +284,10 @@ mod tests {
         let full = ExtractionStrategy::Snapshot;
         assert_eq!(
             ok_outcome(true, 0, 0, &full),
-            ("skipped", Some("source returned 0 rows".to_string()))
+            (
+                "skipped",
+                Some(crate::pipeline::summary::SkipReason::NoRows)
+            )
         );
         assert_eq!(ok_outcome(true, 5, 1, &full), ("success", None));
         assert_eq!(ok_outcome(false, 0, 0, &full), ("success", None));
@@ -295,10 +297,10 @@ mod tests {
     fn skip_reason_names_the_cursor_when_there_is_one() {
         use crate::pipeline::job::status::skip_reason;
         assert_eq!(
-            skip_reason(Some("updated_at")),
+            skip_reason(Some("updated_at")).to_string(),
             "no new rows since cursor 'updated_at'"
         );
-        assert_eq!(skip_reason(None), "source returned 0 rows");
+        assert_eq!(skip_reason(None).to_string(), "source returned 0 rows");
     }
 
     #[test]

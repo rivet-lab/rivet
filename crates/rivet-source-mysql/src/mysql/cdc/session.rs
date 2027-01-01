@@ -70,8 +70,7 @@ pub(in crate::mysql) fn answer_or_unknown<T>(read: mysql::Result<Option<T>>) -> 
 
 /// A question of the open the server did not answer: the run stops, since going on would read it as a no.
 pub(in crate::mysql) fn unanswered(e: mysql::Error) -> anyhow::Error {
-    crate::error::coded_driver(
-        crate::error::codes::SOURCE_QUERY_FAILED,
+    crate::source::cdc::step_failed(
         &MYSQL,
         "mysql cdc: the server did not answer a question asked before the binlog is read",
         e,

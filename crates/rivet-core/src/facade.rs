@@ -131,11 +131,10 @@ pub mod error {
     }
     pub mod retry {
         pub use crate::error::retry::{
-            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
-            TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_driver, classify_error,
-            classify_io_kind, classify_wire_io, final_number, is_transient, is_transient_status,
-            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
-            store_verdict, transient, wait_before,
+            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, TRANSIENT_RECONNECT,
+            TRANSIENT_SAME_CONN, classify_driver, classify_error, classify_io_kind,
+            classify_wire_io, final_number, is_transient, is_transient_status, is_value_conversion,
+            opendal_error, should_back_off, should_retry, spent, transient, wait_before,
         };
     }
 }

@@ -221,8 +221,7 @@ impl MysqlChangeStream {
              @source_heartbeat_period = {HEARTBEAT_NANOS}"
         ))
         .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
+            crate::source::cdc::step_failed(
                 &MYSQL,
                 "mysql cdc: raising net_write_timeout on the binlog connection",
                 e,
@@ -358,15 +357,15 @@ impl MysqlChangeStream {
         identity: &Result<(String, String)>,
     ) -> Result<()> {
         let (uuid, gtid) = identity.as_ref().map_err(|e| {
-            crate::error::recoded(
-                e,
-                crate::error::codes::SOURCE_QUERY_FAILED,
+            crate::source::cdc::step_stop(
+                crate::error::code_of(e).unwrap_or(crate::error::codes::SOURCE_QUERY_FAILED),
                 format!(
                     "mysql cdc: could not record the server's identity for the new \
                  checkpoint ({e:#}) — refusing to write an UNVERIFIABLE anchor: a \
                  checkpoint without a server_uuid cannot be checked against a \
                  foreign server on resume"
                 ),
+                e,
             )
         })?;
         Position::new(serde_json::json!({

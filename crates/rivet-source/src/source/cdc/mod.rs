@@ -873,27 +873,60 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     {
         return e;
     }
-    let rendered = format!("{e:#}");
     if let Some(code) = crate::error::registered_code(&e)
-        && !matches!(
-            code.kind,
-            crate::error::ErrorKind::Environment(crate::error::Retry::ByCause)
-        )
+        && (code.id == crate::error::codes::SOURCE_CDC_PREREQUISITE.id
+            || !matches!(
+                code.kind,
+                crate::error::ErrorKind::Environment(crate::error::Retry::ByCause)
+            ))
     {
         return e;
     }
-    if crate::error::connect_failure(&e).is_some() {
-        return e;
-    }
-    if rendered.split(": ").any(|segment| {
-        segment == "cdc"
-            || segment
-                .strip_suffix(" cdc")
-                .is_some_and(|engine| !engine.is_empty() && !engine.contains(' '))
-    }) {
+    if crate::error::connect_failure(&e).is_some() || names_its_step(&e) {
         return e;
     }
     e.context(hint)
+}
+
+/// The step of a CDC run a server error stopped, as the context in front of that error.
+#[derive(Debug)]
+pub struct Step(pub String);
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The mark of a coded stop whose text names the step of the CDC run it stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamesStep;
+
+/// Whether rivet said which step of the CDC run `e` stopped.
+fn names_its_step(e: &anyhow::Error) -> bool {
+    e.is::<Step>() || crate::error::rule_of::<NamesStep>(e).is_some()
+}
+
+/// The stop of the CDC step `what` by the error `cause` of `driver`, whose typed verdict it keeps.
+pub fn step_failed<E: std::error::Error + Send + Sync + 'static>(
+    driver: &'static crate::error::Driver,
+    what: &str,
+    cause: E,
+) -> anyhow::Error {
+    let code = &crate::error::codes::SOURCE_QUERY_FAILED;
+    let message = format!("{what}: {cause}");
+    let met = anyhow::Error::met(code, driver, cause);
+    step_stop(*code, message, &met)
+}
+
+/// The stop under `code` whose text `message` names the CDC step `cause` stopped.
+pub fn step_stop(
+    code: crate::error::Code,
+    message: String,
+    cause: &anyhow::Error,
+) -> anyhow::Error {
+    let stop = crate::error::CodedError::new(code, message).caused_by(cause);
+    anyhow::Error::new(stop.ruled(NamesStep))
 }
 
 /// The refusal for a login the server does not let read its change log; `said` is what it lacks or the server's own words, `hint` the engine's list of rights.
@@ -1444,10 +1477,11 @@ pub fn grants_moved_mid_resolve(
 
 /// The CDC probe could not read a captured table for a reason the server named; nothing was read or written.
 pub fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
-    crate::error::coded(
+    let stop = crate::error::CodedError::new(
         crate::error::codes::SOURCE_QUERY_FAILED,
         format!("{tag} cdc: cannot read `{table}` ({said}); nothing was read or written."),
-    )
+    );
+    anyhow::Error::new(stop.ruled(NamesStep))
 }
 
 /// Whether a schema read failed because the table, or the database it is in, is gone.
@@ -2273,10 +2307,7 @@ mod setup_hint {
              for. Got: {wrapped}"
         );
 
-        let ours = test_anyhow!(
-            "pg cdc: slot 'x' is missing but a resume checkpoint exists — the changes \
-             since then are no longer in the log. Re-snapshot the table (mode: full)"
-        );
+        let ours = cdc::checkpoint_identity::log_gap("pg cdc: slot 'x' is missing".into());
         let kept = format!("{:#}", cdc::with_setup_hint(ours, HINT));
         assert!(
             kept.starts_with("pg cdc: slot 'x' is missing"),
@@ -2284,58 +2315,41 @@ mod setup_hint {
              troubleshooting line while `re-snapshot, the data is gone` sits past a \
              colon at the end. Got: {kept}"
         );
-
-        let sink =
-            test_anyhow!("cdc: rivet.t: a row image carries 1 value(s) under 3 column name(s)");
-        assert!(
-            format!("{:#}", cdc::with_setup_hint(sink, HINT)).starts_with("cdc: rivet.t"),
-            "an engine-agnostic sink refusal is rivet's verdict as much as an \
-             engine-prefixed one"
-        );
     }
 
-    /// The hint is chosen by the error's code and by an engine `cdc` segment of the message, never by a `cdc:` that a driver message happens to echo inside a word.
+    /// The hint is chosen by the error's code and by the step rivet named, never by the words of the message.
     #[test]
-    fn the_setup_hint_is_chosen_by_code_then_by_the_prefix_not_by_a_substring() {
+    fn the_setup_hint_is_chosen_by_code_and_by_the_named_step_never_by_words() {
+        use crate::error::codes::{
+            SOURCE_CDC_LOG_GAP, SOURCE_CDC_PREREQUISITE, SOURCE_QUERY_FAILED,
+        };
         let hinted = |e: anyhow::Error| {
             format!("{:#}", cdc::with_setup_hint(e, HINT))
                 .starts_with("if this is a permissions/setup error")
         };
-        assert!(
-            !hinted(crate::error::coded(
-                crate::error::codes::SOURCE_CDC_LOG_GAP,
-                "the stop says nothing of cdc"
-            )),
-            "a coded refusal is rivet's verdict whatever its words"
-        );
-        assert!(
-            hinted(test_anyhow!(
-                "db error: relation \"dns_cdc: zones\" does not exist"
-            )),
-            "a driver message that echoes `cdc:` mid-word is still an opaque driver error"
-        );
-        for opaque in [
-            "db error: relation the orders cdc: does not exist",
-            "db error:  cdc: stray",
+        let refused = || test_anyhow!("permission denied for table t");
+        for (code, want) in [
+            (SOURCE_CDC_LOG_GAP, false),
+            (SOURCE_CDC_PREREQUISITE, false),
+            (SOURCE_QUERY_FAILED, true),
         ] {
-            assert!(
-                hinted(test_anyhow!("{opaque}")),
-                "a segment ending ` cdc` after a spaced or empty engine is not rivet's prefix: {opaque}"
-            );
+            let stop = crate::error::coded(code, "oracle cdc: the words decide nothing");
+            assert_eq!(hinted(stop), want, "{}", code.id);
         }
-        for rivet_own in [
-            "oracle cdc: the redo log changed",
-            "sqlserver cdc: capture job stopped",
-            "cdc: rivet.t: a row image carries 1 value(s)",
-            "opening the stream: pg cdc: slot 'x' is missing",
-        ] {
-            assert!(!hinted(test_anyhow!("{rivet_own}")), "{rivet_own}");
-        }
-        let wrapper = crate::error::coded(
-            crate::error::codes::SOURCE_QUERY_FAILED,
-            "permission denied for table t",
-        );
-        assert!(hinted(wrapper), "a driver-failure wrapper keeps the hint");
+        assert!(hinted(test_anyhow!("pg cdc: words of a driver")));
+        let named = || cdc::Step("pg cdc: reading pg_class".into());
+        assert_eq!(named().to_string(), "pg cdc: reading pg_class");
+        assert!(!hinted(refused().context(named())));
+        assert!(!hinted(
+            refused().context(named()).context("opening the stream")
+        ));
+        let io = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let failed = cdc::step_failed(&crate::error::NO_DRIVER, "mysql cdc: reading x", io);
+        crate::error::assert_coded(&failed, "RIVET_SOURCE_QUERY_FAILED", 1);
+        assert_eq!(failed.to_string(), "mysql cdc: reading x: entity not found");
+        assert!(!hinted(failed));
+        let unread = cdc::table_unreadable("pg", "t", "no right");
+        assert!(!hinted(unread));
     }
 
     /// An error the next run may not meet names no setup step.

@@ -708,9 +708,43 @@ fn is_meta_column_matches_only_the_three_cdc_columns() {
     assert!(!is_meta_column("id") && !is_meta_column("__op_code"));
 }
 
+/// The stop of a query job BigQuery refused with these words.
+fn query_refused(words: &str) -> anyhow::Error {
+    let job = serde_json::json!({"status": {
+        "state": "DONE",
+        "errorResult": {"reason": "invalidQuery", "message": words}
+    }});
+    let JobOutcome::Failed(detail) = job_outcome(&job) else {
+        panic!("expected a failed job");
+    };
+    job_failed("job_x", &detail, &job)
+}
+
+/// A missing name is told by BigQuery's reason, whatever the name holds; the words of any other error are not the quota.
+#[test]
+fn a_refusal_is_read_from_the_answer_of_bigquery() {
+    use crate::bq_rest::Refusal;
+    let of = Refusal::of;
+    let missing = "Not found: Table p:d.partition_quota__changes";
+    assert_eq!(of(Some("notFound"), missing), Some(Refusal::NotFound));
+    assert_eq!(of(Some("invalidQuery"), "Not found: x"), None);
+    assert_eq!(
+        of(
+            Some("quotaExceeded"),
+            "Quota exceeded: partition modifications"
+        ),
+        Some(Refusal::PartitionLimit)
+    );
+    let own = test_anyhow!("partition quota 4000");
+    assert_eq!(
+        augment_partition_limit(own).to_string(),
+        "partition quota 4000"
+    );
+}
+
 #[test]
 fn augment_partition_limit_fires_only_on_partition_plus_signal() {
-    let aug = |m: &str| augment_partition_limit(test_anyhow!("{m}")).to_string();
+    let aug = |m: &str| augment_partition_limit(query_refused(m)).to_string();
     assert!(aug("too many partitions, allowed 4000").contains("split the"));
     assert!(aug("partition quota reached").contains("split the"));
     assert!(aug("partition count will exceed the limit").contains("split the"));
@@ -720,7 +754,7 @@ fn augment_partition_limit_fires_only_on_partition_plus_signal() {
 
 #[test]
 fn partition_limit_error_is_augmented() {
-    let raw = test_anyhow!("Too many partitions: cannot modify more than 4000 partitions");
+    let raw = query_refused("Too many partitions: cannot modify more than 4000 partitions");
     let msg = augment_partition_limit(raw).to_string();
     assert!(
         msg.contains("split the"),
@@ -1536,6 +1570,7 @@ fn a_compaction_with_neither_buffer_nor_leftover_has_nothing_to_merge() {
 }
 
 use crate::bq_rest::stand::{Stand, json};
+use crate::bq_rest::{JobOutcome, job_failed, job_outcome};
 use crate::load::ShapeControl;
 
 /// How a scripted query job ends.
@@ -1638,9 +1673,10 @@ fn a_change_log_has_prior_changes_only_when_its_probe_counts_one() {
     let stand = world(&[], |sql| match sql {
         s if s.contains("p.d.some__changes") => Job::Scalar(1),
         s if s.contains("p.d.none__changes") => Job::Scalar(0),
-        s if s.contains("p.d.absent__changes") => {
-            Job::Fails("Not found: Table p:d.absent__changes was not found")
-        }
+        s if s.contains("p.d.absent__changes") => Job::FailsWith(
+            "notFound",
+            "Not found: Table p:d.absent__changes was not found",
+        ),
         _ => Job::Fails("Access Denied: Table p:d.denied__changes"),
     });
     let loader = on(&stand);
@@ -1874,21 +1910,10 @@ fn a_bad_clustering_list_is_refused_and_the_partition_expression_is_the_plans() 
 /// The partition-quota augmentation is the one error-mapping the loader promises by name.
 #[test]
 fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
-    use crate::bq_rest::{JobOutcome, job_failed_message, job_outcome};
-    use serde_json::json;
-    let job = json!({"status": {
-        "state": "DONE",
-        "errorResult": {
-            "reason": "invalidQuery",
-            "message": "Too many partitions produced by query, allowed 4000, \
-                        query produces at least 4200 partitions"
-        }
-    }});
-    let JobOutcome::Failed(detail) = job_outcome(&job) else {
-        panic!("expected a failed job");
-    };
-    assert!(detail.contains("Too many partitions") && detail.contains("4000"));
-    let err = augment_partition_limit(test_anyhow!("{}", job_failed_message("job_x", &detail)));
+    let err = augment_partition_limit(query_refused(
+        "Too many partitions produced by query, allowed 4000, \
+         query produces at least 4200 partitions",
+    ));
     assert!(err.to_string().contains("split the"), "{err}");
     let chain = format!("{err:#}");
     assert!(
@@ -1903,8 +1928,11 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
 fn a_table_named_after_the_partition_limit_is_not_the_quota() {
     let said =
         "Cannot query over table 'p.d.events_4000' without a filter over the partition column";
-    let err = augment_partition_limit(test_anyhow!("{said}"));
-    assert_eq!(err.to_string(), said);
+    let err = augment_partition_limit(query_refused(said));
+    assert_eq!(
+        err.to_string(),
+        format!("BigQuery job job_x failed: {said}")
+    );
 }
 
 /// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it by a clone.

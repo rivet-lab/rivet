@@ -190,7 +190,10 @@ pub(super) fn relations_of<'a>(
         )
         .pg()
         .with_context(|| {
-            format!("pg cdc: reading pg_class to check that `{}` is routable", names.join("`, `"))
+            crate::source::cdc::Step(format!(
+                "pg cdc: reading pg_class to check that `{}` is routable",
+                names.join("`, `")
+            ))
         })?;
     let mut found = Vec::with_capacity(rows.len());
     for row in &rows {

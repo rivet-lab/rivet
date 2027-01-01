@@ -1759,7 +1759,6 @@ const CLASSIFIERS: &[(&str, &str)] = &[
         "crates/rivet-pipeline/src/pipeline/job/error_class.rs",
         "classify_error_message",
     ),
-    ("src/preflight/doctor.rs", "categorize_dest_error"),
 ];
 
 /// Every `contains("…")` and `states_code(…, "…")` needle in the body of each classifier.

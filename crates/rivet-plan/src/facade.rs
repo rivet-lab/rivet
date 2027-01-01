@@ -44,7 +44,9 @@ pub mod plan {
         pub use crate::plan::cursor_admission::{Admission, admit_exports, cursor_renders};
     }
     pub mod diagnostic {
-        pub use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict, Severity, Warning};
+        pub use crate::plan::diagnostic::{
+            ExportDiagnostic, HealthVerdict, RowSource, Severity, WarnedBy, Warning,
+        };
     }
     pub mod explain {
         pub use crate::plan::explain::SMALL_TABLE_ROW_THRESHOLD;

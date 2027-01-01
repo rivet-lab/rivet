@@ -2,6 +2,7 @@
 
 mod azure;
 mod cloud;
+pub(crate) mod fault;
 pub use cloud::{add_transient_retries, transient_retries_summary, transient_retries_total};
 pub(crate) mod gcs;
 pub(crate) mod local;

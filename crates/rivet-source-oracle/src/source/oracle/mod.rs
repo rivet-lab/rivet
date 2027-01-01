@@ -58,7 +58,7 @@ impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
 fn coded_failure(e: &oracledb::Error) -> anyhow::Error {
     let number = server_number(e);
     let class = number.map_or_else(|| driver_class(e), errors::oracle_number_class);
-    failure_of_class(with_causes(e), number, class)
+    failure_of_class(with_causes(e), known_failure_hint(e), number, class)
 }
 
 /// The class of a failure the driver raised itself: a closed or silent connection reconnects, a socket error follows its kind, anything else is final.
@@ -109,11 +109,12 @@ fn server_number(e: &oracledb::Error) -> Option<usize> {
 /// The coded failure of a driver error `msg` of retry class `class` whose server number is `number`, with a hint where rivet has measured the cause.
 fn failure_of_class(
     msg: String,
+    hint: Option<&'static str>,
     number: Option<usize>,
     class: crate::error::retry::RetryClass,
 ) -> anyhow::Error {
     let code = crate::error::codes::SOURCE_QUERY_FAILED;
-    let text = match known_failure_hint(&msg) {
+    let text = match hint {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
         None => format!("oracle: {msg}"),
     };
@@ -132,17 +133,26 @@ fn failure_of_class(
 fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let permanent = crate::error::retry::PERMANENT;
     let class = number.map_or(permanent, errors::oracle_number_class);
-    failure_of_class(msg, number, class)
+    failure_of_class(msg, None, number, class)
 }
 
-fn known_failure_hint(msg: &str) -> Option<&'static str> {
-    if msg.contains("unexpected end of file") {
+/// Whether the server's side of the socket closed while the driver waited for its answer.
+fn closed_by_the_server(e: &oracledb::Error) -> bool {
+    std::iter::successors(std::error::Error::source(e), |c| c.source())
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+}
+
+/// The cause rivet has measured for a failure the driver raised itself.
+fn known_failure_hint(e: &oracledb::Error) -> Option<&'static str> {
+    if closed_by_the_server(e) {
         return Some(
             "the server closed the connection during setup; with `tls.mode` enforced (tcps), \
              the port is most likely a plain TCP listener rather than a TCPS one",
         );
     }
-    msg.contains("unknown TTC message type").then_some(
+    let out_of_sync = matches!(e.kind(), oracledb::ErrorKind::UnknownTtcMessageType(..));
+    out_of_sync.then_some(
         "the Oracle thin driver (oracledb 26.0.0-beta.7) lost protocol sync. rivet avoids \
          both known triggers (prefetch_rows=1 for a LOB in a wide row; no statement cache, \
          whose re-execution desyncs on wide rows); please report this query shape",
@@ -2013,13 +2023,30 @@ mod tests {
     }
 
     #[test]
-    fn a_protocol_desync_carries_the_driver_hint_and_nothing_else_does() {
-        let hint = known_failure_hint("internal error: unknown TTC message type 1 at packet 1");
-        assert!(hint.is_some_and(|h| h.contains("lost protocol sync")));
+    fn a_measured_cause_is_named_by_the_type_of_the_driver_error_alone() {
+        let socket = |kind| oracledb::Error::from(std::io::Error::from(kind));
+        let closed = coded_failure(&socket(std::io::ErrorKind::UnexpectedEof)).to_string();
+        assert!(
+            closed.contains("plain TCP listener rather than a TCPS one"),
+            "{closed}"
+        );
         assert_eq!(
-            known_failure_hint("ORA-00942: table or view does not exist"),
+            known_failure_hint(&socket(std::io::ErrorKind::TimedOut)),
             None
         );
+        let dial = |port| {
+            let config = oracledb::Config::default()
+                .set_credentials("u", "p")
+                .set_connect_string(&format!("127.0.0.1:{port}/svc"))
+                .unwrap();
+            coded_failure(&oracledb::connect(config).map(drop).unwrap_err()).to_string()
+        };
+        let mut unknown = database_error(942);
+        unknown[1] = packet(6, true, &[0, 0, 99]);
+        let desync = answered_by(unknown, dial);
+        assert!(desync.contains("lost protocol sync"), "{desync}");
+        let absent = answered_by(database_error(942), dial);
+        assert!(!absent.contains("hint:"), "{absent}");
     }
 
     #[test]
@@ -2191,12 +2218,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tls_setup_eof_names_the_plain_listener() {
-        let hint = known_failure_hint("oracle: stream operation failed: unexpected end of file");
-        assert!(hint.is_some_and(|h| h.contains("plain TCP listener rather than a TCPS one")));
-    }
-
-    #[test]
     fn tls_selects_tcps_and_refuses_a_ca_file_it_cannot_honour() {
         let parts = parse_oracle_url("oracle://u:p@h:1522/S").unwrap();
         assert_eq!(connect_string(&parts, None).unwrap(), "h:1522/S");
@@ -2225,8 +2246,8 @@ mod tests {
 mod error_code_tests {
     use crate::config::{TlsConfig, TlsMode};
     use crate::source::oracle::{
-        Ora, OracleSource, OracleUrl, alias_required, connect_string, driver_failure,
-        failure_of_class, harm_views_readable, is_finer_timestamp, object_columns_refused,
+        Ora, OracleSource, OracleUrl, alias_required, coded_failure, connect_string,
+        driver_failure, harm_views_readable, is_finer_timestamp, object_columns_refused,
         parse_oracle_url,
     };
 
@@ -2350,8 +2371,8 @@ mod error_code_tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
         let err = driver_failure("ORA-00942: table or view does not exist".into(), Some(942));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
-        let closed = crate::error::retry::TRANSIENT_RECONNECT;
-        let err = failure_of_class("unexpected end of file".into(), None, closed);
+        let closed = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        let err = coded_failure(&oracledb::Error::from(closed));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
         assert!(err.to_string().contains("hint:"), "{err}");
         let err = alias_required("ROWID");

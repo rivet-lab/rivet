@@ -1,6 +1,6 @@
 //! The BigQuery `TargetLoader`: a free `LOAD DATA` with the native types declared inline, over the REST API, each job labelled for cost.
 
-use crate::bq_rest::BigQueryApi;
+use crate::bq_rest::{BigQueryApi, Refusal};
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
@@ -300,7 +300,7 @@ impl TargetLoader for BigQueryLoader {
             .run_query_scalar(&sql, &self.labels("load", table))
         {
             Ok(n) => Ok(n > 0),
-            Err(e) if format!("{e:#}").contains("Not found") => Ok(false),
+            Err(e) if refusal_of(&e) == Some(Refusal::NotFound) => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -1048,12 +1048,14 @@ fn sanitize_label(s: &str) -> String {
 /// BigQuery's cap on a label value.
 const MAX_LABEL_LEN: usize = 63;
 
+/// What BigQuery refused the statement `e` stopped for.
+fn refusal_of(e: &anyhow::Error) -> Option<Refusal> {
+    crate::error::rule_of::<Refusal>(e)
+}
+
 /// Turn BigQuery's partition-quota failure into an actionable error.
 pub(crate) fn augment_partition_limit(e: anyhow::Error) -> anyhow::Error {
-    let s = e.to_string().to_lowercase();
-    if s.contains("partition")
-        && (crate::error::states_code(&s, "4000") || s.contains("quota") || s.contains("exceed"))
-    {
+    if refusal_of(&e) == Some(Refusal::PartitionLimit) {
         return e.context(
             "BigQuery caps a single load/query job at 4,000 modified partitions — split the \
              Parquet URIs into batches whose partition span is <= 4,000 (e.g. load by date range)",

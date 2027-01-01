@@ -93,11 +93,7 @@ fn enforce_sas_expiry(token: &str) -> Result<()> {
             Ok(())
         }
         SasExpiryStatus::Expired { expires_at } => {
-            crate::rivet_bail!(
-                crate::error::codes::DEST_CREDENTIALS_INVALID,
-                "Azure SAS token already expired (se={}). Generate a new SAS and re-export.",
-                expires_at.to_rfc3339()
-            )
+            Err(crate::destination::fault::SasExpired(expires_at).into())
         }
         SasExpiryStatus::Unparseable { raw } => {
             log::warn!(target: "rivet::destination::azure",

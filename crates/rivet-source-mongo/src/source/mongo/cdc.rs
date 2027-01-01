@@ -590,9 +590,17 @@ pub(crate) fn refuse_an_unreadable_log(url: &str, tls: Option<&TlsConfig>) -> Re
 /// The server's error for a login without the right a command needs.
 const UNAUTHORIZED: i32 = 13;
 
+/// The number the server refused a command with.
+fn server_code(e: &mongodb::error::Error) -> Option<i32> {
+    match e.kind.as_ref() {
+        mongodb::error::ErrorKind::Command(c) => Some(c.code),
+        _ => None,
+    }
+}
+
 /// Whether the server refused the command for want of a right.
 fn is_unauthorized(e: &mongodb::error::Error) -> bool {
-    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if c.code == UNAUTHORIZED)
+    server_code(e) == Some(UNAUTHORIZED)
 }
 
 /// The TIME bound: an event whose `cluster_time` is past the open-time cluster time arrived AFTER we opened.
@@ -1179,32 +1187,20 @@ fn to_change_event(
     Ok(ev)
 }
 
-/// Turn a change-stream error into one an operator can act on.
-pub(crate) fn error_names_its_own_cause(e: &anyhow::Error) -> bool {
-    let text = format!("{e:#}");
-    text.contains("16 MB BSON limit")
-}
-
 /// What an operator reads when the server is a standalone, which serves no change stream.
 const STANDALONE_MESSAGE: &str = "mongodb cdc: this MongoDB server is a standalone, and MongoDB serves \
      change streams only on a replica set or a sharded cluster (server error 40573). Point `url:` at \
      a replica-set member or a mongos, or run this server as a one-member replica set (`--replSet` \
      and `rs.initiate()`); a standalone can still be exported with `mode: full`.";
 
-/// Does this driver error text say the server is not a replica set (error 40573)?
-fn names_standalone(text: &str) -> bool {
-    text.contains("Location40573") || text.contains("only supported on replica sets")
-}
+/// The server's error for a change stream asked of a standalone.
+const NOT_A_REPLICA_SET: i32 = 40573;
 
-/// Does this driver error text name an OVERSIZED change event?
-fn names_oversize_event(text: &str) -> bool {
-    text.contains("BSONObjectTooLarge") || text.contains("BSONObj size")
-}
+/// `BSONObjectTooLarge`: a change event over the document limit.
+const EVENT_TOO_LARGE: i32 = 10334;
 
-/// Whether this driver error text names a resume token the oplog no longer holds (server error 286).
-fn names_history_lost(text: &str) -> bool {
-    text.contains("ChangeStreamHistoryLost")
-}
+/// `ChangeStreamHistoryLost`: the oplog no longer holds the resume token.
+const HISTORY_LOST: i32 = 286;
 
 /// Refuse a resume token the oplog rolled past.
 pub(crate) fn history_lost_message(server_said: &str) -> String {
@@ -1218,13 +1214,14 @@ pub(crate) fn history_lost_message(server_said: &str) -> String {
 
 fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     let text = e.to_string();
-    if is_unauthorized(&e) {
+    let code = server_code(&e);
+    if code == Some(UNAUTHORIZED) {
         return crate::source::cdc::log_unreadable("mongodb", &text, MONGO_CDC_HINT);
     }
-    if names_history_lost(&text) {
+    if code == Some(HISTORY_LOST) {
         return crate::source::cdc::checkpoint_identity::log_gap(history_lost_message(&text));
     }
-    if names_standalone(&text) {
+    if code == Some(NOT_A_REPLICA_SET) {
         return seeded!(
             "mongo-standalone-uncoded",
             anyhow::Error::uncoded_of(&MONGO, e),
@@ -1234,7 +1231,7 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
             ))
         );
     }
-    if names_oversize_event(&text) {
+    if code == Some(EVENT_TOO_LARGE) {
         return crate::source::cdc::checkpoint_identity::undecodable(format!(
             "mongodb cdc: a single change event exceeds MongoDB's 16 MB BSON limit — \
              the event carries the post-image, the pre-image and the envelope in ONE \
@@ -1472,36 +1469,51 @@ mod tests {
         assert_eq!(classify_op(&OperationType::Drop), OpClass::Skip);
         assert_eq!(classify_op(&OperationType::DropDatabase), OpClass::Skip);
         assert_eq!(classify_op(&OperationType::Rename), OpClass::Skip);
-
-        assert!(
-            error_names_its_own_cause(&test_anyhow!(
-                "change stream event exceeded the 16 MB BSON limit"
-            )),
-            "an error that already names its own cause must suppress the generic \
-             hint — burying it is what sent an operator to check a topology that \
-             was fine"
-        );
-        assert!(
-            !error_names_its_own_cause(&test_anyhow!("connection refused")),
-            "an opaque driver error needs the setup hint; suppressing it there \
-             leaves the operator with nothing actionable"
-        );
     }
 
-    /// The oversize predicate recognises EITHER spelling, and the capability string tells the truth about the version it describes.
+    /// The stream error the server answers with this number, whatever its words.
+    fn refused(code: i32) -> anyhow::Error {
+        let said = serde_json::json!({
+            "code": code, "errmsg": "BSONObj size, only supported on replica sets",
+        });
+        let command = serde_json::from_value(said).unwrap();
+        cdc::diagnose_stream_error(mongodb::error::ErrorKind::Command(command).into())
+    }
+
+    /// The number of the server's refusal alone names the cause of a stopped stream.
     #[test]
-    fn a_standalone_server_is_named_by_either_spelling_of_40573() {
-        assert!(cdc::names_standalone(
-            "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
-             is only supported on replica sets, labels: {}"
-        ));
-        assert!(cdc::names_standalone("Error code 40573 (Location40573)"));
-        assert!(cdc::names_standalone(
-            "The $changeStream stage is only supported on replica sets"
-        ));
-        assert!(!cdc::names_standalone(
-            "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost)"
-        ));
+    fn a_stopped_stream_is_told_by_the_number_of_the_refusal() {
+        for (code, want, says) in [
+            (
+                13,
+                "RIVET_SOURCE_CDC_PREREQUISITE",
+                "may not read the change log",
+            ),
+            (
+                286,
+                "RIVET_SOURCE_CDC_LOG_GAP",
+                "no longer holds the checkpoint's resume token",
+            ),
+            (
+                40573,
+                "RIVET_SOURCE_CDC_PREREQUISITE",
+                "this MongoDB server is a standalone",
+            ),
+            (
+                10334,
+                "RIVET_SOURCE_CDC_UNDECODABLE",
+                "exceeds MongoDB's 16 MB BSON limit",
+            ),
+            (59, "RIVET_SOURCE_QUERY_FAILED", "Error code 59"),
+        ] {
+            let err = refused(code);
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some(want),
+                "{code}: {err:#}"
+            );
+            assert!(format!("{err:#}").contains(says), "{code}: {err:#}");
+        }
         assert!(cdc::STANDALONE_MESSAGE.contains("`mode: full`"));
     }
 
@@ -1511,11 +1523,6 @@ mod tests {
         const LOST: &str = "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost): \
                             Resume of change stream was not possible, as the resume point may \
                             no longer be in the oplog., labels: {}";
-        assert!(cdc::names_history_lost(LOST));
-        assert!(!cdc::names_history_lost(
-            "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
-             is only supported on replica sets"
-        ));
         assert_eq!(
             cdc::history_lost_message(LOST),
             format!(
@@ -1528,19 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn the_oversize_predicate_and_the_capability_string_say_what_they_mean() {
-        assert!(cdc::names_oversize_event(
-            "Executor error during getMore :: caused by :: BSONObj size: 18874897 is invalid"
-        ));
-        assert!(cdc::names_oversize_event(
-            "PlanExecutor error during aggregation :: BSONObjectTooLarge"
-        ));
-        assert!(
-            !cdc::names_oversize_event("not authorized on db to execute command"),
-            "an unrelated error must NOT be diagnosed as oversize — that would send \
-             an operator to shrink documents over a permissions problem"
-        );
-
+    fn the_capability_string_says_what_the_server_version_gives() {
         let cap = |major: u32| cdc::MongoCdcCapability {
             server_version: format!("{major}.0.0"),
             major,
@@ -1598,9 +1593,9 @@ mod tests {
     use crate::source::mongo::cdc;
     use crate::source::mongo::cdc::{
         BOUND_WAIT_CEILING, OpClass, bound_unmet, classify_op, ddl_refusal, ddl_removes_a_capture,
-        decode_resume_token, error_names_its_own_cause, idle_poll_stops, is_mongos,
-        past_time_bound, server_identity, serves_change_streams, token_floor, token_reached_bound,
-        token_time, until_current_bound, was_read,
+        decode_resume_token, idle_poll_stops, is_mongos, past_time_bound, server_identity,
+        serves_change_streams, token_floor, token_reached_bound, token_time, until_current_bound,
+        was_read,
     };
     use mongodb::bson::{Document, doc};
     use mongodb::change_stream::event::OperationType;

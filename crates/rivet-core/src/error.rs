@@ -454,6 +454,13 @@ impl CodedError {
         self
     }
 
+    /// This stop over `cause`, whose typed verdict and absent object it keeps.
+    pub fn caused_by(self, cause: &anyhow::Error) -> Self {
+        self.over(retry::classify_error(cause))
+            .naming(absent_object(cause))
+            .refusing_value(retry::is_value_conversion(cause))
+    }
+
     /// This stop over a cause that names `absent` as an object the server does not hold.
     pub fn naming(mut self, absent: Option<AbsentObject>) -> Self {
         self.absent = absent;
@@ -521,12 +528,7 @@ pub fn coded_io(code: Code, message: impl Into<String>, source: std::io::Error) 
 
 /// [`coded`] over `cause`, whose typed verdict and absent object the stop keeps.
 pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(
-        CodedError::new(code, message)
-            .over(retry::classify_error(cause))
-            .naming(absent_object(cause))
-            .refusing_value(retry::is_value_conversion(cause)),
-    )
+    anyhow::Error::new(CodedError::new(code, message).caused_by(cause))
 }
 
 /// [`coded`] over the borrowed error `cause` of `driver`, whose typed verdict the stop keeps.

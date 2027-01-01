@@ -191,8 +191,7 @@ impl PgChangeStream {
             read
         )
         .map_err(|e: postgres::Error| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
+            crate::source::cdc::step_failed(
                 &POSTGRES,
                 "pg cdc: reading the replica identity of the captured tables",
                 e,

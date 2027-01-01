@@ -64,7 +64,7 @@ pub(crate) fn build_metric_row(
         pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
         batch_size: to_i64(summary.batch_size),
         batch_size_memory_mb: summary.batch_size_memory_mb.map(to_i64),
-        skip_reason: summary.skip_reason.clone(),
+        skip_reason: summary.skip_reason.as_ref().map(ToString::to_string),
         schema_fingerprint: summary.schema_fingerprint.clone(),
         chunk_size,
         parallel,
@@ -169,7 +169,7 @@ mod tests {
     use crate::pipeline::job;
     use crate::pipeline::job::metrics::{build_metric_row, record_metrics, warn_nulled_cells};
     use crate::pipeline::job::test_support::chunked_plan_with_quality;
-    use crate::pipeline::summary::RunSummary;
+    use crate::pipeline::summary::{RunSummary, SkipReason};
     use crate::plan::{ChunkedPlan, ExtractionStrategy};
     use crate::state::StateStore;
 
@@ -222,7 +222,7 @@ mod tests {
         summary.pg_temp_bytes_delta = Some(1_048_576);
         summary.batch_size = 32_000;
         summary.batch_size_memory_mb = Some(256);
-        summary.skip_reason = Some("manual".into());
+        summary.skip_reason = Some(SkipReason::NoRows);
         summary.schema_fingerprint = Some("fp-abc".into());
 
         summary.journal.push_test_chunk_span(0, 640);
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(pg_temp_bytes_delta, Some(1_048_576));
         assert_eq!(batch_size, 32_000);
         assert_eq!(batch_size_memory_mb, Some(256));
-        assert_eq!(skip_reason.as_deref(), Some("manual"));
+        assert_eq!(skip_reason.as_deref(), Some("source returned 0 rows"));
         assert_eq!(schema_fingerprint.as_deref(), Some("fp-abc"));
         assert_eq!(chunk_size, Some(100_000));
         assert_eq!(parallel, Some(4));

@@ -9,7 +9,7 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::planning;
 use crate::pipeline::pool;
-use crate::plan::diagnostic::HealthVerdict;
+use crate::plan::diagnostic::{HealthVerdict, RowSource, WarnedBy};
 use crate::plan::preflight::get_export_diagnostic;
 use crate::plan::{
     ComputedPlanData, ExportRecommendation, ExtractionStrategy, PlanArtifact, PlanDiagnostics,
@@ -474,15 +474,14 @@ fn build_plan_artifact(
                 warnings,
                 strategy_rationale,
             };
-            let row_is_measured = diag
-                .row_source
-                .as_deref()
-                .is_some_and(|s| s.starts_with("measured"));
+            let row_is_measured = matches!(diag.row_source, Some(RowSource::Measured(_)));
             let computed =
                 compute_plan_data(engines, &plan, diag.row_estimate, row_is_measured, state)?;
             let hints = PrioritizationHints {
                 incremental_uses_index: diag.uses_index,
                 cursor_range_observed: diag.cursor_min.is_some() && diag.cursor_max.is_some(),
+                sparse_range: diag.warnings.iter().any(|w| w.by == WarnedBy::SparseRange),
+                verdict: Some(diag.verdict),
             };
             (computed, plan_diagnostics, hints)
         }
@@ -496,9 +495,8 @@ fn build_plan_artifact(
 
     let history = run_history(state, export, &config.source.state_key());
 
-    let inputs =
-        build_prioritization_inputs(export, &plan, &computed, &plan_diagnostics, hints, history);
-    let recommendation = recommend_export(&inputs, &plan_diagnostics);
+    let inputs = build_prioritization_inputs(export, &plan, &computed, hints, history);
+    let recommendation = recommend_export(&inputs, &plan_diagnostics, hints.verdict);
 
     let ctx = match date {
         Some(d) => {

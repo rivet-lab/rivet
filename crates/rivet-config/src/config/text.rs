@@ -3,18 +3,13 @@
 use anyhow::OrCode as _;
 
 use crate::config::rule;
+use crate::config::yaml_words::YamlWords;
 use crate::config::{CompressionProfile, CompressionType, ConfigRule, FormatType, format};
 use crate::error::codes;
 
-/// The hint for a line indented with a tab, or `None` when the error is unrelated.
-pub(super) fn tab_indent_hint(yaml: &str, err_msg: &str) -> Option<String> {
-    if !err_msg.contains("tab character") {
-        return None;
-    }
-    let line_no: usize = err_msg
-        .split_once("line ")
-        .and_then(|(_, rest)| rest.split([' ', ',']).next())
-        .and_then(|n| n.parse().ok())?;
+/// The hint for a line indented with a tab, or `None` when the parser refused something else.
+pub(super) fn tab_indent_hint(yaml: &str, words: &YamlWords) -> Option<String> {
+    let line_no = words.tab_on_line?;
     let line = yaml.lines().nth(line_no.checked_sub(1)?)?;
     let mut leading = line.chars().take_while(|c| c.is_whitespace());
     leading.any(|c| c == '\t').then(|| {
@@ -25,14 +20,8 @@ pub(super) fn tab_indent_hint(yaml: &str, err_msg: &str) -> Option<String> {
 }
 
 /// Detect the unquoted-`{partition}` (or `{date}`, …) template footgun and return an actionable quoting hint, or `None` when the error is unrelated.
-pub(super) fn unquoted_template_brace_hint(yaml: &str, err_msg: &str) -> Option<String> {
-    const FLOW_SYMPTOMS: &[&str] = &[
-        "did not find expected ',' or '}'",
-        "while parsing a flow mapping",
-        "invalid type: map, expected a string",
-        "did not find expected key",
-    ];
-    if !FLOW_SYMPTOMS.iter().any(|s| err_msg.contains(s)) {
+pub(super) fn unquoted_template_brace_hint(yaml: &str, words: &YamlWords) -> Option<String> {
+    if !words.breaks_a_mapping {
         return None;
     }
     if !yaml.lines().any(line_has_unquoted_brace_value) {

@@ -1,4 +1,5 @@
 use crate::config::{Config, DestinationType};
+use crate::destination::fault::{StoreFault, fault_of};
 pub(super) use crate::destination::trim_probe_error;
 use crate::error::Result;
 use crate::error::codes;
@@ -529,7 +530,7 @@ fn failed_source_check(err: &anyhow::Error) -> DoctorCheck {
     }
 }
 
-/// The category, the detail and the hint of a failed probe of `dest`: a failed connect tells its own, any other error is read by its category.
+/// The category, the detail and the hint of a failed probe of `dest`: a failed connect tells its own, any other error is read by its types.
 fn failed_store(
     err: &anyhow::Error,
     dest: &crate::config::DestinationConfig,
@@ -538,19 +539,10 @@ fn failed_store(
         let hint = Some(failed.advice().to_string());
         return (failed.category(), failed.verdict(), hint);
     }
-    let category = categorize_dest_error(err, dest);
-    let hint = destination_error_hint(category, dest).map(str::to_string);
-    (category.to_string(), trim_probe_error(err), hint)
-}
-
-/// The lower-cased text of `err` without the words that hold a `/`: they are the operator's own paths and URLs.
-fn words_of_the_store(err: &anyhow::Error) -> String {
-    let said = format!("{err:#}").to_lowercase();
-    let kept: Vec<&str> = said
-        .split_whitespace()
-        .filter(|w| !w.contains('/'))
-        .collect();
-    kept.join(" ")
+    let fault = fault_of(err);
+    let hint = destination_error_hint(fault, dest).map(str::to_string);
+    let category = fault_category(fault, dest).to_string();
+    (category, trim_probe_error(err), hint)
 }
 
 /// The category of a missing place of `dest`.
@@ -562,73 +554,31 @@ fn absent_category(dest: &crate::config::DestinationConfig) -> &'static str {
     }
 }
 
-/// The category of a failed destination probe, read from the store's typed answer and then from its words.
-pub(super) fn categorize_dest_error(
-    err: &anyhow::Error,
-    dest: &crate::config::DestinationConfig,
-) -> &'static str {
-    use crate::error::retry::{StoreVerdict, store_verdict};
-    use crate::error::{codes, error_code, states_code};
-    if error_code(err) == Some(codes::DEST_CONTAINER_NOT_FOUND.id) {
-        return absent_category(dest);
-    }
-    match store_verdict(err) {
-        Some(StoreVerdict::Denied) => return "auth error",
-        Some(StoreVerdict::NotFound) => return absent_category(dest),
-        None => {}
-    }
-    let msg = words_of_the_store(err);
-    if msg.contains("already expired") && msg.contains("sas") {
-        return "sas expired";
-    }
-    if matches!(
-        dest.destination_type,
-        DestinationType::Local | DestinationType::Stdout
-    ) && (msg.contains("permission denied")
-        || msg.contains("permissiondenied")
-        || msg.contains("os error 13"))
-    {
-        return "permission error";
-    }
-    if msg.contains("credential")
-        || msg.contains("permission denied")
-        || msg.contains("permissiondenied")
-        || msg.contains("access denied")
-        || msg.contains("unauthorized")
-        || msg.contains("forbidden")
-        || msg.contains("invalid_grant")
-        || msg.contains("token")
-        || msg.contains("invalidaccesskeyid")
-        || states_code(&msg, "403")
-    {
-        "auth error"
-    } else if msg.contains("not found") || msg.contains("nosuchbucket") || states_code(&msg, "404")
-    {
-        absent_category(dest)
-    } else if msg.contains("connect")
-        || msg.contains("refused")
-        || msg.contains("timed out")
-        || msg.contains("endpoint")
-        || msg.contains("error sending request")
-        || msg.contains("send http request")
-    {
-        "connectivity error"
-    } else {
-        "error"
+/// The category the report names `fault` of `dest` by.
+fn fault_category(fault: StoreFault, dest: &crate::config::DestinationConfig) -> &'static str {
+    match fault {
+        StoreFault::SasExpired => "sas expired",
+        StoreFault::Denied => "auth error",
+        StoreFault::NotPermitted => "permission error",
+        StoreFault::Absent => absent_category(dest),
+        StoreFault::Unreachable => "connectivity error",
+        StoreFault::Other => "error",
     }
 }
 
-/// Map a categorised destination error (+ raw text) to an actionable hint.
+/// What the operator of `dest` does about `fault`.
 pub(super) fn destination_error_hint(
-    category: &'static str,
+    fault: StoreFault,
     dest: &crate::config::DestinationConfig,
 ) -> Option<&'static str> {
-    match category {
-        "sas expired" => Some(
+    match fault {
+        StoreFault::SasExpired => Some(
             "Azure SAS token is expired or near-expiry. Generate a new SAS via `az storage container generate-sas --permissions rwdlc --expiry <future-date>` and re-export AZURE_STORAGE_SAS_TOKEN.",
         ),
-        "permission error" => Some("Verify filesystem permissions on the destination directory."),
-        "auth error" => Some(match dest.destination_type {
+        StoreFault::NotPermitted => {
+            Some("Verify filesystem permissions on the destination directory.")
+        }
+        StoreFault::Denied => Some(match dest.destination_type {
             DestinationType::S3 => {
                 "Verify AWS credentials resolve (env / profile / instance role) and that the role has s3:PutObject + s3:GetObject + s3:ListBucket on the prefix. See docs/cloud-permissions.md."
             }
@@ -642,7 +592,7 @@ pub(super) fn destination_error_hint(
                 "Verify filesystem permissions on the destination directory."
             }
         }),
-        "bucket not found" | "container not found" => Some(match dest.destination_type {
+        StoreFault::Absent => Some(match dest.destination_type {
             DestinationType::S3 => {
                 "Bucket must already exist; rivet does NOT auto-create. `aws s3 mb s3://<bucket>` (with the right region) before running."
             }
@@ -653,13 +603,13 @@ pub(super) fn destination_error_hint(
                 "Container must already exist; rivet does NOT auto-create. `az storage container create --account-name <acct> --name <container>` before running."
             }
             DestinationType::Local | DestinationType::Stdout => {
-                "Path / bucket / container must already exist."
+                "Parent directory must exist. Create it with `mkdir -p` before running, or use a different `path:` in your config."
             }
         }),
-        "connectivity error" if dest.endpoint.is_some() => Some(
+        StoreFault::Unreachable if dest.endpoint.is_some() => Some(
             "Verify that the host and port in `endpoint:` answer from this machine. When a private CA signed the store's certificate, name that CA in `ca_file:`.",
         ),
-        "connectivity error" => Some(match dest.destination_type {
+        StoreFault::Unreachable => Some(match dest.destination_type {
             DestinationType::S3 => {
                 "Verify endpoint and region. For your own S3-compatible store set `endpoint:` and `allow_remote_endpoint: true`, and `ca_file:` when a private CA signed its certificate. For AWS, ensure `region:` matches the bucket's region — cross-region writes fail with a confusing redirect error."
             }
@@ -673,10 +623,7 @@ pub(super) fn destination_error_hint(
                 "Verify network reachability to the destination."
             }
         }),
-        "path not found" => Some(
-            "Parent directory must exist. Create it with `mkdir -p` before running, or use a different `path:` in your config.",
-        ),
-        _ => None,
+        StoreFault::Other => None,
     }
 }
 
@@ -684,14 +631,14 @@ pub(super) fn destination_error_hint(
 mod tests {
     use crate::config::capability::EngineCapabilities as _;
     use crate::config::{Config, DestinationType, SourceType};
+    use crate::destination::fault::{StoreFault, fault_of};
     use crate::destination::trim_probe_error;
     use crate::error::Result;
     use crate::preflight::doctor::destination_checks;
     use crate::preflight::doctor::{
-        Transient, categorize_dest_error, check_destination_auth, check_source_auth,
-        destination_error_hint, doctor, doctor_failure_error, emit_check, failed_source_check,
-        failed_store, note_harm_permission, remove_destination_probe, run_plan_checks,
-        write_destination_probe,
+        Transient, check_destination_auth, check_source_auth, destination_error_hint, doctor,
+        doctor_failure_error, emit_check, failed_source_check, failed_store, fault_category,
+        note_harm_permission, remove_destination_probe, run_plan_checks, write_destination_probe,
     };
     use crate::source::preflight::{DoctorCheck, HarmNote};
 
@@ -991,61 +938,43 @@ exports:
         }
     }
 
+    /// Each fault has its own category at every destination, and a next step unless nothing is known of it.
     #[test]
-    fn audit_s3_permission_denied_403_is_auth_with_hint() {
-        let dest = dest_of(DestinationType::S3);
-        let err = test_anyhow!(
-            "PermissionDenied at write => InvalidAccessKeyId, status: 403, https://bucket.s3.amazonaws.com/probe"
-        );
-        let cat = categorize_dest_error(&err, &dest);
-        assert_eq!(
-            cat, "auth error",
-            "S3 'PermissionDenied/InvalidAccessKeyId/403' must categorize as auth; categorizer returned {:?}",
-            cat
-        );
-        let hint = destination_error_hint(cat, &dest);
-        assert!(
-            hint.is_some(),
-            "no actionable hint produced for S3 auth failure (category {:?}); operator gets no next step",
-            cat
-        );
-    }
-
-    #[test]
-    fn audit_azure_send_request_error_is_connectivity_with_hint() {
-        let dest = dest_of(DestinationType::Azure);
-        let err =
-            test_anyhow!("error sending request for url (https://x.blob.core.windows.net/probe)");
-        let cat = categorize_dest_error(&err, &dest);
-        assert_eq!(
-            cat, "connectivity error",
-            "Azure 'error sending request for url' must categorize as connectivity; categorizer returned {:?}",
-            cat
-        );
-        let hint = destination_error_hint(cat, &dest);
-        assert!(
-            hint.is_some(),
-            "no actionable hint produced for Azure connectivity failure (category {:?})",
-            cat
-        );
-    }
-
-    #[test]
-    fn audit_dest_connection_refused_is_connectivity_with_hint() {
-        let dest = dest_of(DestinationType::S3);
-        let err = test_anyhow!("connection refused");
-        let cat = categorize_dest_error(&err, &dest);
-        assert_eq!(
-            cat, "connectivity error",
-            "'connection refused' must stay connectivity; categorizer returned {:?}",
-            cat
-        );
-        let hint = destination_error_hint(cat, &dest);
-        assert!(
-            hint.is_some(),
-            "no actionable hint produced for 'connection refused' (category {:?})",
-            cat
-        );
+    fn each_fault_names_its_category_and_its_next_step() {
+        use DestinationType::{Azure, Gcs, Local, S3};
+        use StoreFault::{Absent, Denied, NotPermitted, Other, SasExpired, Unreachable};
+        for (fault, t, category, step) in [
+            (SasExpired, Azure, "sas expired", "generate-sas"),
+            (SasExpired, Azure, "sas expired", "AZURE_STORAGE_SAS_TOKEN"),
+            (Denied, S3, "auth error", "s3:PutObject"),
+            (Denied, S3, "auth error", "docs/cloud-permissions.md"),
+            (Denied, Gcs, "auth error", "storage.objects"),
+            (Denied, Gcs, "auth error", "docs/cloud-permissions.md"),
+            (Denied, Azure, "auth error", "docs/cloud-permissions.md"),
+            (
+                NotPermitted,
+                Local,
+                "permission error",
+                "filesystem permissions",
+            ),
+            (Absent, S3, "bucket not found", "aws s3 mb"),
+            (Absent, S3, "bucket not found", "does NOT auto-create"),
+            (Absent, Gcs, "bucket not found", "does NOT auto-create"),
+            (Absent, Azure, "container not found", "does NOT auto-create"),
+            (Absent, Local, "path not found", "mkdir -p"),
+            (Unreachable, S3, "connectivity error", "region"),
+            (Unreachable, Gcs, "connectivity error", "googleapis"),
+            (Unreachable, Azure, "connectivity error", "windows.net"),
+        ] {
+            let dest = dest_of(t);
+            assert_eq!(fault_category(fault, &dest), category, "{fault:?} {t:?}");
+            let hint = destination_error_hint(fault, &dest).unwrap();
+            assert!(hint.contains(step), "{fault:?} {t:?}: {hint}");
+        }
+        for t in [S3, Gcs, Azure, Local] {
+            assert_eq!(fault_category(Other, &dest_of(t)), "error");
+            assert_eq!(destination_error_hint(Other, &dest_of(t)), None);
+        }
     }
 
     /// A store host that does not resolve is said so, with the setting to correct as the hint; a port nobody listens on keeps the endpoint hint.
@@ -1081,13 +1010,13 @@ exports:
             DestinationType::Gcs,
             DestinationType::Azure,
         ] {
-            let provider = destination_error_hint("connectivity error", &dest_of(ty)).unwrap();
+            let provider = destination_error_hint(StoreFault::Unreachable, &dest_of(ty)).unwrap();
             assert!(provider.contains("allow_remote_endpoint"), "{provider}");
             let own = crate::config::DestinationConfig {
                 endpoint: Some("https://store.corp.example".into()),
                 ..dest_of(ty)
             };
-            let hint = destination_error_hint("connectivity error", &own).unwrap();
+            let hint = destination_error_hint(StoreFault::Unreachable, &own).unwrap();
             assert!(
                 hint.contains("in `endpoint:`") && hint.contains("`ca_file:`"),
                 "{hint}"
@@ -1096,28 +1025,6 @@ exports:
                 assert!(!hint.contains(wrong), "{hint}");
             }
         }
-    }
-
-    #[test]
-    fn dest_no_space_permissiondenied_is_auth() {
-        let dest = dest_of(DestinationType::Gcs);
-        let err = test_anyhow!("PermissionDenied (persistent) at write");
-        assert_eq!(categorize_dest_error(&err, &dest), "auth error");
-        assert!(destination_error_hint("auth error", &dest).is_some());
-    }
-
-    #[test]
-    fn dest_send_http_request_is_connectivity() {
-        let dest = dest_of(DestinationType::S3);
-        let err = test_anyhow!("failed to send http request to the store");
-        assert_eq!(categorize_dest_error(&err, &dest), "connectivity error");
-    }
-
-    #[test]
-    fn dest_404_stays_bucket_not_found_after_403_needle_added() {
-        let dest = dest_of(DestinationType::S3);
-        let err = test_anyhow!("NoSuchBucket, status: 404");
-        assert_eq!(categorize_dest_error(&err, &dest), "bucket not found");
     }
 
     /// The verdict on a store nothing answers for is the same whatever the operator called the prefix.
@@ -1152,46 +1059,11 @@ exports:
                 };
                 let err = check_destination_auth(&dest).expect_err("nothing listens on port 1");
                 assert_eq!(
-                    categorize_dest_error(&err, &dest),
-                    "connectivity error",
+                    fault_of(&err),
+                    StoreFault::Unreachable,
                     "{t:?} under '{prefix}': {err:#}"
                 );
             }
-        }
-    }
-
-    /// Each word of an untyped refusal decides the category without the help of another.
-    #[test]
-    fn one_word_of_an_untyped_refusal_is_enough() {
-        for (said, want) in [
-            ("InvalidAccessKeyId", "auth error"),
-            ("the store answered 403", "auth error"),
-            ("bad token", "auth error"),
-            ("NoSuchBucket", "bucket not found"),
-            ("the store answered 404", "bucket not found"),
-        ] {
-            let err = test_anyhow!("{said}");
-            assert_eq!(
-                categorize_dest_error(&err, &dest_of(DestinationType::S3)),
-                want,
-                "{said}"
-            );
-        }
-    }
-
-    /// An absent bucket is reported by its code, whatever its name holds.
-    #[test]
-    fn an_absent_bucket_named_after_a_credential_is_not_an_auth_error() {
-        for (t, want) in [
-            (DestinationType::S3, "bucket not found"),
-            (DestinationType::Gcs, "bucket not found"),
-            (DestinationType::Azure, "container not found"),
-        ] {
-            let err = crate::error::coded(
-                crate::error::codes::DEST_CONTAINER_NOT_FOUND,
-                "token credentials: the bucket or container does not exist",
-            );
-            assert_eq!(categorize_dest_error(&err, &dest_of(t)), want);
         }
     }
 
@@ -1379,38 +1251,6 @@ exports:
         };
         remove_destination_probe(&dest, crate::manifest::DOCTOR_PROBE_FILENAME);
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
-    }
-
-    #[test]
-    fn local_permission_denied_is_permission_error_not_auth() {
-        let dest = dest_of(DestinationType::Local);
-        let err = test_anyhow!("Permission denied (os error 13)");
-        let cat = categorize_dest_error(&err, &dest);
-        assert_eq!(
-            cat, "permission error",
-            "a local FS `os error 13` is a directory-permission problem, not auth; got {cat:?}"
-        );
-        assert!(
-            destination_error_hint(cat, &dest).is_some(),
-            "permission error must still surface the filesystem-permissions hint"
-        );
-    }
-
-    #[test]
-    fn cloud_permission_denied_stays_auth_error() {
-        for t in [
-            DestinationType::S3,
-            DestinationType::Gcs,
-            DestinationType::Azure,
-        ] {
-            let dest = dest_of(t);
-            let err = test_anyhow!("PermissionDenied at write");
-            assert_eq!(
-                categorize_dest_error(&err, &dest),
-                "auth error",
-                "cloud permission denial must remain auth for {t:?}"
-            );
-        }
     }
 
     #[test]

@@ -753,8 +753,7 @@ pub(crate) fn source_object_of(
                 .await
         })
         .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
+            crate::source::cdc::step_failed(
                 &MSSQL,
                 &format!(
                     "sqlserver cdc: reading cdc.change_tables for capture instance \
@@ -764,8 +763,7 @@ pub(crate) fn source_object_of(
             )
         })?;
     let row = rt.block_on(async { rows.into_row().await }).map_err(|e| {
-        crate::error::coded_driver(
-            crate::error::codes::SOURCE_QUERY_FAILED,
+        crate::source::cdc::step_failed(
             &MSSQL,
             &format!(
                 "sqlserver cdc: reading the cdc.change_tables row for capture \

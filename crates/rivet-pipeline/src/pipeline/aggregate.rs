@@ -85,7 +85,11 @@ pub(super) fn entry_from_summary(s: &RunSummary) -> RunAggregateEntry {
             duration_ms: s.duration_ms,
             mode: s.mode.clone(),
             error_message: s.error_message.clone(),
-            skip_reason: seeded!("summary-skip-reason-dropped", None, s.skip_reason.clone()),
+            skip_reason: seeded!(
+                "summary-skip-reason-dropped",
+                None,
+                s.skip_reason.as_ref().map(ToString::to_string)
+            ),
         },
         &s.snapshot_legs,
     )
@@ -1558,7 +1562,9 @@ mod tests {
         let mut s = RunSummary {
             export_name: "e".into(),
             status: "skipped".into(),
-            skip_reason: Some("no new rows since cursor 'updated_at'".into()),
+            skip_reason: Some(crate::pipeline::summary::SkipReason::NothingPastCursor(
+                "updated_at".into(),
+            )),
             ..Default::default()
         };
         let json = serde_json::to_value(entry_from_summary(&s)).unwrap();

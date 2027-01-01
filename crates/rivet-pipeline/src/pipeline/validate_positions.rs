@@ -1,6 +1,7 @@
 //! Post-hoc `__pos` continuity check for CDC outputs.
 
 use crate::destination::Destination;
+use crate::destination::fault::object_is_absent;
 use crate::error::Result;
 use crate::error::codes;
 use crate::manifest::{MANIFEST_FILENAME, RunManifest, join_key};
@@ -127,10 +128,7 @@ pub(crate) fn check_positions(dest: &dyn Destination, prefix: &str) -> Result<Po
                     altered.push(a);
                     continue;
                 }
-                Err(e)
-                    if format!("{e:#}").contains("NotFound")
-                        || format!("{e:#}").contains("No such file") =>
-                {
+                Err(e) if object_is_absent(&e) => {
                     violations.push(format!(
                         "declared part '{}' (run {}) is MISSING at the destination: {e:#}",
                         part.path, manifest.run_id

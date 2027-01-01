@@ -230,6 +230,11 @@ pub fn table_not_found(qualified: &str) -> anyhow::Error {
     )
 }
 
+/// Whether `e` is the refusal of a table introspection found no columns for.
+fn is_absent_table(e: &anyhow::Error) -> bool {
+    crate::error::error_code(e) == Some(crate::error::codes::INIT_TABLE_NOT_FOUND.id)
+}
+
 /// Classify one table of a schema scan: keep it (warning when its types were unreadable), skip a vanished one, abort on any other error.
 pub fn scan_step(
     res: Result<Introspected>,
@@ -243,7 +248,7 @@ pub fn scan_step(
             unreadable.push(label);
             Ok(Some(info))
         }
-        Err(e) if e.to_string().contains("not found or has no columns") => Ok(None),
+        Err(e) if is_absent_table(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -320,7 +325,8 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 mod tests {
     use crate::source::init::table::{
         ColumnInfo, TableFilter, TableInfo, catalog_order, glob_match, mark_keyset_refusals,
-        probe_keyset_refusals, require_readable, scan_step, select_all, unreadable_table_warning,
+        probe_keyset_refusals, require_readable, scan_step, select_all, table_not_found,
+        unreadable_table_warning,
     };
 
     fn col(name: &str) -> ColumnInfo {
@@ -348,17 +354,14 @@ mod tests {
     /// A vanished table is skipped, any other error aborts the scan, a table passes through.
     #[test]
     fn scan_step_skips_only_the_vanished_table_shape() {
-        let vanished = Err(test_anyhow!(
-            "Table 'qa_broken_v' not found or has no columns. Check the table name \
-             and that the user has SELECT privilege."
-        ));
+        let vanished = Err(table_not_found("qa_broken_v"));
         assert!(
             matches!(scan_step(vanished, &mut Vec::new()), Ok(None)),
             "a listed-but-vanished table (dropped mid-scan, or a broken view) must be \
              SKIPPED — aborting on it is how one stale view failed every schema-wide init"
         );
 
-        let real = Err(test_anyhow!("connection refused (os error 61)"));
+        let real = Err(test_anyhow!("view v: 'x' not found or has no columns"));
         assert!(
             scan_step(real, &mut Vec::new()).is_err(),
             "any other error must ABORT the scan — swallowing a connection drop emits a \

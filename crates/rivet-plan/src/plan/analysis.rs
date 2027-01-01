@@ -2,7 +2,7 @@ use crate::config::quantity::Knob;
 use crate::config::{ExportConfig, ExportMode};
 use crate::plan::diagnostic;
 use crate::plan::diagnostic::HealthVerdict;
-pub(crate) use crate::plan::diagnostic::{Severity, Warning};
+use crate::plan::diagnostic::{RowSource, WarnedBy, Warning};
 use crate::scalar::{to_f64, to_u32, whole_i64};
 use crate::source::preflight::{ProbeFacts, Reading, auto_resolved_chunk_pk};
 
@@ -74,7 +74,7 @@ pub(crate) fn choose_row_estimate(
     catalog: Option<i64>,
     measured: Option<(i64, chrono::DateTime<chrono::Utc>)>,
     now: chrono::DateTime<chrono::Utc>,
-) -> (Option<i64>, String) {
+) -> (Option<i64>, RowSource) {
     match (catalog, measured) {
         (_, Some((rows, at))) => {
             let stale = (now - at).num_days() > ACTUALS_STALE_DAYS;
@@ -83,20 +83,12 @@ pub(crate) fn choose_row_estimate(
                 lo > 0 && hi / lo >= 2 || (lo == 0 && hi > 0)
             });
             if stale && diverges {
-                (
-                    catalog,
-                    format!(
-                        "catalog estimate — a measured figure from {} was set aside as stale \
-                         (>{}d old) and >2× divergent",
-                        at.format("%Y-%m-%d"),
-                        ACTUALS_STALE_DAYS
-                    ),
-                )
+                (catalog, RowSource::CatalogOverStale(at.date_naive()))
             } else {
-                (Some(rows), format!("measured {}", at.format("%Y-%m-%d")))
+                (Some(rows), RowSource::Measured(at.date_naive()))
             }
         }
-        (c, None) => (c, "catalog estimate".to_string()),
+        (c, None) => (c, RowSource::Catalog),
     }
 }
 
@@ -124,8 +116,8 @@ pub fn overlay_measured_rows(
     source_key: &str,
     state: &crate::state::StateStore,
 ) {
-    if !is_whole_table_mode(&diag.mode) {
-        diag.row_source = Some("catalog estimate".to_string());
+    if !reads_the_whole_table(export) {
+        diag.row_source = Some(RowSource::Catalog);
         return;
     }
     let measured = state
@@ -166,9 +158,9 @@ pub fn overlay_measured_rows(
     }
 }
 
-/// Does this diagnostic's mode read the WHOLE table every run (so a measured `total_rows` IS the table size)?
-pub(crate) fn is_whole_table_mode(mode: &str) -> bool {
-    mode == "full" || mode.starts_with("chunked (column")
+/// Whether every run of `export` reads the WHOLE table by pages rivet measures, so a measured `total_rows` IS the table size.
+pub(crate) fn reads_the_whole_table(export: &ExportConfig) -> bool {
+    export.chunk_by_key.is_none() && matches!(export.mode, ExportMode::Full | ExportMode::Chunked)
 }
 
 /// The operator-facing mode line shown in the `rivet check` diagnostic.
@@ -472,14 +464,16 @@ fn collect_warnings(
 ) -> Vec<Warning> {
     [
         check_connection_limit(export.parallel, db_max_connections)
-            .map(|m| Warning::new(Severity::High, m)),
+            .map(|m| Warning::new(WarnedBy::ConnectionLimit, m)),
         check_sparse_range(export, row_estimate, chunk_min, chunk_max)
-            .map(|m| Warning::new(Severity::Medium, m)),
+            .map(|m| Warning::new(WarnedBy::SparseRange, m)),
         check_oversized_chunk(export, row_estimate, avg_row_bytes, chunk_min, chunk_max)
-            .map(|m| Warning::new(Severity::Medium, m)),
-        check_dense_surrogate_cost(export).map(|m| Warning::new(Severity::Low, m)),
-        check_parallel_memory_risk(export, row_estimate).map(|m| Warning::new(Severity::High, m)),
-        check_missing_checkpoint(export, row_estimate).map(|m| Warning::new(Severity::Medium, m)),
+            .map(|m| Warning::new(WarnedBy::OversizedChunk, m)),
+        check_dense_surrogate_cost(export).map(|m| Warning::new(WarnedBy::DenseSurrogate, m)),
+        check_parallel_memory_risk(export, row_estimate)
+            .map(|m| Warning::new(WarnedBy::ParallelMemory, m)),
+        check_missing_checkpoint(export, row_estimate)
+            .map(|m| Warning::new(WarnedBy::MissingCheckpoint, m)),
     ]
     .into_iter()
     .flatten()
@@ -761,10 +755,10 @@ mod tests {
         check_missing_checkpoint, check_oversized_chunk, check_parallel_memory_risk,
         check_sparse_range, choose_row_estimate, chunk_sparsity_from_counts, collect_warnings,
         compute_verdict, derive_strategy, derive_strategy_resolved, diagnose_mode_str,
-        is_whole_table_mode, overlay_measured_rows, recommend_parallelism,
+        overlay_measured_rows, reads_the_whole_table, recommend_parallelism,
     };
     use crate::plan::diagnostic;
-    use crate::plan::diagnostic::{HealthVerdict, Severity};
+    use crate::plan::diagnostic::{HealthVerdict, RowSource, Severity};
     use crate::source::preflight::{ProbeFacts, Reading};
 
     fn cfg(extra_yaml: &str) -> ExportConfig {
@@ -824,16 +818,35 @@ mod tests {
         let stale = Some((835_000_000i64, now - Duration::days(30)));
         let (est, src) = choose_row_estimate(Some(332_000_000), fresh, now);
         assert_eq!(est, Some(835_000_000));
-        assert!(src.starts_with("measured "), "{src}");
+        assert_eq!(
+            src,
+            RowSource::Measured((now - Duration::days(2)).date_naive())
+        );
         let (est, src) = choose_row_estimate(Some(332_000_000), stale, now);
         assert_eq!(est, Some(332_000_000));
-        assert!(src.contains("set aside as stale"), "{src}");
+        let skipped = (now - Duration::days(30)).date_naive();
+        assert_eq!(src, RowSource::CatalogOverStale(skipped));
         let (est, src) = choose_row_estimate(Some(800_000_000), stale, now);
         assert_eq!(est, Some(835_000_000));
-        assert!(src.starts_with("measured "), "{src}");
+        assert_eq!(
+            src,
+            RowSource::Measured((now - Duration::days(30)).date_naive())
+        );
         let (est, src) = choose_row_estimate(Some(100), None, now);
         assert_eq!(est, Some(100));
-        assert_eq!(src, "catalog estimate");
+        assert_eq!(src, RowSource::Catalog);
+        let on = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        for (source, said) in [
+            (RowSource::Catalog, "catalog estimate"),
+            (RowSource::Measured(on), "measured 2027-01-02"),
+            (
+                RowSource::CatalogOverStale(on),
+                "catalog estimate — a measured figure from 2027-01-02 was set aside as stale \
+                 (>14d old) and >2× divergent",
+            ),
+        ] {
+            assert_eq!(source.to_string(), said);
+        }
     }
 
     fn scope_diag() -> diagnostic::ExportDiagnostic {
@@ -986,10 +999,7 @@ mod tests {
             "the verdict must be recomputed from the measured estimate, not the catalog one"
         );
         assert!(
-            diag.row_source
-                .as_deref()
-                .unwrap_or("")
-                .starts_with("measured "),
+            matches!(diag.row_source, Some(RowSource::Measured(_))),
             "the report must SAY it stands on the measurement: {:?}",
             diag.row_source
         );
@@ -1106,10 +1116,16 @@ mod tests {
     /// #149 mode-blindness (roast 2026-08-09): an INCREMENTAL run's total_rows is the per-run DELTA, not the table.
     #[test]
     fn overlay_does_not_measure_an_incremental_delta_as_the_table() {
-        assert!(is_whole_table_mode("full"));
-        assert!(is_whole_table_mode("chunked (column: id, size: 100000)"));
-        assert!(!is_whole_table_mode("incremental (cursor: updated_at)"));
-        assert!(!is_whole_table_mode("keyset (key: id, size: 50000)"));
+        for (mode, whole) in [
+            ("full", true),
+            ("chunked\nchunk_column: id", true),
+            ("chunked\nchunk_by_key: id", false),
+            ("incremental\ncursor_column: updated_at", false),
+            ("time_window\ntime_column: at\ndays_window: 1", false),
+        ] {
+            let export = cfg(&format!("table: t\nmode: {mode}\n"));
+            assert_eq!(reads_the_whole_table(&export), whole, "{mode}");
+        }
 
         let state = crate::state::StateStore::open_in_memory().unwrap();
         state
@@ -1156,7 +1172,7 @@ mod tests {
             Some(300_000_000),
             "an incremental delta must NOT overwrite the table estimate"
         );
-        assert_eq!(diag.row_source.as_deref(), Some("catalog estimate"));
+        assert_eq!(diag.row_source, Some(RowSource::Catalog));
     }
 
     fn facts() -> ProbeFacts {
