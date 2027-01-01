@@ -656,6 +656,7 @@ mod tests {
         AdmittedExport, PlanFlags, admit_columns, connected, described_statement,
         plan_batch_export, plan_run, refuse_recorded_unit, refuse_stream_columns, refuse_to_seal,
         refuse_uncuttable_chunks, refuse_unless_the_source_was_away, refuse_unreadable_statement,
+        without_limits,
     };
     use crate::source::Source;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -669,6 +670,23 @@ mod tests {
         assert!(connected(&mut up).is_some());
         let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
         assert!(connected(&mut down).is_none());
+    }
+
+    /// A stream is asked over the same connection, whose limits are set anew first.
+    #[test]
+    fn a_stream_is_given_the_connection_without_the_last_limits() {
+        let set = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut source = ScriptedSource::default();
+        let counted = set.clone();
+        source.limited = Box::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        });
+        let mut up: Result<Box<dyn Source>> = Ok(Box::new(source));
+        assert!(without_limits(&mut up).unwrap().is_some());
+        assert_eq!(set.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
+        assert!(without_limits(&mut down).unwrap().is_none());
     }
 
     /// A source that answers the column probe with one Lossy column.
